@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findFolderSwaps } from "../folderSwap";
+import { findFolderRings, findFolderSwaps } from "../folderSwap";
 
 const A = { id: "fa", path: "A" };
 const Bf = { id: "fb", path: "B" };
@@ -88,5 +88,24 @@ describe("findFolderSwaps", () => {
       shaAt: (p) => sha[p],
     });
     expect(pairs.map((p) => [p.a.id, p.b.id].sort())).toEqual([["fa", "fb"]]);
+  });
+  it("three folders rotated (A→B, B→C, C→A) are one ring, same-named notes included", () => {
+    // After the rotation: A's notes sit under B, B's under C, C's under A.
+    const sha: Record<string, string> = { "A/readme.md": "c", "B/readme.md": "a", "C/readme.md": "b" };
+    const rings = findFolderRings({
+      folders: [{ id: "fa", path: "A" }, { id: "fb", path: "B" }, { id: "fc", path: "C" }],
+      notes: [
+        { relPath: "A/readme.md", docId: "ra" },
+        { relPath: "A/na.md", docId: "na" },
+        { relPath: "B/readme.md", docId: "rb" },
+        { relPath: "B/nb.md", docId: "nb" },
+        { relPath: "C/readme.md", docId: "rc" },
+        { relPath: "C/nc.md", docId: "nc" },
+      ],
+      indexPathOf: (id) => ({ ra: "A/readme.md", rb: "B/readme.md", rc: "C/readme.md", na: "B/na.md", nb: "C/nb.md", nc: "A/nc.md" } as Record<string, string>)[id],
+      baseOf: (id) => ({ ra: "a", rb: "b", rc: "c" } as Record<string, string>)[id],
+      shaAt: (p) => sha[p],
+    });
+    expect(rings.map((r) => r.map((f) => f.id))).toEqual([["fa", "fb", "fc"]]);
   });
 });

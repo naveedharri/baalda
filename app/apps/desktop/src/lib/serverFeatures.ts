@@ -109,6 +109,8 @@ export const VAULT_KEYS = "vault-keys";
 export const FOLDER_DELETE_IF_EMPTY = "folder-delete-if-empty";
 /** `POST /api/folders/swap`: two folders trade places in one step. */
 export const FOLDER_SWAP = "folder-swap";
+/** The same route takes `{cycle: [ids]}`: folders trading places in a ring. */
+export const FOLDER_CYCLE = "folder-cycle";
 
 const featureCache = new Map<string, Promise<ServerHealth | null>>();
 

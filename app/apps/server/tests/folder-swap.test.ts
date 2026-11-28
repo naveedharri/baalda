@@ -78,4 +78,22 @@ describe("POST /api/folders/swap", () => {
     const res = await app.fetch(new Request("http://local/health"));
     expect(((await res.json()) as { features: string[] }).features).toContain("folder-swap");
   });
+  it("a ring of three: each folder takes the next one's place in one step", async () => {
+    const a = await seedFolder(vault, null, "A", "A", owner.userId);
+    const b = await seedFolder(vault, null, "B", "B", owner.userId);
+    const cc = await seedFolder(vault, null, "C", "C", owner.userId);
+    const na = await seedNote(vault, a, "A/readme.md", owner.userId);
+    const nb = await seedNote(vault, b, "B/readme.md", owner.userId);
+    const nc = await seedNote(vault, cc, "C/readme.md", owner.userId);
+    const res = await req(owner, "POST", "/api/folders/swap", { cycle: [a, b, cc] });
+    expect(res.status).toBe(200);
+    expect((await folderRow(a)).path).toBe("B");
+    expect((await folderRow(b)).path).toBe("C");
+    expect((await folderRow(cc)).path).toBe("A");
+    expect(await notePath(na)).toEqual({ rel_path: "B/readme.md", folder_id: a });
+    expect(await notePath(nb)).toEqual({ rel_path: "C/readme.md", folder_id: b });
+    expect(await notePath(nc)).toEqual({ rel_path: "A/readme.md", folder_id: cc });
+    const bad = await req(owner, "POST", "/api/folders/swap", { cycle: [a, a, b] });
+    expect(bad.status).toBe(400);
+  });
 });

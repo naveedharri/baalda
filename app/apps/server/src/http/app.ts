@@ -4,7 +4,7 @@ import { accessAuditRoutes } from "./routes/access-audit.js";
 import { Hono } from "hono";
 import { readFileSync } from "node:fs";
 import { NOTES_WITH_STATE_FEATURE } from "../registry/seed-on-register.js";
-import { FOLDER_DELETE_IF_EMPTY_FEATURE, FOLDER_SWAP_FEATURE } from "../registry/tree-ops.js";
+import { FOLDER_CYCLE_FEATURE, FOLDER_DELETE_IF_EMPTY_FEATURE, FOLDER_SWAP_FEATURE } from "../registry/tree-ops.js";
 import { BOOTSTRAP_ONLY_FEATURE } from "./routes/bootstrap.js";
 import { compress } from "hono/compress";
 import { cors } from "hono/cors";
@@ -361,6 +361,8 @@ export function createApp(deps: AppDeps): Hono {
         FOLDER_DELETE_IF_EMPTY_FEATURE,
         // `POST /api/folders/swap` (registry/tree-ops.ts swapFolders).
         FOLDER_SWAP_FEATURE,
+        // …and `{cycle: [ids]}` there: folders trading places in a ring.
+        FOLDER_CYCLE_FEATURE,
         // A setting just for a person decides over their groups; groups ask
         // first and may be let decide (2026-11-27, migrations 101/102).
         "personal-access",

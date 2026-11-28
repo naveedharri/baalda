@@ -42,7 +42,8 @@ import {
   findNote,
   moveFolder,
   moveNote,
-  swapFolders,
+  cycleFolders,
+  FOLDER_CYCLE_MAX,
   planFolderMove,
   planNoteMove,
   resolveFolderParent,
@@ -855,16 +856,23 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
     const session = await getSession(c);
     if (!session) return c.json({ error: "Authentication required" }, 401);
     const body = await c.req.json().catch(() => ({}));
-    const aId = typeof body.a === "string" ? body.a : null;
-    const bId = typeof body.b === "string" ? body.b : null;
-    if (!aId || !bId || aId === bId) return c.json({ error: "Two different folders are needed" }, 400);
-    const fa = await findFolder(pool, aId);
-    const fb = await findFolder(pool, bId);
-    if (!fa || !fb) return c.json({ error: "Unknown folder" }, 404);
-    if (fa.vault_id !== fb.vault_id) return c.json({ error: "Destination folder is in a different vault" }, 400);
-    const vaultId = fa.vault_id;
+    // `{a, b}` (a swap) or `{cycle: [id…]}`: each takes the next one's place.
+    const ids: string[] = Array.isArray(body.cycle)
+      ? body.cycle.filter((x: unknown): x is string => typeof x === "string")
+      : [body.a, body.b].filter((x: unknown): x is string => typeof x === "string");
+    if (ids.length < 2 || ids.length > FOLDER_CYCLE_MAX || new Set(ids).size !== ids.length) {
+      return c.json({ error: "Two different folders are needed" }, 400);
+    }
+    const found = await Promise.all(ids.map((id) => findFolder(pool, id)));
+    if (found.some((f) => !f)) return c.json({ error: "Unknown folder" }, 404);
+    const ring = found as NonNullable<(typeof found)[number]>[];
+    if (ring.some((f) => f.vault_id !== ring[0]!.vault_id)) {
+      return c.json({ error: "Destination folder is in a different vault" }, 400);
+    }
+    const vaultId = ring[0]!.vault_id;
     const org = await vaultOrg(vaultId);
-    for (const [f, target] of [[fa, fb], [fb, fa]] as const) {
+    for (const [i, f] of ring.entries()) {
+      const target = ring[(i + 1) % ring.length]!;
       if (!(await canEditFolder(session.userId, f.id))) {
         if (await refusedForBilling(org)) return c.json(ACCOUNT_READ_ONLY_BODY, 402);
         return c.json({ error: "You cannot modify this folder" }, 403);
@@ -888,7 +896,7 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
       }
     }
     try {
-      const folders = await swapFolders(pool, aId, bId);
+      const folders = await cycleFolders(pool, ids);
       changed(c, vaultId);
       return c.json({ folders }, 200);
     } catch (err) {

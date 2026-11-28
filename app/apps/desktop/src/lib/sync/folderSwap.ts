@@ -21,8 +21,10 @@ export interface SwapFolder {
 
 /** At least this share of a folder's located notes must sit in the other. */
 export const SWAP_EVIDENCE = 0.8;
+/** The longest ring the server takes in one step (`FOLDER_CYCLE_MAX`). */
+export const SWAP_RING_MAX = 20;
 
-export function findFolderSwaps(input: {
+export function findFolderRings(input: {
   /** Mapped folders still present on disk, listed on the server at that path. */
   folders: readonly SwapFolder[];
   /** The registry's mapping: where each note was when the two sides agreed. */
@@ -32,7 +34,7 @@ export function findFolderSwaps(input: {
   /** The note's disk base, and the indexed hash of a path (content evidence). */
   baseOf?: (docId: string) => string | undefined;
   shaAt?: (path: string) => string | undefined;
-}): Array<{ a: SwapFolder; b: SwapFolder }> {
+}): SwapFolder[][] {
   const under = (p: string, root: string) => pathKey(p).startsWith(pathKey(root) + "/");
   const byKey = new Map(input.folders.map((f) => [pathKey(f.path), f] as const));
   const tallies = new Map<string, Map<string, number>>();
@@ -73,25 +75,45 @@ export function findFolderSwaps(input: {
   }
   const points = (f: SwapFolder, g: SwapFolder) =>
     (tallies.get(f.id)?.get(pathKey(g.path)) ?? 0) >= Math.ceil((locatedOf.get(f.id) ?? Infinity) * SWAP_EVIDENCE);
-  const pairs: Array<{ a: SwapFolder; b: SwapFolder }> = [];
-  const used = new Set<string>();
-  // Shallowest first: a swapped parent carries its sub-folders, which then
-  // match each other too and must not be swapped back.
-  const order = [...input.folders].sort((x, y) => x.path.split("/").length - y.path.split("/").length);
-  for (const f of order) {
-    if (used.has(f.id)) continue;
+  // Each folder's best-evidenced new place (most votes first).
+  const next = new Map<string, SwapFolder>();
+  for (const f of input.folders) {
     const tally = tallies.get(f.id);
     if (!tally) continue;
-    const candidates = [...tally.entries()].sort((x, y) => y[1] - x[1]);
-    for (const [q] of candidates) {
+    for (const [q] of [...tally.entries()].sort((x, y) => y[1] - x[1])) {
       const g = byKey.get(q);
-      if (!g || g.id === f.id || used.has(g.id) || !points(f, g) || !points(g, f)) continue;
-      if (under(f.path, g.path) || under(g.path, f.path)) continue;
-      if (pairs.some((p) => under(f.path, p.a.path) || under(f.path, p.b.path) || under(g.path, p.a.path) || under(g.path, p.b.path))) continue;
-      used.add(f.id).add(g.id);
-      pairs.push({ a: f, b: g });
+      if (!g || g.id === f.id || !points(f, g) || under(f.path, g.path) || under(g.path, f.path)) continue;
+      next.set(f.id, g);
       break;
     }
   }
-  return pairs;
+  const rings: SwapFolder[][] = [];
+  const used = new Set<string>();
+  // Shallowest first: a moved parent carries its sub-folders, which then
+  // match each other too and must not be moved back.
+  const order = [...input.folders].sort((x, y) => x.path.split("/").length - y.path.split("/").length);
+  for (const f of order) {
+    if (used.has(f.id)) continue;
+    const ring: SwapFolder[] = [f];
+    let g = next.get(f.id);
+    while (g && g.id !== f.id && !ring.some((r) => r.id === g!.id) && ring.length < SWAP_RING_MAX) {
+      ring.push(g);
+      g = next.get(g.id);
+    }
+    if (!g || g.id !== f.id || ring.length < 2 || ring.some((r) => used.has(r.id))) continue;
+    const nested = (x: SwapFolder) =>
+      ring.some((r) => r.id !== x.id && under(x.path, r.path)) ||
+      rings.some((other) => other.some((r) => under(x.path, r.path) || under(r.path, x.path)));
+    if (ring.some(nested)) continue;
+    for (const r of ring) used.add(r.id);
+    rings.push(ring);
+  }
+  return rings;
+}
+
+/** The two-folder rings of {@link findFolderRings}. */
+export function findFolderSwaps(input: Parameters<typeof findFolderRings>[0]): Array<{ a: SwapFolder; b: SwapFolder }> {
+  return findFolderRings(input)
+    .filter((r) => r.length === 2)
+    .map(([a, b]) => ({ a: a!, b: b! }));
 }

@@ -3285,6 +3285,12 @@ export class ApiClient {
     await this.request("POST", "/api/folders/swap", { body: { a, b } });
   }
 
+  /** Folders that traded places in a ring (feature `folder-cycle`): each
+   *  `ids[i]` takes `ids[i + 1]`'s place, the last takes the first's. */
+  async cycleFolders(ids: string[]): Promise<void> {
+    await this.request("POST", "/api/folders/swap", { body: { cycle: ids } });
+  }
+
   /** Rename/move a folder (rewrites descendant paths server-side; id stays). */
   async updateFolder(
     id: string,

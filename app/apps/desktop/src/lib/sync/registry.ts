@@ -57,7 +57,7 @@ import * as perf from "../perf";
 import { pathKey } from "../pathIdentity";
 import { planSpellings, type SpellingItem } from "./caseSpelling";
 import { orderMoves, swapTempPath } from "./moveOrder";
-import { findFolderSwaps } from "./folderSwap";
+import { findFolderRings } from "./folderSwap";
 import { seedWelcomeContent } from "../vault/seed";
 import { Checkpointer, checkpointBatchFor } from "./checkpoint";
 import { sha256Hex } from "../bridge/adapter";
@@ -110,7 +110,7 @@ import {
   SEED_BATCH_MAX_ITEMS,
   SEED_SINGLE_MAX_BYTES,
 } from "./seedRegister";
-import { FOLDER_SWAP, NOTES_WITH_STATE } from "../serverFeatures";
+import { FOLDER_CYCLE, FOLDER_SWAP, NOTES_WITH_STATE } from "../serverFeatures";
 import { EMPTY_SHA256 } from "./emptyRename";
 import { bytesToBase64 } from "./vaultProtocol";
 import {
@@ -7517,89 +7517,104 @@ export class VaultRegistry {
     if (this.stale()) return false;
     const bases = new Map(evidence?.bases ?? []);
     const shas = new Map((evidence?.files ?? []).map(([p, s]) => [pathKey(p), s] as const));
-    const pairs = findFolderSwaps({
+    const rings = findFolderRings({
       folders: present,
       notes,
       indexPathOf: (id) => at.get(id),
       baseOf: (id) => bases.get(id),
       shaAt: (p) => shas.get(pathKey(p)),
-    });
+    }).filter((r) => r.length === 2 || features.has(FOLDER_CYCLE));
     let changed = false;
-    for (const { a, b } of pairs) {
+    for (const ring of rings) {
       if (this.stopRun() || this.stale()) break;
-      const inA = (p: string) => pathKey(p) === pathKey(a.path) || pathKey(p).startsWith(pathKey(a.path) + "/");
-      const inB = (p: string) => pathKey(p) === pathKey(b.path) || pathKey(p).startsWith(pathKey(b.path) + "/");
-      const swap = (p: string) => (inA(p) ? b.path + p.slice(a.path.length) : inB(p) ? a.path + p.slice(b.path.length) : p);
-      const moving = [...this.byPath].filter(([rp]) => inA(rp) || inB(rp)).map(([rp, m]) => ({ rp, docId: m.docId }));
-      for (const n of moving) await this.host?.releaseDoc(n.docId);
+      // ring[i]'s notes now sit where ring[i + 1] was.
+      const n = ring.length;
+      const within = (p: string, root: string) => pathKey(p) === pathKey(root) || pathKey(p).startsWith(pathKey(root) + "/");
+      const move = (p: string) => {
+        const i = ring.findIndex((f) => within(p, f.path));
+        return i < 0 ? p : ring[(i + 1) % n]!.path + p.slice(ring[i]!.path.length);
+      };
+      const label = ring.map((f) => f.path).join(n === 2 ? " ⇄ " : " → ");
+      const moving = [...this.byPath]
+        .filter(([rp]) => ring.some((f) => within(rp, f.path)))
+        .map(([rp, m]) => ({ rp, docId: m.docId }));
+      for (const m of moving) await this.host?.releaseDoc(m.docId);
       if (this.stale()) return changed;
       try {
-        await this.api.swapFolders(a.id, b.id);
+        if (n === 2) await this.api.swapFolders(ring[0]!.id, ring[1]!.id);
+        else await this.api.cycleFolders(ring.map((f) => f.id));
       } catch (e) {
         if (ipc.isVaultMismatch(e) || this.stale()) return changed;
         if (!isMoveRefusal(e)) {
-          console.warn(`[registry] ${a.path} ⇄ ${b.path}: couldn't swap on the server`, e);
+          console.warn(`[registry] ${label}: couldn't move the folders on the server`, e);
           continue;
         }
         // Refused (view only, not the creator): the team keeps its folders, so
-        // this disk puts its two back. Index rows first: a note named alike in
-        // both kept its row at its old path, and the renames below carry rows
-        // with their folders, so each would end up naming the other file.
+        // this disk puts them back. Index rows first: a note named alike in
+        // them kept its row at its old path, and the renames below carry rows
+        // with their folders, so each would end up naming another file.
         try {
-          await ipc.swapNoteIds(moving.map((n) => ({ docId: n.docId, path: swap(n.rp) })), this.epoch());
+          await ipc.swapNoteIds(moving.map((m) => ({ docId: m.docId, path: move(m.rp) })), this.epoch());
         } catch (e2) {
           if (ipc.isVaultMismatch(e2)) return changed;
         }
-        const t = swapTempPath(a.path, a.id);
         try {
-          await ipc.renamePath(a.path, t, this.epoch());
-          await ipc.renamePath(b.path, a.path, this.epoch());
-          await ipc.renamePath(t, b.path, this.epoch());
+          // ring[i]'s content is at ring[i + 1]'s path: everything out of the
+          // way first, then each back home.
+          const temps = ring.map((f) => swapTempPath(f.path, f.id));
+          for (let i = 0; i < n; i++) await ipc.renamePath(ring[(i + 1) % n]!.path, temps[i]!, this.epoch());
+          for (let i = 0; i < n; i++) await ipc.renamePath(temps[i]!, ring[i]!.path, this.epoch());
           changed = true;
           this.swapPutBack = true;
         } catch (e2) {
-          if (!ipc.isVaultMismatch(e2)) console.warn(`[registry] couldn't put ${a.path} and ${b.path} back`, e2);
+          if (!ipc.isVaultMismatch(e2)) console.warn(`[registry] couldn't put ${label} back`, e2);
+          this.swapPutBack = true;
         }
-        console.info(`[registry] ${a.path} ⇄ ${b.path}: the server refused the swap; both put back`);
-        toast(renameRefusedMessage(a.path, true, errorCode(e), e instanceof ApiError ? e.status : null), "error");
+        console.info(`[registry] ${label}: the server refused the folder moves; all put back`);
+        toast(renameRefusedMessage(ring[0]!.path, true, errorCode(e), e instanceof ApiError ? e.status : null), "error");
         continue;
       }
       const remap = <V,>(map: Map<string, V>): Map<string, V> => {
         const out = new Map<string, V>();
-        for (const [k, v] of map) out.set(swap(k), v);
+        for (const [k, v] of map) out.set(move(k), v);
         return out;
       };
       this.folderByPath = remap(this.folderByPath);
       this.byPath = remap(this.byPath);
       this.fileByPath = remap(this.fileByPath);
-      for (const [id, rp] of this.baselineDocs) this.baselineDocs.set(id, swap(rp));
+      for (const [id, rp] of this.baselineDocs) this.baselineDocs.set(id, move(rp));
       this.rebuildByDocId();
       // What the rest of this pass reads: the server's answer, applied here.
-      const fa = serverFolders.find((f) => f.id === a.id);
-      const fb = serverFolders.find((f) => f.id === b.id);
-      const parentA = fa ? (fa.parentId ?? fa.parent_id ?? null) : null;
-      const parentB = fb ? (fb.parentId ?? fb.parent_id ?? null) : null;
+      const places = ring.map((f) => {
+        const s = serverFolders.find((x) => x.id === f.id);
+        return { parent: s ? (s.parentId ?? s.parent_id ?? null) : null, name: baseName(f.path) };
+      });
       for (const f of serverFolders) {
-        if (f.id === a.id) { f.parentId = parentB; f.parent_id = parentB; f.name = baseName(b.path); }
-        if (f.id === b.id) { f.parentId = parentA; f.parent_id = parentA; f.name = baseName(a.path); }
-        f.path = swap(f.path);
+        const i = ring.findIndex((r) => r.id === f.id);
+        if (i >= 0) {
+          const place = places[(i + 1) % n]!;
+          f.parentId = place.parent;
+          f.parent_id = place.parent;
+          f.name = place.name;
+        }
+        f.path = move(f.path);
       }
-      for (const n of serverNotes) {
-        const rp = noteRelPath(n);
+      for (const sn of serverNotes) {
+        const rp = noteRelPath(sn);
         if (!rp) continue;
-        if (n.relPath !== undefined) n.relPath = swap(rp);
-        if (n.rel_path !== undefined) n.rel_path = swap(rp);
+        if (sn.relPath !== undefined) sn.relPath = move(rp);
+        if (sn.rel_path !== undefined) sn.rel_path = move(rp);
       }
-      // A note named alike in both folders kept its index row at its old path:
-      // each row now names the other file. Trade the ids back.
+      // A note named alike in them kept its index row at its old path: each
+      // row now names another file. Trade the ids back.
       try {
-        await ipc.swapNoteIds(moving.map((n) => ({ docId: n.docId, path: swap(n.rp) })), this.epoch());
+        await ipc.swapNoteIds(moving.map((m) => ({ docId: m.docId, path: move(m.rp) })), this.epoch());
       } catch (e) {
-        if (!ipc.isVaultMismatch(e)) console.warn("[registry] couldn't re-key the swapped notes' index rows", e);
+        if (!ipc.isVaultMismatch(e)) console.warn("[registry] couldn't re-key the moved notes' index rows", e);
       }
-      for (const n of moving) this.host?.notePathChanged(n.docId, n.rp, swap(n.rp));
+      for (const m of moving) this.host?.notePathChanged(m.docId, m.rp, move(m.rp));
       changed = true;
-      console.info(`[registry] ${a.path} ⇄ ${b.path}: two folders swapped names; swapped on the server, each keeps its notes and sharing`);
+      console.info(`[registry] ${label}: folders traded names; moved on the server in one step, each keeps its notes and sharing`);
     }
     if (changed) {
       this.persist();
