@@ -7549,7 +7549,7 @@ export class VaultRegistry {
       baseOf: (id) => bases.get(id),
       shaAt: (p) => shas.get(pathKey(p)),
     }).filter((r) => r.length === 2 || features.has(FOLDER_CYCLE));
-    if (rings.length > 0) console.info(`[registry] folder swap check: ${present.length} folders, ${rings.length} ring(s)`);
+    console.info(`[registry] folder swap check: ${present.length} folders, ${rings.length} ring(s)`);
     let changed = false;
     for (const ring of rings) {
       if (this.stopRun() || this.stale()) break;
