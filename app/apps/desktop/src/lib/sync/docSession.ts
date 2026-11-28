@@ -5626,7 +5626,14 @@ export class SyncManager implements InboundHost {
   private startContentRunIfNeeded(scope: VaultScope): void {
     if (!this.enabled || !scope.isCurrent()) return;
     if (this.bulkDownloadPending) {
-      if (!this.contentRunInFlight() && !this.bulkPhase) this.handleRegistryChanged("reauth");
+      // Only the pull the pending bootstrap rides. Not `handleRegistryChanged`:
+      // this edge fires on every pull, ready and settle, and replaying an access
+      // change's side effects each time (refusals forgotten, embeds re-asked)
+      // ran them some twenty times a second during a big import.
+      if (!this.contentRunInFlight() && !this.bulkPhase) {
+        if (!this.registryPullTimer) console.info("[sync] registry pull requested (bootstrap pending)");
+        this.armRegistryPull("reauth");
+      }
       return;
     }
     if (this.contentRunInFlight()) return;
