@@ -138,7 +138,8 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   nothing is asked. Deleting inside the app is still the clearest way to remove a note everywhere.
 - Renames and moves are tracked by a stable note id, so nothing forks or loses its history — that
   holds for a rename, or a whole folder moved in Finder or by a script, done outside the app
-  while Baalda is open.
+  while Baalda is open. A rename that only changes capitals (`notes` → `Notes`) reaches the team
+  too, for notes and folders alike.
 - If the vault folder itself is renamed or moved while Baalda is open, syncing that vault stops and
   a banner asks you to reopen it from its new location.
 - Structure changes made while Baalda is closed (renames, moves, deletes) are not applied: edits

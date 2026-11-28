@@ -198,7 +198,36 @@ pub fn write_note_cas(
 ///
 /// The caller supplies an absolute path because the one caller writes inside
 /// `.context/`, which `resolve_in_vault` is not used for.
+/// The path's real entry when its last component is spelled differently on
+/// disk (only capitals differ: `note.md` asked, `Note.md` there) and no entry
+/// is spelled exactly as asked. `None` when the exact name is there, nothing
+/// is, or the directory can't be read. On a case-sensitive disk the two names
+/// are two files, so an exact entry answers `None`.
+pub fn on_disk_spelling(abs: &Path) -> Option<PathBuf> {
+    let parent = abs.parent()?;
+    let name = abs.file_name()?.to_str()?;
+    let lower = name.to_lowercase();
+    let mut other: Option<String> = None;
+    for entry in std::fs::read_dir(parent).ok()?.flatten() {
+        let Some(n) = entry.file_name().to_str().map(str::to_string) else { continue };
+        if n == name {
+            return None;
+        }
+        if other.is_none() && n.to_lowercase() == lower {
+            other = Some(n);
+        }
+    }
+    other.map(|n| parent.join(n))
+}
+
 pub fn write_atomic_fsync(target: &Path, content: &[u8]) -> AppResult<()> {
+    // Written under the entry's REAL spelling: a writer still holding the old
+    // capitals must not rename the file back (APFS keeps the existing entry's
+    // name on a replace; Windows may not).
+    #[cfg(windows)]
+    let real = on_disk_spelling(target);
+    #[cfg(windows)]
+    let target: &Path = real.as_deref().unwrap_or(target);
     let parent = target
         .parent()
         .ok_or_else(|| AppError::new("target has no parent directory"))?;
@@ -395,7 +424,12 @@ pub fn rename_path_opts(
         return Err(AppError::new("that path is never synced"));
     }
     crate::vault::refuse_excluded(vault, old_rel, old_abs.is_dir())?;
-    if new_abs.exists() {
+    // A capitals-only rename (`note.md` → `Note.md`): on a case-insensitive
+    // disk the destination "exists" because it IS the source. Allowed only
+    // when the directory's real entry is the source itself; a different file
+    // under the other spelling (Linux) is still refused.
+    let same_entry = on_disk_spelling(&new_abs).is_some_and(|real| real == old_abs);
+    if new_abs.exists() && !same_entry {
         return Err(AppError::new("destination already exists"));
     }
     if let Some(parent) = new_abs.parent() {
@@ -1464,5 +1498,40 @@ mod tests {
         std::fs::write(tmp.path().join("Other/.hidden-note"), "mine").unwrap();
         assert!(!delete_folder_if_empty(tmp.path(), "Other").unwrap());
         assert!(tmp.path().join("Other/.hidden-note").exists());
+    }
+
+    #[test]
+    fn a_capitals_only_rename_is_allowed_but_never_onto_another_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let v = tmp.path();
+        write_note(v, "Proj/note.md", "hello").unwrap();
+        assert_eq!(rename_path_opts(v, "Proj/note.md", "Proj/Note.md", false).unwrap(), "Proj/Note.md");
+        let names: Vec<String> = std::fs::read_dir(v.join("Proj")).unwrap().flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        assert_eq!(names, vec!["Note.md".to_string()]);
+        assert_eq!(read_note(v, "Proj/Note.md").unwrap(), "hello");
+        // A folder too.
+        assert_eq!(rename_path_opts(v, "Proj", "PROJ", false).unwrap(), "PROJ");
+        assert!(std::fs::read_dir(v).unwrap().flatten().any(|e| e.file_name() == "PROJ"));
+        // A real other file is never overwritten.
+        write_note(v, "a.md", "a").unwrap();
+        write_note(v, "b.md", "b").unwrap();
+        assert!(rename_path_opts(v, "a.md", "b.md", false).is_err());
+        assert_eq!(read_note(v, "b.md").unwrap(), "b");
+    }
+
+    #[test]
+    fn a_write_under_the_old_capitals_keeps_the_new_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let v = tmp.path();
+        write_note(v, "Note.md", "one").unwrap();
+        if !v.join("note.md").exists() {
+            return; // case-sensitive disk: two names are two files
+        }
+        write_note(v, "note.md", "two").unwrap();
+        let names: Vec<String> = std::fs::read_dir(v).unwrap().flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| !n.starts_with('.')).collect();
+        assert_eq!(names, vec!["Note.md".to_string()]);
+        assert_eq!(read_note(v, "Note.md").unwrap(), "two");
     }
 }

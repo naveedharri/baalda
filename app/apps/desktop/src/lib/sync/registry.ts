@@ -55,6 +55,7 @@ import * as perf from "../perf";
 // lowercase, #259): a Mac's decomposed `Café.md` and a Windows box's composed
 // one are the same note. Compare-time only — paths are never rewritten.
 import { pathKey } from "../pathIdentity";
+import { planSpellings, type SpellingItem } from "./caseSpelling";
 import { seedWelcomeContent } from "../vault/seed";
 import { Checkpointer, checkpointBatchFor } from "./checkpoint";
 import { sha256Hex } from "../bridge/adapter";
@@ -227,6 +228,11 @@ interface VaultSyncConfig {
    * still hashing to its sha is removed; an `up` one is never touched.
    */
   attachmentBases?: Record<string, { sha: string; origin: "up" | "down" }>;
+  /**
+   * Note/folder id → its own name as both sides last spelled it (capitals and
+   * all). What a capitals-only rename is judged against (`caseSpelling.ts`).
+   */
+  spellings?: Record<string, string>;
   /**
    * Folders awaiting removal (revoked, or a deleted folder whose disk removal
    * failed), path → last server id (`VaultRegistry.revokedFolders`). The empty-only
@@ -939,6 +945,12 @@ export class VaultRegistry {
   private fileBases = new Map<string, string>();
   /** `attachments/` path → agreed sha + origin (see `VaultSyncConfig.attachmentBases`). */
   private attachmentBases = new Map<string, { sha: string; origin: "up" | "down" }>();
+  /** id → agreed own-name spelling (see `VaultSyncConfig.spellings`). */
+  private spellings = new Map<string, string>();
+  /** `id\u0000name` capitals the server refused, or a disk rename that failed: not retried this session. */
+  private spellingRefused = new Set<string>();
+  /** When this device last changed a spelling: an older listing can't judge it. */
+  private spellingActedAt = 0;
   /** docIds whose content this device has confirmed on the server. See
    *  `VaultSyncConfig.pushed` for why this is an optimization, not a guarantee. */
   private pushed = new Set<string>();
@@ -1544,6 +1556,9 @@ export class VaultRegistry {
     this.filesConfirmed.clear();
     this.fileBases.clear();
     this.attachmentBases.clear();
+    this.spellings.clear();
+    this.spellingRefused.clear();
+    this.spellingActedAt = 0;
     this.pushed.clear();
     this.ackedSvs.clear();
     this.serverTombstones.clear();
@@ -2202,6 +2217,13 @@ export class VaultRegistry {
     }
   }
 
+  private adoptSpellings(rec: VaultSyncConfig["spellings"]): void {
+    if (!rec || typeof rec !== "object") return;
+    for (const [id, name] of Object.entries(rec)) {
+      if (id && typeof name === "string" && name) this.spellings.set(id, name);
+    }
+  }
+
   private adoptAttachmentBases(rec: VaultSyncConfig["attachmentBases"]): void {
     if (!rec || typeof rec !== "object") return;
     for (const [rp, v] of Object.entries(rec)) {
@@ -2724,6 +2746,7 @@ export class VaultRegistry {
       ...(this.attachmentBases.size > 0
         ? { attachmentBases: Object.fromEntries(this.attachmentBases) }
         : {}),
+      ...(this.spellings.size > 0 ? { spellings: Object.fromEntries(this.spellings) } : {}),
       ...(this.revokedFolders.size > 0
         ? { revokedFolders: Object.fromEntries(this.revokedFolders) }
         : {}),
@@ -4677,6 +4700,7 @@ export class VaultRegistry {
     this.adoptRevokedFolders(cfg.revokedFolders);
     this.adoptConfigFiles(cfg.files ?? {}, cfg.filesConfirmed ?? [], cfg.fileBases ?? {});
     this.adoptAttachmentBases(cfg.attachmentBases);
+    this.adoptSpellings(cfg.spellings);
     this.adoptParked(cfg.parked);
     this.pushed = new Set(cfg.pushed ?? []);
     this.ackedSvs = adoptAcked(cfg.ackedSv, null);
@@ -4863,6 +4887,7 @@ export class VaultRegistry {
       this.adoptConfigFiles(cfg.files, cfg.filesConfirmed ?? [], cfg.fileBases ?? {});
     }
     if (cfg.serverVaultId === vaultId) this.adoptAttachmentBases(cfg.attachmentBases);
+    if (cfg.serverVaultId === vaultId) this.adoptSpellings(cfg.spellings);
     if (cfg.serverVaultId === vaultId) this.adoptParked(cfg.parked);
     this.adoptBootstrap(cfg, vaultId);
 
@@ -5243,7 +5268,20 @@ export class VaultRegistry {
           if (this.stale()) return false;
         }
       }
-      this.inboundSuppressed = applied.suppress;    } else {
+      this.inboundSuppressed = applied.suppress;
+      // Capitals-only renames, both ways, once the tree agrees about everything
+      // else (`caseSpelling.ts`).
+      const spelled = await this.settleSpellings(folders, notes, serverFolders, serverNotes, listingStartedAt);
+      if (this.stale()) return false;
+      if (spelled) {
+        mutated = true;
+        const reread = await this.readFullTree();
+        if (this.stale()) return false;
+        ({ folders, notes } = flattenTree(reread));
+        binaries = treeBinaryPaths(reread);
+        titlesCache = null;
+      }
+    } else {
       this.inboundSuppressed = new Set();
     }
 
@@ -6041,6 +6079,28 @@ export class VaultRegistry {
     //    leave when the file leaves (see `applyInbound`).
     for (const [docId, rp] of this.byDocId) this.baselineDocs.set(docId, rp);
     this.baselineVaultId = vaultId;
+    // …and each item's own spelling wherever disk and server now spell it the
+    // same (`caseSpelling.ts`). Here, not only in the spelling step: a note
+    // registered or arriving in this pass had no row there yet, and a
+    // capitals-only rename made before the next pass found nothing to judge.
+    {
+      const own = (p: string) => p.slice(p.lastIndexOf("/") + 1).normalize("NFC");
+      const diskNotesExact = new Set(notes.map((n) => n.path));
+      const diskFoldersExact = new Set(folders.map((f) => f.path));
+      const listedNote = new Map(serverNotes.map((n) => [noteDocId(n), noteRelPath(n)] as const));
+      const listedFolder = new Map(serverFolders.map((f) => [f.id, f.path] as const));
+      // Not listed yet = registered by this pass under the path we sent.
+      for (const [docId, rp] of this.byDocId) {
+        const sp = listedNote.has(docId) ? listedNote.get(docId) : rp;
+        if (!sp) continue;
+        const here = diskNotesExact.has(rp) || this.pendingFromBootstrap.has(pathKey(rp)) || this.materialized.has(rp);
+        if (here && own(rp) === own(sp)) this.spellings.set(docId, own(sp));
+      }
+      for (const [fp, id] of this.folderByPath) {
+        const sp = listedFolder.get(id) ?? fp;
+        if (diskFoldersExact.has(fp) && own(fp) === own(sp)) this.spellings.set(id, own(sp));
+      }
+    }
     // Flushed, not just touched: the baseline is only useful to the NEXT run, so
     // one that never reaches disk is one inbound reconciliation that silently
     // can't happen after a relaunch.
@@ -7374,6 +7434,182 @@ export class VaultRegistry {
    * whole subtree of paths) and a single note. doc_ids never change — only the
    * path columns move — so open docs and backlinks survive (spec invariant).
    */
+  /**
+   * Capitals-only renames (`caseSpelling.ts`): a note or folder renamed here
+   * only in its capitals goes to the server; one a teammate renamed that way
+   * is renamed on this disk. Judged against `spellings`, so a mismatch nobody
+   * made (old vaults, two devices' folders) is never touched. True when the
+   * disk changed.
+   */
+  private async settleSpellings(
+    folders: ReadonlyArray<{ path: string }>,
+    notes: ReadonlyArray<{ path: string }>,
+    serverFolders: RegisteredFolder[],
+    serverNotes: RegisteredNote[],
+    listingStartedAt: number,
+  ): Promise<boolean> {
+    // A listing fetched before this device's last spelling change still shows
+    // the old capitals; judged by it, the next step would rename them back.
+    if (listingStartedAt < this.spellingActedAt) {
+      void this.pull();
+      return false;
+    }
+    const serverFolderById = new Map(serverFolders.map((f) => [f.id, f] as const));
+    // A case-sensitive disk (Linux) can hold `a` and `A` as two items: one
+    // whose own spelling is mapped exactly is never respelled by its twin.
+    const diskFolders = new Set(folders.map((f) => f.path));
+    const diskNotes = new Set(notes.map((n) => n.path));
+    const folderItems: SpellingItem[] = [];
+    for (const f of folders) {
+      const key = this.canonicalFolderPath(f.path);
+      if (key && key !== f.path && diskFolders.has(key)) continue;
+      const id = key ? this.folderByPath.get(key) : undefined;
+      const sf = id ? serverFolderById.get(id) : undefined;
+      if (id && sf) folderItems.push({ id, disk: f.path, server: sf.path });
+    }
+    const serverNoteById = new Map(serverNotes.map((n) => [noteDocId(n), n] as const));
+    const noteItems: SpellingItem[] = [];
+    for (const n of notes) {
+      if (this.inboundSuppressed.has(n.path) || this.pendingFromBootstrap.has(pathKey(n.path))) continue;
+      const m = this.getMappingCi(n.path);
+      const mappedAt = m ? this.byDocId.get(m.docId) : undefined;
+      if (mappedAt && mappedAt !== n.path && diskNotes.has(mappedAt)) continue;
+      const sn = m ? serverNoteById.get(m.docId) : undefined;
+      const sp = sn ? noteRelPath(sn) : undefined;
+      if (m && sp) noteItems.push({ id: m.docId, disk: n.path, server: sp });
+    }
+    const plan = planSpellings({ folders: folderItems, notes: noteItems, agreed: this.spellings, refused: this.spellingRefused });
+    const recordChanged = plan.agreed.size !== this.spellings.size ||
+      [...plan.agreed].some(([id, name]) => this.spellings.get(id) !== name);
+    this.spellings = plan.agreed;
+    if (plan.actions.length === 0) {
+      if (recordChanged) this.persist();
+      return false;
+    }
+    let changedDisk = false;
+    let acted = false;
+    const itemOf = new Map([...folderItems, ...noteItems].map((i) => [i.id, i] as const));
+    for (const a of plan.actions) {
+      if (this.stopRun()) break;
+      const item = itemOf.get(a.id);
+      if (!item) continue;
+      const nameNow = (p: string) => p.slice(p.lastIndexOf("/") + 1);
+      if (a.dir === "toDisk") {
+        if (await this.respellOnDisk(a.kind, a.id, a.from, a.to)) {
+          this.spellings.set(a.id, nameNow(a.to));
+          console.info(`[registry] ${a.from} → ${nameNow(a.to)}: renamed by a teammate (capitals only)`);
+          changedDisk = true;
+        } else {
+          this.spellingRefused.add(`${a.id}\u0000${nameNow(item.server)}`);
+        }
+        acted = true;
+        continue;
+      }
+      // toServer
+      try {
+        if (a.kind === "folder") {
+          const sf = serverFolderById.get(a.id);
+          await this.api.updateFolder(a.id, {
+            name: nameNow(a.to),
+            path: a.to,
+            parentId: sf?.parentId ?? sf?.parent_id ?? null,
+          });
+          const under = (p: string) => pathKey(p) === pathKey(a.from) || pathKey(p).startsWith(pathKey(a.from) + "/");
+          for (const f of serverFolders) {
+            if (!under(f.path)) continue;
+            if (f.id === a.id) f.name = nameNow(a.to);
+            f.path = a.to + f.path.slice(a.from.length);
+          }
+          for (const n of serverNotes) {
+            const rp = noteRelPath(n);
+            if (!rp || !under(rp)) continue;
+            const np = a.to + rp.slice(a.from.length);
+            if (n.relPath !== undefined) n.relPath = np;
+            if (n.rel_path !== undefined) n.rel_path = np;
+          }
+        } else {
+          const sn = serverNoteById.get(a.id);
+          await this.api.updateNote(a.id, { relPath: a.to, folderId: sn?.folderId ?? sn?.folder_id ?? null });
+          if (sn) {
+            if (sn.relPath !== undefined) sn.relPath = a.to;
+            if (sn.rel_path !== undefined) sn.rel_path = a.to;
+          }
+        }
+        this.spellings.set(a.id, nameNow(a.to));
+        this.rekeyLocal(item.disk, item.disk);
+        console.info(`[registry] ${a.from} → ${nameNow(a.to)}: sent (capitals only)`);
+        acted = true;
+      } catch (e) {
+        if (ipc.isVaultMismatch(e) || this.stale()) return changedDisk;
+        if (!isMoveRefusal(e)) {
+          console.warn(`[registry] couldn't send the new capitals of ${item.disk}`, e);
+          continue;
+        }
+        // Refused (view only, not the creator): put the team's capitals back
+        // here, once, and say so.
+        this.spellingRefused.add(`${a.id}\u0000${nameNow(item.disk)}`);
+        const back = item.disk.slice(0, item.disk.length - nameNow(item.disk).length) + nameNow(item.server);
+        console.info(`[registry] ${item.disk}: the server refused the new capitals (${errorCode(e) ?? "refused"}); the team's name is back`);
+        if (await this.respellOnDisk(a.kind, a.id, item.disk, back)) changedDisk = true;
+        toast(renameRefusedMessage(item.disk, a.kind === "folder", errorCode(e), e instanceof ApiError ? e.status : null), "error");
+        acted = true;
+      }
+    }
+    if (acted) {
+      this.spellingActedAt = Date.now();
+      this.persist();
+      this.notifyMapChanged();
+      // The next depth (or the notes under a respelled folder) waits for a
+      // pass that sees this one's result.
+      if (plan.more) void this.pull();
+    }
+    return changedDisk;
+  }
+
+  /** Rename `from` → `to` on disk where only capitals differ, carrying
+   *  every map, open tab and the index with it. No own-move mark: both
+   *  spellings are one key, and the watcher drops the old spelling's echo. */
+  private async respellOnDisk(kind: "folder" | "note", id: string, from: string, to: string): Promise<boolean> {
+    const under = (p: string) => pathKey(p) === pathKey(from) || pathKey(p).startsWith(pathKey(from) + "/");
+    const notesUnder = [...this.byPath].filter(([rp]) => under(rp)).map(([rp, m]) => ({ rp, docId: m.docId }));
+    if (kind === "note" && notesUnder.length === 0) notesUnder.push({ rp: from, docId: id });
+    for (const n of notesUnder) await this.host?.releaseDoc(n.docId);
+    if (this.stale()) return false;
+    try {
+      await ipc.renamePath(from, to, this.epoch());
+    } catch (e) {
+      if (!ipc.isVaultMismatch(e)) console.warn(`[registry] couldn't rename ${from} to ${to}`, e);
+      return false;
+    }
+    if (this.stale()) return false;
+    this.rekeyLocal(from, to);
+    for (const n of notesUnder) this.host?.notePathChanged(n.docId, n.rp, to + n.rp.slice(from.length));
+    return true;
+  }
+
+  /** Re-key every local map entry at or under `from` (compared ignoring case)
+   *  to `to`'s spelling. */
+  private rekeyLocal(from: string, to: string): void {
+    const want = pathKey(from);
+    const move = <V,>(map: Map<string, V>): Map<string, V> => {
+      const out = new Map<string, V>();
+      for (const [k, v] of map) {
+        const pk = pathKey(k);
+        if (pk === want || pk.startsWith(want + "/")) out.set(to + k.slice(from.length), v);
+        else out.set(k, v);
+      }
+      return out;
+    };
+    this.folderByPath = move(this.folderByPath);
+    this.byPath = move(this.byPath);
+    this.fileByPath = move(this.fileByPath);
+    for (const [id, rp] of this.baselineDocs) {
+      const pk = pathKey(rp);
+      if (pk === want || pk.startsWith(want + "/")) this.baselineDocs.set(id, to + rp.slice(from.length));
+    }
+    this.rebuildByDocId();
+  }
+
   async renamePath(oldPath: string, newPath: string): Promise<boolean> {
     return (await this.moveOnServer(oldPath, newPath, { reportRefusal: true })).ok;
   }

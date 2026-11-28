@@ -371,6 +371,7 @@ pub fn plan_batch<I: IntoIterator<Item = PathBuf>>(vault: &Path, batch: I) -> Pl
     let mut planned: Vec<PlannedChange> = Vec::new();
     let mut ignored: Vec<String> = Vec::new();
     let mut rules_file = false;
+    let mut dir_names: DirNames = std::collections::HashMap::new();
     for abs in batch {
         let Ok(rel) = rel_from_abs(vault, &abs) else {
             continue;
@@ -410,6 +411,13 @@ pub fn plan_batch<I: IntoIterator<Item = PathBuf>>(vault: &Path, batch: I) -> Pl
         // treats it exactly like a missing one. `exists()` followed the link and
         // kept a moved note's old path "present".
         let state = vault_path_state(vault, &rel);
+        // A capitals-only rename reports the OLD spelling too, and on a
+        // case-insensitive disk it still "exists". Indexed, it made a second
+        // row (a second id) for the one file; the real spelling has its own
+        // event, so the stale one is dropped.
+        if is_note && state == PathState::Regular && !spelled_on_disk(&mut dir_names, &abs) {
+            continue;
+        }
         let (kind, gone) = if is_note {
             if state == PathState::Regular {
                 ("modified", false)
@@ -700,6 +708,32 @@ pub(crate) fn mark_unchanged(
             kind: c.kind.to_string(),
         })
         .collect()
+}
+
+
+/// Each directory's entry names, read once per drain.
+type DirNames = std::collections::HashMap<PathBuf, Option<std::collections::HashSet<String>>>;
+
+/// Is `abs`'s last component spelled exactly as its directory holds it? True
+/// when the directory can't be read or the name isn't UTF-8 (keep the old
+/// behaviour), and when no entry differs from it only by capitals.
+fn spelled_on_disk(cache: &mut DirNames, abs: &Path) -> bool {
+    let (Some(parent), Some(name)) = (abs.parent(), abs.file_name().and_then(|n| n.to_str())) else {
+        return true;
+    };
+    let names = cache.entry(parent.to_path_buf()).or_insert_with(|| {
+        std::fs::read_dir(parent).ok().map(|rd| {
+            rd.flatten()
+                .filter_map(|e| e.file_name().to_str().map(str::to_string))
+                .collect()
+        })
+    });
+    let Some(names) = names else { return true };
+    if names.contains(name) {
+        return true;
+    }
+    let lower = name.to_lowercase();
+    !names.iter().any(|n| n.to_lowercase() == lower)
 }
 
 #[cfg(test)]
@@ -1329,5 +1363,26 @@ mod tests {
             .set_flag(Flag::Rescan);
         assert!(event.need_rescan());
         assert!(should_forward(&event));
+    }
+
+    /// A capitals-only rename: the old spelling's event is dropped (it would
+    /// index the same file a second time under a second id); the new
+    /// spelling's is kept.
+    #[test]
+    fn a_capitals_only_rename_reports_only_the_real_spelling() {
+        let tmp = tempfile::tempdir().unwrap();
+        let v = tmp.path().to_path_buf();
+        std::fs::write(v.join("note.md"), "x").unwrap();
+        std::fs::rename(v.join("note.md"), v.join("Note.md")).unwrap();
+        let case_insensitive = v.join("note.md").exists();
+        let plan = plan_batch(&v, [v.join("note.md"), v.join("Note.md")]);
+        if case_insensitive {
+            assert_eq!(kinds(&plan), vec![("Note.md".to_string(), "modified")]);
+        } else {
+            assert_eq!(
+                kinds(&plan),
+                vec![("Note.md".to_string(), "modified"), ("note.md".to_string(), "removed")]
+            );
+        }
     }
 }
