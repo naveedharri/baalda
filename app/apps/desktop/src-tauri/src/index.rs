@@ -689,6 +689,20 @@ impl Index {
             }
         }
 
+        // Snapshot file identities: doc_id -> (path, file_id), so the skip of an
+        // unchanged note costs no query and the identity is read once.
+        let mut known_identity: HashMap<String, (String, String)> = HashMap::new();
+        {
+            let mut stmt = tx.prepare("SELECT doc_id, path, file_id FROM note_file_identity")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+            })?;
+            for row in rows {
+                let (id, p, f) = row?;
+                known_identity.insert(id, (p, f));
+            }
+        }
+
         // Snapshot indexed folders: path -> (parent_id, name). An unchanged
         // folder then costs a hash lookup instead of a write. `rebuild` used to
         // re-upsert every folder of an untouched vault on every open — 1,458 of
@@ -820,16 +834,31 @@ impl Index {
             let rel = rel_from_abs(vault, abs)?;
             let disk_mtime = file_mtime(abs);
             seen_notes.insert(rel.clone());
+            let prior = indexed.get(&rel);
+            let same_mtime = matches!(prior, Some((_, m, _)) if *m == disk_mtime);
+            // Only an unchanged row needs it; read once per note.
+            let disk_identity = if same_mtime { note_file_identity::identity(abs) } else { None };
 
-            match indexed.get(&rel) {
+            match prior {
                 // Unchanged since the last index — skip the read + parse. Unless
                 // another file now sits at the path: mtimes have one-second
                 // granularity, so two same-named notes whose folders traded
                 // names while the app was closed (written in the same second)
                 // kept each other's text here, the closed-app drift check never
                 // saw it and the folder swap had no evidence.
-                Some((id, mtime, _)) if *mtime == disk_mtime && !Self::other_file_at(&tx, id, abs)? => {
-                    Self::remember_file_identity(&tx, id, &rel, abs)?;
+                Some((id, _, _))
+                    if same_mtime
+                        && !known_identity
+                            .get(id)
+                            .is_some_and(|(_, f)| disk_identity.as_ref().is_some_and(|d| d != f)) =>
+                {
+                    let unchanged = matches!(
+                        (disk_identity.as_deref(), known_identity.get(id)),
+                        (Some(d), Some((p, f))) if *p == rel && f == d
+                    ) || (disk_identity.is_none() && !known_identity.contains_key(id));
+                    if !unchanged {
+                        Self::store_file_identity(&tx, id, &rel, disk_identity.as_deref())?;
+                    }
                 }
                 // Changed — re-index in place, preserving the doc_id. A file
                 // whose mtime moved but whose bytes did not comes back
@@ -2158,22 +2187,12 @@ impl Index {
             .optional()?)
     }
 
-    /// True when the file at `abs` is provably not the one last indexed for
-    /// `id` (both identities known and different).
-    fn other_file_at(tx: &Connection, id: &str, abs: &Path) -> AppResult<bool> {
-        let recorded: Option<String> = tx
-            .query_row(
-                "SELECT file_id FROM note_file_identity WHERE doc_id = ?1",
-                params![id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let Some(recorded) = recorded else { return Ok(false) };
-        Ok(note_file_identity::identity(abs).is_some_and(|now| now != recorded))
+    fn remember_file_identity(tx: &Connection, id: &str, rel: &str, abs: &Path) -> AppResult<()> {
+        Self::store_file_identity(tx, id, rel, note_file_identity::identity(abs).as_deref())
     }
 
-    fn remember_file_identity(tx: &Connection, id: &str, rel: &str, abs: &Path) -> AppResult<()> {
-        if let Some(file_id) = note_file_identity::identity(abs) {
+    fn store_file_identity(tx: &Connection, id: &str, rel: &str, identity: Option<&str>) -> AppResult<()> {
+        if let Some(file_id) = identity {
             tx.execute(
                 "INSERT INTO note_file_identity(doc_id, path, file_id) VALUES (?1, ?2, ?3)
                  ON CONFLICT(doc_id) DO UPDATE SET path=excluded.path, file_id=excluded.file_id
