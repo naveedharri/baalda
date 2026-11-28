@@ -18,6 +18,7 @@
  * codebase — this is the code that decides to delete someone's notes.
  */
 
+import { orderMoves, swapTempPath } from "./moveOrder";
 import { isHiddenName } from "../syncRules/folders";
 import { pathKey, samePathKey } from "../pathIdentity";
 
@@ -814,19 +815,9 @@ function settleOccupiedRenames(plan: InboundPlan): void {
   for (const r of held) if (!kept.includes(r)) refuse(r);
   if (kept.length === 0) return;
   // Vacate first: a rename waits while another still has to leave its target.
-  const all = [...plan.renames, ...kept];
-  const ordered: typeof all = [];
-  const waiting = [...all];
-  while (waiting.length > 0) {
-    const i = waiting.findIndex((r) => !waiting.some((q) => q !== r && pathKey(q.from) === pathKey(r.to)));
-    if (i < 0) break;
-    ordered.push(waiting.splice(i, 1)[0]);
-  }
-  for (const r of waiting) {
-    if (kept.includes(r)) refuse(r);
-    else ordered.push(r);
-  }
-  plan.renames = ordered;
+  // A cycle (a teammate swapped two folders holding same-named notes) goes
+  // through a temporary name; refused, half of each folder stayed behind.
+  plan.renames = orderMoves([...plan.renames, ...kept], (r) => swapTempPath(r.from, r.docId));
 }
 
 function pushTrash(

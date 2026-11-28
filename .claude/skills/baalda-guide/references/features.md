@@ -139,7 +139,8 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
 - Renames and moves are tracked by a stable note id, so nothing forks or loses its history — that
   holds for a rename, or a whole folder moved in Finder or by a script, done outside the app
   while Baalda is open. A rename that only changes capitals (`notes` → `Notes`) reaches the team
-  too, for notes and folders alike.
+  too, for notes and folders alike. Two folders that trade names (A becomes B and B becomes A)
+  trade places for the team too, each keeping its notes and its sharing.
 - If the vault folder itself is renamed or moved while Baalda is open, syncing that vault stops and
   a banner asks you to reopen it from its new location.
 - Structure changes made while Baalda is closed (renames, moves, deletes) are not applied: edits

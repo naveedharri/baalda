@@ -56,6 +56,8 @@ import * as perf from "../perf";
 // one are the same note. Compare-time only — paths are never rewritten.
 import { pathKey } from "../pathIdentity";
 import { planSpellings, type SpellingItem } from "./caseSpelling";
+import { orderMoves, swapTempPath } from "./moveOrder";
+import { findFolderSwaps } from "./folderSwap";
 import { seedWelcomeContent } from "../vault/seed";
 import { Checkpointer, checkpointBatchFor } from "./checkpoint";
 import { sha256Hex } from "../bridge/adapter";
@@ -108,7 +110,7 @@ import {
   SEED_BATCH_MAX_ITEMS,
   SEED_SINGLE_MAX_BYTES,
 } from "./seedRegister";
-import { NOTES_WITH_STATE } from "../serverFeatures";
+import { FOLDER_SWAP, NOTES_WITH_STATE } from "../serverFeatures";
 import { EMPTY_SHA256 } from "./emptyRename";
 import { bytesToBase64 } from "./vaultProtocol";
 import {
@@ -951,6 +953,14 @@ export class VaultRegistry {
   private spellingRefused = new Set<string>();
   /** When this device last changed a spelling: an older listing can't judge it. */
   private spellingActedAt = 0;
+  /** Folders the watcher saw change while still present: the next pass looks
+   *  for two of them having swapped names (`folderSwap.ts`). */
+  private swapHints = false;
+  private swapHintAt = 0;
+  /** A refused swap put two folders back: this pass's disk listing is stale. */
+  private swapPutBack = false;
+  /** The first pass of this registry also looks (a swap made while closed). */
+  private swapCheckedOnce = false;
   /** docIds whose content this device has confirmed on the server. See
    *  `VaultSyncConfig.pushed` for why this is an optimization, not a guarantee. */
   private pushed = new Set<string>();
@@ -3396,17 +3406,24 @@ export class VaultRegistry {
     // below deletes it there, under the same per-pass limit as every delete.
     const deadIds = tombstones ?? new Set<string>();
     const knownFiles = new Set(this.fileByPath.keys());
+    // Collected first and ordered vacate-first: in a teammate's swap of two
+    // folders, a file whose same-named twin has yet to leave steps aside
+    // through a temporary name (`moveOrder.ts`) instead of being refused.
+    const fileMoves: Array<{ from: string; to: string; id: string }> = [];
     for (const mf of plan.movedFolders ?? []) {
-      if (this.stopRun()) break;
       const prefix = pathKey(mf.from) + "/";
-      for (const [rp, fileId] of [...this.fileByPath]) {
+      for (const [rp, fileId] of this.fileByPath) {
         if (!pathKey(rp).startsWith(prefix)) continue;
         if (deadIds.has(fileId)) continue;
         const to = mf.to + rp.slice(mf.from.length);
         if (this.unmaterializable.skip(to)) continue;
-        if (await this.followFileMove(rp, to)) changedDisk = true;
-        if (this.stale()) return { changedDisk, suppress: plan.suppress };
+        fileMoves.push({ from: rp, to, id: fileId });
       }
+    }
+    for (const m of orderMoves(fileMoves, (x) => swapTempPath(x.from, x.id))) {
+      if (this.stopRun()) break;
+      if (await this.followFileMove(m.from, m.to)) changedDisk = true;
+      if (this.stale()) return { changedDisk, suppress: plan.suppress };
     }
     // New work made here in that folder (a note or file the server has never
     // seen: written offline, or before the move reached this device) follows it
@@ -5137,6 +5154,17 @@ export class VaultRegistry {
         }
         return rows;
       })());
+
+    // 0a. Two folders that swapped names (`folderSwap.ts`): one server swap,
+    //     before anything below reads their notes as moved one by one.
+    if (await this.pairFolderSwaps(folders, serverFolders, serverNotes, titles)) mutated = true;
+    if (this.stale()) return false;
+    if (this.swapPutBack) {
+      // The disk changed under this pass's listing: the next pass reads it again.
+      this.swapPutBack = false;
+      void this.pull();
+      return false;
+    }
 
     // 0. A folder renamed or moved while the app was closed (#276), BEFORE the
     //    inbound step: left alone, inbound read the stale server row at the old
@@ -7434,6 +7462,152 @@ export class VaultRegistry {
    * whole subtree of paths) and a single note. doc_ids never change — only the
    * path columns move — so open docs and backlinks survive (spec invariant).
    */
+  /** A present folder changed on disk: look for a swap on the next pass. */
+  hintFolderSwapCheck(): void {
+    this.swapHints = true;
+    this.swapHintAt = Date.now();
+  }
+
+  /** A swap check is due and no pass has run it yet (bounded: 15 s). Local
+   *  pushes and the disk-delete drain wait for it, or each note of a swapped
+   *  pair would go up as an edit or a move of its own first. */
+  swapCheckOwed(): boolean {
+    return this.swapHints && Date.now() - this.swapHintAt < 15_000;
+  }
+
+  /**
+   * Two mapped folders that traded names on this disk become ONE server swap
+   * (`POST /api/folders/swap`), so each folder id, and the sharing on it,
+   * stays with its own notes. Refused, the two folders are put back where the
+   * team has them. True when the maps changed.
+   */
+  private async pairFolderSwaps(
+    folders: ReadonlyArray<{ path: string }>,
+    serverFolders: RegisteredFolder[],
+    serverNotes: RegisteredNote[],
+    titles: () => Promise<ipc.NoteTitle[]>,
+  ): Promise<boolean> {
+    const owed = this.swapHints || !this.swapCheckedOnce;
+    this.swapHints = false;
+    this.swapCheckedOnce = true;
+    if (!owed || this.folderByPath.size < 2) return false;
+    const diskCi = new Set(folders.map((f) => pathKey(f.path)));
+    const serverPathById = new Map(serverFolders.map((f) => [f.id, f.path] as const));
+    const present = [...this.folderByPath]
+      .filter(([p, id]) => diskCi.has(pathKey(p)) && samePath(serverPathById.get(id) ?? "", p))
+      .map(([path, id]) => ({ id, path }));
+    if (present.length < 2) return false;
+    const features = await this.host?.serverFeatures?.();
+    if (!features?.has(FOLDER_SWAP) || this.stale()) return false;
+    let rows: ipc.NoteTitle[];
+    try {
+      rows = await titles();
+    } catch {
+      return false;
+    }
+    if (this.stale()) return false;
+    const at = new Map(rows.map((r) => [r.id, r.path] as const));
+    const notes = [...this.byPath].map(([relPath, m]) => ({ relPath, docId: m.docId }));
+    let evidence: { bases: Array<[string, string]>; files: Array<[string, string]> } | null = null;
+    try {
+      evidence = await ipc.contentEvidence(notes.map((n) => n.docId), this.epoch());
+    } catch (e) {
+      if (ipc.isVaultMismatch(e)) return false;
+    }
+    if (this.stale()) return false;
+    const bases = new Map(evidence?.bases ?? []);
+    const shas = new Map((evidence?.files ?? []).map(([p, s]) => [pathKey(p), s] as const));
+    const pairs = findFolderSwaps({
+      folders: present,
+      notes,
+      indexPathOf: (id) => at.get(id),
+      baseOf: (id) => bases.get(id),
+      shaAt: (p) => shas.get(pathKey(p)),
+    });
+    let changed = false;
+    for (const { a, b } of pairs) {
+      if (this.stopRun() || this.stale()) break;
+      const inA = (p: string) => pathKey(p) === pathKey(a.path) || pathKey(p).startsWith(pathKey(a.path) + "/");
+      const inB = (p: string) => pathKey(p) === pathKey(b.path) || pathKey(p).startsWith(pathKey(b.path) + "/");
+      const swap = (p: string) => (inA(p) ? b.path + p.slice(a.path.length) : inB(p) ? a.path + p.slice(b.path.length) : p);
+      const moving = [...this.byPath].filter(([rp]) => inA(rp) || inB(rp)).map(([rp, m]) => ({ rp, docId: m.docId }));
+      for (const n of moving) await this.host?.releaseDoc(n.docId);
+      if (this.stale()) return changed;
+      try {
+        await this.api.swapFolders(a.id, b.id);
+      } catch (e) {
+        if (ipc.isVaultMismatch(e) || this.stale()) return changed;
+        if (!isMoveRefusal(e)) {
+          console.warn(`[registry] ${a.path} ⇄ ${b.path}: couldn't swap on the server`, e);
+          continue;
+        }
+        // Refused (view only, not the creator): the team keeps its folders, so
+        // this disk puts its two back. Index rows first: a note named alike in
+        // both kept its row at its old path, and the renames below carry rows
+        // with their folders, so each would end up naming the other file.
+        try {
+          await ipc.swapNoteIds(moving.map((n) => ({ docId: n.docId, path: swap(n.rp) })), this.epoch());
+        } catch (e2) {
+          if (ipc.isVaultMismatch(e2)) return changed;
+        }
+        const t = swapTempPath(a.path, a.id);
+        try {
+          await ipc.renamePath(a.path, t, this.epoch());
+          await ipc.renamePath(b.path, a.path, this.epoch());
+          await ipc.renamePath(t, b.path, this.epoch());
+          changed = true;
+          this.swapPutBack = true;
+        } catch (e2) {
+          if (!ipc.isVaultMismatch(e2)) console.warn(`[registry] couldn't put ${a.path} and ${b.path} back`, e2);
+        }
+        console.info(`[registry] ${a.path} ⇄ ${b.path}: the server refused the swap; both put back`);
+        toast(renameRefusedMessage(a.path, true, errorCode(e), e instanceof ApiError ? e.status : null), "error");
+        continue;
+      }
+      const remap = <V,>(map: Map<string, V>): Map<string, V> => {
+        const out = new Map<string, V>();
+        for (const [k, v] of map) out.set(swap(k), v);
+        return out;
+      };
+      this.folderByPath = remap(this.folderByPath);
+      this.byPath = remap(this.byPath);
+      this.fileByPath = remap(this.fileByPath);
+      for (const [id, rp] of this.baselineDocs) this.baselineDocs.set(id, swap(rp));
+      this.rebuildByDocId();
+      // What the rest of this pass reads: the server's answer, applied here.
+      const fa = serverFolders.find((f) => f.id === a.id);
+      const fb = serverFolders.find((f) => f.id === b.id);
+      const parentA = fa ? (fa.parentId ?? fa.parent_id ?? null) : null;
+      const parentB = fb ? (fb.parentId ?? fb.parent_id ?? null) : null;
+      for (const f of serverFolders) {
+        if (f.id === a.id) { f.parentId = parentB; f.parent_id = parentB; f.name = baseName(b.path); }
+        if (f.id === b.id) { f.parentId = parentA; f.parent_id = parentA; f.name = baseName(a.path); }
+        f.path = swap(f.path);
+      }
+      for (const n of serverNotes) {
+        const rp = noteRelPath(n);
+        if (!rp) continue;
+        if (n.relPath !== undefined) n.relPath = swap(rp);
+        if (n.rel_path !== undefined) n.rel_path = swap(rp);
+      }
+      // A note named alike in both folders kept its index row at its old path:
+      // each row now names the other file. Trade the ids back.
+      try {
+        await ipc.swapNoteIds(moving.map((n) => ({ docId: n.docId, path: swap(n.rp) })), this.epoch());
+      } catch (e) {
+        if (!ipc.isVaultMismatch(e)) console.warn("[registry] couldn't re-key the swapped notes' index rows", e);
+      }
+      for (const n of moving) this.host?.notePathChanged(n.docId, n.rp, swap(n.rp));
+      changed = true;
+      console.info(`[registry] ${a.path} ⇄ ${b.path}: two folders swapped names; swapped on the server, each keeps its notes and sharing`);
+    }
+    if (changed) {
+      this.persist();
+      this.notifyMapChanged();
+    }
+    return changed;
+  }
+
   /**
    * Capitals-only renames (`caseSpelling.ts`): a note or folder renamed here
    * only in its capitals goes to the server; one a teammate renamed that way

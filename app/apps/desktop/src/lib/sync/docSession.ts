@@ -213,6 +213,8 @@ const LOCAL_CHANGE_MAX_RETRIES = 5;
  * "taking a while" to reach a teammate.
  */
 export const DISK_DELETE_GRACE_MS = 2_500;
+/** How long a present-folder event counts toward a possible folder swap. */
+const SWAP_WATCH_MS = 3_000;
 /**
  * Minimum spacing of the idle CRDT sweep (`requestCrdtSweep`), and the quiet
  * period a completed pull waits before it sweeps.
@@ -2094,6 +2096,12 @@ export class SyncManager implements InboundHost {
     if (this.diskDeleteTimer || this.channelDown || this.liveSince == null) return; // the next drain takes them
     const folders = [...this.presentFolderSweeps];
     this.presentFolderSweeps.clear();
+    // Two of these may have swapped names: a pull settles that FIRST, so the
+    // edit check below reads each note's file where the swap put it.
+    if (this.registry.swapCheckOwed?.()) {
+      await this.registry.pull();
+      if (!scope.isCurrent()) return;
+    }
     const under = (p: string) => folders.some((f) => isUnder(p, f));
     await this.closedEditsPass(scope, under);
   }
@@ -2457,6 +2465,83 @@ export class SyncManager implements InboundHost {
    *    unlink-and-rewrite save, a rename, `git checkout` churn, an unmounted
    *    volume — is filtered inside that window instead.
    */
+  /** Registered folders the watcher just saw change while still present. */
+  private swapWatch = new Map<string, number>();
+  private swapHeld: Array<{ path: string; kind: "modified" | "removed" | "tree"; unchanged?: boolean; gone?: boolean }> = [];
+  private swapReplay: Promise<void> | null = null;
+
+  /**
+   * Two registered folders changed at once while both stay: maybe they swapped
+   * names. A note named alike in both then holds the OTHER note's bytes, and
+   * reading them in now (a resident bridge ingests at once) would hand each
+   * note the other's text. So file changes under those folders wait for one
+   * pull, whose swap check (`registry.pairFolderSwaps`) runs first, and are
+   * then replayed against the settled mapping. Returns what goes on now.
+   */
+  /** Note which registered folders this batch names while still present.
+   *  Called by `App.tsx` before the open note reads its file, and again here. */
+  noteSwapCandidates(changes: ReadonlyArray<{ path: string; kind: string; gone?: boolean }>): void {
+    const now = Date.now();
+    for (const [f, at] of this.swapWatch) if (now - at > SWAP_WATCH_MS) this.swapWatch.delete(f);
+    if (this.liveSince == null || !this.enabled) return;
+    for (const c of changes) {
+      if (c.kind === "tree" && c.gone !== true && c.path && this.registry.getFolderId?.(c.path)) {
+        this.swapWatch.set(c.path, now);
+      }
+    }
+    // Only two folders changing together can be a swap: one alone costs no check.
+    if (this.swapWatch.size >= 2) this.registry.hintFolderSwapCheck?.();
+  }
+
+  /** Is a change to this path held for the swap check? (The open note's own
+   *  read waits too: `afterSwapCheck`.) */
+  swapHolds(path: string): boolean {
+    return this.swapWatch.size >= 2 && [...this.swapWatch.keys()].some((f) => isUnder(path, f));
+  }
+
+  private afterSwap: Array<() => void> = [];
+  /** Run once the held changes have been replayed (at once when none are). */
+  afterSwapCheck(fn: () => void): void {
+    this.afterSwap.push(fn);
+    setTimeout(() => {
+      if (!this.swapReplay) this.afterSwap.splice(0).forEach((f) => f());
+    }, 0);
+  }
+
+  private holdForSwapCheck<C extends { path: string; kind: "modified" | "removed" | "tree"; gone?: boolean }>(
+    scope: VaultScope,
+    changes: ReadonlyArray<C>,
+  ): C[] {
+    this.noteSwapCandidates(changes);
+    if (this.swapWatch.size < 2) return [...changes];
+    const watched = [...this.swapWatch.keys()];
+    const held: C[] = [];
+    const rest: C[] = [];
+    for (const c of changes) {
+      if (c.kind === "modified" && watched.some((f) => isUnder(c.path, f))) held.push(c);
+      else rest.push(c);
+    }
+    if (held.length === 0) return rest;
+    this.swapHeld.push(...held);
+    if (!this.swapReplay) {
+      this.swapReplay = (async () => {
+        try {
+          // Bounded: a pull that can't run (paused, offline) never strands them.
+          await Promise.race([this.registry.pull(), new Promise<void>((r) => setTimeout(r, 10_000))]);
+        } catch {
+          // the replay below still runs: nothing held is ever dropped
+        }
+        this.swapReplay = null;
+        this.swapWatch.clear();
+        const replay = this.swapHeld.splice(0);
+        if (replay.length > 0 && scope.isCurrent()) this.handleLocalFilesChanged(replay);
+        if (scope.isCurrent()) this.afterSwap.splice(0).forEach((f) => f());
+        else this.afterSwap.length = 0;
+      })();
+    }
+    return rest;
+  }
+
   handleLocalFilesChanged(
     changes: ReadonlyArray<{
       path: string;
@@ -2494,6 +2579,8 @@ export class SyncManager implements InboundHost {
     // `.docx` in a folder used to earn a registry pull per watcher event, and
     // would earn a `notes` row the moment anything downstream stopped checking.
     changes = changes.filter((c) => !routesToAttachmentSync(c.path));
+    if (changes.length === 0) return;
+    changes = this.holdForSwapCheck(scope, changes);
     if (changes.length === 0) return;
     // ONE registry pull for the whole batch, however many items ask for it. The
     // watcher already debounces into batches, and an AI writing 200 new files
@@ -2788,6 +2875,14 @@ export class SyncManager implements InboundHost {
     // is back, ahead of the reconnect pull.
     if (this.channelDown) {
       this.deletesAwaitChannel = true;
+      return;
+    }
+    // Two present folders may have swapped names: the pull that settles it
+    // goes first, or their notes would leave one by one as moves (bounded by
+    // `swapCheckOwed`'s 15 s).
+    if (this.registry.swapCheckOwed?.()) {
+      void this.registry.pull().catch(() => undefined);
+      this.armDiskDeleteDrain(scope, 1000);
       return;
     }
     // A path the registry removed itself never leaves as a user delete, however
@@ -4505,6 +4600,13 @@ export class SyncManager implements InboundHost {
       if (this.localChanges.size > 0) this.localChangesAwaitChannel = true;
       return;
     }
+    // A folder swap waiting to be settled: a note named alike in both folders
+    // would otherwise go up holding the other one's bytes.
+    if (this.registry.swapCheckOwed?.()) {
+      void this.registry.pull().catch(() => undefined);
+      this.armLocalChangeDrain(scope, LOCAL_CHANGE_RETRY_MS);
+      return;
+    }
     // The CURRENT path: a teammate may have moved the note (or its folder)
     // while this entry waited.
     const notes = [...this.localChanges].map(([docId, relPath]) => ({
@@ -5687,6 +5789,7 @@ export class SyncManager implements InboundHost {
           const m = this.registry.getMappingCi(path);
           return m && m.vaultId === vaultId ? m.docId : null;
         },
+        isRegistered: (docId) => this.registry.pathForDocId(docId) !== null,
         busy: (docId) =>
           !scope.isCurrent() ||
           bridgeManager.currentBridge()?.docId === docId ||

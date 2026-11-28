@@ -1395,6 +1395,9 @@ export default function App() {
         if (changes.length === 0) return;
         const open = useStore.getState().openNote;
         const forSync: ipc.FileChanged[] = [];
+        // Two folders changing at once may be a swap: the open note's own read
+        // waits for that check like every other note's (see `holdForSwapCheck`).
+        syncManager.noteSwapCandidates(changes);
         for (const e of changes) {
           // Binaries are content-synced, not CRDT-bridged: a change to one
           // triggers a debounced two-way blob reconcile and nothing else.
@@ -1460,7 +1463,16 @@ export default function App() {
               // and scoped to the single open note, so the worst an idle vault's
               // read-event storm costs here is one `readNote` — nothing like the
               // tree re-list, title re-read and graph rebuild below.
-              bridgeManager.handleFileChanged(e.path);
+              if (syncManager.swapHolds(e.path)) {
+                const held = e.path;
+                // A swap moves the open note to the other folder; then this
+                // path is no longer the open note's and nothing is read.
+                syncManager.afterSwapCheck(() => {
+                  if (useStore.getState().openNote?.path === held) bridgeManager.handleFileChanged(held);
+                });
+              } else {
+                bridgeManager.handleFileChanged(e.path);
+              }
             }
             // …and the sync layer sees it either way. Deleting the note you have
             // open must reach the team exactly like deleting a closed one, and

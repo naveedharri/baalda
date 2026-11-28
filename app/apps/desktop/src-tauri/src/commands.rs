@@ -2074,6 +2074,39 @@ pub async fn list_disk_drift(
         .collect())
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentEvidence {
+    pub bases: Vec<(String, String)>,
+    pub files: Vec<(String, String)>,
+}
+
+/// Disk bases of these docs plus every indexed file's hash (folder swaps).
+#[tauri::command]
+pub async fn content_evidence(
+    state: State<'_, AppState>,
+    doc_ids: Vec<String>,
+    expected_epoch: Option<u64>,
+) -> AppResult<ContentEvidence> {
+    let (_, index) = require_vault_at(&state, expected_epoch)?;
+    let guard = index.lock().unwrap();
+    let (bases, files) = guard.content_evidence(&doc_ids)?;
+    Ok(ContentEvidence { bases, files })
+}
+
+/// Trade index ids between paths (two folders swapped): see `Index::swap_note_ids`.
+#[tauri::command]
+pub async fn swap_note_ids(
+    state: State<'_, AppState>,
+    entries: Vec<DriftEntry>,
+    expected_epoch: Option<u64>,
+) -> AppResult<usize> {
+    let (_, index) = require_vault_at(&state, expected_epoch)?;
+    let pairs: Vec<(String, String)> = entries.into_iter().map(|e| (e.path, e.doc_id)).collect();
+    let guard = index.lock().unwrap();
+    guard.swap_note_ids(&pairs)
+}
+
 /// Record a doc's disk base after the bridge read a file INTO the doc.
 #[tauri::command]
 pub async fn set_disk_base(

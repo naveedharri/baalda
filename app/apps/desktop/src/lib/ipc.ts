@@ -510,6 +510,17 @@ export const listDiskDrift = (
     entries,
     expectedEpoch: expectedEpoch ?? null,
   });
+/** Disk bases of these docs, and every indexed file's hash: the content half
+ *  of the folder-swap evidence. Each pair is [docId|path, sha256]. */
+export const contentEvidence = (docIds: string[], expectedEpoch?: VaultEpoch) =>
+  invoke<{ bases: Array<[string, string]>; files: Array<[string, string]> }>("content_evidence", {
+    docIds,
+    expectedEpoch: expectedEpoch ?? null,
+  });
+/** Re-key the rows at these paths to these ids when they only trade places
+ *  (two folders swapped). Resolves how many rows moved; 0 = nothing changed. */
+export const swapNoteIds = (entries: Array<{ docId: string; path: string }>, expectedEpoch?: VaultEpoch) =>
+  invoke<number>("swap_note_ids", { entries, expectedEpoch: expectedEpoch ?? null });
 /** Create a note only if the path is free. Resolves true when it was created,
  *  false when a file was already there (untouched). The registry materializes
  *  server-only notes through THIS, never `writeNote`, so a wrong "this device

@@ -282,14 +282,23 @@ describe("planInbound — renames", () => {
     expect(p.rejected).toEqual([]);
   });
 
-  it("two notes swapping places have no safe order: both stay, refused", () => {
+  it("two notes swapping places (a teammate swapped their folders): one steps aside through a temporary name", () => {
     const p = plan({
       baseline: new Map([["x", "A/n.md"], ["y", "B/n.md"]]),
       local: new Map([["x", "A/n.md"], ["y", "B/n.md"]]),
       server: new Map([["x", "B/n.md"], ["y", "A/n.md"]]),
     });
-    expect(p.renames).toEqual([]);
-    expect(p.rejected.map((r) => r.docId).sort()).toEqual(["x", "y"]);
+    expect(p.rejected).toEqual([]);
+    const steps = p.renames.map((r) => [r.docId, r.from, r.to]);
+    expect(steps).toHaveLength(3);
+    // Replayed on a disk that refuses a taken name, every note lands.
+    const disk = new Map([["A/n.md", "x"], ["B/n.md", "y"]]);
+    for (const [, from, to] of steps) {
+      expect(disk.has(to)).toBe(false);
+      disk.set(to, disk.get(from)!);
+      disk.delete(from);
+    }
+    expect(Object.fromEntries(disk)).toEqual({ "A/n.md": "y", "B/n.md": "x" });
   });
 
   it("a destination another note keeps is refused as before", () => {

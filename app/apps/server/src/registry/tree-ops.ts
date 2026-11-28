@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { softDeleteSet } from "../trash/retention.js";
 
@@ -474,6 +475,66 @@ async function moveFolderInTransaction(
     await rewriteDescendantPaths(db, folder.vault_id, oldPath, newPath);
   }
   return { id: folderId, vaultId: folder.vault_id, name: newName, path: newPath };
+}
+
+/**
+ * `POST /api/folders/swap`: two folders trade places in one transaction
+ * (`mv A t && mv B A && mv t B` on a desktop). Each folder keeps its id, so its
+ * sharing follows its own notes; as two moves the first one could not land,
+ * since its target is still taken.
+ */
+export const FOLDER_SWAP_FEATURE = "folder-swap";
+
+export async function swapFolders(
+  db: Queryable & Partial<Pick<pg.Pool, "connect">>,
+  aId: string,
+  bId: string,
+): Promise<Array<{ id: string; vaultId: string; name: string; path: string }>> {
+  if (typeof db.connect === "function") {
+    const client = await db.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await swapFoldersInTransaction(client, aId, bId);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally { client.release(); }
+  }
+  return swapFoldersInTransaction(db, aId, bId);
+}
+
+async function swapFoldersInTransaction(
+  db: Queryable,
+  aId: string,
+  bId: string,
+): Promise<Array<{ id: string; vaultId: string; name: string; path: string }>> {
+  if (aId === bId) throw new TreeOpError("Two different folders are needed");
+  // Both rows, in id order so two swaps of the same pair cannot deadlock.
+  const { rows } = await db.query<FolderRow>(
+    "SELECT id, vault_id, parent_id, name, path FROM folders WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE",
+    [[aId, bId]],
+  );
+  const a = rows.find((r) => r.id === aId);
+  const b = rows.find((r) => r.id === bId);
+  if (!a || !b) throw new TreeOpError("Unknown folder");
+  if (a.vault_id !== b.vault_id) throw new TreeOpError("Destination folder is in a different vault");
+  const inside = (p: string, q: string) => p.toLowerCase().startsWith(q.toLowerCase() + "/");
+  if (samePath(a.path, b.path) || inside(a.path, b.path) || inside(b.path, a.path)) {
+    throw new TreeOpError("A folder cannot swap with one inside it");
+  }
+  const tmp = `${a.path}.swap-${randomUUID().slice(0, 8)}`;
+  await db.query("UPDATE folders SET path = $1 WHERE id = $2", [tmp, a.id]);
+  await rewriteDescendantPaths(db, a.vault_id, a.path, tmp);
+  await db.query("UPDATE folders SET path = $1, name = $2, parent_id = $3 WHERE id = $4", [a.path, basename(a.path), a.parent_id, b.id]);
+  await rewriteDescendantPaths(db, a.vault_id, b.path, a.path);
+  await db.query("UPDATE folders SET path = $1, name = $2, parent_id = $3 WHERE id = $4", [b.path, basename(b.path), b.parent_id, a.id]);
+  await rewriteDescendantPaths(db, a.vault_id, tmp, b.path);
+  return [
+    { id: a.id, vaultId: a.vault_id, name: basename(b.path), path: b.path },
+    { id: b.id, vaultId: a.vault_id, name: basename(a.path), path: a.path },
+  ];
 }
 
 export interface NoteRow {

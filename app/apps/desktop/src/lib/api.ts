@@ -3279,6 +3279,12 @@ export class ApiClient {
     return data;
   }
 
+  /** Two folders trade places in one step (server feature `folder-swap`):
+   *  each keeps its id, so its sharing follows its own notes. */
+  async swapFolders(a: string, b: string): Promise<void> {
+    await this.request("POST", "/api/folders/swap", { body: { a, b } });
+  }
+
   /** Rename/move a folder (rewrites descendant paths server-side; id stays). */
   async updateFolder(
     id: string,

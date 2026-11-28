@@ -107,6 +107,8 @@ export const VAULT_KEYS = "vault-keys";
 /** `DELETE /api/folders/:id?ifEmpty=1`: a folder deleted on disk can reach the
  *  server without cascading over anything this device did not delete. */
 export const FOLDER_DELETE_IF_EMPTY = "folder-delete-if-empty";
+/** `POST /api/folders/swap`: two folders trade places in one step. */
+export const FOLDER_SWAP = "folder-swap";
 
 const featureCache = new Map<string, Promise<ServerHealth | null>>();
 

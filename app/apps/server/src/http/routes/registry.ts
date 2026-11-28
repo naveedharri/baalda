@@ -42,6 +42,7 @@ import {
   findNote,
   moveFolder,
   moveNote,
+  swapFolders,
   planFolderMove,
   planNoteMove,
   resolveFolderParent,
@@ -842,6 +843,54 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
         { id, vaultId: moved.vaultId, name: moved.name, path: moved.path, color },
         200,
       );
+    } catch (err) {
+      if (err instanceof TreeOpError) return c.json({ error: err.message }, 400);
+      throw err;
+    }
+  });
+
+  // Two folders trade places (`registry/tree-ops.ts swapFolders`). Each must
+  // pass every gate a rename/move of it to the other's place would.
+  registryRoutes.post("/folders/swap", async (c) => {
+    const session = await getSession(c);
+    if (!session) return c.json({ error: "Authentication required" }, 401);
+    const body = await c.req.json().catch(() => ({}));
+    const aId = typeof body.a === "string" ? body.a : null;
+    const bId = typeof body.b === "string" ? body.b : null;
+    if (!aId || !bId || aId === bId) return c.json({ error: "Two different folders are needed" }, 400);
+    const fa = await findFolder(pool, aId);
+    const fb = await findFolder(pool, bId);
+    if (!fa || !fb) return c.json({ error: "Unknown folder" }, 404);
+    if (fa.vault_id !== fb.vault_id) return c.json({ error: "Destination folder is in a different vault" }, 400);
+    const vaultId = fa.vault_id;
+    const org = await vaultOrg(vaultId);
+    for (const [f, target] of [[fa, fb], [fb, fa]] as const) {
+      if (!(await canEditFolder(session.userId, f.id))) {
+        if (await refusedForBilling(org)) return c.json(ACCOUNT_READ_ONLY_BODY, 402);
+        return c.json({ error: "You cannot modify this folder" }, 403);
+      }
+      const gate = org
+        ? await canRenameItem(pool, { orgId: org, userId: session.userId, kind: "folder", id: f.id })
+        : ({ ok: false, code: "rename_not_creator" } as const);
+      if (!gate.ok) {
+        if (gate.code === "account_read_only") return c.json(ACCOUNT_READ_ONLY_BODY, 402);
+        return c.json({ error: RENAME_NOT_CREATOR_MESSAGE, code: gate.code }, 403);
+      }
+      if (target.parent_id === f.parent_id) continue;
+      if (target.parent_id !== null && !(await canEditFolder(session.userId, target.parent_id))) {
+        if (await refusedForBilling(org)) return c.json(ACCOUNT_READ_ONLY_BODY, 402);
+        return c.json({ error: "You cannot move this folder there" }, 403);
+      }
+      if (target.parent_id === null && (await isRootFrozen(vaultId))) return c.json(ROOT_FROZEN_ERROR, 403);
+      if (target.parent_id === null && !(await canCreateIn(session.userId, vaultId, null))) {
+        if (await refusedForBilling(org)) return c.json(ACCOUNT_READ_ONLY_BODY, 402);
+        return c.json({ error: "You cannot move this folder to the top of the vault", code: "no_write_access" }, 403);
+      }
+    }
+    try {
+      const folders = await swapFolders(pool, aId, bId);
+      changed(c, vaultId);
+      return c.json({ folders }, 200);
     } catch (err) {
       if (err instanceof TreeOpError) return c.json({ error: err.message }, 400);
       throw err;

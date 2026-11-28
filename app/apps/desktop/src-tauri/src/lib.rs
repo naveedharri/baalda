@@ -321,6 +321,8 @@ pub fn run() {
             commands::get_disk_base,
             commands::set_disk_base,
             commands::list_disk_drift,
+            commands::content_evidence,
+            commands::swap_note_ids,
             commands::read_binary_file,
             commands::file_stat,
             commands::binary_exists,

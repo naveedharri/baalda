@@ -21,6 +21,8 @@ export interface ForkHealDeps {
   titles(): Promise<Array<{ id: string; path: string }>>;
   /** The registry's id for a disk path (case-tolerant), or null. */
   registeredId(path: string): string | null;
+  /** Is this id a note the registry maps (anywhere)? Then it is no fork. */
+  isRegistered?(docId: string): boolean;
   /** True while a bridge for this id is open or resident: healed next pass. */
   busy(docId: string): boolean;
   load(docId: string): Promise<YjsState>;
@@ -105,6 +107,10 @@ export async function healForkedIds(deps: ForkHealDeps): Promise<{ healed: numbe
   for (const t of titles) {
     const real = deps.registeredId(t.path);
     if (!real || real === t.id) continue;
+    // The row's id is a note of its own (two folders swapped on disk, and
+    // file identity carried each note with its file): not a fork. Healed, its
+    // local history was cleared and the other note's id put on its file.
+    if (deps.isRegistered?.(t.id)) continue;
     if (deps.busy(t.id) || deps.busy(real)) continue;
     try {
       const plan = planFold(await deps.load(real), await deps.load(t.id), deps.acked(real));

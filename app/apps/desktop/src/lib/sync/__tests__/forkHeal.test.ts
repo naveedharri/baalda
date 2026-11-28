@@ -111,4 +111,22 @@ describe("healForkedIds", () => {
     expect(n).toEqual({ healed: 0, folded: [] });
     expect(heal).not.toHaveBeenCalled();
   });
+  it("a row keyed by another REGISTERED note is no fork (two folders swapped): never re-keyed or cleared", async () => {
+    const heal = vi.fn(async () => true);
+    const clear = vi.fn();
+    const n = await healForkedIds({
+      titles: async () => [{ id: "b-note", path: "A/readme.md" }],
+      registeredId: () => "a-note",
+      isRegistered: (id) => id === "a-note" || id === "b-note",
+      busy: () => false,
+      load: async () => ({ snapshot: null, updates: [], updateCount: 0 }),
+      acked: () => null,
+      append: vi.fn(),
+      heal,
+      clear,
+    });
+    expect(n).toEqual({ healed: 0, folded: [] });
+    expect(heal).not.toHaveBeenCalled();
+    expect(clear).not.toHaveBeenCalled();
+  });
 });

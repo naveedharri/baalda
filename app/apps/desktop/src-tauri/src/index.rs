@@ -1583,6 +1583,72 @@ impl Index {
     /// Returns false when there is no row at `rel`, or when `doc_id` is already
     /// taken by a DIFFERENT path — never merging two rows, because that would
     /// silently drop one note's index entry.
+    /// Re-key the rows at these paths to these ids in one step, when the ids
+    /// only trade places among them (two folders swapped on disk: a note named
+    /// alike in both kept its row at its old path, so each row now carries the
+    /// other file's id). Anything but such a permutation changes nothing. The
+    /// CRDT, disk base and UI state stay with their doc id: only which file the
+    /// id names moves. Returns how many rows were re-keyed.
+    pub fn swap_note_ids(&self, entries: &[(String, String)]) -> AppResult<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut moves: Vec<(String, String)> = Vec::new();
+        for (rel, target) in entries {
+            let Some(current) = self.id_for_path(&tx, rel)? else { continue };
+            if current != *target {
+                moves.push((current, target.clone()));
+            }
+        }
+        let from: HashSet<&str> = moves.iter().map(|m| m.0.as_str()).collect();
+        let to: HashSet<&str> = moves.iter().map(|m| m.1.as_str()).collect();
+        if moves.is_empty() || from != to || from.len() != moves.len() {
+            return Ok(0);
+        }
+        let rekey = |tx: &Connection, a: &str, b: &str| -> AppResult<()> {
+            tx.execute("UPDATE notes SET id = ?1 WHERE id = ?2", params![b, a])?;
+            tx.execute("UPDATE note_file_identity SET doc_id = ?1 WHERE doc_id = ?2", params![b, a])?;
+            tx.execute("UPDATE note_tags SET note_id = ?1 WHERE note_id = ?2", params![b, a])?;
+            tx.execute("UPDATE links SET src_note_id = ?1 WHERE src_note_id = ?2", params![b, a])?;
+            Ok(())
+        };
+        for (i, (current, _)) in moves.iter().enumerate() {
+            rekey(&tx, current, &format!("swap-tmp:{i}"))?;
+        }
+        for (i, (_, target)) in moves.iter().enumerate() {
+            rekey(&tx, &format!("swap-tmp:{i}"), target)?;
+        }
+        self.resolve_links(&tx, LinkScope::All)?;
+        tx.commit()?;
+        Ok(moves.len())
+    }
+
+    /// The disk base of each of these docs, and every indexed file's hash: the
+    /// content half of the folder-swap evidence (`folderSwap.ts`).
+    pub fn content_evidence(&self, doc_ids: &[String]) -> AppResult<(Vec<(String, String)>, Vec<(String, String)>)> {
+        let want: HashSet<&str> = doc_ids.iter().map(String::as_str).collect();
+        let mut bases = Vec::new();
+        {
+            let mut stmt = self.conn.prepare("SELECT doc_id, sha256 FROM yjs_disk_base")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for row in rows {
+                let (id, sha) = row?;
+                if want.contains(id.as_str()) {
+                    bases.push((id, sha));
+                }
+            }
+        }
+        let mut files = Vec::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT path, sha256 FROM notes WHERE sha256 IS NOT NULL AND sha256 != ''")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for row in rows {
+                files.push(row?);
+            }
+        }
+        Ok((bases, files))
+    }
+
     pub fn rebind_note_id(&self, rel: &str, doc_id: &str) -> AppResult<bool> {
         let tx = self.conn.unchecked_transaction()?;
         let Some(current) = self.id_for_path(&tx, rel)? else {
@@ -3139,22 +3205,31 @@ impl Index {
                 bases.insert(id, sha);
             }
         }
-        let mut hashes: HashMap<String, String> = HashMap::new();
+        let mut hashes: HashMap<String, (String, String)> = HashMap::new();
         {
             let mut stmt = self
                 .conn
-                .prepare("SELECT path, sha256 FROM notes WHERE sha256 IS NOT NULL AND sha256 != ''")?;
-            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+                .prepare("SELECT path, id, sha256 FROM notes WHERE sha256 IS NOT NULL AND sha256 != ''")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+            })?;
             for row in rows {
-                let (path, sha) = row?;
-                hashes.insert(path, sha);
+                let (path, id, sha) = row?;
+                hashes.insert(path, (id, sha));
             }
         }
         let mut out = Vec::new();
         for (doc_id, path) in entries {
-            let (Some(base), Some(sha)) = (bases.get(doc_id), hashes.get(path)) else {
+            let (Some(base), Some((row_id, sha))) = (bases.get(doc_id), hashes.get(path)) else {
                 continue;
             };
+            // The file at this path is ANOTHER real note's (its row carries an
+            // id with a disk base of its own): two folders swapped and file
+            // identity followed the files. Its bytes are that note's, never an
+            // edit of this one; read as one, each note took the other's text.
+            if row_id != doc_id && bases.contains_key(row_id) {
+                continue;
+            }
             if base != sha {
                 out.push((doc_id.clone(), path.clone(), sha.clone()));
             }
@@ -3770,6 +3845,50 @@ mod tests {
             .collect();
         let drift = idx.disk_drift(&entries).unwrap();
         assert_eq!(drift, vec![("docA".to_string(), "a.md".to_string(), "new".to_string())]);
+    }
+
+    #[test]
+    fn swap_note_ids_trades_ids_only_as_a_permutation() {
+        let idx = Index::open_in_memory().unwrap();
+        for (id, path) in [("docA", "A/readme.md"), ("docB", "B/readme.md"), ("docC", "C/x.md")] {
+            idx.conn
+                .execute("INSERT INTO notes (id, path, sha256) VALUES (?1, ?2, 's')", params![id, path])
+                .unwrap();
+        }
+        // Not a permutation (docC would be lost): nothing changes.
+        let bad = vec![("A/readme.md".to_string(), "docC".to_string())];
+        assert_eq!(idx.swap_note_ids(&bad).unwrap(), 0);
+        let swap = vec![
+            ("A/readme.md".to_string(), "docB".to_string()),
+            ("B/readme.md".to_string(), "docA".to_string()),
+            ("C/x.md".to_string(), "docC".to_string()),
+        ];
+        assert_eq!(idx.swap_note_ids(&swap).unwrap(), 2);
+        let id_at = |p: &str| -> String {
+            idx.conn.query_row("SELECT id FROM notes WHERE path = ?1", params![p], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(id_at("A/readme.md"), "docB");
+        assert_eq!(id_at("B/readme.md"), "docA");
+        assert_eq!(id_at("C/x.md"), "docC");
+    }
+
+    #[test]
+    fn disk_drift_never_reads_another_notes_file_as_an_edit() {
+        // Two folders swapped: `A/readme.md` now holds B's file (its row
+        // carries B's id), while the registry still names A's note there.
+        let idx = Index::open_in_memory().unwrap();
+        for (id, path, sha) in [("docB", "A/readme.md", "beta"), ("docA", "B/readme.md", "alpha")] {
+            idx.conn
+                .execute("INSERT INTO notes (id, path, sha256) VALUES (?1, ?2, ?3)", params![id, path, sha])
+                .unwrap();
+        }
+        idx.set_disk_base("docA", "alpha").unwrap();
+        idx.set_disk_base("docB", "beta").unwrap();
+        let entries = vec![
+            ("docA".to_string(), "A/readme.md".to_string()),
+            ("docB".to_string(), "B/readme.md".to_string()),
+        ];
+        assert_eq!(idx.disk_drift(&entries).unwrap(), vec![]);
     }
 
     #[test]
