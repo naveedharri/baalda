@@ -727,6 +727,9 @@ const PULL_PAGE_LIMIT = 5000;
  * pairing's `FOLDER_MOVE_MIN_RATIO` in `docSession.ts`.
  */
 const FOLDER_MOVE_MIN_RATIO = 0.8;
+/** Passes a due folder swap check may be put off by a passing failure (a
+ *  stale pass, the index or the health call) before it is given up. */
+const SWAP_CHECK_MAX_RETRIES = 5;
 
 /** How long a registry-made move stays "ours" (see `RegistrySync.isOwnMove`):
  *  comfortably past the watcher debounce and the 2.5 s disk-delete grace. */
@@ -961,6 +964,8 @@ export class VaultRegistry {
   private swapPutBack = false;
   /** The first pass of this registry also looks (a swap made while closed). */
   private swapCheckedOnce = false;
+  /** Passes that bailed out of a due swap check before it could look. */
+  private swapCheckRetries = 0;
   /** docIds whose content this device has confirmed on the server. See
    *  `VaultSyncConfig.pushed` for why this is an optimization, not a guarantee. */
   private pushed = new Set<string>();
@@ -7513,33 +7518,56 @@ export class VaultRegistry {
     titles: () => Promise<ipc.NoteTitle[]>,
   ): Promise<boolean> {
     const owed = this.swapHints || !this.swapCheckedOnce;
-    this.swapHints = false;
-    this.swapCheckedOnce = true;
-    if (!owed || this.folderByPath.size < 2) return false;
+    // Spent only once the check has really looked, or can never look. A pass
+    // that bailed out before that (a stale pass, the index or the health call
+    // failing for a moment) used to spend it anyway, and the swapped notes then
+    // went up one by one: each folder's sharing stayed with its NAME, so a
+    // member read the other folder's notes. A kept hint asks for another pass a
+    // second later, at most SWAP_CHECK_MAX_RETRIES times.
+    const spend = () => {
+      this.swapHints = false;
+      this.swapCheckedOnce = true;
+      this.swapCheckRetries = 0;
+      return false;
+    };
+    const keep = (why: string) => {
+      if (++this.swapCheckRetries > SWAP_CHECK_MAX_RETRIES) {
+        console.warn(`[registry] folder swap check given up: ${why}`);
+        return spend();
+      }
+      console.info(`[registry] folder swap check deferred: ${why}`);
+      this.host?.pullAfter?.(1_000);
+      return false;
+    };
+    if (!owed || this.folderByPath.size < 2) return spend();
     const diskCi = new Set(folders.map((f) => pathKey(f.path)));
     const serverPathById = new Map(serverFolders.map((f) => [f.id, f.path] as const));
     const present = [...this.folderByPath]
       .filter(([p, id]) => diskCi.has(pathKey(p)) && samePath(serverPathById.get(id) ?? "", p))
       .map(([path, id]) => ({ id, path }));
-    if (present.length < 2) return false;
+    if (present.length < 2) return this.swapHints ? keep("a folder is not where the server has it") : spend();
     const features = await this.host?.serverFeatures?.();
-    if (!features?.has(FOLDER_SWAP) || this.stale()) return false;
+    if (this.stale()) return keep("the pass ended");
+    // An empty answer is "unknown" (the health call failed): look again.
+    if (!features || features.size === 0) return keep("server features unknown");
+    if (!features.has(FOLDER_SWAP)) return spend();
     let rows: ipc.NoteTitle[];
     try {
       rows = await titles();
     } catch {
-      return false;
+      return keep("the index could not be read");
     }
-    if (this.stale()) return false;
+    if (this.stale()) return keep("the pass ended");
     const at = new Map(rows.map((r) => [r.id, r.path] as const));
     const notes = [...this.byPath].map(([relPath, m]) => ({ relPath, docId: m.docId }));
     let evidence: { bases: Array<[string, string]>; files: Array<[string, string]> } | null = null;
     try {
       evidence = await ipc.contentEvidence(notes.map((n) => n.docId), this.epoch());
     } catch (e) {
-      if (ipc.isVaultMismatch(e)) return false;
+      if (ipc.isVaultMismatch(e)) return keep("the vault changed");
     }
-    if (this.stale()) return false;
+    if (this.stale()) return keep("the pass ended");
+    spend();
     const bases = new Map(evidence?.bases ?? []);
     const shas = new Map((evidence?.files ?? []).map(([p, s]) => [pathKey(p), s] as const));
     const rings = findFolderRings({
