@@ -16,6 +16,12 @@ describe("parseServerControl — meta registry + activity frames", () => {
     expect(parseServerControl(JSON.stringify({ t: "registry", meta: "yes" }))).toEqual({ t: "registry" });
   });
 
+  it("keeps reauth's readableChanged flag only when it is true", () => {
+    expect(parseServerControl(JSON.stringify({ t: "reauth", readableChanged: true }))).toEqual({ t: "reauth", readableChanged: true });
+    expect(parseServerControl(JSON.stringify({ t: "reauth", readableChanged: 1 }))).toEqual({ t: "reauth" });
+    expect(parseServerControl(JSON.stringify({ t: "reauth" }))).toEqual({ t: "reauth" });
+  });
+
   it("parses the activity frame", () => {
     expect(parseServerControl(JSON.stringify({ t: "activity" }))).toEqual({ t: "activity" });
   });

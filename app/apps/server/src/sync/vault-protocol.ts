@@ -192,7 +192,10 @@ export type ServerControl =
    * carry ops the server lacks. Old clients ignore an unknown `t`.
    */
   | { t: "rejected"; docId: string; reason: "read_only" }
-  | { t: "reauth" } // ACL changed in this vault -> client re-mints its open doc's token
+  /** ACL changed in this vault -> client re-mints its open doc's token.
+   *  `readableChanged`: what THIS connection may read moved (docs added or
+   *  lost), so its re-pull is news, not a maybe; old clients ignore it. */
+  | { t: "reauth"; readableChanged?: true }
   /**
    * Folders/notes structure changed -> client re-pulls the registry. `meta`
    * marks a window that carried ONLY "last edited by" stamps (no create, move,

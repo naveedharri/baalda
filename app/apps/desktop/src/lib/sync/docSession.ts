@@ -2332,8 +2332,11 @@ export class SyncManager implements InboundHost {
     if (this.registry.retryHeldRefusals()) this.handleRegistryChanged("reauth");
   }
 
-  handleServerReauth(scope: VaultScope): void {
+  handleServerReauth(scope: VaultScope, opts: { readableChanged?: boolean } = {}): void {
     if (!scope.isCurrent()) return;
+    // What this user may read moved (a server that says so): the pull below is
+    // real news, never braked like a re-pull of other people's access changes.
+    if (opts.readableChanged) this.releasePullBrake();
     this.aclChangedAt = Date.now();
     this.note("info", "reauth", "Permissions changed. Re-checking access");
     // An access change can be exactly what was failing: retry everything now.
@@ -2490,7 +2493,10 @@ export class SyncManager implements InboundHost {
       }
     }
     // Only two folders changing together can be a swap: one alone costs no check.
-    if (this.swapWatch.size >= 2) this.registry.hintFolderSwapCheck?.();
+    if (this.swapWatch.size >= 2) {
+      console.info(`[sync] ${this.swapWatch.size} folders changed together: checking for a swap`);
+      this.registry.hintFolderSwapCheck?.();
+    }
   }
 
   /** Is a change to this path held for the swap check? (The open note's own
@@ -8621,7 +8627,7 @@ export class SyncManager implements InboundHost {
       // An ACL change in this vault may have flipped the open note's grant
       // (view↔edit, lock/unlock). Re-mint its token so the editor becomes
       // read-only/editable live — no reopen (spec 04 §4).
-      onAclChanged: () => this.handleServerReauth(scope),
+      onAclChanged: (o) => this.handleServerReauth(scope, o),
       // A teammate changed the folder/note structure — re-pull + refresh tree.
       // A `meta` frame is only "last edited by" stamps (#262) and takes the
       // throttled path; anything structural pulls now, and may have moved the

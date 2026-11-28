@@ -114,7 +114,7 @@ export interface VaultSyncEngineOptions {
   /** Fired when the server signals an ACL change in this vault (`reauth`). The
    *  open note syncs over its own socket, not this feed, so the owner re-mints
    *  that doc's token to pick up a view↔edit / lock change in realtime. */
-  onAclChanged?: () => void;
+  onAclChanged?: (opts?: { readableChanged: boolean }) => void;
   /** Fired when the folder/note structure changed in this vault (`registry`):
    *  a teammate created/renamed/moved/deleted a folder or note. The client
    *  re-pulls the registry so its local tree reflects the change live.
@@ -351,7 +351,7 @@ export class VaultSyncEngine {
   private readonly wsUrl: string;
   private readonly onStatus?: (s: VaultSyncStatus) => void;
   private readonly onSessionRejected?: () => void;
-  private readonly onAclChanged?: () => void;
+  private readonly onAclChanged?: (opts?: { readableChanged: boolean }) => void;
   private readonly onRegistryChanged?: (meta?: boolean) => void;
   private readonly onActivityChanged?: () => void;
   private readonly onMemberJoined?: (name: string) => void;
@@ -930,7 +930,7 @@ export class VaultSyncEngine {
       } else if (control.t === "reauth") {
         // ACL changed in this vault — the open note (synced over its own socket)
         // must re-mint its token to flip read-only/edit live. See onAclChanged.
-        this.onAclChanged?.();
+        this.onAclChanged?.({ readableChanged: control.readableChanged === true });
       } else if (control.t === "registry") {
         // Folder/note structure changed — re-pull the registry + refresh tree.
         this.onRegistryChanged?.(control.meta === true);

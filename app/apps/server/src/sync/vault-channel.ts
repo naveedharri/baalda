@@ -1489,7 +1489,10 @@ class VaultConnection {
     // re-mint for writes it made itself.
     const mode = opts.reauth ?? "always";
     if (mode !== "never" && (mode === "always" || added.length > 0 || lost > 0)) {
-      this.send({ t: "reauth" });
+      // Said when this member's own readable set moved: a client whose earlier
+      // re-pulls found nothing (other people's access changes) otherwise held
+      // this one back up to 30 s, and a folder just shared took that long.
+      this.send(added.length > 0 || lost > 0 ? { t: "reauth", readableChanged: true } : { t: "reauth" });
     }
     if (added.length > 0 && this.vaultId) {
       // We can now see docs we couldn't before — ask the vault to re-announce

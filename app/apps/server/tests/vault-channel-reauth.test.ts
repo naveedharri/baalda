@@ -123,6 +123,19 @@ describe("VaultChannel — reauth is for ACL changes, not every structural write
     readable.add("B"); // a note this user can now read appeared
     await channel.publishRegistryChanged("v1", "client-2");
     await waitFor(() => ws.countOf("reauth") === 1);
+    // …and says so, so a client whose idle pulls are braked pulls at once.
+    expect(ws.controls().find((c) => c.t === "reauth")).toEqual({ t: "reauth", readableChanged: true });
+  });
+
+  it("an ACL change that grants this member something says their readable set moved", async () => {
+    const readable = new Set(["A"]);
+    const { channel } = channelWith(() => readable);
+    const ws = await connected(channel, "client-1");
+
+    readable.add("B");
+    await channel.publishAclChanged("v1");
+    await waitFor(() => ws.countOf("reauth") === 1);
+    expect(ws.controls().find((c) => c.t === "reauth")).toEqual({ t: "reauth", readableChanged: true });
   });
 
   it("still sends reauth when the structural change took a readable doc away", async () => {
@@ -159,5 +172,7 @@ describe("VaultChannel — reauth is for ACL changes, not every structural write
 
     await channel.publishAclChanged("v1");
     await waitFor(() => ws.countOf("reauth") === 1);
+    // Someone else's access moved: nothing new for this member to fetch.
+    expect(ws.controls().find((c) => c.t === "reauth")).toEqual({ t: "reauth" });
   });
 });

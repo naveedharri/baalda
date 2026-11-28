@@ -165,6 +165,23 @@ describe("SyncManager — idle registry pull brake", () => {
     vi.useRealTimers();
   });
 
+  it("a reauth that says this user's readable set moved releases the brake; a plain one does not", async () => {
+    const sm = await enabled();
+    loop(sm, "reauth", () => false);
+    sm.handleRegistryChanged("reauth");
+    await vi.advanceTimersByTimeAsync(120_000); // braked deep into the backoff
+    const streak = () => (sm as unknown as { registryPullIdleStreak: number }).registryPullIdleStreak;
+    const scope = (sm as unknown as { scope: Parameters<SyncManager["handleServerReauth"]>[0] }).scope;
+    fakeRegistry.pull.mockReset().mockResolvedValue(false);
+    expect(streak()).toBeGreaterThanOrEqual(3);
+    sm.handleServerReauth(scope);
+    expect(streak()).toBeGreaterThanOrEqual(3);
+    sm.handleServerReauth(scope, { readableChanged: true });
+    expect(streak()).toBe(0);
+    sm.disable();
+    vi.useRealTimers();
+  });
+
   it("a pull that changes something releases the brake", async () => {
     const sm = await enabled();
     let change = false;
