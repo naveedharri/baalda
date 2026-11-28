@@ -243,6 +243,22 @@ describe("a person's own setting decides over their groups", () => {
     expect(await effectivePermission(f.sam, f.spec)).toBe("view");
   });
 
+  it("letting the group decide on an EMPTY folder still tells the vault's clients", async () => {
+    const f = await fixture();
+    const empty = await seedFolder(f.vault, null, "Empty", "Empty", f.owner);
+    await groupRow(f.org, f.sales, "folder", empty, "view");
+    await userRow(f.org, "folder", empty, f.sam, "denied");
+    const acl: string[] = [];
+    const out = await letGroupDecide(
+      { orgId: f.org, actorUserId: f.owner, groupId: f.sales, entries: [{ userId: f.sam, resourceType: "folder", resourceId: empty }] },
+      { onAclChanged: (v) => acl.push(v) },
+    );
+    expect(out.map((r) => r.action)).toEqual(["removed"]);
+    // No doc lives there, so the docs alone named no collection: Sam's devices
+    // heard nothing and the folder waited for some unrelated pull.
+    expect(acl).toEqual([f.vault]);
+  });
+
   it("a mark goes when they leave the group", async () => {
     const f = await fixture();
     await seedUserVaultGrant(f.org, f.sam, "view");

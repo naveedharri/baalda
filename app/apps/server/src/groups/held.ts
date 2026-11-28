@@ -357,6 +357,12 @@ export async function letGroupDecide(
       vaults.add(d.vaultId);
     }
   }
+  // Every collection of the org, like `applyBulkAccess`: a setting on an EMPTY
+  // folder moves no doc, so announced by affected docs alone it reached nobody.
+  if (touched.length > 0) {
+    const { rows: orgVaults } = await db.query<{ id: string }>("SELECT id FROM vaults WHERE organization_id = $1", [input.orgId]);
+    for (const r of orgVaults) vaults.add(r.id);
+  }
   for (const v of vaults) deps.onAclChanged?.(v);
   return out;
 }
