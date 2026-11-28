@@ -549,7 +549,16 @@ export async function applyBulkAccess(
       // best effort
     }
   }
-  for (const vaultId of new Set(docs.map((doc) => doc.vaultId))) deps.onAclChanged?.(vaultId);
+  // Every collection of the org hears it, not only those holding an affected
+  // doc: an empty folder shared with someone affects no doc, and announced by
+  // docs alone it reached that person only with some later, unrelated change.
+  const announce = new Set(docs.map((doc) => doc.vaultId));
+  const { rows: orgVaults } = await db.query<{ id: string }>(
+    "SELECT id FROM vaults WHERE organization_id = $1",
+    [input.organizationId],
+  );
+  for (const v of orgVaults) announce.add(v.id);
+  for (const vaultId of announce) deps.onAclChanged?.(vaultId);
 
   return {
     mode: input.mode,

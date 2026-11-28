@@ -456,6 +456,26 @@ describe("group access through bulk access", () => {
     expect((await run("private")).kicked).toBe(0);
   });
 
+  it("sharing a folder with nothing in it still tells the vault's clients", async () => {
+    const f = await buildFixture("emptyshare", "sealed", false);
+    const empty = await seedFolder(f.vault, null, "Empty", "Empty", f.users.owner);
+    const sales = (await createGroup(f.org, f.users.owner, { name: "Sales", memberIds: [f.users.member] })).id;
+    const acl: string[] = [];
+    await applyBulkAccess(
+      {
+        organizationId: f.org,
+        actorUserId: f.users.owner,
+        resources: [{ resourceType: "folder", resourceId: empty }],
+        audience: { type: "group", groupId: sales },
+        mode: "readonly",
+      },
+      { disconnectDoc: () => {}, onAclChanged: (v) => void acl.push(v) },
+    );
+    // No doc is affected, but the member's folder listing changed: announced
+    // only by docs, the folder reached them with some later, unrelated change.
+    expect(acl).toEqual([f.vault]);
+  });
+
   it("a group's board is what its own rows give", async () => {
     const f = await buildFixture("board", "shared", false);
     const index = await loadAccessIndex(pool, f.org);
