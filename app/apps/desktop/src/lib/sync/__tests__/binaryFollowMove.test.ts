@@ -31,6 +31,32 @@ describe("planBinarySync: following a teammate's move", () => {
     expect(plan.toFollow).toEqual([]);
   });
 
+  it("two same-named files whose folders traded names both follow (a swap)", () => {
+    const swapIds = new Map([["A/pic.png", "fa"], ["B/pic.png", "fb"]]);
+    const plan = planBinarySync(
+      [L("A/pic.png", "sha-a"), L("B/pic.png", "sha-b")],
+      [S("b1", "B/pic.png", "sha-a", "fa"), S("b2", "A/pic.png", "sha-b", "fb")],
+      { docIdFor: (p: string) => swapIds.get(p) ?? null, baseFor: (id: string) => (id === "fa" ? "sha-a" : "sha-b") },
+    );
+    expect(plan.toFollow.map((f) => [f.docId, f.from, f.to]).sort()).toEqual([
+      ["fa", "A/pic.png", "B/pic.png"],
+      ["fb", "B/pic.png", "A/pic.png"],
+    ]);
+    expect(plan.agreed).toEqual([]);
+    expect(plan.toDownload).toEqual([]);
+    expect(plan.toReplace).toEqual([]);
+  });
+
+  it("a blocked follow whose occupant stays is not followed", () => {
+    const swapIds = new Map([["A/pic.png", "fa"], ["B/pic.png", "fb"]]);
+    const plan = planBinarySync(
+      [L("A/pic.png", "sha-a"), L("B/pic.png", "sha-b")],
+      [S("b1", "B/pic.png", "sha-a", "fa"), S("b2", "B/pic.png", "sha-b", "fb")],
+      { docIdFor: (p: string) => swapIds.get(p) ?? null, baseFor: (id: string) => (id === "fa" ? "sha-a" : "sha-b") },
+    );
+    expect(plan.toFollow).toEqual([]);
+  });
+
   it("the same path is simply agreed", () => {
     const plan = planBinarySync([L("Team/sheet.csv", "sha-a")], [S("b1", "Team/sheet.csv", "sha-a", "f1")], ctx);
     expect(plan.toFollow).toEqual([]);

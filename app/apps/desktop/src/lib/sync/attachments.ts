@@ -70,6 +70,7 @@ import { UnmaterializablePaths } from "./windowsPaths";
 import { announceAttachmentArrived } from "../attachmentArrivals";
 import { formatFor, isNoteExt, isSurfacedFormat, mimeForPath as mimeForFormat } from "../formats";
 import { isTransientPath, pathKey } from "../pathIdentity";
+import { orderMoves, swapTempPath } from "./moveOrder";
 import { BATCH_MAX_FILES, runPool, useBulkPath } from "./pool";
 import {
   bytesRefusalKey,
@@ -478,6 +479,9 @@ export function planBinarySync(
     const orphans: LocalAttachment[] = [];
     /** Every `files` id some local path is already known by. */
     const claimedIds = new Set<string>();
+    /** A teammate's move whose destination another local file still holds:
+     *  followed only when that file is itself moving away (a folder swap). */
+    const blockedFollows: Array<{ follow: BinaryPlan["toFollow"][number]; agreed: BinaryPlan["agreed"][number] }> = [];
     for (const a of local) {
       if (isUnderAttachments(a.relPath)) continue;
       const knownId = ctx.docIdFor(a.relPath);
@@ -514,12 +518,10 @@ export function planBinarySync(
       const same = rows.find((r) => r.sha256 === a.sha256);
       if (same) {
         const serverPath = same.relPath as string;
-        if (
-          knownId &&
-          pathKey(serverPath) !== pathKey(a.relPath) &&
-          !localPaths.has(pathKey(serverPath))
-        ) {
-          toFollow.push({ docId: same.docId as string, from: a.relPath, to: serverPath, sha256: a.sha256 });
+        if (knownId && pathKey(serverPath) !== pathKey(a.relPath)) {
+          const follow = { docId: same.docId as string, from: a.relPath, to: serverPath, sha256: a.sha256 };
+          if (!localPaths.has(pathKey(serverPath))) toFollow.push(follow);
+          else blockedFollows.push({ follow, agreed: { relPath: a.relPath, docId: same.docId as string, sha256: a.sha256 } });
           continue;
         }
         agreed.push({ relPath: a.relPath, docId: same.docId as string, sha256: a.sha256 });
@@ -546,6 +548,20 @@ export function planBinarySync(
         toReplace.push({ local: a, blob, keepCopy: true, reason: base ? "conflict" : "no-base" });
       }
     }
+
+    // Two folders that traded names (a teammate's swap): each same-named file
+    // waits on its twin. Left as `agreed` at the old path, the twin's bytes
+    // were downloaded over it under the wrong `files` id, so a later edit went
+    // to the other file. Kept only while what holds its destination leaves too.
+    let pending = blockedFollows;
+    for (;;) {
+      const leaving = new Set([...toFollow, ...pending.map((b) => b.follow)].map((f) => pathKey(f.from)));
+      const kept = pending.filter((b) => leaving.has(pathKey(b.follow.to)));
+      if (kept.length === pending.length) break;
+      for (const b of pending) if (!kept.includes(b)) agreed.push(b.agreed);
+      pending = kept;
+    }
+    for (const b of pending) toFollow.push(b.follow);
 
     // Offline renames — see the doc comment. Any doubt ⇒ no move.
     if (orphans.length > 0) {
@@ -2038,7 +2054,7 @@ export class AttachmentSync {
     const hiddenEmbeds = await this.settleHiddenEmbeds(local, server);
     if (!this.current()) return { uploaded: 0, downloaded: 0 };
     if (!this.attachmentSyncBlocked) await this.moveRenamedOffline(plan.toMove);
-    for (const f of plan.toFollow) {
+    for (const f of orderMoves(plan.toFollow, (m) => swapTempPath(m.from, m.docId))) {
       if (!this.current()) break;
       // A live window owns these paths; the delete queue pairs them itself.
       if (this.deps.isDeletePending?.(f.from) || this.deps.isDeletePending?.(f.to)) {

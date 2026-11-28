@@ -7605,9 +7605,15 @@ export class VaultRegistry {
         for (const [k, v] of map) out.set(move(k), v);
         return out;
       };
+      const movedFiles = [...this.fileByPath]
+        .filter(([rp]) => ring.some((f) => within(rp, f.path)))
+        .map(([rp, id]) => ({ from: rp, to: move(rp), id }));
       this.folderByPath = remap(this.folderByPath);
       this.byPath = remap(this.byPath);
       this.fileByPath = remap(this.fileByPath);
+      // The blob mirror keeps its own path → id cache: untold, its next pass
+      // wrote each same-named file's old id back over the swap.
+      for (const m of movedFiles) this.fileMovedListener?.(m.from, m.to, m.id);
       for (const [id, rp] of this.baselineDocs) this.baselineDocs.set(id, move(rp));
       this.rebuildByDocId();
       // What the rest of this pass reads: the server's answer, applied here.
