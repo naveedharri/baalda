@@ -1323,7 +1323,7 @@ describe("inbound delete", () => {
     const reg3 = new VaultRegistry(fakeApi({ notes: [{ id: "d1", rel_path: "shared.md" }] }));
     reg3.setInboundHost(recordingHost().host);
     await reg3.reconcile({ organizationId: ORG, vaultName: "v" });
-    expect(vi.mocked(ipc.writeNoteIfMissing)).toHaveBeenCalledWith("shared.md", "", null);
+    expect(vi.mocked(ipc.writeNoteIfMissing)).toHaveBeenCalledWith("shared.md", "", null, expect.any(String));
     expect(disk.notes.has("shared.md")).toBe(true);
   });
 
@@ -2896,7 +2896,7 @@ describe("offline reconciliation — the acknowledged state vector gate", () => 
     await reg.reconcile({ organizationId: ORG, vaultName: "v" });
     expect(disk.notes.has("n.md")).toBe(false);
     expect(vi.mocked(api.createNote)).not.toHaveBeenCalled();
-    expect(vi.mocked(ipc.writeNoteIfMissing)).not.toHaveBeenCalledWith("n.md", expect.anything(), expect.anything());
+    expect(vi.mocked(ipc.writeNoteIfMissing).mock.calls.map((c) => c[0])).not.toContain("n.md");
   });
 
   it("an empty file over unacked CRDT ops: nothing goes to the trash", async () => {
@@ -3544,7 +3544,7 @@ describe("offline reconciliation — closed-app rename and delete (row 4b, D5)",
     expect(updateNote).toHaveBeenCalledWith("d1", expect.objectContaining({ relPath: "b.md" }));
     expect(vi.mocked(ipc.rebindNoteId)).toHaveBeenCalledWith("b.md", "d1", null);
     expect(vi.mocked(api.createNote)).not.toHaveBeenCalled();
-    expect(vi.mocked(ipc.writeNoteIfMissing)).not.toHaveBeenCalledWith("a.md", expect.anything(), expect.anything());
+    expect(vi.mocked(ipc.writeNoteIfMissing).mock.calls.map((c) => c[0])).not.toContain("a.md");
     expect(reg.getMapping("b.md")?.docId).toBe("d1");
     expect(reconcileReport.items()).toEqual([]);
   });
@@ -3556,7 +3556,7 @@ describe("offline reconciliation — closed-app rename and delete (row 4b, D5)",
       disk.notes.set("b.md", "local-x");
       disk.bodies.set("b.md", "something else entirely");
     }, "hello there");
-    expect(vi.mocked(ipc.writeNoteIfMissing)).toHaveBeenCalledWith("a.md", "", null);
+    expect(vi.mocked(ipc.writeNoteIfMissing)).toHaveBeenCalledWith("a.md", "", null, expect.any(String));
     expect(vi.mocked(api.createNote)).toHaveBeenCalledWith(expect.objectContaining({ relPath: "b.md" }));
     expect(reconcileReport.items().map((i) => [i.kind, i.path])).toEqual([["restoredFromServer", "a.md"]]);
   });
@@ -3566,7 +3566,7 @@ describe("offline reconciliation — closed-app rename and delete (row 4b, D5)",
       disk.notes.delete("a.md");
       disk.bodies.delete("a.md");
     }, "hello there");
-    expect(vi.mocked(ipc.writeNoteIfMissing)).toHaveBeenCalledWith("a.md", "", null);
+    expect(vi.mocked(ipc.writeNoteIfMissing)).toHaveBeenCalledWith("a.md", "", null, expect.any(String));
     expect(reconcileReport.items()).toEqual([
       expect.objectContaining({ kind: "restoredFromServer", path: "a.md", docId: "d1" }),
     ]);

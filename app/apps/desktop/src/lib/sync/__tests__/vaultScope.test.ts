@@ -238,7 +238,7 @@ describe("VaultRegistry.reconcile across a vault switch", () => {
     expect(scope.serverVaultId).toBe("vault-a");
     // Every vault-relative write carries this scope's epoch, so Rust refuses it
     // if the vault changes before the call lands.
-    expect(ipc.writeNoteIfMissing).toHaveBeenCalledWith("FromServer.md", "", 7);
+    expect(ipc.writeNoteIfMissing).toHaveBeenCalledWith("FromServer.md", "", 7, expect.any(String));
     expect(ipc.setVaultConfig).toHaveBeenCalledWith(expect.any(String), 7);
   });
 

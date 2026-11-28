@@ -5954,7 +5954,7 @@ export class VaultRegistry {
           // wrong "server-only" verdict cost nothing (see above), and its boolean
           // says whether THIS pass created the file, so an existing real note is
           // never touched by the hydrate below.
-          const created = await ipc.writeNoteIfMissing(rp, "", this.epoch());
+          const created = await ipc.writeNoteIfMissing(rp, "", this.epoch(), this.byPath.get(rp)?.docId);
           // A path that already held a file is not a change: claiming one made a
           // pull with nothing to do report "changed" (and re-read the registry,
           // and refresh the UI) on every pass it ran.
@@ -7597,7 +7597,10 @@ export class VaultRegistry {
     if (this.stale()) return false;
     let created = false;
     try {
-      created = await ipc.writeNoteIfMissing(relPath, "", this.epoch());
+      // With the note's id: a put-back placeholder is that note, and indexed
+      // without it the file got a fresh id the server never knew, so a later
+      // delete of the real id found no local note and the file came back.
+      created = await ipc.writeNoteIfMissing(relPath, "", this.epoch(), docId);
     } catch (e) {
       if (ipc.isVaultMismatch(e)) return false;
       console.warn(`[registry] putting back ${relPath} failed`, e);

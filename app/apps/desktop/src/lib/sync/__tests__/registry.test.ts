@@ -80,7 +80,7 @@ describe("VaultRegistry.reconcile — vault adoption (joining member)", () => {
     // Server-only note materialized locally so the sidebar shows it. The third
     // argument is the vault-epoch pin (null here — no VaultScope in this unit
     // test); in the app it is what makes Rust refuse the write after a switch.
-    expect(vi.mocked(ipc.writeNoteIfMissing)).toHaveBeenCalledWith("Team/hello.md", "", null);
+    expect(vi.mocked(ipc.writeNoteIfMissing)).toHaveBeenCalledWith("Team/hello.md", "", null, expect.any(String));
     expect(reg.getMapping("Team/hello.md")).toEqual({ vaultId: "v-owner", docId: "n1" });
     expect(reg.healthInventory()).toEqual({
       hasServerVault: true,
@@ -281,7 +281,7 @@ describe("VaultRegistry.reconcile — seeding and materialization rules", () => 
     };
     await reconcileWithTree(reg, { organizationId: ORG, vaultName: "laptop" }, tree);
     expect(vi.mocked(ipc.writeNoteIfMissing)).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(ipc.writeNoteIfMissing)).toHaveBeenCalledWith("Shared.md", "", null);
+    expect(vi.mocked(ipc.writeNoteIfMissing)).toHaveBeenCalledWith("Shared.md", "", null, expect.any(String));
   });
 
   // ── The 428-note regression ────────────────────────────────────────────────
@@ -397,7 +397,7 @@ describe("VaultRegistry.reconcile — seeding and materialization rules", () => 
     await reconcileWithTree(reg, { organizationId: ORG, vaultName: "laptop" }, emptyTree());
 
     // It tried — and the create-only command refused, without failing the run.
-    expect(vi.mocked(ipc.writeNoteIfMissing)).toHaveBeenCalledWith("Context/brand.md", "", null);
+    expect(vi.mocked(ipc.writeNoteIfMissing)).toHaveBeenCalledWith("Context/brand.md", "", null, expect.any(String));
     expect(vi.mocked(ipc.writeNote)).not.toHaveBeenCalled();
     expect(reg.hasFailures()).toBe(false);
   });
@@ -479,7 +479,7 @@ describe("VaultRegistry.reconcile — seeding and materialization rules", () => 
 
     // Create-only first, ALWAYS — that guard is what makes a wrong "server-only"
     // verdict cost nothing — and only then the content.
-    expect(vi.mocked(ipc.writeNoteIfMissing)).toHaveBeenCalledWith("Deleted.md", "", null);
+    expect(vi.mocked(ipc.writeNoteIfMissing)).toHaveBeenCalledWith("Deleted.md", "", null, expect.any(String));
     expect(hydrated).toEqual([{ docId: "n1", path: "Deleted.md" }]);
   });
 
@@ -532,7 +532,7 @@ describe("VaultRegistry.reconcile — seeding and materialization rules", () => 
     const reg = new VaultRegistry(api);
     await reconcileWithTree(reg, { organizationId: ORG, vaultName: "laptop" }, emptyTree());
 
-    expect(vi.mocked(ipc.writeNoteIfMissing)).toHaveBeenCalledWith("Mine.md", "", null);
+    expect(vi.mocked(ipc.writeNoteIfMissing)).toHaveBeenCalledWith("Mine.md", "", null, expect.any(String));
     expect(vi.mocked(ipc.rebindNoteId)).not.toHaveBeenCalled();
   });
 
@@ -603,7 +603,7 @@ describe("VaultRegistry.reconcile — seeding and materialization rules", () => 
     });
 
     await reconcileWithTree(reg, { organizationId: ORG, vaultName: "laptop" }, emptyTree());
-    expect(vi.mocked(ipc.writeNoteIfMissing)).toHaveBeenCalledWith("Teammate.md", "", null);
+    expect(vi.mocked(ipc.writeNoteIfMissing)).toHaveBeenCalledWith("Teammate.md", "", null, expect.any(String));
     expect(reg.hasFailures()).toBe(false);
   });
 

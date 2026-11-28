@@ -236,7 +236,7 @@ describe("disk deletes — a refused delete is put back", () => {
     const propagated = await propagate.call(host(reg), [d], scope);
 
     expect(propagated).toEqual([]);
-    expect(ipc.writeNoteIfMissing).toHaveBeenCalledWith(THEIRS, "", null);
+    expect(ipc.writeNoteIfMissing).toHaveBeenCalledWith(THEIRS, "", null, expect.any(String));
     expect(materializeContent).toHaveBeenCalledWith(serverId(THEIRS), THEIRS);
     // Its placeholder's watcher echo is ours, owed exactly once.
     expect(reg.consumeMaterialized(THEIRS)).toBe(true);
@@ -263,7 +263,7 @@ describe("disk deletes — a refused delete is put back", () => {
       const h = host(reg);
       const propagated = await propagate.call(h, [d], scope);
       expect(propagated).toEqual([]);
-      expect(ipc.writeNoteIfMissing).toHaveBeenCalledWith(THEIRS, "", null);
+      expect(ipc.writeNoteIfMissing).toHaveBeenCalledWith(THEIRS, "", null, expect.any(String));
       expect(materializeContent).toHaveBeenCalledWith(serverId(THEIRS), THEIRS);
       expect(reg.getMapping(THEIRS)?.docId).toBe(serverId(THEIRS));
       expect(state.singleDeletes).toEqual([serverId(THEIRS)]);

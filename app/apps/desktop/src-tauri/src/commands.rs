@@ -2096,13 +2096,22 @@ pub async fn write_note_if_missing(
     path: String,
     content: String,
     expected_epoch: Option<u64>,
+    doc_id: Option<String>,
 ) -> AppResult<bool> {
     let (vault, index) = require_vault_at(&state, expected_epoch)?;
     if !notefile::write_note_if_missing(&vault, &path, &content)? {
         return Ok(false);
     }
     let abs = vault::resolve_in_vault(&vault, &path)?;
-    index.lock().unwrap().index_note(&vault, &abs)?;
+    let guard = index.lock().unwrap();
+    guard.index_note(&vault, &abs)?;
+    // A placeholder for a known note (a materialize, a refused delete put
+    // back) is that note: key its row by the note's id, never a fresh one.
+    if let Some(doc_id) = doc_id.as_deref() {
+        if let Err(e) = guard.adopt_writer_id(&path, doc_id) {
+            log::warn!("[index] couldn't key {path} by its doc id: {e}");
+        }
+    }
     Ok(true)
 }
 

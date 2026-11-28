@@ -518,11 +518,13 @@ export const writeNoteIfMissing = (
   path: string,
   content: string,
   expectedEpoch?: VaultEpoch,
+  docId?: string,
 ) =>
   invoke<boolean>("write_note_if_missing", {
     path,
     content,
     expectedEpoch: expectedEpoch ?? null,
+    docId: docId ?? null,
   });
 export const createNote = (parent: string, name: string, expectedEpoch?: VaultEpoch) =>
   invoke<string>("create_note", { parent, name, expectedEpoch: expectedEpoch ?? null });
