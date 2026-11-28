@@ -5901,15 +5901,17 @@ export class VaultRegistry {
     // Pruning `pushed` by `byDocId` alone erased that confirmation in between,
     // which is how already-synced notes turned into permanent "left on disk"
     // orphans with an error badge that never cleared.
+    // A doc a rule hides (parked) keeps both, like its CRDT (`crdtKeepIds`):
+    // dropped, un-hiding read everything it had received as this device's
+    // own unsent work, and a later access change said "your unsent changes
+    // went" about nothing.
+    const kept = (docId: string) =>
+      this.byDocId.has(docId) || this.baselineDocs.has(docId) || this.parkedDocs.has(docId);
     for (const docId of [...this.pushed]) {
-      if (!this.byDocId.has(docId) && !this.baselineDocs.has(docId)) {
-        this.pushed.delete(docId);
-      }
+      if (!kept(docId)) this.pushed.delete(docId);
     }
     for (const docId of [...this.ackedSvs.keys()]) {
-      if (!this.byDocId.has(docId) && !this.baselineDocs.has(docId)) {
-        this.ackedSvs.delete(docId);
-      }
+      if (!kept(docId)) this.ackedSvs.delete(docId);
     }
     checkpoint.touch();
     await checkpoint.flush();
@@ -8368,15 +8370,17 @@ export class VaultRegistry {
    *  baseline (see the pass-end prune in `syncStructure` for why the baseline
    *  keeps a confirmation alive until the file actually leaves). */
   private prunePushed(): void {
+    // A doc a rule hides (parked) keeps both, like its CRDT (`crdtKeepIds`):
+    // dropped, un-hiding read everything it had received as this device's
+    // own unsent work, and a later access change said "your unsent changes
+    // went" about nothing.
+    const kept = (docId: string) =>
+      this.byDocId.has(docId) || this.baselineDocs.has(docId) || this.parkedDocs.has(docId);
     for (const docId of [...this.pushed]) {
-      if (!this.byDocId.has(docId) && !this.baselineDocs.has(docId)) {
-        this.pushed.delete(docId);
-      }
+      if (!kept(docId)) this.pushed.delete(docId);
     }
     for (const docId of [...this.ackedSvs.keys()]) {
-      if (!this.byDocId.has(docId) && !this.baselineDocs.has(docId)) {
-        this.ackedSvs.delete(docId);
-      }
+      if (!kept(docId)) this.ackedSvs.delete(docId);
     }
   }
 
