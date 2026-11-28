@@ -822,8 +822,13 @@ impl Index {
             seen_notes.insert(rel.clone());
 
             match indexed.get(&rel) {
-                // Unchanged since the last index — skip the read + parse.
-                Some((id, mtime, _)) if *mtime == disk_mtime => {
+                // Unchanged since the last index — skip the read + parse. Unless
+                // another file now sits at the path: mtimes have one-second
+                // granularity, so two same-named notes whose folders traded
+                // names while the app was closed (written in the same second)
+                // kept each other's text here, the closed-app drift check never
+                // saw it and the folder swap had no evidence.
+                Some((id, mtime, _)) if *mtime == disk_mtime && !Self::other_file_at(&tx, id, abs)? => {
                     Self::remember_file_identity(&tx, id, &rel, abs)?;
                 }
                 // Changed — re-index in place, preserving the doc_id. A file
@@ -2151,6 +2156,20 @@ impl Index {
                 r.get::<_, String>(0)
             })
             .optional()?)
+    }
+
+    /// True when the file at `abs` is provably not the one last indexed for
+    /// `id` (both identities known and different).
+    fn other_file_at(tx: &Connection, id: &str, abs: &Path) -> AppResult<bool> {
+        let recorded: Option<String> = tx
+            .query_row(
+                "SELECT file_id FROM note_file_identity WHERE doc_id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(recorded) = recorded else { return Ok(false) };
+        Ok(note_file_identity::identity(abs).is_some_and(|now| now != recorded))
     }
 
     fn remember_file_identity(tx: &Connection, id: &str, rel: &str, abs: &Path) -> AppResult<()> {
@@ -4775,6 +4794,34 @@ mod tests {
         let idx = Index::open(v).unwrap();
         idx.rebuild(v).unwrap();
         assert_eq!(idx.id_for_path(&idx.conn, "Moved/Dashboard.html").unwrap(), Some(server_id));
+    }
+
+    #[test]
+    fn rebuild_reads_a_file_that_traded_places_within_the_same_second() {
+        let tmp = tempfile::tempdir().unwrap();
+        let v = tmp.path();
+        write_note(v, "A/readme.md", "alpha").unwrap();
+        write_note(v, "B/readme.md", "beta").unwrap();
+        let when = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+        for rel in ["A/readme.md", "B/readme.md"] {
+            std::fs::OpenOptions::new().write(true).open(v.join(rel)).unwrap().set_modified(when).unwrap();
+        }
+        let idx = Index::open(v).unwrap();
+        idx.rebuild(v).unwrap();
+        let sha = |p: &str| -> (String, String) {
+            idx.conn
+                .query_row("SELECT id, sha256 FROM notes WHERE path = ?1", params![p], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+        };
+        let (a_id, a_sha) = sha("A/readme.md");
+        let (b_id, b_sha) = sha("B/readme.md");
+        std::fs::rename(v.join("A"), v.join("t")).unwrap();
+        std::fs::rename(v.join("B"), v.join("A")).unwrap();
+        std::fs::rename(v.join("t"), v.join("B")).unwrap();
+        idx.rebuild(v).unwrap();
+        // The path keeps its row; its content is the file now there.
+        assert_eq!(sha("A/readme.md"), (a_id, b_sha));
+        assert_eq!(sha("B/readme.md"), (b_id, a_sha));
     }
 
     #[test]

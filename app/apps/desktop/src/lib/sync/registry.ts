@@ -4056,9 +4056,25 @@ export class VaultRegistry {
     serverFolders: RegisteredFolder[],
     serverNotes: RegisteredNote[],
     folderTombstones: readonly string[] | null,
+    titles?: () => Promise<ipc.NoteTitle[]>,
   ): Promise<Map<string, string>> {
     const out = new Map<string, string>();
     if (this.folderByPath.size === 0 || localFolders.length === 0) return out;
+    // The local index carries a note's id with its file (filesystem identity),
+    // so a note EDITED while the folder moved still proves the move: by bytes
+    // alone a one-note folder edited while closed never paired, its old path
+    // came back from the server and the edited copy stayed unsynced.
+    let indexAt: Map<string, string> | null | undefined;
+    const indexPathOf = async (docId: string): Promise<string | undefined> => {
+      if (indexAt === undefined) {
+        try {
+          indexAt = titles ? new Map((await titles()).map((t) => [t.id, t.path] as const)) : null;
+        } catch {
+          indexAt = null;
+        }
+      }
+      return indexAt?.get(docId);
+    };
     const under = (p: string, root: string) => p === root || p.startsWith(root + "/");
     const topmost = (paths: readonly string[]) =>
       paths.filter((p) => !paths.some((q) => q !== p && under(p, q)));
@@ -4210,6 +4226,12 @@ export class VaultRegistry {
         const need = Math.ceil(total * FOLDER_MOVE_MIN_RATIO);
         if (matched.size + matchedFiles.size + present.length + filesPresent.length < need) continue; // no hashing at all
         for (const n of present) {
+          const carried = await indexPathOf(n.docId);
+          if (this.stale()) return false;
+          if (carried !== undefined && samePath(carried, at(n.relPath))) {
+            matched.add(n.docId);
+            continue;
+          }
           const a = await docSha(n.docId);
           if (this.stale()) return false;
           if (a == null) continue;
@@ -5176,6 +5198,7 @@ export class VaultRegistry {
       serverFolders,
       serverNotes,
       folderRegistry.tombstones,
+      titles,
     );
     if (this.stale()) return false;
     if (movedFolders.size > 0) mutated = true;
@@ -7526,6 +7549,7 @@ export class VaultRegistry {
       baseOf: (id) => bases.get(id),
       shaAt: (p) => shas.get(pathKey(p)),
     }).filter((r) => r.length === 2 || features.has(FOLDER_CYCLE));
+    if (rings.length > 0) console.info(`[registry] folder swap check: ${present.length} folders, ${rings.length} ring(s)`);
     let changed = false;
     for (const ring of rings) {
       if (this.stopRun() || this.stale()) break;
