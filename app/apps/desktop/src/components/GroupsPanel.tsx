@@ -622,10 +622,11 @@ function NewGroupWizard({ orgId, groups, candidates, myUserId, template, onClose
       {error && <div className="auth-error">{error}</div>}
       <div className="invite-foot">
         {step !== "people" ? (
-          <button type="button" className="ghost-pill" onClick={() => { if (step === "own") { setHeld(null); setStep("access"); } else setStep("people"); }}>← Back</button>
+          <div className="confirm-actions">
+            <button type="button" className="ghost-pill" onClick={() => { if (step === "own") { setHeld(null); setStep("access"); } else setStep("people"); }}>← Back</button>
+          </div>
         ) : <span />}
         <div className="confirm-actions">
-          <button type="button" className="ghost-pill" onClick={close}>Cancel</button>
           {step === "people" ? (
             <AsyncButton className="primary" spinnerTone="on-accent" onClick={next}>Next</AsyncButton>
           ) : step === "own" ? (

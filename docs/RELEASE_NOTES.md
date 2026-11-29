@@ -26,6 +26,8 @@
 
 ## 0.1.114
 
+video: https://youtu.be/dInClsVjQEA "Team Second Brain for Agencies"
+
 - **Access groups.** Put people in groups like Sales or Contractors and give the whole group access in one place. Start from a template, and join codes can add new people straight to a group.
 - **Clear access for each person.** Everyone has their own level: Can edit everything, Can view everything, or only what's shared. Their profile shows where each part of their access comes from.
 - **Choose what syncs.** A .baaldaignore file in the vault decides what stays on your computer, and code files now sync too.

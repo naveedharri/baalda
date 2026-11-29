@@ -145,11 +145,11 @@ describe("New access group: two steps, created only at the end", () => {
     expect(onSaved).toHaveBeenCalledWith("g1");
   });
 
-  it("Cancel on step 2 deletes the group: nothing was created for anyone", async () => {
+  it("Closing on step 2 (the ×) deletes the group: nothing was created for anyone", async () => {
     const { onClose, onSaved } = await open();
     await act(async () => button("Next").click());
     await settle();
-    await act(async () => button("Cancel").click());
+    await act(async () => button("×").click());
     await settle();
     expect(api.deleteGroup).toHaveBeenCalledWith("org-1", "g1");
     expect(onClose).toHaveBeenCalled();
