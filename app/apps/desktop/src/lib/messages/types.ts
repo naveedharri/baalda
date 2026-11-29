@@ -58,6 +58,8 @@ export interface DeliveredMessage {
   vaultName: string | null;
   showCount: number;
   lastShownAt: string | null;
+  /** Built into the app (`firstSyncKeyPrompt.ts`), not from the server: no receipts. */
+  local?: true;
 }
 
 export type MessageReceiptEvent = "shown" | "snooze" | "dismiss" | "done";

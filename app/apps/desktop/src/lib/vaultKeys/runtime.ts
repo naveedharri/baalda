@@ -17,6 +17,7 @@ import { decodeSecret, encodeCrockford, newSecret, secretHash, type SecretPurpos
 import { getKeychainString, joinSecretName, setKeychainString } from "./store";
 import { runFreshAccountKey, type FreshKeyResult } from "./recovery";
 import { reportSavedFlagOnce } from "./reportSavedFlag";
+import { oweKeyPrompt } from "./keyPromptOwed";
 import {
   createVaultKeySession,
   type AccountKeysState,
@@ -223,6 +224,12 @@ export function onVaultKeyEvent(cb: (e: VaultKeyEvent) => void): () => void {
   return () => listeners.delete(cb);
 }
 const emit = (e: VaultKeyEvent) => {
+  // This device just keyed the vault: the save-your-key popup is owed once,
+  // after its first sync settles (`messages/firstSyncKeyPrompt.ts`).
+  if (e.kind === "vault" && e.state.state === "ready" && e.state.created) {
+    oweKeyPrompt(e.vaultId);
+    console.info("[vault-keys] vault keyed here: save-your-key popup owed after the first sync");
+  }
   for (const cb of listeners) cb(e);
 };
 
