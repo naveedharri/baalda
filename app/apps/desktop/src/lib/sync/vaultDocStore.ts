@@ -372,6 +372,78 @@ export class VaultDocStore implements DocUpdateSink {
     }
   }
 
+  /** Docs with a resident bridge (the hot tier). */
+  residentIds(): string[] {
+    return [...this.hot.keys()];
+  }
+
+  /**
+   * Retire a resident bridge WITHOUT writing its file. For a doc whose file a
+   * folder swap just moved away from under it: the path it holds now names the
+   * OTHER folder's same-named note, and a write there (or the merge its
+   * compare-and-swap falls back to) put one note's text into the other. Its ops
+   * are persisted first; {@link writeOut} puts the text where the doc lives now.
+   * True when one was resident.
+   */
+  async releaseWithoutWrite(docId: string): Promise<boolean> {
+    const entry = this.hot.get(docId);
+    // A pinned bridge carries an upload's provider: never pulled from under it.
+    if (!entry || entry.pinned) return false;
+    this.hot.delete(docId);
+    const i = this.recent.indexOf(docId);
+    if (i !== -1) this.recent.splice(i, 1);
+    entry.bridge.cancelEgest();
+    const seen = entry.bridge.diskSeenHash;
+    if (seen) this.retiredSeen.set(docId, seen);
+    const done = (async () => {
+      try {
+        await entry.bridge.whenPersisted();
+      } finally {
+        entry.bridge.destroy();
+      }
+    })();
+    this.holdUntil(docId, done);
+    await done.catch(() => {});
+    return true;
+  }
+
+  /** docId → the file hash its retired bridge last saw (see {@link releaseWithoutWrite}). */
+  private readonly retiredSeen = new Map<string, string>();
+
+  /**
+   * After {@link releaseWithoutWrite}: on the doc's cold chain, write its text
+   * at the path the registry gives NOW, but only into a file that still holds
+   * exactly the bytes the retired bridge last saw (it moved with its folder and
+   * nobody touched it: merely behind). Anything else is left for the watcher.
+   * Queue it BEFORE that doc's parked updates: their cold apply then finds a
+   * file that is up to date instead of one behind the doc.
+   */
+  writeOut(docId: string): Promise<void> {
+    const prev = this.coldChains.get(docId) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(() => this.coldWriteOut(docId));
+    const chain: Promise<void> = run.finally(() => {
+      if (this.coldChains.get(docId) === chain) this.coldChains.delete(docId);
+    });
+    this.coldChains.set(docId, chain);
+    return chain;
+  }
+
+  private async coldWriteOut(docId: string): Promise<void> {
+    const seen = this.retiredSeen.get(docId);
+    this.retiredSeen.delete(docId);
+    // Resident again (opened meanwhile): that bridge owns the file now.
+    if (!seen || this.destroyed || docId === this.suppressed || this.hot.has(docId)) return;
+    const path = this.resolvePath(docId);
+    if (!path) return;
+    const bridge = await NoteBridge.open(this.io, { docId, path, seedFromFile: false });
+    try {
+      await bridge.writeIfFileIs(seen);
+    } finally {
+      await bridge.whenPersisted();
+      bridge.destroy();
+    }
+  }
+
   drop(docId: string): void {
     const entry = this.hot.get(docId);
     if (entry) {

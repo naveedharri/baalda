@@ -283,6 +283,10 @@ export class NoteBridge {
   get lastHash(): string | null {
     return this.lastWrittenHash;
   }
+  /** The hash of the file bytes this bridge last saw on disk (its compare-and-swap base), or null. */
+  get diskSeenHash(): string | null {
+    return this.observed?.hash ?? this.lastWrittenHash;
+  }
 
   /**
    * Open a note: hydrate the Y.Doc from persisted CRDT state, or seed it from
@@ -1237,6 +1241,29 @@ export class NoteBridge {
    * atomic write, the retry backoff and the echo-hash bookkeeping all apply.
    * Resolves true iff the file now holds the doc's bytes.
    */
+  /**
+   * Write the doc out ONLY if the file still holds exactly the bytes that hash
+   * to `expected`: nobody touched it, so it is merely behind the doc (a folder
+   * swap retired this doc's bridge before its write could land). Anything else
+   * is left alone for the watcher, never merged here: an older file diffed
+   * into a newer doc turns the doc's newest text into deletions. True when written.
+   */
+  async writeIfFileIs(expected: string): Promise<boolean> {
+    if (this.destroyed) return false;
+    let fileText: string;
+    try {
+      fileText = await this.io.readFile(this._path);
+    } catch {
+      return false;
+    }
+    if ((await this.hash(fileText)) !== expected) return false;
+    if (fileText === this.text.toString()) {
+      this.abandonPull(false);
+      return false;
+    }
+    return this.writeThrough();
+  }
+
   async writeThrough(): Promise<boolean> {
     if (this.destroyed) return false;
     // The caller wants the doc on disk now (a placeholder to fill): that ends

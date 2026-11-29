@@ -2496,7 +2496,56 @@ export class SyncManager implements InboundHost {
     if (this.swapWatch.size >= 2) {
       console.info(`[sync] ${this.swapWatch.size} folders changed together: checking for a swap`);
       this.registry.hintFolderSwapCheck?.();
+      this.retireSwapResidents();
     }
+  }
+
+  /** Docs retired by {@link retireSwapResidents}, written out once the check settles. */
+  private swapRetired = new Set<string>();
+  /** Docs whose held update was already logged for the current check. */
+  private swapHeldLogged = new Set<string>();
+
+  /** A swap check is due and the folders it watches are fresh. */
+  private swapCheckPending(): boolean {
+    return this.swapWatch.size >= 2 && this.registry.swapCheckOwed?.() === true;
+  }
+
+  /**
+   * Background bridges under folders that may have traded names stop touching
+   * their files now. Each still names its OLD path, which after a swap holds
+   * the other folder's same-named note: a teammate's edit arriving in that
+   * second made it write there, its compare-and-swap then merged the other
+   * note's text in, and both notes ended up with the wrong text. Retired
+   * without a write (their ops are persisted), and written out where they live
+   * once the check has settled.
+   */
+  private retireSwapResidents(): void {
+    const store = this.docStore;
+    if (!store) return;
+    const open = store.suppressedDoc();
+    for (const id of store.residentIds()) {
+      if (id === open || this.swapRetired.has(id)) continue;
+      const p = this.registry.pathForDocId(id);
+      if (!p || !this.swapHolds(p)) continue;
+      this.swapRetired.add(id);
+      void store.releaseWithoutWrite(id).catch((e) => console.warn("[sync] couldn't retire a bridge for the swap check", e));
+    }
+  }
+
+  /** The registry ran (or gave up) a due swap check: what waited for it goes now. */
+  swapCheckSettled(): void {
+    const scope = this.scope;
+    if (!scope?.isCurrent()) return;
+    this.settleParkedDocs(scope, null, 0);
+  }
+
+  private writeOutSwapRetired(store: VaultDocStore): void {
+    if (this.swapCheckPending()) return;
+    this.swapHeldLogged.clear();
+    if (this.swapRetired.size === 0) return;
+    const ids = [...this.swapRetired];
+    this.swapRetired.clear();
+    for (const id of ids) void store.writeOut(id).catch((e) => console.warn("[sync] couldn't write a note out after the swap check", e));
   }
 
   /** Is a change to this path held for the swap check? (The open note's own
@@ -5558,6 +5607,7 @@ export class SyncManager implements InboundHost {
   private settleParkedDocs(scope: VaultScope, markedOn: VaultDocStore | null, mark: number): void {
     const store = this.docStore;
     if (!store) return;
+    this.writeOutSwapRetired(store);
     void store
       .settleParked(store === markedOn ? mark : 0)
       .then(() => {
@@ -8093,6 +8143,9 @@ export class SyncManager implements InboundHost {
     this.goneFolders.clear();
     this.folderCandidates.clear();
     this.removedWhilePairing.clear();
+    // Ids of the vault we are leaving (its store retires with it).
+    this.swapRetired.clear();
+    this.swapHeldLogged.clear();
     for (const t of this.emptyRefills.values()) clearTimeout(t);
     this.emptyRefills.clear();
     this.rootMissing = false;
@@ -8424,6 +8477,19 @@ export class SyncManager implements InboundHost {
       },
       holdUpdates: (docId) => {
         if (this.pendingDiskDeletes.has(docId) || this.drainingDocs.has(docId)) return true;
+        // Two folders around it may have traded names: the path the registry
+        // still gives holds the OTHER folder's same-named note until the swap
+        // check has run (`swapCheckSettled` applies these where it lives then).
+        if (this.swapCheckPending()) {
+          const sp = this.registry.pathForDocId(docId);
+          if (sp && this.swapHolds(sp)) {
+            if (!this.swapHeldLogged.has(docId)) {
+              this.swapHeldLogged.add(docId);
+              console.info(`[sync] ${sp}: a teammate's update waits for the folder swap check`);
+            }
+            return true;
+          }
+        }
         // A registered folder around it vanished and the drain has not judged
         // it yet (a folder rename or delete): same hold as a note's own delete.
         if (this.goneFolders.size === 0) return false;

@@ -589,6 +589,8 @@ export interface InboundHost {
    * today's two-step flow (register, then push).
    */
   serverFeatures?(): Promise<ReadonlySet<string>>;
+  /** A due folder swap check ran, or was given up: updates held for it may land. */
+  swapCheckSettled?(): void;
   /**
    * The one-step create state for a note about to register: its local CRDT
    * encoded, or — when the local doc is empty — a THROWAWAY doc seeded from the
@@ -5184,7 +5186,14 @@ export class VaultRegistry {
 
     // 0a. Two folders that swapped names (`folderSwap.ts`): one server swap,
     //     before anything below reads their notes as moved one by one.
-    if (await this.pairFolderSwaps(folders, serverFolders, serverNotes, titles)) mutated = true;
+    const swapWasOwed = this.swapHints;
+    this.swapChecking = swapWasOwed;
+    try {
+      if (await this.pairFolderSwaps(folders, serverFolders, serverNotes, titles)) mutated = true;
+    } finally {
+      this.swapChecking = false;
+    }
+    if (swapWasOwed && !this.swapHints) this.host?.swapCheckSettled?.();
     if (this.stale()) return false;
     if (this.swapPutBack) {
       // The disk changed under this pass's listing: the next pass reads it again.
@@ -7502,8 +7511,14 @@ export class VaultRegistry {
    *  pushes and the disk-delete drain wait for it, or each note of a swapped
    *  pair would go up as an edit or a move of its own first. */
   swapCheckOwed(): boolean {
-    return this.swapHints && Date.now() - this.swapHintAt < 15_000;
+    // While a check runs too: it spends the hint before its server call, and a
+    // teammate's update landing in that call must still wait for the remap, or
+    // it is written at the old path, over the other folder's same-named note.
+    return this.swapChecking || (this.swapHints && Date.now() - this.swapHintAt < 15_000);
   }
+
+  /** A swap check is between reading the hint and finishing its remap. */
+  private swapChecking = false;
 
   /**
    * Two mapped folders that traded names on this disk become ONE server swap

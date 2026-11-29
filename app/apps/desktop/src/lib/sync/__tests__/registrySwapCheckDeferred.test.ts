@@ -157,6 +157,25 @@ describe("VaultRegistry — a folder swap check a pass could not run", () => {
     expect(api.updateFolder).not.toHaveBeenCalled();
   });
 
+  it("the check stays due while its server call runs, until the remap is done", async () => {
+    const { api, reg } = await setup(async () => SWAP);
+    let duringCall: boolean | null = null;
+    const settled = vi.fn();
+    (reg as unknown as { host: InboundHost }).host.swapCheckSettled = settled;
+    const swap = api.swapFolders.getMockImplementation()!;
+    api.swapFolders.mockImplementation(async (a: string, b: string) => {
+      // A teammate's update landing now must still wait: the maps are old.
+      duringCall = reg.swapCheckOwed();
+      expect(reg.getMapping("A/readme.md")?.docId).toBe("ra");
+      return swap(a, b);
+    });
+    await reg.pull();
+    expect(duringCall).toBe(true);
+    expect(reg.swapCheckOwed()).toBe(false);
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(reg.getMapping("A/readme.md")?.docId).toBe("rb");
+  });
+
   it("server features that could not be read keep it due too", async () => {
     let calls = 0;
     const { api, reg } = await setup(async () => (++calls === 1 ? new Set<string>() : SWAP));
