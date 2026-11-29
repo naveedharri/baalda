@@ -8173,6 +8173,11 @@ export class VaultRegistry {
     }
   }
 
+  /** Every registered folder path (the sidebar's dot on an empty folder). */
+  mappedFolderPaths(): string[] {
+    return [...this.folderByPath.keys()];
+  }
+
   /** Registered folder paths at or under `path`, deepest first. */
   mappedFoldersUnder(path: string): string[] {
     const root = pathKey(path);

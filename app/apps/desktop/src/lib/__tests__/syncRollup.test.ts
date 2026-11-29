@@ -579,3 +579,25 @@ describe("local-only rows say why", () => {
     });
   });
 });
+
+describe("empty folders the server holds", () => {
+  const base = { docIdByPath: { "A/n.md": "d1" }, docSyncState: { d1: "synced" as DocSyncState }, localNotePaths: ["A/n.md"], serverSettled: true };
+
+  it("an empty folder on the server gets the green dot", () => {
+    const index = buildTreeSyncIndex({ ...base, serverFolders: ["A", "Empty", "A/Sub"] });
+    expect(rowSyncMark({ path: "Empty", isDir: true }, index)).toEqual({ state: "synced", progress: null, title: "Empty folder, on the server" });
+    expect(rowSyncMark({ path: "A/Sub", isDir: true }, index)?.state).toBe("synced");
+    // A folder with notes keeps its counted summary.
+    expect(index.folders.get("A")?.total).toBe(1);
+  });
+
+  it("stays a dot, not a counter, during a run", () => {
+    const index = buildTreeSyncIndex({ ...base, serverFolders: ["Empty"] });
+    expect(rowSyncMark({ path: "Empty", isDir: true }, index, true)?.state).toBe("synced");
+  });
+
+  it("an empty folder only this computer knows draws nothing", () => {
+    const index = buildTreeSyncIndex({ ...base, serverFolders: [] });
+    expect(rowSyncMark({ path: "Empty", isDir: true }, index)).toBeNull();
+  });
+});

@@ -98,7 +98,8 @@ export interface TreeSyncIndex {
    */
   files: Map<string, DocSyncState>;
   /** Folder relPath → roll-up over its notes AND files. Folders holding neither
-   *  are ABSENT, so they render no indicator rather than a meaningless "0 of 0". */
+   *  are ABSENT (no indicator rather than a meaningless "0 of 0"), unless the
+   *  server holds them (`TreeSyncInput.serverFolders`): then synced, total 0. */
   folders: Map<string, FolderSyncSummary>;
   /** The whole vault's roll-up (the root folder), or null when it holds nothing
    *  that syncs. */
@@ -163,6 +164,14 @@ export interface TreeSyncInput {
    * `syncManager.syncFailures()`. Default false, so `failed` keeps counting.
    */
   failuresAsSynced?: boolean;
+  /**
+   * Folder paths the server holds (`registry.mappedFolderPaths()`). A folder
+   * with no notes or files has nothing to count, so before 2026-11-29 it drew no
+   * dot at all, even once the server had it. Listed here, an empty one reads
+   * synced ("Empty folder, on the server"). A folder only this computer knows
+   * still draws nothing.
+   */
+  serverFolders?: Iterable<string>;
 }
 
 function parentDir(path: string): string {
@@ -286,6 +295,15 @@ export function buildTreeSyncIndex(input: TreeSyncInput): TreeSyncIndex {
     const summary = summarize(c);
     if (dir === "") vault = summary;
     else folders.set(dir, summary);
+  }
+  // Empty folders the server holds: nothing to count, and nothing outstanding.
+  for (const dir of input.serverFolders ?? []) {
+    if (dir === "" || folders.has(dir)) continue;
+    folders.set(dir, {
+      total: 0, synced: 0, pending: 0, failed: 0, unreported: 0, unsent: 0,
+      state: "synced",
+      percent: 100,
+    });
   }
   // Lower-cased path → the row's tooltip (why it is on this computer only).
   const localOnly = new Map<string, string>();
@@ -415,6 +433,7 @@ export function folderSyncTitle(
   progress: { done: number; total: number } | null = null,
 ): string {
   if (progress) return `Syncing ${progress.done} of ${plural(progress.total, "file")}`;
+  if (s.total === 0) return "Empty folder, on the server";
   return `All ${plural(s.total, "file")} synced`;
 }
 

@@ -462,6 +462,11 @@ export function FileTree() {
         ].join("\u0000")
       : "",
   );
+  // Folders the server holds, so an empty one still gets its green dot. One
+  // string, read like `localOnlyKey`: a new list only when a pass changed it.
+  const serverFoldersKey = useStore((s) =>
+    s.syncEnabled ? syncManager.registry.mappedFolderPaths().sort().join("\u0000") : "",
+  );
   // Waiting for the vault's key: nothing can be confirmed, so no marks (the
   // same reading as offline; the banner says why).
   const keyLocked = useVaultKeyBlocked();
@@ -496,6 +501,7 @@ export function FileTree() {
       // …but a note the server refused to create is not synced, and must not
       // wear the green dot (#414).
       localOnly: localOnlyKey ? localOnlyKey.split("\u0000").map(localOnlyEntry) : [],
+      serverFolders: serverFoldersKey ? serverFoldersKey.split("\u0000") : [],
     });
     // A wave belongs to one run. With none moving there is no counter to draw,
     // and forgetting it here is what stops a finished run's leftovers from
@@ -515,6 +521,7 @@ export function FileTree() {
     localNotePaths,
     vaultPath,
     localOnlyKey,
+    serverFoldersKey,
     keyLocked,
   ]);
 
