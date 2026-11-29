@@ -70,9 +70,11 @@ vault holds the search index and sync state; you can delete it and Baalda rebuil
 
 ## What does the server store? Can Baalda read my notes?
 The server stores the sync history as binary change records, not `.md` files, and each device
-rebuilds its own files from that. Be honest here: the server *can* reconstruct note text; that
-is how server-side search, public links and the MCP endpoint work. Notes are not end-to-end
-encrypted today (at-rest encryption is on the roadmap). If that matters, self-host.
+rebuilds its own files from that. Be honest here: note text, search and history are encrypted at
+rest (AES-256, one key per vault, held only on members' devices), but the running server uses the
+key in memory, which is how server-side search, public links and the MCP endpoint work. So it is
+not end-to-end encrypted. File and attachment contents and file and folder names are not
+encrypted. Baalda keeps no recovery copy of a vault key. If you want full control, self-host.
 
 ## Can I use it with my Obsidian vault?
 Yes. Open the folder. Markdown, folders, `[[wikilinks]]` and `#tags` carry over. Obsidian

@@ -277,12 +277,16 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   the same link to set a password. Sign-up sends a confirmation email but it isn't required to
   sign in yet. No two-factor authentication.
 - Session token lives in the operating system keychain, never in a file.
-- Server stores binary sync records, not `.md` files; but it can reconstruct note text for
-  search, public links and MCP, so it is **not end-to-end encrypted**. At-rest encryption is
-  **Planned**.
+- Server stores binary sync records, not `.md` files, and synced notes are **encrypted at rest**: each synced vault has its own AES-256 key held only on
+  members' devices, and note text, the search index and version history are stored sealed under it.
+  Not sealed: file and attachment contents, titles, file and folder names and paths, sizes,
+  timestamps, membership and sharing records. It is **not end-to-end encrypted**: the running server
+  uses the key in memory for sync, search, public links and MCP. Baalda keeps no recovery copy of a
+  vault key; an owner can save the key from Vault Settings. Details: `docs/VAULT_KEYS.md`.
 - The macOS app is Developer-ID signed and notarized. Auto-updates on every platform are
   verified with Baalda's own signing key.
-- No analytics or tracking in the app or on the site.
+- No analytics or tracking in the app. The website (baalda.com) does use analytics: Google Analytics
+  (cookies), Vercel Web Analytics and a self-hosted cookieless counter, listed on baalda.com/privacy.
 
 ## Platforms and install
 
@@ -342,5 +346,5 @@ use their own name.
 ## Roadmap (Planned, not shipped)
 
 From `docs/STATUS.md` Phase 4: rich WYSIWYG editing, vector/hybrid search, AI as a live CRDT
-peer, at-rest encryption, OAuth beyond Google, iOS. Also not built: comments and mentions,
+peer, end-to-end encryption, OAuth beyond Google, iOS. Also not built: comments and mentions,
 plugins, Office file import.

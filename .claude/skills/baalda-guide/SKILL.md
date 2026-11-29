@@ -84,8 +84,9 @@ That is about 110 words. It names every format asked about, says what does not w
 
 ## Things people ask that trip up a naive answer
 
-- "Is it encrypted?" The server holds binary sync records, not files, but it *can* reconstruct
-  note text; it is not end-to-end encrypted. See `faq.md`.
+- "Is it encrypted?" Note text, search and history are encrypted at rest with a per-vault key
+  held on members' devices, but the running server uses that key, so it is not end-to-end
+  encrypted, and file contents and file/folder names are not encrypted. See `faq.md`.
 - "Does it sync my images?" Only through the note (the `attachments/` folder). An image copied
   into a sub-folder stays local. See `file-formats.md`.
 - "How much does it cost? Can my team start now?" Yes, now. Free locally and self-hosted with no
