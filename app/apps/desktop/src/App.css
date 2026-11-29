@@ -308,7 +308,16 @@ button.primary.hero:hover:not(:disabled) {
   position: relative;
   z-index: 1;
   text-align: center;
-  padding: var(--sp-10) 0;
+  /* Pinned from the top, not centred (2026-11-29): centred, every change
+     below the wordmark (the actions ⇄ a form, the recent list going away)
+     re-centred the stack and shoved the logo up or down. */
+  align-self: start;
+  /* Where centring put the start screen (wordmark + actions + one recent
+     vault + hint ≈ wordmark + 166px), worked out once so it stays there when
+     a form replaces the actions: 50vh - (wordmark height + its 6vh gap +
+     166px) / 2. The wordmark is the fixed column of redesign.css, 200/1144
+     as tall as it is wide. */
+  padding: max(40px, calc(47vh - clamp(380px, 42vw, 670px) * 0.0874 - 83px)) 0 var(--sp-10);
   width: 100%;
   background: transparent;
   border: none;

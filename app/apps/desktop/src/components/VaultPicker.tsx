@@ -69,6 +69,16 @@ const revealTransition = (delay: number) => ({
   duration: 0.7,
   ease: EASE_OUT,
 });
+/** After the first reveal: what comes back when a form closes fades in at
+ *  once (2026-11-29: replaying the splash delay left the screen half empty
+ *  for a second after Cancel). The short delay lets the form fade out first. */
+const RETURN_IN = { delay: 0.1, duration: 0.26, ease: EASE_OUT } as const;
+/** Leaving: quicker than arriving, so the swap never stacks two things up. */
+const QUICK_OUT = { opacity: 0, transition: { duration: 0.12, ease: "easeOut" as const } };
+/** The actions ⇄ form swap: a soft crossfade, no spring (a spring on opacity
+ *  overshoots, which read as a flicker). */
+const SWAP = { duration: 0.22, ease: EASE_OUT } as const;
+const SWAP_OUT = { opacity: 0, y: -4, transition: { duration: 0.12, ease: "easeOut" as const } };
 
 /** Slow ambient drift for one aurora blob; each gets its own phase. */
 function auroraDrift(dx: number, dy: number, duration: number) {
@@ -160,6 +170,13 @@ export function VaultPicker() {
   // buttons upward. A modal reveals everything and moves nothing.
   const [showAllVaults, setShowAllVaults] = useState(false);
   const reduceMotion = useReducedMotion();
+  // The splash reveal runs once; parts shown again later come back quickly.
+  const [introDone, setIntroDone] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setIntroDone(true), (REVEAL_DELAY + 1) * 1000);
+    return () => clearTimeout(t);
+  }, []);
+  const reveal = (delay: number) => (reduceMotion ? undefined : introDone ? RETURN_IN : revealTransition(delay));
 
   // Surface recently opened vaults as one-tap "reopen" affordances.
   //
@@ -613,10 +630,10 @@ export function VaultPicker() {
               <motion.div
                 key="landing"
                 className="picker-landing"
-                initial={reduceMotion ? false : { opacity: 0, y: 8 }}
+                initial={reduceMotion ? false : { opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={reduceMotion ? undefined : { opacity: 0, y: -8 }}
-                transition={SPRING}
+                exit={reduceMotion ? undefined : SWAP_OUT}
+                transition={SWAP}
               >
                 <Spinner size="sm" tone="accent" />
                 <p className="picker-landing-label" role="status">
@@ -631,10 +648,10 @@ export function VaultPicker() {
               <motion.form
                 key="joining"
                 className="new-vault-form"
-                initial={reduceMotion ? false : { opacity: 0, y: 8 }}
+                initial={reduceMotion ? false : { opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={reduceMotion ? undefined : { opacity: 0, y: -8 }}
-                transition={SPRING}
+                exit={reduceMotion ? undefined : SWAP_OUT}
+                transition={SWAP}
                 onSubmit={(e) => {
                   e.preventDefault();
                   void confirmJoin();
@@ -693,10 +710,10 @@ export function VaultPicker() {
               <motion.form
                 key="naming"
                 className="new-vault-form"
-                initial={reduceMotion ? false : { opacity: 0, y: 8 }}
+                initial={reduceMotion ? false : { opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={reduceMotion ? undefined : { opacity: 0, y: -8 }}
-                transition={SPRING}
+                exit={reduceMotion ? undefined : SWAP_OUT}
+                transition={SWAP}
                 onSubmit={(e) => {
                   e.preventDefault();
                   void confirmNewVault();
@@ -752,8 +769,8 @@ export function VaultPicker() {
                 className="vault-primary-actions"
                 initial={reduceMotion ? false : { opacity: 0 }}
                 animate={{ opacity: 1 }}
-                exit={reduceMotion ? undefined : { opacity: 0 }}
-                transition={SPRING}
+                exit={reduceMotion ? undefined : SWAP_OUT}
+                transition={SWAP}
               >
                 <motion.button
                   className="primary hero"
@@ -807,14 +824,15 @@ export function VaultPicker() {
 
         {error && <p className="error">{error}</p>}
 
+        <AnimatePresence>
         {!inFlow && listReady && entries.length > 0 && (
           <motion.div
+            key="recents"
             className="recent-list"
+            exit={reduceMotion ? undefined : QUICK_OUT}
             initial={reduceMotion ? false : { opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={
-              reduceMotion ? undefined : revealTransition(REVEAL_DELAY + 0.15)
-            }
+            transition={reveal(REVEAL_DELAY + 0.15)}
           >
             <p className="recent-heading">Recent vaults</p>
             <div className="recent-scroll">{shownRecents.map(renderEntry)}</div>
@@ -832,12 +850,12 @@ export function VaultPicker() {
 
         {!inFlow && (
           <motion.p
+            key="hint"
             className="hint"
+            exit={reduceMotion ? undefined : QUICK_OUT}
             initial={reduceMotion ? false : { opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={
-              reduceMotion ? undefined : revealTransition(REVEAL_DELAY + 0.3)
-            }
+            transition={reveal(REVEAL_DELAY + 0.3)}
           >
             A vault is any folder of <code>.md</code> files.{" "}
             <button
@@ -870,12 +888,12 @@ export function VaultPicker() {
         */}
         {!inFlow && authStatus !== "signed-in" && (
           <motion.p
+            key="signin"
             className="hint picker-signin"
+            exit={reduceMotion ? undefined : QUICK_OUT}
             initial={reduceMotion ? false : { opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={
-              reduceMotion ? undefined : revealTransition(REVEAL_DELAY + 0.36)
-            }
+            transition={reveal(REVEAL_DELAY + 0.36)}
           >
             Have an account?{" "}
             <button
@@ -895,6 +913,7 @@ export function VaultPicker() {
             to sync and collaborate.
           </motion.p>
         )}
+        </AnimatePresence>
       </div>
 
       {/* Every vault in one scrollable list, grouped by what they ARE: synced
