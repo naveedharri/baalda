@@ -62,11 +62,15 @@ concurrency:
 
 env:
   # Master notarization switch for PUSH events; `workflow_dispatch` overrides it
-  # via the input above. Kept on by default so a tester gets a clean install with
-  # no Gatekeeper prompt — the whole point of a staging build is to rehearse the
-  # real install. Same escape hatch as production: Actions → staging-release →
-  # Run workflow → `notarize: false`.
-  NOTARIZE_ON_PUSH: 'yes'
+  # via the input above. OFF since 2026-11-29: the testers already have the app
+  # and take every build through the updater, which checks our minisign
+  # signature, never Apple's ticket, so the notary queue was only time spent.
+  # The Developer ID signature stays: it is seconds, and it is what keeps the
+  # app the same app to macOS, so its keychain items (sign-in, vault keys) don't
+  # ask for a password after every update. A first install from the .dmg says
+  # "cannot be verified": right-click → Open once. To rehearse a clean install,
+  # Actions → staging-release → Run workflow → `notarize: true`.
+  NOTARIZE_ON_PUSH: 'no'
   # The rolling prerelease tag. Hardcoded in three places that must agree: here,
   # `tagName` below, and the updater endpoint inside
   # app/apps/desktop/src-tauri/tauri.staging.conf.json.

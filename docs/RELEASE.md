@@ -275,7 +275,12 @@ separate application: it installs to `/Applications/Baalda Staging.app`, gets it
 own Dock icon, and Tauri hands it **its own app-config directory**
 (`~/Library/Application Support/com.baalda.context.staging`), so the vault path and
 server URL it remembers never mix with the released app's. macOS builds are
-Developer ID signed and notarized exactly like production, so the install is clean.
+Developer ID signed like production but, since 2026-11-29, NOT notarized on a push
+(`NOTARIZE_ON_PUSH: 'no'`): testers take every build through the updater, which
+checks minisign, never Apple's ticket. The signature stays so macOS keeps seeing the
+same app and its keychain items don't ask for a password after each update. A first
+install from the `.dmg` says "cannot be verified" (right-click → Open once); Run
+workflow with `notarize: true` rehearses a clean install.
 
 Three things that are **not** isolated, in descending order of how much they can
 hurt you:
@@ -305,8 +310,8 @@ newest commit, and the rolling release only ever holds one version — so a newe
 push kills the older run. The cost is throwing away an Apple notarization already
 paid for in wall-clock, which is a fair trade on a test channel and not on a real
 one. Everything else matches production: `max-parallel: 1`, no `timeout-minutes`,
-and the same `notarize: false` escape hatch under Actions → *staging-release* →
-*Run workflow*.
+and the same `notarize` switch under Actions → *staging-release* → *Run workflow*
+(off on a push, see above).
 
 `release.yml` cannot be triggered by a `staging` push — it listens only on `main`
 and `v*` tags. `ci.yml` runs on pushes to `staging` as well as `main`, so the suite
