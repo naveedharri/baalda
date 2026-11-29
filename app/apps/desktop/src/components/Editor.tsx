@@ -344,23 +344,13 @@ function PeerRoster({
  * doc is shared, a HocuspocusProvider syncs it to the server and supplies live
  * cursors + presence; a view-only grant makes the editor read-only.
  */
-/** Redesign preview: view-only as a floating dark chip with who can edit and,
- *  when the owner is on this note right now, an Ask button that pings them. */
-function ViewOnlyChip({
-  reason,
-  peers,
-  onAsk,
-}: {
-  reason: "view" | "removed" | "lapsed";
-  peers: Peer[];
-  onAsk: (peer: Peer) => void;
-}) {
+/** Redesign preview: view-only as a floating dark chip with who can edit
+ *  (no Ask button since 2026-11-30). */
+function ViewOnlyChip({ reason }: { reason: "view" | "removed" | "lapsed" }) {
   const members = useStore((s) => s.members);
   const myId = useStore((s) => s.session?.user.id);
   const owner = members.find((m) => m.role === "owner" && m.userId !== myId);
   const ownerName = owner?.user?.name || owner?.user?.email?.split("@")[0] || null;
-  const ownerHere = owner ? peers.find((p) => p.id === owner.userId) : undefined;
-  const [asked, setAsked] = useState(false);
   const label = reason === "removed" ? "Access removed" : reason === "lapsed" ? "Read only" : "View only";
   return (
     <div className="rd-viewonly" role="status">
@@ -381,11 +371,6 @@ function ViewOnlyChip({
           <span className="rd-viewonly-dot">{ownerName.slice(0, 1).toUpperCase()}</span>
           {ownerName} can edit
         </span>
-      )}
-      {reason === "view" && ownerHere && (
-        <button type="button" className="rd-viewonly-ask" disabled={asked} onClick={() => { onAsk(ownerHere); setAsked(true); }}>
-          {asked ? "Asked" : "Ask"}
-        </button>
       )}
     </div>
   );
@@ -1035,8 +1020,6 @@ export function Editor() {
           ) : readOnly && (
             <ViewOnlyChip
               reason={syncStatus === "no-access" ? "removed" : billingLapsed ? "lapsed" : "view"}
-              peers={peers}
-              onAsk={sendPing}
             />
           )}
           {showToolbar && (

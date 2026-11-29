@@ -1615,9 +1615,6 @@ html:not(.rd-off) .editor-wrap:has(.rd-viewonly)::after {
 .rd-viewonly-label { font-weight: 500; }
 .rd-viewonly-who { display: flex; align-items: center; gap: 6px; color: rgba(255, 255, 255, 0.65); padding: 0 6px 0 10px; border-left: 1px solid rgba(255, 255, 255, 0.15); }
 .rd-viewonly-dot { width: 20px; height: 20px; border-radius: 50%; background: var(--rdc-3f8850, #3f8850); color: #fff; display: grid; place-items: center; font: 600 10px var(--font-body); }
-.rd-viewonly-ask { border: 0; border-radius: 99px; padding: 4px 13px; background: var(--rdc-fbc64a, #fbc64a); color: var(--rd-chip); font: 600 12.5px var(--font-body); cursor: pointer; }
-.rd-viewonly-ask:hover:not(:disabled) { background: var(--rdc-ffd56b, #ffd56b); }
-.rd-viewonly-ask:disabled { background: rgba(255, 255, 255, 0.15); color: #fff; cursor: default; }
 .rd-viewonly:not(:has(.rd-viewonly-ask)) { padding-right: 12px; }
 
 /* ---- Colourful tags: each name keeps its own pastel ---- */
@@ -1748,8 +1745,6 @@ html:not(.rd-off) .account-popover .menu-hint { min-width: 0; overflow: hidden; 
 .rd-viewonly svg { color: var(--rdc-c98a12, #c98a12) !important; }
 .rd-viewonly-msg { color: var(--rdc-8a6a2a, #8a6a2a) !important; }
 .rd-viewonly-who { color: var(--rdc-8a6a2a, #8a6a2a) !important; border-left-color: var(--rdc-f0d48f, #f0d48f) !important; }
-.rd-viewonly-ask { background: var(--rdc-c98a12, #c98a12) !important; color: #fff !important; }
-.rd-viewonly-ask:hover:not(:disabled) { background: var(--rdc-b07a10, #b07a10) !important; }
 
 /* Account menu grows out of the account row: it covers the row, and the
    profile card sits at the bottom exactly where the row was. */
