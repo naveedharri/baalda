@@ -188,6 +188,9 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   everything at once. A group can open the whole vault and still give No access to one folder in
   it; that only limits what this group gives, never anyone's own access or another group's. Someone
   in several groups gets the highest. A group can be set so new members join it automatically.
+  With no groups yet, the page offers templates (Everyone, Onboarding, Leadership, Contractors,
+  Clients, Sales, Marketing, Engineering): each opens New access group with the name, the people
+  and the new-members setting filled in; nothing is created until you finish it.
   Taking someone out of a group, deleting a group, or moving something to No access on a group's
   board asks first and says plainly what will leave people's computers. Creating a group takes two
   steps in one dialog: name and people, then what it can open; nothing reaches anyone until

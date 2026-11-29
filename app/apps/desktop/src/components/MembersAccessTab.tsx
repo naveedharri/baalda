@@ -58,7 +58,7 @@ import { MemberSelectionBar } from "./MemberSelectionBar";
 import { bulkResultLine, chunkIds, headerCheckState, peopleCount, pruneSelection, splitBulkTargets, toggleShown } from "../lib/membersAccess";
 import { serverFeatures } from "../lib/serverFeatures";
 import { SKILL_ACCESS_FEATURE } from "../lib/skills/access";
-import { ACCESS_GROUPS_FEATURE, groupAccessSummary, groupDeleteNote, groupRemoveNote } from "../lib/groups";
+import { ACCESS_GROUPS_FEATURE, groupAccessSummary, groupDeleteNote, groupRemoveNote, type GroupTemplate } from "../lib/groups";
 import { GroupChip, GroupDialog, GroupPage, GroupsList, useAccessGroups, type GroupTab } from "./GroupsPanel";
 import { markGroupsTabOpened, showGroupsNewChip } from "../lib/groupsNewChip";
 
@@ -166,7 +166,7 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
   const groups: AccessGroup[] = groupsState.list?.groups ?? [];
   const [listView, setListView] = useState<"people" | "groups">("people");
   const [groupPage, setGroupPage] = useState<{ id: string; tab: GroupTab } | null>(null);
-  const [groupDialog, setGroupDialog] = useState<{ rename?: AccessGroup; forEveryone?: boolean } | null>(null);
+  const [groupDialog, setGroupDialog] = useState<{ rename?: AccessGroup; template?: GroupTemplate } | null>(null);
 
   // `canManage` comes from the store's member list, read when the vault
   // opened; the overview is re-read on every open, so once it has answered
@@ -845,7 +845,7 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
           query={query}
           onOpen={(g) => openGroup(g.id)}
           onRename={(g) => setGroupDialog({ rename: g })}
-          onCreateForEveryone={() => setGroupDialog({ forEveryone: true })}
+          onUseTemplate={(template) => setGroupDialog({ template })}
           onDelete={askDeleteGroup}
           onRetry={() => void groupsState.reload()}
         />
@@ -1021,7 +1021,7 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
           orgId={orgId}
           groups={groups}
           group={groupDialog.rename}
-          forEveryone={groupDialog.forEveryone}
+          template={groupDialog.template}
           candidates={members.filter((m) => canSetAccess(m))}
           myUserId={myUserId}
           onClose={() => setGroupDialog(null)}

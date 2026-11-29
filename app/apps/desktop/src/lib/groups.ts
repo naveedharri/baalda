@@ -17,6 +17,44 @@ export function groupColor(group: Pick<AccessGroup, "id" | "color">): GroupColor
   return GROUP_COLORS[h % GROUP_COLORS.length];
 }
 
+/**
+ * Starting points on the empty Access groups page (2026-11-29). Each opens New
+ * access group filled in: the name, who is ticked and whether new members
+ * join. Nothing is created until the person goes through the dialog, and what
+ * the group opens is still chosen there. The icon follows the name
+ * (`groupIcon.ts`), as for any group.
+ */
+export interface GroupTemplate {
+  id: string;
+  name: string;
+  color: GroupColor;
+  /** One line under the name: who it is for. */
+  blurb: string;
+  /** Ticked at the start: everyone, the owners and admins, or nobody. */
+  people: "all" | "admins" | "none";
+  autoJoin: boolean;
+}
+
+export const GROUP_TEMPLATES: readonly GroupTemplate[] = [
+  { id: "everyone", name: "Everyone", color: "violet", blurb: "Every member, and everyone who joins later.", people: "all", autoJoin: true },
+  { id: "onboarding", name: "Onboarding", color: "green", blurb: "New members join on their own. Open what they need on day one.", people: "none", autoJoin: true },
+  { id: "leadership", name: "Leadership", color: "orange", blurb: "Owners and admins, for plans, hiring and finance.", people: "admins", autoJoin: false },
+  { id: "contractors", name: "Contractors", color: "blue", blurb: "Outside help. Open only the folders they work on.", people: "none", autoJoin: false },
+  { id: "clients", name: "Clients", color: "teal", blurb: "People outside the team who see only their own folder.", people: "none", autoJoin: false },
+  { id: "sales", name: "Sales", color: "yellow", blurb: "Deals, pitches and customer notes.", people: "none", autoJoin: false },
+  { id: "marketing", name: "Marketing", color: "pink", blurb: "Campaigns, brand and content.", people: "none", autoJoin: false },
+  { id: "engineering", name: "Engineering", color: "red", blurb: "Specs, docs and runbooks.", people: "none", autoJoin: false },
+];
+
+/** A template's name, or "<name> 2", "<name> 3"… when a group already has it. */
+export function templateGroupName(name: string, groups: readonly Pick<AccessGroup, "name">[]): string {
+  const taken = new Set(groups.map((g) => g.name.trim().toLowerCase()));
+  if (!taken.has(name.toLowerCase())) return name;
+  let n = 2;
+  while (taken.has(`${name} ${n}`.toLowerCase())) n++;
+  return `${name} ${n}`;
+}
+
 /** The next colour for a new group: the least used one, in palette order. */
 export function nextGroupColor(groups: ReadonlyArray<Pick<AccessGroup, "id" | "color">>): GroupColor {
   const used = new Map<GroupColor, number>(GROUP_COLORS.map((c) => [c, 0]));

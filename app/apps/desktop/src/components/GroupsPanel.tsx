@@ -17,6 +17,9 @@ import {
   groupDeleteNote,
   groupRemoveNote,
   nextGroupColor,
+  GROUP_TEMPLATES,
+  templateGroupName,
+  type GroupTemplate,
 } from "../lib/groups";
 import { relativeTime } from "../lib/health/format";
 import { canManageMemberAccess, ROLE_LABEL } from "../lib/membersAccess";
@@ -122,10 +125,10 @@ function AvatarStack({ people }: { people: MemberOverview[] }) {
 
 // ── The list ───────────────────────────────────────────────────────────────
 
-export function GroupsList({ list, failed, members, manage, busy, query, onOpen, onRename, onDelete, onRetry, onCreateForEveryone }: {
+export function GroupsList({ list, failed, members, manage, busy, query, onOpen, onRename, onDelete, onRetry, onUseTemplate }: {
   list: AccessGroupsList | null;
-  /** "Create a group for everyone" (owners/admins; no automatic group, 2026-11-27). */
-  onCreateForEveryone?: () => void;
+  /** A starting point picked on the empty page (owners/admins; no automatic group, 2026-11-27). */
+  onUseTemplate?: (template: GroupTemplate) => void;
   /** The toolbar's search text (Members and access owns the search box). */
   query: string;
   failed: boolean;
@@ -154,12 +157,24 @@ export function GroupsList({ list, failed, members, manage, busy, query, onOpen,
           <p className="groups-empty-title">No access groups yet</p>
           <p className="muted groups-empty-line">
             Put people in a group (Design, Sales, Contractors) and give the group access once, instead of person by person.
-            {manage ? " A group only gives access, and a setting just for a person still decides for them. Start with + New access group above." : ""}
+            {manage ? " A group only gives access, and a setting just for a person still decides for them." : ""}
           </p>
-          {manage && onCreateForEveryone && (
-            <button type="button" className="ghost-pill groups-empty-everyone" disabled={busy} onClick={onCreateForEveryone}>
-              Create a group for everyone
-            </button>
+          {manage && onUseTemplate && (
+            <div className="groups-templates">
+              <p className="groups-templates-head">Start from a template</p>
+              <ul className="groups-templates-grid">
+                {GROUP_TEMPLATES.map((t) => (
+                  <li key={t.id}>
+                    <button type="button" className="groups-template" disabled={busy} onClick={() => onUseTemplate(t)}>
+                      <GroupBadge group={{ id: `template-${t.id}`, name: t.name, color: t.color }} />
+                      <span className="groups-template-copy">
+                        <span className="groups-template-name">{t.name}</span>
+                        <span className="groups-template-blurb">{t.blurb}</span>
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>            </div>
           )}
         </div>
       ) : shown.length === 0 ? (
@@ -328,10 +343,10 @@ function PeopleChecklist({ people, picked, onToggle, onToggleAll, myUserId, grid
 }
 
 /** New group (name, people, auto-join, then what it opens) or Rename (name only). */
-export function GroupDialog({ orgId, groups, group, candidates, myUserId, onClose, onSaved, forEveryone = false }: {
+export function GroupDialog({ orgId, groups, group, candidates, myUserId, onClose, onSaved, template }: {
   orgId: string;
-  /** "Create a group for everyone": everyone in, new members join. */
-  forEveryone?: boolean;
+  /** A template from the empty page: fills in the name, people and new-members setting. */
+  template?: GroupTemplate;
   groups: readonly AccessGroup[];
   /** Rename this group; absent = create a new one. */
   group?: AccessGroup;
@@ -342,7 +357,7 @@ export function GroupDialog({ orgId, groups, group, candidates, myUserId, onClos
   onSaved: (groupId: string) => void;
 }) {
   if (!group) {
-    return <NewGroupWizard orgId={orgId} groups={groups} candidates={candidates} myUserId={myUserId} forEveryone={forEveryone} onClose={onClose} onSaved={onSaved} />;
+    return <NewGroupWizard orgId={orgId} groups={groups} candidates={candidates} myUserId={myUserId} template={template} onClose={onClose} onSaved={onSaved} />;
   }
   return <RenameGroupDialog orgId={orgId} groups={groups} group={group} onClose={onClose} onSaved={onSaved} />;
 }
@@ -409,18 +424,22 @@ function RenameGroupDialog({ orgId, groups, group, onClose, onSaved }: {
  * (Keep their own / Use the group's), adds the people and applies the
  * choices. Cancel, Escape or the close button at step 2 deletes it again.
  */
-function NewGroupWizard({ orgId, groups, candidates, myUserId, forEveryone, onClose, onSaved }: {
+function NewGroupWizard({ orgId, groups, candidates, myUserId, template, onClose, onSaved }: {
   orgId: string;
   groups: readonly AccessGroup[];
   candidates: MemberOverview[];
   myUserId?: string;
-  forEveryone: boolean;
+  template?: GroupTemplate;
   onClose: () => void;
   onSaved: (groupId: string) => void;
 }) {
-  const [name, setName] = useState(forEveryone ? (groups.some((g) => g.name.trim().toLowerCase() === "everyone") ? "All members" : "Everyone") : "");
-  const [picked, setPicked] = useState<Set<string>>(() => new Set(forEveryone ? candidates.map((c) => c.userId) : []));
-  const [autoJoin, setAutoJoin] = useState(forEveryone);
+  const [name, setName] = useState(template ? templateGroupName(template.name, groups) : "");
+  const [picked, setPicked] = useState<Set<string>>(() => new Set(
+    template?.people === "all" ? candidates.map((c) => c.userId)
+      : template?.people === "admins" ? candidates.filter((c) => c.role === "owner" || c.role === "admin").map((c) => c.userId)
+        : [],
+  ));
+  const [autoJoin, setAutoJoin] = useState(template?.autoJoin ?? false);
   const [error, setError] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
   // 3 ("own") only when someone's own setting differs from what the group gives.
@@ -457,7 +476,7 @@ function NewGroupWizard({ orgId, groups, candidates, myUserId, forEveryone, onCl
     setError(null);
     try {
       if (!draft) {
-        const made = await authManager.api.createGroup(orgId, { name: finalName, color: nextGroupColor(groups), autoJoin: false, memberIds: [] });
+        const made = await authManager.api.createGroup(orgId, { name: finalName, color: template?.color ?? nextGroupColor(groups), autoJoin: false, memberIds: [] });
         pending.current = made.id;
         const g = await reloadDraft(made.id);
         if (!g) setDraft({ id: made.id, name: finalName, color: null, autoJoin: false, memberIds: [], invited: [], grants: [] } as unknown as AccessGroup);

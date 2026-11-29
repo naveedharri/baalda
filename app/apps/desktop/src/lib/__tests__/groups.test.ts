@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filterGroups, groupAccessSummary, groupColor, groupCountLine, groupNameProblem, nextGroupColor, groupDeleteNote, groupOpensWholeVault, groupRemoveNote } from "../groups";
+import { filterGroups, groupAccessSummary, groupColor, groupCountLine, groupNameProblem, nextGroupColor, groupDeleteNote, groupOpensWholeVault, groupRemoveNote, GROUP_TEMPLATES, templateGroupName, GROUP_COLORS } from "../groups";
 import type { AccessGroup } from "../api";
 
 const g = (over: Partial<AccessGroup>): AccessGroup => ({
@@ -86,3 +86,19 @@ describe("group removal and deletion say plainly what is lost", () => {
   });
 });
 
+
+describe("group templates", () => {
+  it("each has a unique name and a colour the server accepts", () => {
+    const names = GROUP_TEMPLATES.map((t) => t.name.toLowerCase());
+    expect(new Set(names).size).toBe(names.length);
+    for (const t of GROUP_TEMPLATES) expect(GROUP_COLORS).toContain(t.color);
+    expect(GROUP_TEMPLATES.find((t) => t.id === "everyone")).toMatchObject({ people: "all", autoJoin: true });
+    expect(GROUP_TEMPLATES.find((t) => t.id === "onboarding")).toMatchObject({ people: "none", autoJoin: true });
+  });
+
+  it("a name already taken gets a number", () => {
+    expect(templateGroupName("Sales", [])).toBe("Sales");
+    expect(templateGroupName("Sales", [g({ name: "sales" })])).toBe("Sales 2");
+    expect(templateGroupName("Sales", [g({ name: "Sales" }), g({ id: "g2", name: "Sales 2" })])).toBe("Sales 3");
+  });
+});
