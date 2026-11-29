@@ -336,7 +336,24 @@ export class VaultDocStore implements DocUpdateSink {
       this.park(docId, update);
       return;
     }
-    const entry = this.hot.get(docId);
+    let entry = this.hot.get(docId);
+    if (!entry) {
+      // A resident bridge is being opened for this doc (a local change being
+      // pushed): wait for it. A cold apply started now opened a SECOND bridge
+      // on the same file, whose write the resident one never saw; that one's
+      // next read of an outside edit then had no base but the live doc, and
+      // diffed this update's text out as deletions for everyone.
+      const opening = this.promoting.get(docId);
+      if (opening) {
+        await opening.catch(() => {});
+        if (docId === this.suppressed) return;
+        if (this.holdUpdates?.(docId)) {
+          this.park(docId, update);
+          return;
+        }
+        entry = this.hot.get(docId);
+      }
+    }
     if (entry) {
       entry.bridge.applyRemote(update);
       entry.touch = ++this.touchSeq;
@@ -850,7 +867,12 @@ export class VaultDocStore implements DocUpdateSink {
         merged = true;
         this.onExternalMerge?.(docId);
       }
-      await bridge.flushEgest();
+      // `settle`, not `flushEgest`: a write refused because someone wrote the
+      // file meanwhile is merged and written before this bridge goes away.
+      if (await bridge.settle()) {
+        if (!merged) this.onExternalMerge?.(docId);
+        merged = true;
+      }
       this.rememberSv(docId, Y.encodeStateVector(bridge.doc));
       // Converged: the server's state is on disk and the file had nothing of its
       // own to contribute. A merge is the opposite case — those ops are
@@ -909,7 +931,8 @@ export class VaultDocStore implements DocUpdateSink {
 
   private async retire(bridge: NoteBridge): Promise<void> {
     try {
-      await bridge.flushEgest();
+      // A merge the final write set off is local-only until pushed.
+      if (await bridge.settle()) this.onExternalMerge?.(bridge.docId);
     } catch (e) {
       console.error("[vaultDocStore] flush on retire failed", e);
     }
