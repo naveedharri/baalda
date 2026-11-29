@@ -1926,6 +1926,10 @@ html:not(.rd-off) .member-profile-back { display: inline-flex !important; margin
    - Lists (tokens, checkpoints, agents, statuses) are cards of rows.
    ============================================================ */
 html:not(.rd-off) .settings-content { --rd-gap: 14px; gap: var(--rd-gap); }
+/* A section wrapped for a deep link (`data-settings-section`, e.g. Security)
+   keeps the page's rhythm inside: its heading and card are spaced like the
+   page's own children, not pressed together (2026-11-29). */
+html:not(.rd-off) .settings-content > [data-settings-section] { display: flex; flex-direction: column; gap: var(--rd-gap); }
 html:not(.rd-off) .settings-content > .muted,
 html:not(.rd-off) .settings-content > div > .muted:first-child,
 html:not(.rd-off) .settings-content > div > p.muted:first-child,

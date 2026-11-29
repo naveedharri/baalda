@@ -4664,11 +4664,13 @@ button.secondary.about-update-btn:disabled {
    wash that fades, so the eye lands on it after the scroll. */
 .settings-section-flash {
   border-radius: var(--radius-lg);
-  animation: settings-section-flash 1.2s ease-out;
+  animation: settings-section-flash 2.4s ease-out;
 }
+/* Starts once the scroll has landed and holds a moment before fading
+   (2026-11-29: 1.2 s from the click was often over before you got there). */
 @keyframes settings-section-flash {
-  0%, 25% { background: var(--bg-active); box-shadow: 0 0 0 6px var(--bg-active); }
-  100% { background: transparent; box-shadow: 0 0 0 6px transparent; }
+  0%, 45% { background: var(--accent-soft); box-shadow: 0 0 0 8px var(--accent-soft); }
+  100% { background: transparent; box-shadow: 0 0 0 8px transparent; }
 }
 /* A team section that isn't available until the vault is synced. Shown
    greyed in the nav (discoverable), with a lock glyph. */
