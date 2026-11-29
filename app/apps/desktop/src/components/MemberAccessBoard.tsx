@@ -179,6 +179,9 @@ export function groupRemoveCopy(group: string, where: string, opensWholeVault = 
 const opensWholeVault = (grants: readonly GroupGrantLite[]) =>
   grants.some((g) => g.resourceType === "vault" && g.permission !== "denied");
 
+/** Board moves confirm briefly: about 2 s, then gone (2026-11-30). */
+const QUICK = { ttl: 1800 };
+
 /** "Design can now edit Specs." / "Design no longer gives access to Specs." */
 export function groupMoveMessage(group: string, what: string, mode: TeamAccessMode): string {
   if (mode === "open") return `${group} can now edit ${what}.`;
@@ -481,7 +484,7 @@ export function MemberAccessBoard({
           userId: h.userId, resourceType: h.resourceType, resourceId: h.resourceId,
         })));
         const people = new Set(results.filter((r) => r.action !== "skipped").map((r) => r.userId)).size;
-        if (people) toast(`${group.name}'s access now applies to ${people === 1 ? "1 more person" : `${people} more people`} there.`);
+        if (people) toast(`${group.name}'s access now applies to ${people === 1 ? "1 more person" : `${people} more people`} there.`, "success", QUICK);
       }
       // A person's write is a setting just for them: offer Reset to Group Access.
       if (!group) setPersonalNow(true);
@@ -576,7 +579,7 @@ export function MemberAccessBoard({
       // answer from before the write) and let the board show the truth.
       if (group) {
         // The write's own reload already re-read the group's map.
-        toast(groupMoveMessage(group.name, row.name, to));
+        toast(groupMoveMessage(group.name, row.name, to), "success", QUICK);
         return;
       }
       let actual: SummaryMode;
@@ -588,7 +591,7 @@ export function MemberAccessBoard({
       }
       if (!live.current) return;
       setSummaryModes((prev) => new Map(prev).set(row.key, actual));
-      if (actual === to) toast(moveMessage(who, isSelf, row.name, to));
+      if (actual === to) toast(moveMessage(who, isSelf, row.name, to), "success", QUICK);
       else toast(notAppliedMessage(row.name, actual), "error");
     };
     if (blockers.length) {
@@ -660,7 +663,7 @@ export function MemberAccessBoard({
       }
       await onChanged();
       if (live.current) setPersonalNow(false);
-      if (showSource && live.current) toast(isSelf ? "You're back on Group Access." : `${who} is back on Group Access.`);
+      if (showSource && live.current) toast(isSelf ? "You're back on Group Access." : `${who} is back on Group Access.`, "success", QUICK);
     } catch (cause) {
       if (live.current) toast(accessWriteFailureMessage(cause), "error");
     } finally {
@@ -712,7 +715,7 @@ export function MemberAccessBoard({
       apply: async () => {
         if (!(await write(tops, "private"))) return;
         const what = count === 1 ? tops[0].name : `${count} items`;
-        toast(group ? groupMoveMessage(group.name, what, "private") : moveMessage(who, isSelf, what, "private"));
+        toast(group ? groupMoveMessage(group.name, what, "private") : moveMessage(who, isSelf, what, "private"), "success", QUICK);
       },
     });
   };

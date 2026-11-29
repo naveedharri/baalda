@@ -1,5 +1,4 @@
-import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { groupIconFor } from "../lib/groupIcon";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivitySkeleton } from "./MemberProfileSkeletons";
 import { dayLabel } from "../lib/memberActivity";
 import { createPortal } from "react-dom";
@@ -8,14 +7,15 @@ import { HeldBackDialog, HeldChoices } from "./HeldBackDialog";
 import { ApiError } from "../lib/api";
 import { authManager } from "../lib/auth/authManager";
 import {
+  groupHue,
   defaultGroupName,
   filterGroups,
   groupAccessSummary,
-  groupColor,
   groupCountLine,
   groupNameProblem,
   groupDeleteNote,
   groupRemoveNote,
+  groupMemberNote,
   nextGroupColor,
   GROUP_TEMPLATES,
   templateGroupName,
@@ -72,33 +72,34 @@ export function useAccessGroups(orgId: string | null, enabled: boolean) {
   return { list, failed, reload };
 }
 
-const GroupIconSvg = lazy(() => import("./GroupIconSvg"));
+import { GroupPeopleIcon } from "./GroupPeopleIcon";
 
-/** The group's square: its icon (from its name) on its own tint; the first letter while the icon loads. */
-export function GroupBadge({ group, large = false }: { group: Pick<AccessGroup, "id" | "color" | "name">; large?: boolean }) {
+/** The group's own shade, as the CSS variable `.group-c-dyn` reads. */
+const groupTintStyle = (id: string) => ({ "--g-h": groupHue(id).toFixed(1) }) as React.CSSProperties;
+
+/** The group's square: a one, two or three-people icon by how many are in it, on its own tint. */
+export function GroupBadge({ group, large = false }: { group: Pick<AccessGroup, "id" | "color" | "name"> & { memberIds?: readonly string[] }; large?: boolean }) {
   return (
-    <span className={`groups-row-badge${large ? " is-lg" : ""} group-c-${groupColor(group)}`} aria-hidden="true">
-      <Suspense fallback={group.name.trim().charAt(0).toUpperCase()}>
-        <GroupIconSvg icon={groupIconFor(group)} />
-      </Suspense>
+    <span className={`groups-row-badge${large ? " is-lg" : ""} group-c-dyn`} style={groupTintStyle(group.id)} aria-hidden="true">
+      <GroupPeopleIcon count={group.memberIds?.length} />
     </span>
   );
 }
 
 export function GroupDot({ group }: { group: Pick<AccessGroup, "id" | "color"> }) {
-  return <span className={`group-dot group-c-${groupColor(group)}`} aria-hidden="true" />;
+  return <span className={`group-dot group-c-dyn`} style={groupTintStyle(group.id)} aria-hidden="true" />;
 }
 
 /** A small tinted chip with the group's name; removable when `onRemove` is set. */
 export function GroupChip({ group, onRemove, onOpen }: {
-  group: Pick<AccessGroup, "id" | "color" | "name">;
+  group: Pick<AccessGroup, "id" | "color" | "name"> & { memberIds?: readonly string[] };
   onRemove?: () => void;
   onOpen?: () => void;
 }) {
   return (
-    <span className={`group-chip group-c-${groupColor(group)}`}>
+    <span className={`group-chip group-c-dyn`} style={groupTintStyle(group.id)}>
       <span className="group-chip-icon" aria-hidden="true">
-        <Suspense fallback={null}><GroupIconSvg icon={groupIconFor(group)} /></Suspense>
+        <GroupPeopleIcon count={group.memberIds?.length} />
       </span>
       {onOpen ? (
         <button type="button" className="group-chip-name" onClick={(e) => { e.stopPropagation(); onOpen(); }}>{group.name}</button>
@@ -896,7 +897,7 @@ export function GroupPage({
                     </td>
                     <td>{ROLE_LABEL[m.role] ?? m.role}</td>
                     <td className="muted group-member-note">
-                      {m.access?.own ? "Already has their own access to everything, so this group changes nothing for them" : ""}
+                      {groupMemberNote(m.access)}
                     </td>
                     {manage && (
                       <td className="members-table-actions">
@@ -1013,9 +1014,6 @@ function GroupAccessTab({ orgId, group, includesMe, teamAccess, onGrantsChanged,
   if (!vaultId) return <p className="member-activity-empty">Open the vault's folder on this computer to set what {group.name} can open.</p>;
   return (
     <div className="group-access">
-      {!setup && <p className="field-hint group-access-note">
-        What people in {group.name} can open. If someone has their own access, you'll be asked before it changes. No access here only means the group doesn't give it; people keep what they get another way.
-      </p>}
       <MemberAccessBoard
         orgId={orgId}
         vaultId={vaultId}

@@ -9,6 +9,19 @@ export const ACCESS_GROUPS_FEATURE = "access-groups";
 export const GROUP_COLORS = ["violet", "green", "orange", "blue", "pink", "yellow", "teal", "red"] as const;
 export type GroupColor = (typeof GROUP_COLORS)[number];
 
+/**
+ * A group's own shade (2026-11-29): a hue worked out from its id, anywhere from
+ * blue to the brand purple (no pinks), so every group gets its own and two
+ * groups rarely match. Stable: the same group always gets the same shade.
+ */
+export const GROUP_HUE_FROM = 205;
+export const GROUP_HUE_SPAN = 85;
+export function groupHue(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) { h ^= id.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+  return GROUP_HUE_FROM + (h % (GROUP_HUE_SPAN * 10)) / 10;
+}
+
 /** A group's colour, or a stable pick from its id when it has none. */
 export function groupColor(group: Pick<AccessGroup, "id" | "color">): GroupColor {
   if (group.color && (GROUP_COLORS as readonly string[]).includes(group.color)) return group.color as GroupColor;
@@ -182,6 +195,18 @@ export function groupDeleteNote(groupName: string, grants: readonly GroupGrant[]
   }
   const lose = memberCount === 1 ? "Its member loses" : `Its ${memberCount} members lose`;
   return `${lose} what ${groupName} gave, even notes they wrote there. Their own access and other groups stay. Nothing is deleted, but you can't undo this.`;
+}
+
+/**
+ * The note beside a person on a group's member list (2026-11-30): said only
+ * when their own access differs from following their groups. Nothing when
+ * they simply follow the group.
+ */
+export function groupMemberNote(access: Pick<NonNullable<MemberOverview["access"]>, "own" | "personal"> | undefined): string {
+  if (!access) return "";
+  if (access.own) return "Has their own access to everything, so this group changes nothing for them.";
+  if (access.personal) return "Has their own access in some places, so this group may not apply there.";
+  return "";
 }
 
 const HELD_LEVEL: Record<HeldPerson["current"], string> = { edit: "Can edit", view: "Can view", none: "No access" };

@@ -801,6 +801,17 @@ html:not(.rd-off) .settings-nav .menu-item.active { background: var(--rd-surface
 .settings-nav .menu-item:nth-of-type(5n + 4) .menu-icon { --rd-tint: var(--rdc-fde99baa, #fde99baa); --rd-icon-ink: var(--rdc-987e1b, #987e1b); }
 .settings-nav .menu-item:nth-of-type(5n + 5) .menu-icon { --rd-tint: var(--rdc-f3c4ec88, #f3c4ec88); --rd-icon-ink: var(--rdc-a549ab, #a549ab); }
 
+/* The access board's hint line stays in view at the bottom of the pane while
+   a long board scrolls (2026-11-30), level with Account settings on the left. */
+html:not(.rd-off) .settings-content .access-board-hint {
+  /* The pane's own bottom padding counts against a sticky edge, so reach past
+     it to the real bottom; the padding below the text lines it up with
+     Account settings. */
+  position: sticky; bottom: calc(-1 * var(--sp-8)); z-index: 3;
+  margin: 0 calc(-1 * var(--sp-1)) calc(-1 * var(--sp-8)); padding: 25px var(--sp-1) 13px;
+  background: var(--bg-app);
+}
+
 /* The content pane is the cream ground; each block is its own white card. */
 html:not(.rd-off) .settings-content {
   background: transparent;
@@ -973,7 +984,9 @@ html:not(.rd-off) .access-board-columns { gap: 14px; }
 html:not(.rd-off) .access-board-column {
   background: var(--rd-surface); border: 0 !important; border-radius: 16px;
   box-shadow: 0 0 0 1px rgba(var(--rd-ink), 0.06), 0 1px 2px rgba(var(--rd-ink), 0.04), 0 8px 24px -12px rgba(var(--rd-ink), 0.12);
-  padding: 0 6px 6px; overflow: hidden;
+  /* clip, not hidden: hidden makes the card its own scroll box, and the
+     column head could no longer stay pinned while the page scrolls. */
+  padding: 0 6px 6px; overflow: clip;
   transition: box-shadow var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
 }
 html:not(.rd-off) .access-board-column.is-over {
@@ -982,7 +995,7 @@ html:not(.rd-off) .access-board-column.is-over {
 }
 html:not(.rd-off) .access-board-column-head {
   height: 48px; margin: 0 0 4px; padding: 0 8px 0 12px;
-  background: transparent; border-bottom: 1px solid rgba(var(--rd-ink), 0.05); border-radius: 0;
+  background: var(--rd-surface); border-bottom: 1px solid rgba(var(--rd-ink), 0.05); border-radius: 0;
 }
 html:not(.rd-off) .access-board-column-title {
   display: inline-flex; align-items: center; gap: 8px;
@@ -2463,15 +2476,14 @@ html:not(.rd-off) .toast-action:hover { background: var(--rdc-e6dfff, #e6dfff); 
 html:not(.rd-off) .toast-close { width: 26px; height: 26px; border-radius: 8px; color: var(--text-tertiary); }
 
 /* Toggles, "ink" (chosen 2026-10-30): a rounded-square track with a white
-   rounded-square knob, black when on (cream in dark), no rim. Same geometry as
-   the base switch so nothing around it moves. */
+   rounded-square knob, the accent when on like the primary buttons (2026-11-30;
+   it was black), no rim. Same geometry as the base switch so nothing around it moves. */
 html:not(.rd-off) .switch-track { border-radius: 8px; background: rgba(var(--rd-ink), 0.08); box-shadow: none; }
 html:not(.rd-off) .switch-knob {
   border-radius: 6px; background: #fff;
   box-shadow: 0 1px 3px rgba(11, 10, 16, 0.18), 0 0 0 0.5px rgba(11, 10, 16, 0.04);
 }
-html:not(.rd-off) .switch.on .switch-track { background: var(--text-primary); box-shadow: none; }
-html:not(.rd-off)[data-theme="dark"] .switch.on .switch-knob { background: var(--rd-surface); }
+html:not(.rd-off) .switch.on .switch-track { background: var(--accent); box-shadow: none; }
 html:not(.rd-off) .switch.is-disabled { opacity: 0.45; }
 html:not(.rd-off) .switch .switch-input:focus-visible + .switch-track {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent);

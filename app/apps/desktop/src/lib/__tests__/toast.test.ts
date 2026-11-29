@@ -17,14 +17,14 @@ describe("toast", () => {
     ]);
   });
 
-  it("gives errors NO ttl, so a failure can't be missed", () => {
-    // The rule this protects: an error that auto-dismissed while the user was
-    // looking elsewhere becomes "the button did nothing" in a bug report.
+  it("lets errors fade too, but stay up longer than a success", () => {
+    // 2026-11-30: errors used to stay until closed; now they fade, but get
+    // more time to be read (and hovering keeps any toast up).
     toast("saved", "success");
     toast("could not save", "error");
     const [ok, bad] = getToasts();
     expect(ok.ttl).toBeGreaterThan(0);
-    expect(bad.ttl).toBe(0);
+    expect(bad.ttl).toBeGreaterThan(ok.ttl);
   });
 
   it("caps the stack, dropping the OLDEST", () => {

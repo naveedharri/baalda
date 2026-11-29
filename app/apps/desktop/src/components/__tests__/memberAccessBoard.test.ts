@@ -139,7 +139,7 @@ describe("Member access board", () => {
     // Optimistic move.
     expect(names("open")).toContain("Welcome");
     expect(row("open", "Welcome").classList.contains("is-landing")).toBe(true);
-    expect(toast).toHaveBeenCalledWith("Sara can now edit Welcome.");
+    expect(toast).toHaveBeenCalledWith("Sara can now edit Welcome.", "success", { ttl: 1800 });
     expect(host.querySelector(".access-board-undo")).toBeNull();
   });
 
@@ -314,7 +314,7 @@ describe("Member access board", () => {
       mode: "private",
     });
     expect(names("private")).toContain("Welcome");
-    expect(toast).toHaveBeenCalledWith("Sara can no longer open Welcome.");
+    expect(toast).toHaveBeenCalledWith("Sara can no longer open Welcome.", "success", { ttl: 1800 });
   });
 
   it("Add all to No access targets existing items, including binaries, without changing the vault default", async () => {

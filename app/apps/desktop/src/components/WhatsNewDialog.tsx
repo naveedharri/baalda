@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import appIcon from "../assets/brand/app-icon.png";
 import { BRAND_NAME } from "../lib/brand";
 import { runConfetti } from "../lib/celebrate/celebrate";
 import * as ipc from "../lib/ipc";
@@ -72,8 +71,8 @@ function WhatsNewVideo({ video, expanded, onToggleExpand }: { video: ReleaseVide
 }
 
 /**
- * The What's New card after an update: the app icon in a ring of the
- * sidebar's folder colours, the version, the release's video when it has
+ * The What's New card after an update: the version (no logo since
+ * 2026-11-30), the release's video when it has
  * one, its points as coloured tiles, Awesome, and confetti. Escape, the
  * backdrop and Awesome all close it.
  */
@@ -121,11 +120,6 @@ export function WhatsNewDialog({
           onClick={(e) => e.stopPropagation()}
         >
           <div className="whats-new-hero">
-            <div className="whats-new-badge" aria-hidden="true">
-              <div className="whats-new-badge-icon">
-                <img src={appIcon} alt="" draggable={false} />
-              </div>
-            </div>
             <h2 className="whats-new-title">
               {BRAND_NAME} <span className="whats-new-title-version">v{version}</span>
             </h2>

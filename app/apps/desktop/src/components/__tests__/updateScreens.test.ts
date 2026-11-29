@@ -73,7 +73,7 @@ describe("What's New with a video", () => {
         onClose: () => {},
       }),
     );
-    expect(host.ownerDocument.querySelector(".whats-new-badge-icon img")).not.toBeNull();
+    expect(host.ownerDocument.querySelector(".whats-new-badge-icon img")).toBeNull();
     expect(host.ownerDocument.querySelector("iframe")).toBeNull();
     const poster = host.ownerDocument.querySelector<HTMLButtonElement>(".whats-new-poster")!;
     expect(poster.textContent).toContain("Access groups");
