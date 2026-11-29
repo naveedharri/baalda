@@ -118,7 +118,7 @@ export default function DevPreview() {
   }
   if (req.screen === "whats-new") {
     const video = req.video === "none" ? null : releaseNoteVideo(`video: ${req.video || SAMPLE_VIDEO} "Access groups in two minutes"`);
-    return <WhatsNewDialog key={`${req.video}|${req.expanded}|${req.notes}`} version={VERSION} notes={releaseNoteItems(req.notes || SAMPLE_NOTES, 5)} video={video} initialExpanded={req.expanded === "1"} onClose={close} />;
+    return <WhatsNewDialog key={`${req.video}|${req.expanded}|${req.notes}`} version={VERSION} notes={releaseNoteItems(req.notes || SAMPLE_NOTES, 5)} video={video} onClose={close} />;
   }
   return null;
 }

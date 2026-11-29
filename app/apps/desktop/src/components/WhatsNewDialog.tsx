@@ -8,62 +8,39 @@ const TONES = ["violet", "green", "orange", "sky", "pink"] as const;
 
 /**
  * The release's video, above the notes: its own thumbnail with a play button
- * and the title, which turns into the player in place when tapped (YouTube's
- * privacy mode, loaded only then, so the card still opens instantly).
- * "Watch on YouTube" shows under the player for when the embed won't play.
+ * and the title. Tapping it opens the video on YouTube in the browser
+ * (2026-11-30): inside the Mac app YouTube refuses to play an embedded player
+ * ("Error 153", the app's pages have no web address to show it), so nothing
+ * plays in place.
  */
-function WhatsNewVideo({ video, expanded, onToggleExpand }: { video: ReleaseVideo; expanded: boolean; onToggleExpand: () => void }) {
-  const [playing, setPlaying] = useState(false);
+function WhatsNewVideo({ video }: { video: ReleaseVideo }) {
   // The full-size thumbnail first; not every video has one, so fall back to
   // the medium one, then to the plain dark frame.
   const [thumb, setThumb] = useState<"maxresdefault" | "mqdefault" | null>("maxresdefault");
   const title = video.title || "Watch what\u2019s new";
+  const open = () => void ipc.openExternal(video.url).catch(() => {});
   return (
     <div className="whats-new-video-block">
       <div className="whats-new-player-frame">
-        {playing ? (
-          <iframe
-            src={`https://www.youtube-nocookie.com/embed/${video.id}?autoplay=1&rel=0&playsinline=1`}
-            title={title}
-            allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
-            allowFullScreen
-            referrerPolicy="strict-origin-when-cross-origin"
-          />
-        ) : (
-          <button type="button" className="whats-new-poster" onClick={() => setPlaying(true)} aria-label={`Play ${title}`}>
-            {thumb && (
-              <img
-                src={`https://i.ytimg.com/vi/${video.id}/${thumb}.jpg`}
-                alt=""
-                draggable={false}
-                onError={() => setThumb((t) => (t === "maxresdefault" ? "mqdefault" : null))}
-              />
-            )}
-            <span className="whats-new-poster-play" aria-hidden="true" />
-            <span className="whats-new-poster-title">{title}</span>
-          </button>
-        )}
+        <button type="button" className="whats-new-poster" onClick={open} aria-label={`Watch ${title} on YouTube`}>
+          {thumb && (
+            <img
+              src={`https://i.ytimg.com/vi/${video.id}/${thumb}.jpg`}
+              alt=""
+              draggable={false}
+              onError={() => setThumb((t) => (t === "maxresdefault" ? "mqdefault" : null))}
+            />
+          )}
+          <span className="whats-new-poster-play" aria-hidden="true" />
+          <span className="whats-new-poster-title">{title}</span>
+        </button>
       </div>
       <div className="whats-new-video-row">
-        {playing ? (
-          <button
-            type="button"
-            className="whats-new-youtube"
-            onClick={() => void ipc.openExternal(video.url).catch(() => {})}
-          >
-            Watch on YouTube
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M7 17 17 7M8 7h9v9" />
-            </svg>
-          </button>
-        ) : <span />}
-        {/* Bigger in place (2026-11-29): the card widens to the window and the
-            player keeps playing; the same button or Escape brings it back. */}
-        <button type="button" className="whats-new-youtube whats-new-expand" onClick={onToggleExpand} aria-pressed={expanded}>
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            {expanded ? <path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7" /> : <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />}
+        <button type="button" className="whats-new-youtube" onClick={open}>
+          Watch on YouTube
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M7 17 17 7M8 7h9v9" />
           </svg>
-          {expanded ? "Smaller" : "Expand"}
         </button>
       </div>
     </div>
@@ -81,17 +58,13 @@ export function WhatsNewDialog({
   notes,
   video,
   onClose,
-  initialExpanded = false,
 }: {
   version: string;
   notes: { title: string; detail: string }[];
   video: ReleaseVideo | null;
   onClose: () => void;
-  /** Development preview only: open with the video already expanded. */
-  initialExpanded?: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [expanded, setExpanded] = useState(initialExpanded);
 
   useEffect(() => {
     if (!canvasRef.current) return;
@@ -100,21 +73,18 @@ export function WhatsNewDialog({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      // An expanded video shrinks first; the next Escape closes.
-      if (expanded) setExpanded(false);
-      else onClose();
+      if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, expanded]);
+  }, [onClose]);
 
   return (
     <>
       <canvas ref={canvasRef} className="celebrate-confetti" aria-hidden="true" />
       <div className="modal-backdrop" onClick={onClose}>
         <div
-          className={`modal whats-new${video ? " has-video" : ""}${video && expanded ? " is-video-expanded" : ""}`}
+          className={`modal whats-new${video ? " has-video" : ""}`}
           role="dialog"
           aria-label="What's new"
           onClick={(e) => e.stopPropagation()}
@@ -125,7 +95,7 @@ export function WhatsNewDialog({
             </h2>
             <p className="whats-new-sub">Updated and ready. Here&rsquo;s what&rsquo;s new.</p>
           </div>
-          {video && <WhatsNewVideo video={video} expanded={expanded} onToggleExpand={() => setExpanded((x) => !x)} />}
+          {video && <WhatsNewVideo video={video} />}
           {notes.length > 0 && (
             <ul className="whats-new-notes">
               {notes.map((n, i) => (

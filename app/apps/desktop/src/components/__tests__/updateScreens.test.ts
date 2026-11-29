@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { UpdateGateView, updateGateProgress } from "../UpdateGateView";
 import { WhatsNewDialog } from "../WhatsNewDialog";
+import * as ipc from "../../lib/ipc";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -64,7 +65,7 @@ describe("What's New with a video", () => {
 
   const video = { id: "AbC123xyz_0", url: "https://www.youtube.com/watch?v=AbC123xyz_0", title: "Access groups" };
 
-  it("loads the player only when the video is tapped", async () => {
+  it("opens the video on YouTube in the browser when tapped, never an embedded player", async () => {
     const host = await mount(
       createElement(WhatsNewDialog, {
         version: "0.1.115",
@@ -78,9 +79,8 @@ describe("What's New with a video", () => {
     const poster = host.ownerDocument.querySelector<HTMLButtonElement>(".whats-new-poster")!;
     expect(poster.textContent).toContain("Access groups");
     await act(async () => poster.click());
-    const frame = host.ownerDocument.querySelector("iframe")!;
-    expect(frame.src).toBe("https://www.youtube-nocookie.com/embed/AbC123xyz_0?autoplay=1&rel=0&playsinline=1");
-    expect(host.ownerDocument.querySelector(".whats-new-poster")).toBeNull();
+    expect(ipc.openExternal).toHaveBeenCalledWith("https://www.youtube.com/watch?v=AbC123xyz_0");
+    expect(host.ownerDocument.querySelector("iframe")).toBeNull();
     expect(host.ownerDocument.querySelector(".whats-new-youtube")).not.toBeNull();
   });
 
