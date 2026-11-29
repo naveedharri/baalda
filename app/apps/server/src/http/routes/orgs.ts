@@ -90,7 +90,7 @@ export interface OrgDeps {
    * 600s by default). Firing this makes the channel recompute the set — empty for
    * a non-member with no shares — and drop every doc immediately.
    */
-  onAclChanged: (vaultId: string) => void;
+  onAclChanged: (vaultId: string, users?: readonly string[]) => void;
   /**
    * Billing provider, used to STOP a paid vault's subscription before the vault
    * is deleted. NOT best-effort any more: if the provider refuses, the delete

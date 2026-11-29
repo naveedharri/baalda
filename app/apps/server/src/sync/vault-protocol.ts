@@ -584,8 +584,21 @@ export function encodePubsubUpdate(docId: string, update: Uint8Array): Uint8Arra
   return out;
 }
 
-export function encodePubsubAclChanged(): Uint8Array {
-  return new Uint8Array([PS_ACL_CHANGED]);
+/**
+ * Access changed in a vault. `users` names the people the change was FOR (a
+ * level of their own, a group they are in, a group they joined or left), so
+ * their connections say `readableChanged` even when no doc moved: an empty
+ * folder just shared reaches nobody's readable doc set, and without the hint
+ * that member's device held the pull back up to 30 s. Older instances read the
+ * first byte only.
+ */
+export function encodePubsubAclChanged(users: readonly string[] = []): Uint8Array {
+  if (users.length === 0) return new Uint8Array([PS_ACL_CHANGED]);
+  const body = enc.encode(JSON.stringify([...new Set(users)]));
+  const out = new Uint8Array(1 + body.length);
+  out[0] = PS_ACL_CHANGED;
+  out.set(body, 1);
+  return out;
 }
 
 /**
@@ -700,7 +713,7 @@ export function encodePubsubPresenceQuery(): Uint8Array {
 
 export type PubsubMessage =
   | { type: "update"; docId: string; update: Uint8Array }
-  | { type: "acl-changed" }
+  | { type: "acl-changed"; users: string[] }
   | { type: "registry-changed"; origins: string[] }
   | { type: "meta-changed" }
   | { type: "activity-changed" }
@@ -724,8 +737,16 @@ export function decodePubsub(bytes: Uint8Array): PubsubMessage | null {
       const parsed = unframeDocPayload(bytes.subarray(1));
       return parsed ? { type: "update", ...parsed } : null;
     }
-    case PS_ACL_CHANGED:
-      return { type: "acl-changed" };
+    case PS_ACL_CHANGED: {
+      if (bytes.length === 1) return { type: "acl-changed", users: [] };
+      try {
+        const parsed: unknown = JSON.parse(dec.decode(bytes.subarray(1)));
+        const users = Array.isArray(parsed) ? parsed.filter((u): u is string => typeof u === "string") : [];
+        return { type: "acl-changed", users };
+      } catch {
+        return { type: "acl-changed", users: [] };
+      }
+    }
     case PS_REGISTRY_CHANGED: {
       if (bytes.length === 1) return { type: "registry-changed", origins: [] };
       try {

@@ -126,7 +126,7 @@ export interface McpDeps {
    *  registry routes use, so an AI's structural edit lands live exactly like a
    *  teammate's. */
   onRegistryChanged?: (vaultId: string, originId: string | null) => void;
-  onAclChanged?: (vaultId: string) => void;
+  onAclChanged?: (vaultId: string, users?: readonly string[]) => void;
 }
 
 /** Pull the MCP token from an Authorization: Bearer header or a ?key=/?token= query. */

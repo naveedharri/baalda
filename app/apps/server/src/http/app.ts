@@ -125,7 +125,7 @@ export interface AppDeps extends ShareDeps {
    * someone whose share — or whose membership — was just taken away, until their
    * token expires. Inner routers keep it optional for focused unit tests.
    */
-  onAclChanged: (vaultId: string) => void;
+  onAclChanged: (vaultId: string, users?: readonly string[]) => void;
 }
 
 /**

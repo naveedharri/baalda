@@ -335,6 +335,7 @@ async function afterGroupChange(
   orgId: string,
   docs: { vaultId: string; docId: string }[],
   deps: AccessChangeDeps,
+  users: readonly string[] = [],
 ): Promise<number> {
   let disconnected = 0;
   for (const d of docs) {
@@ -345,7 +346,7 @@ async function afterGroupChange(
       // best effort: the change is committed
     }
   }
-  for (const v of await vaultIdsOf(db, orgId)) deps.onAclChanged?.(v);
+  for (const v of await vaultIdsOf(db, orgId)) deps.onAclChanged?.(v, users);
   return disconnected;
 }
 
@@ -365,6 +366,7 @@ export async function deleteGroup(
   await loadGroup(db, orgId, groupId);
   const client = await db.connect();
   let docs: { vaultId: string; docId: string }[];
+  let members: string[];
   let skillsChanged: boolean;
   try {
     await client.query("BEGIN");
@@ -379,6 +381,7 @@ export async function deleteGroup(
     if (!locked.rowCount) throw new GroupError("That group does not exist", 404, "group_not_found");
     // Read BEFORE the delete: the trigger drops the group's share rows with it.
     docs = await docsReachedByGroup(client, orgId, groupId);
+    members = (await client.query<{ user_id: string }>("SELECT user_id FROM access_group_members WHERE group_id = $1", [groupId])).rows.map((r) => r.user_id);
     skillsChanged = await groupHasSkills(client, groupId);
     await client.query("DELETE FROM access_groups WHERE id = $1 AND organization_id = $2", [groupId, orgId]);
     await client.query("COMMIT");
@@ -388,7 +391,7 @@ export async function deleteGroup(
   } finally {
     client.release();
   }
-  return { disconnectedDocs: await afterGroupChange(db, orgId, docs, deps), skillsChanged };
+  return { disconnectedDocs: await afterGroupChange(db, orgId, docs, deps, members), skillsChanged };
 }
 
 export async function addGroupMembers(
@@ -433,7 +436,7 @@ export async function addGroupMembers(
     client.release();
   }
   // Adding only widens: no kick, but readable sets grow, so tell the channel.
-  if (added > 0) await afterGroupChange(db, orgId, [], deps);
+  if (added > 0) await afterGroupChange(db, orgId, [], deps, ids);
   return { added, skillsChanged: added > 0 && (await groupHasSkills(db, groupId)) };
 }
 
@@ -469,7 +472,7 @@ export async function removeGroupMember(
   const docs = await docsReachedByGroup(db, orgId, groupId);
   return {
     removed,
-    disconnectedDocs: await afterGroupChange(db, orgId, docs, deps),
+    disconnectedDocs: await afterGroupChange(db, orgId, docs, deps, [userId]),
     skillsChanged: await groupHasSkills(db, groupId),
   };
 }
@@ -568,7 +571,7 @@ export async function applyJoinCodeGroups(
       [input.organizationId, input.userId],
     );
     const added = res.rowCount ?? 0;
-    if (added > 0) await afterGroupChange(db, input.organizationId, [], deps);
+    if (added > 0) await afterGroupChange(db, input.organizationId, [], deps, [input.userId]);
     return added;
   } catch (err) {
     console.error("[join] applying join code groups failed:", (err as Error).message);
@@ -621,7 +624,7 @@ export async function applyInvitationGroups(
       added += res.rowCount ?? 0;
     }
     await db.query("DELETE FROM invitation_groups WHERE invitation_id = ANY($1::text[])", [[...input.invitationIds]]);
-    if (added > 0) await afterGroupChange(db, input.organizationId, [], deps);
+    if (added > 0) await afterGroupChange(db, input.organizationId, [], deps, [input.userId]);
     return added;
   } catch (err) {
     console.error("[invitations] applying invitation groups failed:", (err as Error).message);

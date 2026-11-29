@@ -175,4 +175,35 @@ describe("VaultChannel — reauth is for ACL changes, not every structural write
     // Someone else's access moved: nothing new for this member to fetch.
     expect(ws.controls().find((c) => c.t === "reauth")).toEqual({ t: "reauth" });
   });
+
+  it("an access change FOR this member says so even when no doc moved (an empty folder shared)", async () => {
+    // An empty folder holds no doc, so the readable set cannot tell; without the
+    // hint a device whose idle pulls were braked waited up to 30 s for it.
+    const readable = new Set(["A"]);
+    const { channel } = channelWith(() => readable);
+    const ws = await connected(channel, "client-1");
+
+    await channel.publishAclChanged("v1", ["u2", "u1"]);
+    await waitFor(() => ws.countOf("reauth") === 1);
+    expect(ws.controls().find((c) => c.t === "reauth")).toEqual({ t: "reauth", readableChanged: true });
+  });
+
+  it("an access change naming only other people stays a plain reauth", async () => {
+    const readable = new Set(["A"]);
+    const { channel } = channelWith(() => readable);
+    const ws = await connected(channel, "client-1");
+
+    await channel.publishAclChanged("v1", ["u2"]);
+    await waitFor(() => ws.countOf("reauth") === 1);
+    expect(ws.controls().find((c) => c.t === "reauth")).toEqual({ t: "reauth" });
+  });
+});
+
+describe("acl-changed pubsub frames", () => {
+  it("round-trip the people named, and a bare frame (older instances) names none", async () => {
+    const { encodePubsubAclChanged, decodePubsub } = await import("../src/sync/vault-protocol.js");
+    expect(decodePubsub(encodePubsubAclChanged(["a", "b", "a"]))).toEqual({ type: "acl-changed", users: ["a", "b"] });
+    expect(decodePubsub(encodePubsubAclChanged())).toEqual({ type: "acl-changed", users: [] });
+    expect(encodePubsubAclChanged().length).toBe(1);
+  });
 });

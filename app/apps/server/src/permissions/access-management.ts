@@ -46,7 +46,8 @@ export const DEFAULT_ACCESS_FIXED_MESSAGE =
 
 export interface AccessChangeDeps {
   disconnectDoc?: (vaultId: string, docId: string) => void;
-  onAclChanged?: (vaultId: string) => void;
+  /** `users`: the people the change was for, when known (see `encodePubsubAclChanged`). */
+  onAclChanged?: (vaultId: string, users?: readonly string[]) => void;
 }
 
 export async function requireAccessManager(
@@ -558,7 +559,14 @@ export async function applyBulkAccess(
     [input.organizationId],
   );
   for (const v of orgVaults) announce.add(v.id);
-  for (const vaultId of announce) deps.onAclChanged?.(vaultId);
+  // Whom it was for: those people's devices pull at once, even when no doc moved.
+  const forUsers =
+    input.audience.type === "users"
+      ? selectedUsers
+      : input.audience.type === "group"
+        ? (await db.query<{ user_id: string }>("SELECT user_id FROM access_group_members WHERE group_id = $1", [input.audience.groupId])).rows.map((r) => r.user_id)
+        : [];
+  for (const vaultId of announce) deps.onAclChanged?.(vaultId, forUsers);
 
   return {
     mode: input.mode,

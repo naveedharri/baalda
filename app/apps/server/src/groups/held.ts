@@ -363,6 +363,6 @@ export async function letGroupDecide(
     const { rows: orgVaults } = await db.query<{ id: string }>("SELECT id FROM vaults WHERE organization_id = $1", [input.orgId]);
     for (const r of orgVaults) vaults.add(r.id);
   }
-  for (const v of vaults) deps.onAclChanged?.(v);
+  for (const v of vaults) deps.onAclChanged?.(v, [...new Set(input.entries.map((e) => e.userId))]);
   return out;
 }

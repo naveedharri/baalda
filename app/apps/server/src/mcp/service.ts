@@ -92,7 +92,7 @@ export interface McpContext {
    * edit announces itself.
    */
   onRegistryChanged?: (vaultId: string) => void;
-  onAclChanged?: (vaultId: string) => void;
+  onAclChanged?: (vaultId: string, users?: readonly string[]) => void;
 }
 
 /** A tool tried to touch something it may not, or that doesn't exist. */

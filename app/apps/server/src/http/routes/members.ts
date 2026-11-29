@@ -716,7 +716,7 @@ export function createMemberShareRoutes(deps: AccessChangeDeps = {}) {
             // best effort: a transport failure must not undo the committed reset
           }
         }
-        deps.onAclChanged?.(v.id);
+        deps.onAclChanged?.(v.id, [targetId]);
       }
     }
     return c.json({ removed, disconnectedDocs });

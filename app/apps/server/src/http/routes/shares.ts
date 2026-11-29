@@ -169,7 +169,7 @@ export interface ShareDeps {
   disconnectDoc: (vaultId: string, docId: string) => void;
   /** Notify the vault channel that shares changed so subscribers re-evaluate
    *  their readable-doc set (spec 05 §3.1). Optional; no-op if unset. */
-  onAclChanged?: (vaultId: string) => void;
+  onAclChanged?: (vaultId: string, users?: readonly string[]) => void;
 }
 
 export function createShareRoutes(deps: ShareDeps): Hono {
@@ -580,8 +580,9 @@ export function createShareRoutes(deps: ShareDeps): Hono {
       }
     }
 
-    // A new grant can expand a user's readable set — tell background subscribers.
-    for (const v of gate.vaultIds ?? []) deps.onAclChanged?.(v);
+    // A new grant can expand a user's readable set — tell background subscribers
+    // (a level just for one person names them: see `encodePubsubAclChanged`).
+    for (const v of gate.vaultIds ?? []) deps.onAclChanged?.(v, principalType === "user" ? [principalId] : []);
 
     return c.json(
       { id: rows[0].id, resourceType, resourceId, principalType, principalId, permission },
@@ -966,7 +967,8 @@ export function createShareRoutes(deps: ShareDeps): Hono {
       resource_type: "folder" | "file" | "vault";
       resource_id: string;
       principal_type: string;
-    }>("SELECT resource_type, resource_id, principal_type FROM shares WHERE id = $1", [shareId]);
+      principal_id: string;
+    }>("SELECT resource_type, resource_id, principal_type, principal_id FROM shares WHERE id = $1", [shareId]);
     const share = rows[0];
     if (!share) return c.json({ error: "Share not found" }, 404);
     // Removing the default-access row is a change of default access, too.
@@ -986,7 +988,7 @@ export function createShareRoutes(deps: ShareDeps): Hono {
     }
     // Revoking a grant can shrink a user's readable set — background subscribers
     // re-evaluate and drop the now-inaccessible docs.
-    for (const v of gate.vaultIds ?? []) deps.onAclChanged?.(v);
+    for (const v of gate.vaultIds ?? []) deps.onAclChanged?.(v, share.principal_type === "user" ? [share.principal_id] : []);
     return c.json({ revoked: shareId, disconnectedDocs: docs.length });
   });
 

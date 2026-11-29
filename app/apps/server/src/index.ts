@@ -366,9 +366,9 @@ async function main() {
     disconnectDoc: (vaultId, docId) => disconnectDoc(sync, vaultId, docId),
     evictDoc: (vaultId, docId) => evictDoc(sync, vaultId, docId),
     // Share create/revoke → subscribers re-evaluate their readable-doc set.
-    onAclChanged: (vaultId) => {
+    onAclChanged: (vaultId, users) => {
       invalidateReadableCache(vaultId);
-      void vaultChannel.publishAclChanged(vaultId).catch(broadcastFailed("acl-changed"));
+      void vaultChannel.publishAclChanged(vaultId, users).catch(broadcastFailed("acl-changed"));
     },
     // Folder/note create/rename/move/delete → subscribers re-pull the registry.
     // Coalesced per vault inside the channel, and skipped for the client whose
