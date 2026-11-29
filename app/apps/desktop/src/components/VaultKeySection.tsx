@@ -128,7 +128,7 @@ export function VaultKeySection({
             <button type="button" className="secondary sm" onClick={() => setShown(null)}>
               Hide
             </button>
-            <AsyncButton className="ghost sm" onClick={confirmSaved}>
+            <AsyncButton className="primary sm" onClick={confirmSaved}>
               I&apos;ve saved it
             </AsyncButton>
           </div>
