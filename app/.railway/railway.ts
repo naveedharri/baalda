@@ -1,10 +1,10 @@
 // Railway Infrastructure as Code for the Baalda server service.
 //
-// Successor of the repo-root `railway.json`: Railway's legacy "Config as Code"
-// is no longer read by services created after mid-2026 and stops being read
-// everywhere on 2026-12-01. This file carries the same generic settings —
-// Dockerfile build, pre-deploy migration, health check, restart policy, memory
-// cap — so a Railway-hosted server gets them from code instead of the dashboard.
+// Successor of the old repo-root `railway.json` (removed 2026-11-29: Railway
+// stopped reading that legacy "Config as Code" form on 2026-12-01). This file
+// carries the generic settings — Dockerfile build, pre-deploy migration, health
+// check, restart policy, memory and CPU caps — so a Railway-hosted server gets
+// them from code instead of the dashboard.
 //
 // Scope. `partial` limits the file to the `baalda-server` service; Postgres,
 // volumes and domains belong to the Railway project and are never planned,
@@ -179,7 +179,8 @@ export default defineRailway((ctx) => {
       healthcheckTimeout: 300,
       restartPolicyType: "ON_FAILURE",
       restartPolicyMaxRetries: 5,
-      limitOverride: { containers: { memoryBytes: 3000000000 } },
+      // Every limit set on the service lives here too, or an apply clears it.
+      limitOverride: { containers: { memoryBytes: 3000000000, cpu: 24 } },
     },
     env: Object.fromEntries(SERVER_ENV.map((name) => [name, preserve()])),
   });

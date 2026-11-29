@@ -1,5 +1,5 @@
 # pnpm workspace — the monorepo root lives here at app/ (repo root holds
-# railway.json + .github, which reference paths under app/).
+# .github, which references paths under app/).
 packages:
   - apps/*
 

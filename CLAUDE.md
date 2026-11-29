@@ -195,7 +195,7 @@ Outside a run an `unsynced` file stays hollow with its reason on hover; a folder
 
 ## Server (`app/apps/server/src/`)
 
-**Process.** One Node process, two listeners (`index.ts`): Hocuspocus WS (:3011) + Hono HTTP (:3010); the same Hocuspocus instance is also served at `/sync` on the HTTP port (`sync/http-upgrade.ts`) so the server runs behind one port/domain (how production deploys: Dockerfile + Railway IaC `app/.railway/railway.ts` applied with `railway config apply` from `app/`; the root `railway.json` is the legacy copy; migrations run pre-deploy via `node dist/db/migrate.js`). MCP writes go through `createDocWriter`, so AI edits persist/broadcast like human ones.
+**Process.** One Node process, two listeners (`index.ts`): Hocuspocus WS (:3011) + Hono HTTP (:3010); the same Hocuspocus instance is also served at `/sync` on the HTTP port (`sync/http-upgrade.ts`) so the server runs behind one port/domain (how production deploys: Dockerfile + Railway IaC `app/.railway/railway.ts` applied with `railway config apply` from `app/`, the only source since `railway.json` was removed; every limit set on the service must be in it or an apply clears it; migrations run pre-deploy via `node dist/db/migrate.js`). MCP writes go through `createDocWriter`, so AI edits persist/broadcast like human ones.
 
 **`GET /health`** → `{ ok, version, minDesktopVersion, features }`. `features`: `notes-with-state`, `bootstrap-only`, `files-with-bytes`, `empty-files`, `access-board`, `skills`, `access-groups`, `baaldaignore`, `folder-delete-if-empty`, `folder-swap`, `folder-cycle`, … Missing `features` = none. Desktops pick paths from it per server URL; per-item flags stay the fallback.
 

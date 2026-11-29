@@ -213,9 +213,10 @@ build, pre-deploy `node dist/db/migrate.js`, `/health`, restart policy, memory
 cap — come from the same checked-in `app/.railway/railway.ts` as production,
 applied once per settings change with `railway link` (pick the staging project)
 then `railway config apply` from `app/`. See [DEPLOY.md → Option B](DEPLOY.md#option-b-railway).
-Services created after mid-2026 do **not** read the legacy `railway.json`: a
-staging service that only had that file built with Railpack, skipped migrations,
-and answered every sign-in with HTTP 500 until the IaC was applied (2026-09-07).
+There is no `railway.json` any more (removed 2026-11-29; Railway stopped reading
+it on 2026-12-01): a staging service that only had that file built with Railpack,
+skipped migrations, and answered every sign-in with HTTP 500 until the IaC was
+applied (2026-09-07).
 
 **The version is a semver prerelease** — `<base>-staging.<run_number>`, where base
 is `tauri.conf.json`'s version. It sorts *below* the base version, so nothing on

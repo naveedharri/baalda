@@ -52,7 +52,7 @@ services:
       timeout: 5s
       retries: 20
 
-  # Runs to completion, then the server starts. Mirrors railway.json's
+  # Runs to completion, then the server starts. Mirrors the Railway IaC's
   # `preDeployCommand`: schema changes land before anything serves traffic, so a
   # deploy can never briefly answer requests against an old schema.
   migrate:
