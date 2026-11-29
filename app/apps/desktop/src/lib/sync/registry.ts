@@ -1196,6 +1196,17 @@ export class VaultRegistry {
    */
   private revokedKept = new Map<string, string>();
   /**
+   * Doc ids of revoked notes whose guarded removal Rust refused with
+   * {@link CHANGED_ON_DISK}: the file's bytes are not the ones last synced,
+   * although the index still says they are (a save it has not read yet, or
+   * a row left stale by a same-second swap while the app was closed). The
+   * index alone would judge them clean on every later pass, and Rust would
+   * refuse every time, so the file stayed on disk forever showing "You don't
+   * have access" (2026-11-30). The next pass treats them as unsent work: asked
+   * about once more, then removed with a notice if access is still off.
+   */
+  private changedSinceIndex = new Set<string>();
+  /**
    * Lower-cased local note paths, and the doc_ids they carried, that the server
    * refused with `note_deleted`: the id names a note a teammate DELETED, and
    * this device still holds a copy it never confirmed uploading (so the inbound
@@ -1566,6 +1577,7 @@ export class VaultRegistry {
     this.aliasPaths.clear();
     this.hiddenPaths.clear();
     this.revokedKept.clear();
+    this.changedSinceIndex.clear();
     this.deletedPaths.clear();
     this.deletedDocIds.clear();
     this.heldRefused.clear();
@@ -3581,7 +3593,7 @@ export class VaultRegistry {
           // the deleted note either. Deleted means deleted.
           if (
             gone.reason === "revoked" &&
-            (verdict === "unseen" ||
+            (verdict === "unseen" || this.changedSinceIndex.has(gone.docId) ||
               (drifted ? drifted.has(gone.docId) : await this.fileAheadOfDiskBase(gone.docId, gone.path)))
           ) {
             unsentRevoked.add(gone.docId);
@@ -3641,6 +3653,7 @@ export class VaultRegistry {
             if (!kept.has(g.docId)) continue;
             ready.splice(i, 1);
             plan.suppress.delete(g.path);
+            this.changedSinceIndex.delete(g.docId);
             console.info(`[sync] ${g.path}: access came back before its unsent edits were removed; kept`);
           }
           // Only an id the server ANSWERED as readable leaves the named set;
@@ -3693,6 +3706,7 @@ export class VaultRegistry {
           this.forgetOwnRemoval(gone.path); // still on disk: nothing of ours to echo
           if (gone.reason === "revoked") this.revokedKept.set(pathKey(gone.path), gone.docId);
           if (out?.error === CHANGED_ON_DISK) {
+            if (gone.reason === "revoked") this.changedSinceIndex.add(gone.docId);
             console.info(`[sync] ${gone.path}: saved while its access changed; kept for the next pass`);
             this.sink.item("ok");
             continue;
@@ -3702,6 +3716,7 @@ export class VaultRegistry {
           continue;
         }
         this.revokedKept.delete(pathKey(gone.path));
+        this.changedSinceIndex.delete(gone.docId);
         changedDisk = true;
         this.baselineDocs.delete(gone.docId);
         this.authoredDocs.delete(gone.docId);
@@ -5247,6 +5262,7 @@ export class VaultRegistry {
     if (this.revokedKept.size > 0) {
       const listed = new Set(serverNotes.map((n) => noteDocId(n)));
       for (const [key, docId] of this.revokedKept) if (listed.has(docId)) this.revokedKept.delete(key);
+      for (const docId of this.changedSinceIndex) if (listed.has(docId)) this.changedSinceIndex.delete(docId);
     }
 
     // 1. Inbound: apply the server's structural changes to disk. Runs first so the

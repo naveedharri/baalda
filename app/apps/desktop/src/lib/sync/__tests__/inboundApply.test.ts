@@ -3076,6 +3076,19 @@ describe("a revoked note leaves the vault unless this device proves unsent edits
     expect(reg.isHiddenPath("n.md")).toBe(true);
   });
 
+  it("a kept 'changed on disk' note the index still calls clean is removed on the next pass, with a notice", async () => {
+    // The index row is stale (a same-second swap while the app was closed):
+    // judged clean every pass, refused by Rust every pass, and before
+    // 2026-11-30 the file stayed for good, showing "You don't have access".
+    reconcileReport.clear();
+    const sv = svOf("the team's words");
+    const { disk, reg } = await revokeWith({ localSv: sv, acked: sv, crdtText: "the team's words", savedSinceIndex: true });
+    expect(disk.notes.has("n.md")).toBe(true);
+    await reg.reconcile({ organizationId: ORG, vaultName: "v" });
+    expect(disk.notes.has("n.md")).toBe(false);
+    expect(reconcileReport.items()).toEqual([expect.objectContaining({ kind: "unsentRemoved", path: "n.md" })]);
+  });
+
   it("removes a revoked note with unsent work without the guard once access is confirmed off", async () => {
     reconcileReport.clear();
     const { disk } = await revokeWith({
