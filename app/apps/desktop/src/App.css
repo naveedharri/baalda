@@ -12993,8 +12993,23 @@ html .modal input[type="checkbox"]:not(.switch-input):focus:not(:focus-visible) 
 
 /* Templates under the empty Access groups text (2026-11-29): shortcut tiles
    that open New access group filled in, not buttons that act at once. */
-.groups-templates { align-self: stretch; display: flex; flex-direction: column; gap: var(--sp-2); margin-top: var(--sp-3); }
-.groups-empty p.groups-templates-head {
+/* Empty Access groups page: two cards with a gap between (2026-11-30). */
+.groups-empty-wrap { display: flex; flex-direction: column; gap: var(--sp-6); }
+html .groups-empty { flex-direction: row; align-items: flex-start; gap: var(--sp-4); }
+.groups-empty-icon {
+  flex: none; width: 40px; height: 40px; border-radius: 11px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--accent-soft); color: var(--accent);
+}
+.groups-empty-copy { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
+.groups-templates {
+  display: flex; flex-direction: column; gap: var(--sp-3);
+  padding: var(--sp-5) var(--sp-4);
+  background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-xl);
+}
+html:not(.rd-off) .groups-templates { background: var(--rd-surface); border: 0; box-shadow: var(--rd-card-shadow); }
+p.groups-templates-head {
+  margin: 0;
   font-size: var(--fs-xs); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-tertiary);
 }
 .groups-templates-grid {
@@ -13005,11 +13020,12 @@ html .modal input[type="checkbox"]:not(.switch-input):focus:not(:focus-visible) 
 html .groups-template {
   flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: var(--sp-3);
   padding: 10px 12px; text-align: left; color: inherit; cursor: pointer;
-  background: transparent; border: 0; border-radius: var(--radius-md);
-  box-shadow: inset 0 0 0 1px var(--border); font: inherit;
+  /* Dashed, so each reads as a starting point to pick, not a group (2026-11-30). */
+  background: transparent; border: 1.5px dashed var(--border-strong, var(--border)); border-radius: var(--radius-md);
+  box-shadow: none; font: inherit;
   transition: background var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
 }
-html .groups-template:hover { background: var(--bg-hover); box-shadow: inset 0 0 0 1px var(--border-strong, var(--border)); }
+html .groups-template:hover { background: var(--bg-hover); border-color: var(--accent); }
 html .groups-template:active { background: var(--bg-active); }
 html .groups-template:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 html .groups-template:disabled { opacity: 0.6; cursor: default; }

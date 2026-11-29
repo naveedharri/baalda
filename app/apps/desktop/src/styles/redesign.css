@@ -801,6 +801,38 @@ html:not(.rd-off) .settings-nav .menu-item.active { background: var(--rd-surface
 .settings-nav .menu-item:nth-of-type(5n + 4) .menu-icon { --rd-tint: var(--rdc-fde99baa, #fde99baa); --rd-icon-ink: var(--rdc-987e1b, #987e1b); }
 .settings-nav .menu-item:nth-of-type(5n + 5) .menu-icon { --rd-tint: var(--rdc-f3c4ec88, #f3c4ec88); --rd-icon-ink: var(--rdc-a549ab, #a549ab); }
 
+/* A pinned column head looks like the card's own top (2026-11-30): full card
+   width, rounded top corners and the card's outline as its own border. Its
+   ::before is a cap of page colour above it (so rows that scrolled up never
+   show between the top edge and the head) with the two rounded corners cut
+   out of its bottom. The card clips (so the cap is invisible while the head
+   sits in place) and draws its outline inside, so no side line runs up past
+   a pinned head. */
+/* The cap's colour is whatever the board sits on: the settings page, or a dialog. */
+html:not(.rd-off) .access-board { --board-ground: var(--bg-app); }
+html:not(.rd-off) .modal .access-board { --board-ground: var(--rd-surface); }
+html:not(.rd-off) .access-board .access-board-column {
+  overflow: clip;
+  box-shadow: inset 0 0 0 1px rgba(var(--rd-ink), 0.06), 0 1px 2px rgba(var(--rd-ink), 0.04), 0 8px 24px -12px rgba(var(--rd-ink), 0.12);
+}
+html:not(.rd-off) .access-board .access-board-column.is-over {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--col-fg) 45%, transparent), 0 8px 24px -12px rgba(var(--rd-ink), 0.16);
+}
+html:not(.rd-off) .access-board .access-board-column-head {
+  top: 0;
+  margin: 0 -6px 4px; padding: 0 13px 0 17px;
+  border: 1px solid rgba(var(--rd-ink), 0.06); border-bottom-color: rgba(var(--rd-ink), 0.05);
+  border-radius: 16px 16px 0 0;
+}
+html:not(.rd-off) .access-board .access-board-column-head::before {
+  content: ""; position: absolute; z-index: -1; pointer-events: none;
+  left: -1px; right: -1px; top: -240px; height: 256px;
+  background:
+    radial-gradient(circle at 16px 16px, transparent 15.4px, rgba(var(--rd-ink), 0.06) 15.6px, rgba(var(--rd-ink), 0.06) 16.4px, var(--board-ground) 16.6px) left bottom / 17px 17px no-repeat,
+    radial-gradient(circle at 1px 16px, transparent 15.4px, rgba(var(--rd-ink), 0.06) 15.6px, rgba(var(--rd-ink), 0.06) 16.4px, var(--board-ground) 16.6px) right bottom / 17px 17px no-repeat,
+    linear-gradient(var(--board-ground), var(--board-ground)) left top / 100% 239px no-repeat;
+}
+
 /* The access board's hint line stays in view at the bottom of the pane while
    a long board scrolls (2026-11-30), level with Account settings on the left. */
 html:not(.rd-off) .settings-content .access-board-hint {
@@ -808,7 +840,7 @@ html:not(.rd-off) .settings-content .access-board-hint {
      it to the real bottom; the padding below the text lines it up with
      Account settings. */
   position: sticky; bottom: calc(-1 * var(--sp-8)); z-index: 3;
-  margin: 0 calc(-1 * var(--sp-1)) calc(-1 * var(--sp-8)); padding: 25px var(--sp-1) 13px;
+  margin: 0 calc(-1 * var(--sp-1)) calc(-1 * var(--sp-8)); padding: 18px var(--sp-1) 13px;
   background: var(--bg-app);
 }
 

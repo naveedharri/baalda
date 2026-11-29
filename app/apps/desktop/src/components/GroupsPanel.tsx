@@ -154,14 +154,21 @@ export function GroupsList({ list, failed, members, manage, busy, query, onOpen,
           {[0, 1].map((i) => <span key={i} className="skel-line groups-skel-row" />)}
         </div>
       ) : groups.length === 0 ? (
-        <div className="groups-empty">
-          <p className="groups-empty-title">No access groups yet</p>
-          <p className="muted groups-empty-line">
-            Put people in a group (Design, Sales, Contractors) and give the group access once, instead of person by person.
-            {manage ? " If someone has their own access, you'll be asked before the group changes it." : ""}
-          </p>
+        <div className="groups-empty-wrap">
+          {/* Two separate cards (2026-11-30): what groups are, then the
+              templates, so the templates read as starting points. */}
+          <div className="groups-empty">
+            <span className="groups-empty-icon" aria-hidden="true"><GroupPeopleIcon count={3} /></span>
+            <div className="groups-empty-copy">
+              <p className="groups-empty-title">No access groups yet</p>
+              <p className="muted groups-empty-line">
+                Put people in a group (Design, Sales, Contractors) and give the group access once, instead of person by person.
+                {manage ? " If someone has their own access, you'll be asked before the group changes it." : ""}
+              </p>
+            </div>
+          </div>
           {manage && onUseTemplate && (
-            <div className="groups-templates">
+            <section className="groups-templates" aria-label="Start from a template">
               <p className="groups-templates-head">Start from a template</p>
               <ul className="groups-templates-grid">
                 {GROUP_TEMPLATES.map((t) => (
@@ -175,7 +182,8 @@ export function GroupsList({ list, failed, members, manage, busy, query, onOpen,
                     </button>
                   </li>
                 ))}
-              </ul>            </div>
+              </ul>
+            </section>
           )}
         </div>
       ) : shown.length === 0 ? (
