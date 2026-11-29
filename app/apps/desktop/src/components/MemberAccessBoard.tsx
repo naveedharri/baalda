@@ -146,6 +146,10 @@ export interface MemberAccessBoardProps {
   accessSource?: "personal" | "group" | null;
   /** They have some setting just for them (vault or item): offer Reset to Group Access. */
   hasPersonal?: boolean;
+  /** Are they in any access group? False hides Reset to Group Access: with no
+   *  group the reset would take everything away (2026-11-29); a column's
+   *  Remove all says that plainly. Null/undefined = unknown (shown). */
+  inGroups?: boolean | null;
 }
 
 /** The part of a group grant the board needs (see `GroupGrant` in lib/api). */
@@ -200,7 +204,7 @@ export function MemberAccessBoard({
   hideIntro = false,
   headExtra,
   accessMap,
-  group, nameOf, imageOf, accessSource = null, hasPersonal = false }: MemberAccessBoardProps) {
+  group, nameOf, imageOf, accessSource = null, hasPersonal = false, inGroups = null }: MemberAccessBoardProps) {
   /** Whose map this is: a person's user id, or `group:<id>`. */
   const subject = group ? `group:${group.id}` : member.userId;
   /** A write here changes the signed-in user's own access. */
@@ -923,7 +927,7 @@ export function MemberAccessBoard({
     <div ref={boardRef} className={`access-board${dragKey ? " is-dragging" : ""}`}>
       <div className="access-board-head">
         {!hideIntro && <p className="access-board-intro"><span className="access-board-intro-drag">Drag</span> rows between columns, or use the arrows. Changes save right away.</p>}
-        {showSource && personalNow && (
+        {showSource && personalNow && inGroups !== false && (
           <button
             type="button"
             className="member-access-pill is-lg access-board-everything"

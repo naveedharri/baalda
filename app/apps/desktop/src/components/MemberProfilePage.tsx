@@ -222,7 +222,8 @@ export function MemberProfilePage({
                 onItemWritten={onItemWritten}
                 onChanged={onChanged}
                 accessSource={member.access?.ownLevel === undefined ? null : member.access.ownLevel !== null ? "personal" : "group"}
-          hasPersonal={!!member.access?.personal || (member.access?.ownLevel ?? null) !== null}
+                hasPersonal={!!member.access?.personal || (member.access?.ownLevel ?? null) !== null}
+                inGroups={groups ? groups.some((g) => g.memberIds.includes(member.userId)) : null}
               />
             )}
           />
