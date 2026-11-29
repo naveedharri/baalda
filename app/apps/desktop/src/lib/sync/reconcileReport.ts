@@ -114,6 +114,9 @@ export const reconcileReport: {
     if (opts?.seeded && all.some((it) => it.seeded && sameSeed(it, entry, vault))) return;
     all.push(entry);
     vaultOf.set(entry, vault);
+    // One line per fact told to the person, so a support log shows what they
+    // were told (a replaced or removed note) next to the sync lines about it.
+    if (!opts?.seeded) console.info(`[reconcile] ${entry.kind}: ${entry.path ?? entry.docId ?? ""}`);
     notify();
   },
   items() {
