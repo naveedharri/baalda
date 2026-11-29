@@ -4274,8 +4274,8 @@ export class ApiClient {
     orgId: string,
     groupId: string,
     entries: Array<{ userId: string; resourceType: "vault" | "folder" | "file"; resourceId: string }>,
-  ): Promise<Array<{ userId: string; action: "removed" | "marked" | "skipped"; before: string; after: string }>> {
-    return (await this.request<{ results: Array<{ userId: string; action: "removed" | "marked" | "skipped"; before: string; after: string }> }>(
+  ): Promise<Array<{ userId: string; action: "removed" | "marked" | "set" | "skipped"; before: string; after: string }>> {
+    return (await this.request<{ results: Array<{ userId: string; action: "removed" | "marked" | "set" | "skipped"; before: string; after: string }> }>(
       "POST",
       `/api/orgs/${encodeURIComponent(orgId)}/groups/${encodeURIComponent(groupId)}/let-decide`,
       { body: { entries } },

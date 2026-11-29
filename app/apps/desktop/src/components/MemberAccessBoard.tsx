@@ -478,7 +478,7 @@ export function MemberAccessBoard({
           userId: h.userId, resourceType: h.resourceType, resourceId: h.resourceId,
         })));
         const people = new Set(results.filter((r) => r.action !== "skipped").map((r) => r.userId)).size;
-        if (people) toast(`${group.name} now decides for ${people === 1 ? "1 more person" : `${people} more people`} there.`);
+        if (people) toast(`${group.name}'s access now applies to ${people === 1 ? "1 more person" : `${people} more people`} there.`);
       }
       // A person's write is a setting just for them: offer Reset to Group Access.
       if (!group) setPersonalNow(true);

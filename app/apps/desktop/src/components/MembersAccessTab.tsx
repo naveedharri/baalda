@@ -6,6 +6,7 @@ import type {
   AccessDefault,
   InvitationOverview,
   MemberOverview,
+  HeldPerson,
   MembersOverview,
   MyBillingAccount,
   TeamAccess,
@@ -45,6 +46,7 @@ import type { SettingsTab } from "../lib/settingsTabs";
 import { useStore } from "../store";
 import { Avatar } from "./Avatar";
 import { ConfirmDialog, type ConfirmChange } from "./ConfirmDialog";
+import { HeldBackDialog } from "./HeldBackDialog";
 import { InvitePeopleDialog, legacyNewMembersSetting } from "./InvitePeopleDialog";
 import { Switch } from "./Switch";
 import { PeopleLimitNotice, inviteLimitError, peopleLimitKind } from "./PeopleLimitNotice";
@@ -145,6 +147,9 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
   const [limitCause, setLimitCause] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
+  // Adding people to a group asks first when a setting just for them differs
+  // from what the group gives (the same popup as the group's own page).
+  const [heldAdd, setHeldAdd] = useState<{ groupName: string; userIds: string[]; held: HeldPerson[]; commit: (letDecide: HeldPerson[]) => Promise<void> } | null>(null);
   // People ticked in the table for a bulk action (user ids; members only).
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [inviteOpen, setInviteOpen] = useState(false);
@@ -254,12 +259,40 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
     setProfile(null);
     setGroupPage({ id, tab });
   };
-  const joinGroup = async (userId: string, groupId: string) => {
+  const memberNameOf = (userId: string) => {
+    const m = overview?.members.find((x) => x.userId === userId);
+    return m?.name || m?.email || "Someone";
+  };
+  const memberImageOf = (userId: string) => overview?.members.find((x) => x.userId === userId)?.image ?? null;
+  /** Ask first (2026-11-29, as on the group's page): who keeps a setting of
+   *  their own that differs from the group's; then add, and use the group's
+   *  for the people switched over. */
+  const addToGroupAsking = async (groupId: string, userIds: string[], done: (added: number) => Promise<void> | void) => {
     if (!orgId) return;
-    if (userId === myUserId) markSelfAccessChange([orgId]);
-    await authManager.api.addGroupMembers(orgId, groupId, [userId]);
-    toast(`Added to ${groups.find((g) => g.id === groupId)?.name ?? "the group"}.`);
-    await afterAccessWrite();
+    const groupName = groups.find((g) => g.id === groupId)?.name ?? "the group";
+    const commit = async (letDecide: HeldPerson[]) => {
+      if (myUserId && userIds.includes(myUserId)) markSelfAccessChange([orgId]);
+      let added = 0;
+      try {
+        for (const chunk of chunkIds(userIds, 500)) added += (await authManager.api.addGroupMembers(orgId, groupId, chunk)).added;
+        if (letDecide.length) {
+          await authManager.api.groupLetDecide(orgId, groupId, letDecide.map((h) => ({
+            userId: h.userId, resourceType: h.resourceType, resourceId: h.resourceId,
+          })));
+        }
+      } finally {
+        await afterAccessWrite();
+      }
+      await done(added);
+    };
+    const held = await authManager.api.groupHeld(orgId, groupId, { addUserIds: userIds }).catch(() => [] as HeldPerson[]);
+    if (held.length) { setHeldAdd({ groupName, userIds, held, commit }); return; }
+    await commit([]);
+  };
+  const joinGroup = async (userId: string, groupId: string) => {
+    await addToGroupAsking(groupId, [userId], () => {
+      toast(`Added to ${groups.find((g) => g.id === groupId)?.name ?? "the group"}.`);
+    });
   };
   // Taking someone out of a group is a narrowing, so it confirms, and says
   // plainly what leaves their computer (GroupsPanel's remove uses the same text).
@@ -569,16 +602,11 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
     const name = groups.find((g) => g.id === groupId)?.name ?? "the group";
     if (split.apply.length === 0) { toast(bulkResultLine(`Nobody new to add to ${name}.`, split)); return; }
     void run(async () => {
-      if (!orgId) return;
       const ids = split.apply.map((m) => m.userId);
-      if (myUserId && ids.includes(myUserId)) markSelfAccessChange([orgId]);
-      try {
-        for (const chunk of chunkIds(ids, 500)) await authManager.api.addGroupMembers(orgId, groupId, chunk);
-      } finally {
-        await afterAccessWrite();
-      }
-      clearSelection();
-      toast(bulkResultLine(`Added ${peopleCount(ids.length)} to ${name}.`, split));
+      await addToGroupAsking(groupId, ids, () => {
+        clearSelection();
+        toast(bulkResultLine(`Added ${peopleCount(ids.length)} to ${name}.`, split));
+      });
     });
   };
 
@@ -722,6 +750,22 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
             void useStore.getState().openNoteByPath(path);
           } : undefined}
         />
+        {heldAdd && (
+          <HeldBackDialog
+            groupName={heldAdd.groupName}
+            held={heldAdd.held}
+            nameOf={memberNameOf}
+            imageOf={memberImageOf}
+            placeOf={() => null}
+            action={heldAdd.userIds.length === 1 ? "Add 1 person" : `Add ${heldAdd.userIds.length} people`}
+            onCancel={() => setHeldAdd(null)}
+            onApply={async (chosen) => {
+              const pending = heldAdd;
+              setHeldAdd(null);
+              try { await pending.commit(chosen); } catch (e) { toast(e instanceof Error ? e.message : String(e), "error"); }
+            }}
+          />
+        )}
         {confirm && (
           <ConfirmDialog
             title={confirm.title}
@@ -1048,6 +1092,22 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
         </p>
       )}
 
+      {heldAdd && (
+        <HeldBackDialog
+          groupName={heldAdd.groupName}
+          held={heldAdd.held}
+          nameOf={memberNameOf}
+          imageOf={memberImageOf}
+          placeOf={() => null}
+          action={heldAdd.userIds.length === 1 ? "Add 1 person" : `Add ${heldAdd.userIds.length} people`}
+          onCancel={() => setHeldAdd(null)}
+          onApply={async (chosen) => {
+            const pending = heldAdd;
+            setHeldAdd(null);
+            try { await pending.commit(chosen); } catch (e) { toast(e instanceof Error ? e.message : String(e), "error"); }
+          }}
+        />
+      )}
       {confirm && (
         <ConfirmDialog
           title={confirm.title}

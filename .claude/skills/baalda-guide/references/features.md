@@ -196,8 +196,13 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   steps in one dialog: name and people, then what it can open; nothing reaches anyone until
   **Create group**. Wherever someone has their own setting that differs from what the group gives,
   the admin is asked once, per person: **Keep their own** (the default) or **Use the group's**.
-  Places the group gives nothing at all (it has no setting there) are never asked about, so adding
-  people to a new group or clearing a group's access never offers to remove anyone's own access.
+  This popup appears when creating a group, when changing a group's access, and whenever people are
+  added to a group (from the group's page, a person's profile or the ticked-people bar). It also
+  names people whose own access is higher than the group's, even where the group gives nothing
+  (a new, empty group gives No access), so the admin always sees that the group won't change them.
+  Using the group's changes only that place: a setting of theirs on that very place is removed (for
+  their own whole-vault level: they then get only what their groups give), and under a wider setting
+  of theirs they get the group's level on just that place.
 - **New members**: an invitation gives one of the three levels (**Can edit everything**, **Can view
   everything** or **No access**, which means nothing until something is shared with them or they
   join a group) or access groups, not both. There is no fourth "Only what's shared" or "Not shared"

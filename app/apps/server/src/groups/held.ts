@@ -2,7 +2,7 @@
 import type pg from "pg";
 import { withAuditActor } from "../audit/access.js";
 import { pool as defaultPool } from "../db/pool.js";
-import { canManageMemberAccess, type AccessChangeDeps, type AccessMode, type AccessResource } from "../permissions/access-management.js";
+import { applyBulkAccess, canManageMemberAccess, type AccessChangeDeps, type AccessMode, type AccessResource } from "../permissions/access-management.js";
 import { docsForResource, orgRole } from "../permissions/lookup.js";
 import {
   buildAccessContextFromIndex,
@@ -87,12 +87,13 @@ function chainKeys(index: AccessIndex, ctx: { docId: string | null; folderIds: s
  * people about to join the group.
  *
  * Both directions count (2026-11-28): the group gives MORE than their own
- * setting allows (asked wherever that setting sits), or LESS than a setting
- * just for them on that very place (No access is one of the three levels, so
- * a group's No access over someone's own Can edit is a clash to decide). A
- * lower group level under an own setting that sits higher up is not asked:
- * the group's No access never takes anything away, and "use the group's"
- * there would have to change their whole wider setting.
+ * setting allows, or LESS (No access is one of the three levels, so a group's
+ * No access over someone's own Can edit is a clash to decide). Since
+ * 2026-11-29 LESS is asked wherever their own setting sits, and even where the
+ * group has no setting of its own (an empty group gives No access): the
+ * owner/admin is told every time a group's level doesn't reach someone, Keep
+ * stays the default, and "use the group's" changes only that place
+ * ({@link letGroupDecide}).
  */
 export async function heldByOwnSettings(
   input: {
@@ -104,7 +105,7 @@ export async function heldByOwnSettings(
   },
   db: Db = defaultPool,
 ): Promise<HeldPerson[]> {
-  await requireManager(input.orgId, input.actorUserId, db);
+  const actorRole = await requireManager(input.orgId, input.actorUserId, db);
   const { memberIds } = await groupRow(db, input.orgId, input.groupId);
   const index = await loadAccessIndex(db, input.orgId);
   const cache = createResolverCache();
@@ -126,7 +127,7 @@ export async function heldByOwnSettings(
   } else {
     const { rows } = await db.query<{ resource_type: "vault" | "folder" | "file"; resource_id: string }>(
       `SELECT resource_type, resource_id FROM shares
-        WHERE principal_type = 'group' AND principal_id = $1 AND permission IN ('view', 'edit')`,
+        WHERE principal_type = 'group' AND principal_id = $1 AND permission IN ('view', 'edit', 'denied')`,
       [input.groupId],
     );
     for (const r of rows) places.push({ resourceType: r.resource_type, resourceId: r.resource_id });
@@ -154,33 +155,13 @@ export async function heldByOwnSettings(
     if (!ctx || ctx.organizationId !== input.orgId) continue;
     const rows: ShareRow[] = indexedRowsFor(index, ctx.docId, ctx.folderIds);
     const gives: Level = place.gives ?? toLevel(rowsGroupGrant(rows, [input.groupId], ctx.docId, ctx.folderIds, input.orgId));
-    // Whether the group has a say here at all. A Can view or Can edit just
-    // picked for the group here always counts. A No access just picked counts
-    // only where a grant of the group's from above still reaches (the server
-    // then writes the group's No access here; elsewhere it just removes the
-    // group's row and the group gives nothing). When people are ADDED, only a
-    // setting of the group's on this place or above it counts. A group with
-    // nothing here gives nothing, which is not "less" than anyone's own level
-    // (2026-11-28 five-app test: adding people to an EMPTY group, or Remove all
-    // on a group, asked about everyone's own Can edit everything, and "Use the
-    // group's for everyone" would have taken all their access away).
-    const isThisPlace = (r: ShareRow) =>
-      r.resource_type === place.resourceType &&
-      r.resource_id === (place.resourceType === "vault" ? input.orgId : place.resourceId);
-    const speaks = input.access
-      ? input.access.mode !== "private" ||
-        toLevel(rowsGroupGrant(rows.filter((r) => !isThisPlace(r)), [input.groupId], ctx.docId, ctx.folderIds, input.orgId)) !== "none"
-      : rows.some(
-          (r) =>
-            r.principal_type === "group" &&
-            r.principal_id === input.groupId &&
-            (r.permission === "view" || r.permission === "edit" || r.permission === "denied"),
-        );
     for (const userId of place.only ? [place.only] : people) {
       const key = `${userId}\u0000${place.resourceType}\u0000${place.resourceId}`;
       if (seen.has(key)) continue;
       const depth = ownSettingDepth(rows, userId, ctx.docId, ctx.folderIds, input.orgId);
       if (depth === null) continue; // their groups decide here: the change reaches them
+      // Never someone this owner/admin may not manage (an admin adding the owner).
+      if (!canManageMemberAccess(actorRole, roles.get(userId), userId === input.actorUserId)) continue;
       const current = toLevel((await resolveAccessForUser(ctx, userId, roles.get(userId) ?? null, db, cache, index)).permission);
       if (gives === current) continue;
       const [ownType, ownId] = chainKeys(index, ctx)[depth]!;
@@ -189,8 +170,6 @@ export async function heldByOwnSettings(
         const groups = index.memberGroups?.get(userId) ?? [];
         const marks = index.raises?.get(userId) ?? [];
         if (raisingGroups(marks, [...groups, input.groupId], depth, ctx.docId, ctx.folderIds, input.orgId).includes(input.groupId)) continue;
-      } else if (ownAt !== "here" || !speaks) {
-        continue; // lower, under a wider setting of theirs, or where the group says nothing: never asked
       }
       seen.add(key);
       out.push({
@@ -237,7 +216,7 @@ export async function letGroupDecide(
   },
   deps: AccessChangeDeps = {},
   db: Db = defaultPool,
-): Promise<Array<{ userId: string; resourceType: string; resourceId: string; action: "removed" | "marked" | "skipped"; before: Level; after: Level }>> {
+): Promise<Array<{ userId: string; resourceType: string; resourceId: string; action: "removed" | "marked" | "set" | "skipped"; before: Level; after: Level }>> {
   const actorRole = await requireManager(input.orgId, input.actorUserId, db);
   if (!Array.isArray(input.entries) || input.entries.length === 0 || input.entries.length > 1000) {
     throw new GroupError("entries must hold 1–1000 items", 400, "invalid_entries");
@@ -271,7 +250,8 @@ export async function letGroupDecide(
   const OWN = new Set(["edit", "view", "readonly", "denied"]);
   // removed: their own setting on this very place goes (plus a mark when
   // another own setting above would still decide); marked: a "may raise" mark.
-  const plan: Array<{ e: (typeof input.entries)[number]; action: "removed" | "marked" | "skipped"; mark: boolean; before: Level }> = [];
+  // set: a setting just for them on this place, at the group's level.
+  const plan: Array<{ e: (typeof input.entries)[number]; action: "removed" | "marked" | "set" | "skipped"; mark: boolean; before: Level; level?: Level; depth?: number }> = [];
   for (const e of input.entries) {
     const ctx = await ctxOf(before, cacheBefore, e);
     const manageable = canManageMemberAccess(actorRole, roles.get(e.userId), e.userId === input.actorUserId);
@@ -291,23 +271,23 @@ export async function letGroupDecide(
     const placeKey = `${e.resourceType}\u0000${e.resourceType === "vault" ? input.orgId : e.resourceId}`;
     const ownRowHere = (before.shares.get(placeKey) ?? [])
       .some((r) => r.principal_type === "user" && r.principal_id === e.userId && OWN.has(r.permission));
-    // The group gives LESS than they have (2026-11-28): using the group's
-    // removes their own setting here (their whole-vault level included), so
-    // their groups decide. A mark could only raise, so nothing else applies.
+    // The group gives LESS than they have (2026-11-28; 2026-11-29 wherever
+    // their own setting sits). Using the group's: when their own setting sits
+    // on this very place and nothing of theirs above would decide instead,
+    // it is removed, so their groups decide (their whole-vault level
+    // included). Otherwise a setting just for them on this place takes the
+    // group's level, so only this place changes (removing a wider setting of
+    // theirs would change everywhere else too). A mark could only raise.
     const groupGives = toLevel(rowsGroupGrant(rows, [input.groupId], ctx.docId, ctx.folderIds, input.orgId));
     if (RANK[groupGives] < RANK[b]) {
-      // Only where the group has a setting of its own on this place or above
-      // (as heldByOwnSettings asks): a group that says nothing here never
-      // takes anyone's own setting away, whatever list a caller sends.
-      const groupSpeaks = rows.some(
-        (r) => r.principal_type === "group" && r.principal_id === input.groupId &&
-          (r.permission === "view" || r.permission === "edit" || r.permission === "denied"),
-      );
-      if (!ownRowHere || !groupSpeaks) {
-        plan.push({ e, action: "skipped", mark: false, before: b });
-        continue;
+      const rest = rows.filter((r) => !(r.principal_type === "user" && r.principal_id === e.userId &&
+        r.resource_type === e.resourceType && r.resource_id === (e.resourceType === "vault" ? input.orgId : e.resourceId)));
+      const above = ownRowHere ? ownSettingDepth(rest, e.userId, ctx.docId, ctx.folderIds, input.orgId) : depth;
+      if (ownRowHere && above === null) {
+        plan.push({ e, action: "removed", mark: false, before: b });
+      } else {
+        plan.push({ e, action: "set", mark: false, before: b, level: groupGives, depth: ctx.folderIds.length + (ctx.docId ? 1 : 0) });
       }
-      plan.push({ e, action: "removed", mark: false, before: b });
       continue;
     }
     const ownHere = e.resourceType !== "vault" && ownRowHere;
@@ -324,7 +304,7 @@ export async function letGroupDecide(
   const touched: Array<{ resourceType: "vault" | "folder" | "file"; resourceId: string }> = [];
   await withAuditActor(input.actorUserId, async (client) => {
     for (const p of plan) {
-      if (p.action === "skipped") continue;
+      if (p.action === "skipped" || p.action === "set") continue;
       const rid = p.e.resourceType === "vault" ? input.orgId : p.e.resourceId;
       if (p.action === "removed") {
         // Only the four own levels: a padlock (`locked`) is not theirs to drop.
@@ -344,6 +324,20 @@ export async function letGroupDecide(
       touched.push({ resourceType: p.e.resourceType, resourceId: rid });
     }
   }, db);
+  // Own levels go through the same write as the member's board (it clears
+  // their settings and marks inside the place, audits, reconnects and
+  // announces), shallowest place first so an outer write never clears an
+  // inner one just made.
+  for (const p of plan.filter((x) => x.action === "set").sort((x, y) => (x.depth ?? 0) - (y.depth ?? 0))) {
+    const mode: AccessMode = p.level === "view" ? "readonly" : "private";
+    await applyBulkAccess({
+      organizationId: input.orgId,
+      actorUserId: input.actorUserId,
+      resources: [{ resourceType: p.e.resourceType, resourceId: p.e.resourceType === "vault" ? input.orgId : p.e.resourceId } as AccessResource],
+      audience: { type: "users", userIds: [p.e.userId] },
+      mode,
+    }, deps, db);
+  }
   // Re-check against the database as it stands now.
   const after = await loadAccessIndex(db, input.orgId);
   const cacheAfter = createResolverCache();
