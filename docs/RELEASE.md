@@ -55,8 +55,9 @@ of its own, or an empty one, gets a one-line placeholder and ships silently. The
 caps the modal at five points.
 
 `staging-release.yml` builds its own What's New from git, not from this file:
-the one-line commit subjects since the previous staging build (the old
-`staging` tag, read before the reset), newest first, four plus "And N more
+the one-line commit subjects since the last staging build that finished
+(that run's commit; the old `staging` tag as a fallback, since a run cancelled
+by a newer push has already deleted the tag), newest first, four plus "And N more
 changes." past five, under a `## <staging version>` heading below the tester
 warning, so the app lists only the changes. A `video:` line in the topmost
 section of this file rides along. No new commits (a re-run) ships silently.

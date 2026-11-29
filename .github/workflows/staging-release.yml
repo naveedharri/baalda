@@ -85,6 +85,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      # The changes step reads the last staging run that finished.
+      actions: read
     outputs:
       version: ${{ steps.ver.outputs.version }}
       base: ${{ steps.ver.outputs.base }}
@@ -188,7 +190,12 @@ jobs:
         run: |
           set -euo pipefail
           prev=""
-          if ref=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${STAGING_TAG}" 2>/dev/null); then
+          # The last staging build that FINISHED is what testers have
+          # installed. A run cancelled by a newer push has already deleted the
+          # tag below, so the tag alone would lose those changes.
+          last=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow staging-release.yml --status success --limit 1 --json headSha -q '.[0].headSha' 2>/dev/null || true)
+          if [ -n "$last" ] && git cat-file -e "$last^{commit}" 2>/dev/null && git merge-base --is-ancestor "$last" HEAD; then prev="$last"; fi
+          if [ -z "$prev" ] && ref=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${STAGING_TAG}" 2>/dev/null); then
             sha=$(echo "$ref" | jq -r .object.sha)
             kind=$(echo "$ref" | jq -r .object.type)
             # An annotated tag points at a tag object: follow it to the commit.
