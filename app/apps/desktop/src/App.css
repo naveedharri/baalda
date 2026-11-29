@@ -722,12 +722,14 @@ button.primary.hero:hover:not(:disabled) {
   translate: 0 -50%;
   margin: 0;
 }
-/* Long folder paths fade out from the middle of the card instead of running
-   to an ellipsis at the edge, so they stay a quiet hint. */
+/* Long folder paths fade out around the middle of the card instead of running
+   to an ellipsis at the edge, so they stay a quiet hint and are gone well
+   before the state tag on the right (2026-11-29: at 92% the path ran under
+   "Synced"). */
 .recent-path {
   text-overflow: clip;
-  -webkit-mask-image: linear-gradient(to right, #000 45%, transparent 92%);
-  mask-image: linear-gradient(to right, #000 45%, transparent 92%);
+  -webkit-mask-image: linear-gradient(to right, #000 25%, transparent 62%);
+  mask-image: linear-gradient(to right, #000 25%, transparent 62%);
 }
 .recent-remove:focus-visible {
   opacity: 1;
