@@ -27,7 +27,7 @@ vi.mock("../../ipc", () => ({
 }));
 vi.mock("../../vault/seed", () => ({ seedWelcomeContent: vi.fn(async () => {}) }));
 
-import type { ApiClient } from "../../api";
+import { ApiError, type ApiClient } from "../../api";
 import * as ipc from "../../ipc";
 import type { TreeNode } from "../../ipc";
 import { VaultRegistry, type InboundHost } from "../registry";
@@ -194,6 +194,47 @@ describe("VaultRegistry — a folder swap check a pass could not run", () => {
     expect(api.swapFolders).not.toHaveBeenCalled();
     expect(reg.swapCheckOwed()).toBe(false);
     expect(pullAfter).not.toHaveBeenCalled();
+  });
+
+  it("lets each swapped note go WITHOUT a write and re-points them as one permutation", async () => {
+    const { api, reg } = await setup(async () => SWAP);
+    const host = (reg as unknown as { host: InboundHost }).host;
+    const released: Array<[string, { write?: boolean } | undefined]> = [];
+    host.releaseDoc = async (id, opts) => {
+      released.push([id, opts]);
+    };
+    const single = vi.fn();
+    host.notePathChanged = single;
+    const batches: Array<ReadonlyArray<{ docId: string; from: string; to: string }>> = [];
+    host.notePathsChanged = (moves) => {
+      batches.push(moves);
+    };
+    await reg.pull();
+    expect(api.swapFolders).toHaveBeenCalledTimes(1);
+    // The disk already swapped: a write at a note's old path lands on the
+    // other folder's same-named note.
+    expect(released.map(([id]) => id).sort()).toEqual(["a1", "b1", "ra", "rb"]);
+    expect(released.every(([, o]) => o?.write === false)).toBe(true);
+    // One batch: one by one, the two readme.md moves re-pointed the open note
+    // to the other folder and straight back.
+    expect(single).not.toHaveBeenCalled();
+    expect(batches).toHaveLength(1);
+    const to = Object.fromEntries(batches[0]!.map((m) => [m.docId, m.to]));
+    expect(to).toEqual({ ra: "B/readme.md", a1: "B/a.md", rb: "A/readme.md", b1: "A/b.md" });
+  });
+
+  it("a swap the server refuses lets no note go: the disk goes back and the open note stays open", async () => {
+    const { api, reg } = await setup(async () => SWAP);
+    const host = (reg as unknown as { host: InboundHost }).host;
+    const released: string[] = [];
+    host.releaseDoc = async (id) => {
+      released.push(id);
+    };
+    api.swapFolders.mockRejectedValueOnce(new ApiError(403, "not yours", { code: "rename_not_creator" }));
+    await reg.pull();
+    expect(api.swapFolders).toHaveBeenCalledTimes(1);
+    expect(released).toEqual([]);
+    expect(reg.getMapping("A/readme.md")?.docId).toBe("ra");
   });
 
   it("an index that keeps failing gives the check up after a few passes", async () => {

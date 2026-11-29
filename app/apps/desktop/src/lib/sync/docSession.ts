@@ -25,7 +25,7 @@ import {
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import type { NoteBridge } from "../bridge";
-import { bridgeManager, createTauriBridgeIO, sha256Hex } from "../bridge/adapter";
+import { bridgeManager, createTauriBridgeIO, setBridgeWriteHold, sha256Hex } from "../bridge/adapter";
 import {
   ACCESS_CHECK_MAX,
   VAULT_KEY_HEADER,
@@ -519,6 +519,9 @@ export class SyncManager implements InboundHost {
 
   constructor() {
     this.configureRegistry();
+    // The open note's (and every resident's) writes wait out a swap check that
+    // covers their path: see `BridgeIO.writeHold`.
+    setBridgeWriteHold((path) => this.swapWriteHold(path));
     // A vault that becomes keyed while its sockets are up (this device just
     // converted it, restored the key, or a teammate sealed it to us) left the
     // vault channel and the open note connected WITHOUT the key: the server now
@@ -626,6 +629,7 @@ export class SyncManager implements InboundHost {
   private onRegistryChanged?: () => void;
   private onAclChangedListener?: () => void;
   private onNotePathChanged?: (docId: string, from: string, to: string) => void;
+  private onNotePathsChanged?: (moves: ReadonlyArray<{ docId: string; from: string; to: string }>) => void;
   private onAccessGranted?: (info: { count: number; paths: string[] }) => void;
   private onNoteRemoved?: (
     docId: string,
@@ -1795,6 +1799,9 @@ export class SyncManager implements InboundHost {
    * re-arm without repeating that method's side effects and log line.
    */
   /** A pull, teammate change or user action changed something: full speed again. */
+  /** When an owed swap check last got its pass past the brake. */
+  private swapUnbrakedAt = -Infinity;
+
   private releasePullBrake(): void {
     this.registryPullIdleStreak = 0;
     this.registryPullBrakeLogged = false;
@@ -1816,7 +1823,17 @@ export class SyncManager implements InboundHost {
       : 250;
     if (USER_PULL_REASONS.has(reason)) this.releasePullBrake();
     const idle = this.registryPullIdleStreak;
-    const braked = BRAKED_PULL_REASONS.has(reason) && idle >= REGISTRY_PULL_BRAKE_AFTER;
+    // A folder swap check is owed (two registered folders changed at once): its
+    // pass is the only thing that can run it, and until it has, teammates'
+    // updates under both folders are parked and local pushes wait. Braked, a
+    // swap reached teammates seconds later than it does unbraked (6 s vs 3.5 s
+    // in the five-app test). Bounded by the hint's own 15 s window, so this is
+    // no way round the brake for a loop.
+    // One unbraked pass per 15 s at most: a teammate's swap landing here (or
+    // any write of this device's own into two folders) raises the hint too.
+    const swapExempt = this.swapCheckPending() && now - this.swapUnbrakedAt >= 15_000;
+    const braked = BRAKED_PULL_REASONS.has(reason) && idle >= REGISTRY_PULL_BRAKE_AFTER && !swapExempt;
+    if (swapExempt && BRAKED_PULL_REASONS.has(reason) && idle >= REGISTRY_PULL_BRAKE_AFTER) this.swapUnbrakedAt = now;
     if (braked) {
       let wait = Math.min(
         REGISTRY_PULL_BRAKE_MAX_MS,
@@ -2546,6 +2563,23 @@ export class SyncManager implements InboundHost {
     const ids = [...this.swapRetired];
     this.swapRetired.clear();
     for (const id of ids) void store.writeOut(id).catch((e) => console.warn("[sync] couldn't write a note out after the swap check", e));
+  }
+
+  /**
+   * A write to `path` waits while a swap check covering it is owed, running or
+   * replaying (bounded at 15 s, the hint's own window). The open note's bridge
+   * is not a resident `retireSwapResidents` can let go of, and a teammate's
+   * edit arriving on its socket in that window was written at its old path,
+   * over the other folder's same-named note, whose text the compare-and-swap
+   * then merged in. Null: write now.
+   */
+  swapWriteHold(path: string): Promise<void> | null {
+    const waiting = () => this.swapHolds(path) && (this.swapCheckPending() || this.swapReplay != null);
+    if (!waiting()) return null;
+    return (async () => {
+      const until = Date.now() + 15_000;
+      while (waiting() && Date.now() < until) await new Promise<void>((r) => setTimeout(r, 100));
+    })();
   }
 
   /** Is a change to this path held for the swap check? (The open note's own
@@ -4846,7 +4880,19 @@ export class SyncManager implements InboundHost {
   // row. There are three independent writers to stop, and missing any one of them
   // leaves that door open.
 
-  async releaseDoc(docId: string): Promise<void> {
+  async releaseDoc(docId: string, opts: { write?: boolean } = {}): Promise<void> {
+    if (opts.write === false) {
+      // A folder swap moved this doc's file away from under it: the path its
+      // bridges hold names the other folder's same-named note now. Let go of
+      // both without a write (ops persisted); the open note is written where it
+      // lives once reopened, a resident by `writeOut` once the check settles.
+      if (this.currentDocId === docId) {
+        this.closeCurrent();
+        await bridgeManager.closeCurrent({ write: false });
+      }
+      if (await this.docStore?.releaseWithoutWrite(docId)) this.swapRetired.add(docId);
+      return;
+    }
     // 1. The open editor. Kill the network provider FIRST so no further remote
     //    update can arrive and re-arm an egest, then flush + destroy the bridge.
     //    The flush writes any pending bytes to the OLD path, which is what we
@@ -4863,6 +4909,11 @@ export class SyncManager implements InboundHost {
 
   notePathChanged(docId: string, from: string, to: string): void {
     this.onNotePathChanged?.(docId, from, to);
+  }
+
+  notePathsChanged(moves: ReadonlyArray<{ docId: string; from: string; to: string }>): void {
+    if (this.onNotePathsChanged) this.onNotePathsChanged(moves);
+    else for (const m of moves) this.onNotePathChanged?.(m.docId, m.from, m.to);
   }
 
   // ---- Sync rules (#401) --------------------------------------------------
@@ -5478,6 +5529,7 @@ export class SyncManager implements InboundHost {
   /** Called after an inbound rename lands on disk (store re-points the editor). */
   setInboundListeners(listeners: {
     onNotePathChanged?: (docId: string, from: string, to: string) => void;
+    onNotePathsChanged?: (moves: ReadonlyArray<{ docId: string; from: string; to: string }>) => void;
     onNoteRemoved?: (
       docId: string,
       path: string,
@@ -5487,6 +5539,7 @@ export class SyncManager implements InboundHost {
     onAccessGranted?: (info: { count: number; paths: string[] }) => void;
   }): void {
     this.onNotePathChanged = listeners.onNotePathChanged;
+    this.onNotePathsChanged = listeners.onNotePathsChanged;
     this.onNoteRemoved = listeners.onNoteRemoved;
     this.onAccessGranted = listeners.onAccessGranted;
   }

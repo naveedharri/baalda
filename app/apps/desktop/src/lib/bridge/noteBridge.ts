@@ -1062,6 +1062,12 @@ export class NoteBridge {
 
   private async runEgest(): Promise<void> {
     if (this.destroyed) return;
+    const hold = this.io.writeHold?.(this._path);
+    if (hold) {
+      await hold.catch(() => {});
+      // Let go meanwhile (a swap releases its notes without a write): nothing to do.
+      if (this.destroyed) return;
+    }
     const content = this.text.toString();
     // The state these bytes come from, taken WITH them: the awaits below (the
     // hash, an IPC read) let a teammate's update in, and a state taken after

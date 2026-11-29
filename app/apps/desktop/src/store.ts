@@ -321,6 +321,10 @@ interface AppStore {
   dismissClosedAppChanges: () => void;
   /** Follow an inbound rename: re-point the open note (and its descendants). */
   followNoteRename: (from: string, to: string) => void;
+  /** Several notes moved AT ONCE (a folder swap: each takes another's path),
+   *  applied as one permutation; one by one, a same-named pair re-pointed the
+   *  open note there and back. */
+  followNoteRenames: (moves: ReadonlyArray<{ docId: string; from: string; to: string }>) => void;
   /**
    * Rename/move a note's file and carry everything that hangs off the path
    * with it: server registry (doc_id preserved), sidebar order, open tabs and
@@ -3210,6 +3214,22 @@ export const useStore = create<AppStore>((set, get) => ({
     return true;
   },
 
+  followNoteRenames: (moves) => {
+    if (moves.length === 0) return;
+    const to = new Map(moves.map((m) => [m.from, m.to] as const));
+    const tabs = get().openTabs;
+    const next = tabs.map((p) => to.get(p) ?? p);
+    if (next.some((p, i) => p !== tabs[i])) set({ openTabs: next.filter((p, i) => next.indexOf(p) === i) });
+    const open = get().openNote;
+    if (!open) return;
+    // By id: two notes trading paths both name the open note's path once.
+    // (A path match only when no move names its id: an index id not yet healed.)
+    const mine =
+      (open.id ? moves.find((m) => m.docId === open.id && m.from === open.path) : undefined) ??
+      (open.id && moves.some((m) => m.docId === open.id) ? undefined : moves.find((m) => m.from === open.path));
+    if (mine) set({ openNote: { ...open, path: mine.to }, noteRemoved: false });
+  },
+
   followNoteRename: (from, to) => {
     // Background tabs follow the move too, open note or not — a stale tab path
     // would reopen a file that no longer exists.
@@ -3376,6 +3396,7 @@ export const useStore = create<AppStore>((set, get) => ({
     // CodeMirror bound to a destroyed Y.Doc throws on the next keystroke.
     syncManager.setInboundListeners({
       onNotePathChanged: (_docId, from, to) => get().followNoteRename(from, to),
+      onNotePathsChanged: (moves) => get().followNoteRenames(moves),
       // Notes that became readable since the previous pull (a grant).
       onAccessGranted: ({ count, paths }) => {
         const ev: AccessEvent = {

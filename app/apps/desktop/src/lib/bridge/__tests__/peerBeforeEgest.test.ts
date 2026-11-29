@@ -58,6 +58,58 @@ describe("a write whose doc moved while it hashed", () => {
   });
 });
 
+describe("a write held for a folder swap check", () => {
+  it("waits for the hold, then writes", async () => {
+    vi.useFakeTimers();
+    try {
+      const { io, fs } = makeHarness({ [PATH]: SEED });
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      let held = false;
+      io.writeHold = () => (held ? gate : null);
+      const bridge = await NoteBridge.open(io, { docId: "doc-w1", path: PATH });
+      await vi.advanceTimersByTimeAsync(400);
+      held = true;
+      bridge.applyRemote(peerAppend(bridge, "teammate\n"));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(fs.get(PATH)).toBe(SEED);
+      held = false;
+      release();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(fs.get(PATH)).toBe(SEED + "teammate\n");
+      bridge.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a bridge let go during the hold writes nothing, and merges nothing in", async () => {
+    vi.useFakeTimers();
+    try {
+      const { io, fs } = makeHarness({ [PATH]: SEED });
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      let held = false;
+      io.writeHold = () => (held ? gate : null);
+      const bridge = await NoteBridge.open(io, { docId: "doc-w2", path: PATH });
+      await vi.advanceTimersByTimeAsync(400);
+      held = true;
+      bridge.applyRemote(peerAppend(bridge, "teammate\n"));
+      await vi.advanceTimersByTimeAsync(400);
+      // The swap put the other folder's same-named note here.
+      fs.externalWrite(PATH, "the OTHER note\n");
+      bridge.cancelEgest();
+      bridge.destroy();
+      release();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(fs.get(PATH)).toBe("the OTHER note\n");
+      expect(bridge.serialize()).toBe(SEED + "teammate\n");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("a bridge let go right after a refused write", () => {
   it("settle merges the newer file and writes the result before it goes", async () => {
     vi.useFakeTimers();

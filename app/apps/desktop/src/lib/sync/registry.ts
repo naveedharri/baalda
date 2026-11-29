@@ -419,9 +419,13 @@ export interface InboundHost {
    * new file and mints a fresh docId, so the note is resurrected *and* forked into
    * a second server row.
    */
-  releaseDoc(docId: string): Promise<void>;
+  /** `write: false`: without writing its file first (see `SyncManager.releaseDoc`). */
+  releaseDoc(docId: string, opts?: { write?: boolean }): Promise<void>;
   /** The file moved: re-point anything showing it (e.g. the open editor). */
   notePathChanged(docId: string, from: string, to: string): void;
+  /** Several files moved AT ONCE (a swap: each takes another's path). Applied
+   *  one by one, a same-named pair re-pointed the open note there and back. */
+  notePathsChanged?(moves: ReadonlyArray<{ docId: string; from: string; to: string }>): void;
   /** The vault's sync rules (#401) now hide this note: close it if it is open
    *  (the file stays on disk, the app just stops showing and syncing it). */
   noteParked?(docId: string, relPath: string): void;
@@ -7607,8 +7611,6 @@ export class VaultRegistry {
       const moving = [...this.byPath]
         .filter(([rp]) => ring.some((f) => within(rp, f.path)))
         .map(([rp, m]) => ({ rp, docId: m.docId }));
-      for (const m of moving) await this.host?.releaseDoc(m.docId);
-      if (this.stale()) return changed;
       try {
         if (n === 2) await this.api.swapFolders(ring[0]!.id, ring[1]!.id);
         else await this.api.cycleFolders(ring.map((f) => f.id));
@@ -7643,6 +7645,13 @@ export class VaultRegistry {
         toast(renameRefusedMessage(ring[0]!.path, true, errorCode(e), e instanceof ApiError ? e.status : null), "error");
         continue;
       }
+      // Let go of every moved note WITHOUT a write: the disk already swapped,
+      // so each path names the other folder's note now (see
+      // `SyncManager.releaseDoc`). Only now the server took the swap: refused,
+      // the disk is put back and every note stays where it is, open (its
+      // writes waited out the check, `swapWriteHold`) and never reopened.
+      for (const m of moving) await this.host?.releaseDoc(m.docId, { write: false });
+      if (this.stale()) return changed;
       const remap = <V,>(map: Map<string, V>): Map<string, V> => {
         const out = new Map<string, V>();
         for (const [k, v] of map) out.set(move(k), v);
@@ -7687,7 +7696,9 @@ export class VaultRegistry {
       } catch (e) {
         if (!ipc.isVaultMismatch(e)) console.warn("[registry] couldn't re-key the moved notes' index rows", e);
       }
-      for (const m of moving) this.host?.notePathChanged(m.docId, m.rp, move(m.rp));
+      const moves = moving.map((m) => ({ docId: m.docId, from: m.rp, to: move(m.rp) }));
+      if (this.host?.notePathsChanged) this.host.notePathsChanged(moves);
+      else for (const m of moves) this.host?.notePathChanged(m.docId, m.from, m.to);
       changed = true;
       console.info(`[registry] ${label}: folders traded names; moved on the server in one step, each keeps its notes and sharing`);
     }

@@ -67,9 +67,16 @@ export async function sha256Hex(text: string): Promise<string> {
  * the write instead of putting it in the wrong folder. Omit it only where no
  * vault identity is knowable (tests inject their own IO anyway).
  */
+/** See `BridgeIO.writeHold`; set by the sync layer, which knows about swaps. */
+let bridgeWriteHold: ((path: string) => Promise<void> | null) | null = null;
+export function setBridgeWriteHold(fn: ((path: string) => Promise<void> | null) | null): void {
+  bridgeWriteHold = fn;
+}
+
 export function createTauriBridgeIO(epoch?: ipc.VaultEpoch): BridgeIO {
   return {
     readFile: (path) => ipc.readNote(path, epoch),
+    writeHold: (path) => bridgeWriteHold?.(path) ?? null,
     // write_note performs the atomic temp-file+rename AND re-indexes in Rust,
     // so egest gets FTS/backlink refresh for free — no separate reindex hook.
     // …and, given the doc id, records the bytes as the doc's disk base (#200).
@@ -224,24 +231,31 @@ export class BridgeManager {
    * Close the open note. Queued behind any in-flight open, so closing during a
    * note switch can't no-op on an empty slot and leave that bridge resident.
    */
-  async closeCurrent(): Promise<void> {
+  /**
+   * `write: false`: let the note go WITHOUT writing its file (a folder swap
+   * moved the file away from under it; the path names the other folder's note
+   * now). Its ops are persisted; it is written where it lives once reopened.
+   */
+  async closeCurrent(opts: { write?: boolean } = {}): Promise<void> {
     // A close supersedes any *pending* open (there is nothing to show it in).
     this.generation++;
-    await this.enqueue(() => this.closeCurrentNow());
+    if (opts.write === false) this.current?.bridge.cancelEgest();
+    await this.enqueue(() => this.closeCurrentNow(opts.write !== false));
   }
 
   /** Unqueued close — only call from inside the queue. */
-  private async closeCurrentNow(): Promise<void> {
+  private async closeCurrentNow(write = true): Promise<void> {
     const cur = this.current;
     if (!cur) return;
     this.current = null;
-    await this.retire(cur.bridge);
+    await this.retire(cur.bridge, write);
   }
 
   /** Flush a bridge's pending write, then tear it down. Never throws. */
-  private async retire(bridge: NoteBridge): Promise<void> {
+  private async retire(bridge: NoteBridge, write = true): Promise<void> {
     try {
-      await bridge.flushEgest();
+      if (write) await bridge.flushEgest();
+      else bridge.cancelEgest();
     } catch (e) {
       console.error("[bridge] flush on close failed", e);
     }

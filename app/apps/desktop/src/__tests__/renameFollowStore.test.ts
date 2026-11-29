@@ -153,3 +153,27 @@ describe("renameNoteFileExact", () => {
     warn.mockRestore();
   });
 });
+
+describe("followNoteRenames (a folder swap)", () => {
+  it("moves the open note with its own id and the tabs as one permutation", () => {
+    useStore.setState({
+      openNote: { id: "x", path: "A/same.md", title: "same" },
+      openTabs: ["A/same.md", "B/same.md", "C/other.md"],
+    });
+    const moves = [
+      { docId: "x", from: "A/same.md", to: "B/same.md" },
+      { docId: "y", from: "B/same.md", to: "A/same.md" },
+    ];
+    useStore.getState().followNoteRenames(moves);
+    expect(useStore.getState().openNote?.path).toBe("B/same.md");
+    expect(useStore.getState().openTabs).toEqual(["B/same.md", "A/same.md", "C/other.md"]);
+  });
+
+  it("one rename at a time sent the open note there and straight back", () => {
+    useStore.setState({ openNote: { id: "x", path: "A/same.md", title: "same" }, openTabs: ["A/same.md"] });
+    useStore.getState().followNoteRename("A/same.md", "B/same.md");
+    useStore.getState().followNoteRename("B/same.md", "A/same.md");
+    // Why the swap uses the batch: the open note ended up on the OTHER note's path.
+    expect(useStore.getState().openNote?.path).toBe("A/same.md");
+  });
+});

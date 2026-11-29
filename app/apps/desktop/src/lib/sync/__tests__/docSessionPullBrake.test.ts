@@ -182,6 +182,83 @@ describe("SyncManager — idle registry pull brake", () => {
     vi.useRealTimers();
   });
 
+  it("a folder swap check that is owed is not braked", async () => {
+    const sm = await enabled();
+    loop(sm, "watcher", () => false);
+    sm.handleRegistryChanged("watcher");
+    await vi.advanceTimersByTimeAsync(120_000); // braked deep into the backoff
+    fakeRegistry.pull.mockReset().mockResolvedValue(false);
+    // Two registered folders just changed together and the registry owes a check.
+    const watch = (sm as unknown as { swapWatch: Map<string, number> }).swapWatch;
+    watch.set("A", Date.now());
+    watch.set("B", Date.now());
+    const owed = vi.fn(() => true);
+    (fakeRegistry as unknown as { swapCheckOwed: () => boolean }).swapCheckOwed = owed;
+    try {
+      sm.handleRegistryChanged("watcher");
+      await vi.advanceTimersByTimeAsync(500);
+      expect(fakeRegistry.pull).toHaveBeenCalledTimes(1);
+    } finally {
+      delete (fakeRegistry as unknown as { swapCheckOwed?: () => boolean }).swapCheckOwed;
+      watch.clear();
+      sm.disable();
+      vi.useRealTimers();
+    }
+  });
+
+  it("a loop that keeps raising the swap hint still gets the brake (one unbraked pass per 15 s)", async () => {
+    const sm = await enabled();
+    const watch = (sm as unknown as { swapWatch: Map<string, number> }).swapWatch;
+    (fakeRegistry as unknown as { swapCheckOwed: () => boolean }).swapCheckOwed = () => true;
+    try {
+      // Every pull's own writes touch two registered folders and re-arm the hint.
+      fakeRegistry.pull.mockReset().mockImplementation(async () => {
+        watch.set("A", Date.now());
+        watch.set("B", Date.now());
+        setTimeout(() => sm.handleRegistryChanged("watcher"), 0);
+        return false;
+      });
+      fakeRegistry.pull.mockClear();
+      sm.handleRegistryChanged("watcher");
+      await vi.advanceTimersByTimeAsync(120_000);
+      // Braked alone: about 9 (see above); one extra unbraked pass per 15 s
+      // adds at most 8. Unbraked it would be hundreds.
+      expect(fakeRegistry.pull.mock.calls.length).toBeLessThanOrEqual(18);
+    } finally {
+      delete (fakeRegistry as unknown as { swapCheckOwed?: () => boolean }).swapCheckOwed;
+      watch.clear();
+      sm.disable();
+      vi.useRealTimers();
+    }
+  });
+
+  it("holds writes under the swapped folders until the check is done, and nothing else", async () => {
+    const sm = await enabled();
+    const watch = (sm as unknown as { swapWatch: Map<string, number> }).swapWatch;
+    watch.set("A", Date.now());
+    watch.set("B", Date.now());
+    let owed = true;
+    (fakeRegistry as unknown as { swapCheckOwed: () => boolean }).swapCheckOwed = () => owed;
+    try {
+      expect(sm.swapWriteHold("C/other.md")).toBeNull();
+      const hold = sm.swapWriteHold("A/same.md");
+      expect(hold).not.toBeNull();
+      let done = false;
+      void hold!.then(() => (done = true));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(done).toBe(false);
+      owed = false; // the check ran and the maps follow the swap
+      await vi.advanceTimersByTimeAsync(200);
+      expect(done).toBe(true);
+      expect(sm.swapWriteHold("A/same.md")).toBeNull();
+    } finally {
+      delete (fakeRegistry as unknown as { swapCheckOwed?: () => boolean }).swapCheckOwed;
+      watch.clear();
+      sm.disable();
+      vi.useRealTimers();
+    }
+  });
+
   it("a pull that changes something releases the brake", async () => {
     const sm = await enabled();
     let change = false;
