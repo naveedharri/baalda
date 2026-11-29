@@ -18,7 +18,7 @@ export default defineConfig(async ({ mode }) => ({
         server.ws.send({
           type: "custom",
           event: "baalda:preview",
-          data: { screen: params.get("screen"), video: params.get("video") },
+          data: { screen: params.get("screen"), video: params.get("video"), expanded: params.get("expanded"), notes: params.get("notes") },
         });
         response.end("ok\n");
       });

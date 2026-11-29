@@ -2853,6 +2853,14 @@ body:has(.sidebar-resizer.dragging) {
 .whats-new-youtube:hover {
   color: var(--text-primary);
 }
+.whats-new-video-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+.whats-new-video-row .whats-new-youtube { justify-self: auto; }
+.whats-new-expand { gap: 5px; }
+/* Expanded: the card takes the window and shows the video alone. */
+.modal.whats-new.is-video-expanded { width: min(1120px, calc(100vw - 64px)); max-width: none; transition: width 260ms var(--ease); }
+.modal.whats-new.is-video-expanded .whats-new-hero,
+.modal.whats-new.is-video-expanded .whats-new-notes { display: none; }
+.modal.whats-new.is-video-expanded .whats-new-video-block { animation: none; }
 @keyframes whats-new-pop {
   from {
     opacity: 0;

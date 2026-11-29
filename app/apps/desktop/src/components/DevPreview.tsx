@@ -21,7 +21,7 @@ import { releaseNoteItems, releaseNoteVideo } from "../lib/releaseNotes";
 import { UpdateGateView } from "./UpdateGateView";
 import { WhatsNewDialog } from "./WhatsNewDialog";
 
-type Request = { screen: string | null; video?: string | null };
+type Request = { screen: string | null; video?: string | null; expanded?: string | null; notes?: string | null };
 
 const listeners = new Set<(r: Request) => void>();
 const emit = (r: Request) => listeners.forEach((l) => l(r));
@@ -118,7 +118,7 @@ export default function DevPreview() {
   }
   if (req.screen === "whats-new") {
     const video = req.video === "none" ? null : releaseNoteVideo(`video: ${req.video || SAMPLE_VIDEO} "Access groups in two minutes"`);
-    return <WhatsNewDialog key={String(req.video)} version={VERSION} notes={releaseNoteItems(SAMPLE_NOTES, 5)} video={video} onClose={close} />;
+    return <WhatsNewDialog key={`${req.video}|${req.expanded}|${req.notes}`} version={VERSION} notes={releaseNoteItems(req.notes || SAMPLE_NOTES, 5)} video={video} initialExpanded={req.expanded === "1"} onClose={close} />;
   }
   return null;
 }

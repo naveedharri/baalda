@@ -2644,7 +2644,8 @@ html:not(.rd-off) .banner-slot > .banner .banner-actions button.primary { border
    and each change as a soft row with a folder-colour tile, title and detail. */
 html:not(.rd-off) .modal.whats-new { width: 460px; padding: 26px 24px 22px; border-radius: 24px; text-align: center; max-height: calc(100vh - 48px); overflow-y: auto; scrollbar-width: none; }
 html:not(.rd-off) .modal.whats-new::-webkit-scrollbar { display: none; }
-html:not(.rd-off) .modal.whats-new.has-video { width: 520px; }
+html:not(.rd-off) .modal.whats-new.has-video { width: 520px; transition: width 260ms var(--ease); }
+html:not(.rd-off) .modal.whats-new.has-video.is-video-expanded { width: min(1120px, calc(100vw - 64px)); }
 html:not(.rd-off) .whats-new-badge {
   width: 76px; height: 76px; margin: 0 auto 14px; border-radius: 24px; display: grid; place-items: center;
   background: conic-gradient(from 200deg, #7c5cff, #dc5f97, #d9773a, #3f8850, #2f86bf, #7c5cff);
