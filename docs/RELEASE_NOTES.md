@@ -24,6 +24,14 @@
     A section with only a video line still opens What's New.
 -->
 
+## 0.1.114
+
+- **Access groups.** Put people in groups like Sales or Contractors and give the whole group access in one place. Start from a template, and join codes can add new people straight to a group.
+- **Clear access for each person.** Everyone has their own level: Can edit everything, Can view everything, or only what's shared. Their profile shows where each part of their access comes from.
+- **Choose what syncs.** A .baaldaignore file in the vault decides what stays on your computer, and code files now sync too.
+- **A new Vaults page.** Search and filter your vaults as cards. New vaults start on your computer, and you turn on sync when you're ready.
+- **More reliable sync.** Folder moves, renames, swaps and deletes reach your team cleanly, and you're reminded once to save your vault key after your first sync.
+
 ## 0.1.110
 
 ## 0.1.109

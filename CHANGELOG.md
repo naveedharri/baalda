@@ -8,6 +8,12 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Changed
+- **0.1.114 (not silent).** Access groups (with templates on the empty Access groups page; join codes can add people to
+  groups) and a per-person access model (Can edit everything / Can view everything / only what's shared), vault sync
+  rules as a `.baaldaignore` file with code files syncing by default, the Account Settings → Vaults card grid with
+  local-first New vault, folder moves, renames, swaps and rings that keep each folder's notes and sharing, the
+  save-your-key popup once after a vault's first sync, an expandable video in What's New, and staging builds that open
+  What's New with the commits since the previous staging build.
 - **Scoped members' attachments, again (0.1.94, #343).** The attachment list for members without vault-wide
   access no longer reads the full text of every note they can read: each note keeps a small
   reference excerpt (`note_index.ref_text`, migration 063, the text after each place a path can
