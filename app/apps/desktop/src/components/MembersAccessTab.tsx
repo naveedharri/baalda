@@ -774,9 +774,11 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
                     <span className="members-access-new-text">New</span>
                   </span>
                 )}
-                <span className="members-access-switch-count">
-                  {v === "people" ? (overview ? members.length + invitations.length : "") : (groupsState.list ? groups.length : "")}
-                </span>
+                {/* No "0" next to Access groups: the name alone until there is one. */}
+                {(() => {
+                  const n = v === "people" ? (overview ? members.length + invitations.length : null) : (groupsState.list && groups.length > 0 ? groups.length : null);
+                  return n === null ? null : <span className="members-access-switch-count">{n}</span>;
+                })()}
               </button>
             ))}
           </div>
