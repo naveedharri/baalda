@@ -54,9 +54,12 @@ of its own, or an empty one, gets a one-line placeholder and ships silently. The
 `src/lib/releaseNotes.ts` re-selects the section for the received version and
 caps the modal at five points.
 
-`staging-release.yml` always appends the **topmost** section under its
-tester-facing warning, because the version bump only happens at promotion — the
-base version there still names the release that already shipped.
+`staging-release.yml` builds its own What's New from git, not from this file:
+the one-line commit subjects since the previous staging build (the old
+`staging` tag, read before the reset), newest first, four plus "And N more
+changes." past five, under a `## <staging version>` heading below the tester
+warning, so the app lists only the changes. A `video:` line in the topmost
+section of this file rides along. No new commits (a re-run) ships silently.
 
 **Silent updates are the default.** A release announces itself only when its
 own section has points; with no section or an empty one both workflows add a
