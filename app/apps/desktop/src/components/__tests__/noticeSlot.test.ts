@@ -189,7 +189,7 @@ describe("one notice at a time", () => {
     click("Dismiss");
     await advance(0);
     expect(host.querySelectorAll(".banner")).toHaveLength(1);
-    expect(text()).toContain("Your access to this note was removed. It is no longer on this device.");
+    expect(text()).toContain("You no longer have access to this note, so it was removed from this computer.");
 
     // It fades too, and the slot is empty.
     await advance(NOTICE_FADE_MS);

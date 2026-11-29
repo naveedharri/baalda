@@ -227,7 +227,7 @@ describe("Member access board", () => {
     await render();
     const welcome = row("readonly", "Welcome");
     expect(welcome.querySelector(".access-board-lock")?.getAttribute("title"))
-      .toBe("Read-only for everyone. Moving to Can edit will ask to unlock");
+      .toBe("Read-only for everyone. Moving it to Can edit asks first.");
     expect(button("Move Welcome left").disabled).toBe(false);
     expect(button("Move Welcome right").disabled).toBe(false);
     const original = document.elementFromPoint;
@@ -241,10 +241,10 @@ describe("Member access board", () => {
     }
     await settle();
     expect(api.setBulkAccess).not.toHaveBeenCalled();
-    expect(dialog()?.textContent).toContain("Remove read-only rules for everyone?");
+    expect(dialog()?.textContent).toContain("Turn off read-only for everyone?");
     const removeLock = vi.fn().mockResolvedValue(undefined);
     patchStore({ removeLock });
-    await act(async () => dialogButton("Unlock and allow editing").click());
+    await act(async () => dialogButton("Turn off read-only").click());
     await settle();
     expect(removeLock).toHaveBeenCalledWith("l1");
     expect(api.setBulkAccess).toHaveBeenCalledWith("org-1", expect.objectContaining({ mode: "open" }), expect.anything());
@@ -259,7 +259,7 @@ describe("Member access board", () => {
     patchStore({ removeLock, locks: [{ id: "child-lock", resourceType: "file", resourceId: "n1", principalType: "org", principalId: "org-1", permission: "readonly" }] });
     await render();
     await act(async () => button("Move Specs left").click());
-    expect(dialog()?.textContent).toContain("Remove read-only rules for everyone?");
+    expect(dialog()?.textContent).toContain("Turn off read-only for everyone?");
     expect(api.setBulkAccess).not.toHaveBeenCalled();
     await act(async () => dialogButton("Cancel").click());
     expect(removeLock).not.toHaveBeenCalled();
@@ -274,7 +274,7 @@ describe("Member access board", () => {
     patchStore({ removeLock, locks: [{ id: "child-lock", resourceType: "file", resourceId: "n1", principalType: "org", principalId: "org-1", permission: "readonly" }] });
     await render();
     await act(async () => button("Move Specs left").click());
-    await act(async () => dialogButton("Unlock and allow editing").click());
+    await act(async () => dialogButton("Turn off read-only").click());
     await settle();
     expect(api.setBulkAccess).not.toHaveBeenCalled();
     expect(toast).toHaveBeenCalledWith("Couldn't update access, check your connection", "error");
@@ -326,7 +326,7 @@ describe("Member access board", () => {
     const add = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
       .find((li) => li.textContent?.startsWith("Add all"))!;
     await act(async () => add.click());
-    expect(dialog()?.textContent).toContain("Move all existing items to No access?");
+    expect(dialog()?.textContent).toContain("Move everything to No access?");
     expect(api.setBulkAccess).not.toHaveBeenCalled();
     await act(async () => dialogButton("Remove access").click());
     await settle();
@@ -546,8 +546,8 @@ describe("Member access board", () => {
     expect(host.querySelector('button[aria-label="Set everything to"]')).toBeNull();
     const reset = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Reset to Group Access")!;
     await act(async () => reset.click());
-    expect(dialog()?.textContent).toContain("Reset Sara to Group Access?");
-    expect(dialog()?.textContent).toContain("What their groups don't give leaves their computer.");
+    expect(dialog()?.textContent).toContain("Put Sara back on group access?");
+    expect(dialog()?.textContent).toContain("Anything else leaves their computer, but nothing is deleted.");
     await act(async () => dialogButton("Reset").click());
     await settle();
     expect(api.resetMemberAccess).toHaveBeenCalledTimes(1);
@@ -559,7 +559,7 @@ describe("Member access board", () => {
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Set everything to"]')!.click());
     const option = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
       .find((li) => li.textContent?.startsWith("Reset to groups only"))!;
-    expect(option.textContent).toContain("Remove settings just for them");
+    expect(option.textContent).toContain("Clear what was set just for them");
     await act(async () => option.click());
     expect(dialog()?.textContent).toContain("They keep what their groups give.");
   });

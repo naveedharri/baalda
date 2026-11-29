@@ -57,31 +57,31 @@ describe("group removal and deletion say plainly what is lost", () => {
 
   it("removing someone from a whole-vault group names the loss, own notes included", () => {
     const t = groupRemoveNote("Everyone", whole, { self: false, name: "Mia" });
-    expect(t).toContain("Everyone opens the whole vault");
-    expect(t).toContain("everything else leaves their computer, notes they wrote included");
-    expect(t).toContain("stays on the server");
-    expect(t).toContain("adding them back returns it");
+    expect(t).toContain("Everyone is how Mia gets into this vault");
+    expect(t).toContain("most of the vault leaves their computer, even notes they wrote");
+    expect(t).toContain("Nothing is deleted");
+    expect(t).toContain("adding them back brings it back");
   });
 
   it("leaving it yourself speaks to you", () => {
     const t = groupRemoveNote("Everyone", whole, { self: true, name: "Me" });
-    expect(t).toContain("you keep only your own access");
-    expect(t).toContain("leaves this computer, notes you wrote included");
+    expect(t).toContain("Everyone is how you get into this vault");
+    expect(t).toContain("leaves this computer, even notes you wrote");
     expect(t).toContain("adding yourself back");
   });
 
   it("a narrower group still says notes written there go too", () => {
     expect(groupRemoveNote("Sales", folder, { self: false, name: "Sam" })).toBe(
-      "Sam loses what Sales gave, notes they wrote there included. Their own access and other groups stay, and nothing is deleted for the team.",
+      "Sam loses what Sales gave, even notes they wrote there. Their own access and other groups stay. Nothing is deleted.",
     );
   });
 
   it("deleting a whole-vault group warns it cannot be rebuilt exactly", () => {
     const t = groupDeleteNote("Everyone", whole, 12);
     expect(t).toContain("Its 12 members keep only their own access");
-    expect(t).toContain("notes they wrote included");
-    expect(t).toContain("not exactly who saw what before");
-    expect(t).toContain("This can't be undone.");
+    expect(t).toContain("even notes they wrote");
+    expect(t).toContain("Nothing is deleted");
+    expect(t).toContain("you can't undo this.");
     expect(groupDeleteNote("Sales", folder, 1)).toContain("Its member loses what Sales gave");
   });
 });

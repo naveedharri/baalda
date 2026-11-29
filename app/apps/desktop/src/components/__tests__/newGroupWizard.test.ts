@@ -86,7 +86,7 @@ describe("New access group: two steps, created only at the end", () => {
     // Step 3 in the same dialog, not a dialog on top.
     expect(document.body.querySelector('[role="alertdialog"]')).toBeNull();
     const dialog = document.body.querySelector(".modal.group-dialog.is-wizard")!;
-    expect(dialog.querySelector(".wizard-step.is-current")?.textContent).toBe("3Their own settings");
+    expect(dialog.querySelector(".wizard-step.is-current")?.textContent).toBe("3Their own access");
     expect(dialog.textContent).toContain("Keep theirs, or use the group's?");
     // One row per person, Keep their own by default; opening it lists the places.
     expect(dialog.textContent).toContain("Keeps their own on 1 place");
@@ -112,7 +112,7 @@ describe("New access group: two steps, created only at the end", () => {
     const sw = document.body.querySelector<HTMLElement>('[aria-label="Use Sales\'s for Sam"]')!;
     await act(async () => sw.click());
     expect(document.body.textContent).toContain("Gets Sales's on 1 place");
-    expect(document.body.textContent).toContain("Their own whole-vault level is removed");
+    expect(document.body.textContent).toContain("This takes away the access set just for them");
     await act(async () => button("Create with 2 people").click());
     await settle();
     expect(api.groupLetDecide).toHaveBeenCalledWith("org-1", "g1", [{ userId: "sam", resourceType: "vault", resourceId: "org-1" }]);

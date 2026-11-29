@@ -436,8 +436,9 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
       apply: () => writePerson(m, choice),
       subtitle: (
         <>
-          This applies across {vaultName}
-          {self ? ", and owners and admins are not exempt." : ", just for them. Their access groups no longer change it."}
+          {self
+            ? "This applies to you too, even though you manage the vault."
+            : choice === "private" ? "Their groups won't give them access either." : "Their groups won't let them edit either."}
         </>
       ),
       change: {
@@ -488,7 +489,7 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
       await useStore.getState().removeMember(m.userId);
       await reload();
     }),
-    body: <p>They lose access on all their devices right away. You can invite them again later.</p>,
+    body: <p>They lose access right away, on every computer. You can invite them again later.</p>,
   });
 
   // ── Bulk actions on the ticked people ──────────────────────────────────
@@ -532,9 +533,9 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
       label: "Set to No access",
       tone: "danger",
       apply,
-      subtitle: <>This applies across {vaultName}, just for these people. Their access groups no longer change it.</>,
+      subtitle: <>Their groups won't give them access either.</>,
       cancelLabel: "Keep as is",
-      body: <p className="confirm-note">{namesLine(split.apply)} will not open anything in {vaultName} until someone gives them access again.</p>,
+      body: <p className="confirm-note">{namesLine(split.apply)} won't be able to open anything in {vaultName} until you give them access again.</p>,
     });
   };
 
@@ -795,7 +796,7 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
           <button className="primary members-invite-btn" onClick={() => setInviteOpen(true)}>Invite people</button>
         )}
       </div>
-      <p className="members-access-intro">Each person gets what is shared with them, what their access groups open, or a level you set just for them. People you make admin start on Can edit everything.</p>
+      <p className="members-access-intro">Choose what each person can open: give them a level, add them to a group, or share folders with them. New admins can edit everything.</p>
       {error && <div className="auth-error">{error}</div>}
       {limitCause != null && <PeopleLimitNotice error={limitCause} canManageBilling={myRole === "owner"} ownerName={ownerName(members)} freeLimit={seatAccount ? freeLimitOf(seatAccount) : null} />}
 
@@ -1301,15 +1302,15 @@ function DemoteChoice({ who, onChange }: { who: string; onChange: (keep: boolean
     <>
       <p>
         {keep
-          ? `${who} keeps the settings just for them, including Can edit everything.`
-          : `The settings just for ${who} are removed, so their access groups and what is shared with them decide.`}
+          ? `${who} keeps the access they have now.`
+          : `${who} will get only what their groups give and what's shared with them.`}
       </p>
       <label className="group-dialog-setting">
         <span className="group-dialog-setting-text">
-          Keep their own settings
-          <small className="muted">Off: switch to groups. On: they keep what they have now.</small>
+          Keep their current access
+          <small className="muted">Off: their groups decide. On: nothing changes.</small>
         </span>
-        <Switch checked={keep} onChange={(on) => { setKeep(on); onChange(on); }} ariaLabel="Keep their own settings" />
+        <Switch checked={keep} onChange={(on) => { setKeep(on); onChange(on); }} ariaLabel="Keep their current access" />
       </label>
     </>
   );

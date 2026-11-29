@@ -94,7 +94,7 @@ describe("Members and access tab", () => {
     expect(host.querySelector(".members-access-rows")).toBeNull();
     expect(host.textContent).not.toContain("Default access");
     expect(host.textContent).not.toContain("New members");
-    expect(host.querySelector(".members-access-intro")?.textContent).toContain("People you make admin start on Can edit everything");
+    expect(host.querySelector(".members-access-intro")?.textContent).toContain("New admins can edit everything");
   });
 
   it("lets an owner in a No access vault give themselves Can edit everything", async () => {

@@ -248,7 +248,7 @@ describe("disk deletes — a refused delete is put back", () => {
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ kind: "restoredFromServer", path: THEIRS, detail: NOT_CREATOR_DETAIL });
     expect(summarizeReconcile(items)[0].text).toBe(
-      "Theirs.md was put back: only the person who created it, or an admin, can delete it.",
+      "Theirs.md came back: only the person who made it, or an admin, can delete it.",
     );
     // A second refusal of the same note in this session does not re-announce it.
     await reg.restoreRefusedDelete(THEIRS, serverId(THEIRS));
@@ -274,7 +274,7 @@ describe("disk deletes — a refused delete is put back", () => {
         { docId: serverId(THEIRS), path: THEIRS },
       );
       expect(summarizeReconcile(reconcileReport.items())[0].text).toBe(
-        "Theirs.md was put back: you can only view it, so it can't be deleted.",
+        "Theirs.md came back: you can only view it, so you can't delete it.",
       );
     });
   }

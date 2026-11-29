@@ -141,7 +141,7 @@ describe("Access board, one request", () => {
     expect(api.setBulkAccess).toHaveBeenCalledTimes(1);
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Move Welcome right"]')!.click());
     const d = document.querySelector<HTMLElement>('[role="alertdialog"]');
-    expect(d?.textContent).toContain("Remove what Everyone gives on Welcome?");
+    expect(d?.textContent).toContain("Take Welcome away from Everyone?");
     expect(d?.textContent).toContain("leaves their computers");
     expect(api.setBulkAccess).toHaveBeenCalledTimes(1);
     await act(async () => [...d!.querySelectorAll("button")].find((b) => b.textContent === "Remove")!.click());
@@ -169,23 +169,23 @@ describe("Access board, one request", () => {
     await waitForColumns();
     await settle();
     const d1 = await noAccess();
-    expect(d1?.textContent).toContain("Everyone opens the whole vault");
-    expect(d1?.textContent).toContain("what Everyone gave everywhere leaves their computers, notes they wrote included");
+    expect(d1?.textContent).toContain("Everyone is how most people get into this vault");
+    expect(d1?.textContent).toContain("lose everything unless they have it another way. It leaves their computers");
     expect(api.setBulkAccess).not.toHaveBeenCalled();
     // A group that opens only some folders keeps the plain copy.
     await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find((b) => /keep|cancel/i.test(b.textContent ?? ""))?.click());
     await renderGroup(null);
     await settle();
     const d2 = await noAccess();
-    expect(d2?.textContent).toContain("Only what Everyone gave everywhere goes");
-    expect(d2?.textContent).not.toContain("opens the whole vault");
+    expect(d2?.textContent).toContain("won't get everything from this group anymore");
+    expect(d2?.textContent).not.toContain("is how most people get into this vault");
   });
 
   it("a group removal confirm says when the person clicking loses it too", async () => {
     const { groupRemoveCopy } = await import("../MemberAccessBoard");
-    expect(groupRemoveCopy("Everyone", "on HR", true, true).outcome).toContain("Its members, you included, keep only their own access");
-    expect(groupRemoveCopy("Design", "on HR", false, true).outcome).toContain("Members of Design, you included, keep");
-    expect(groupRemoveCopy("Design", "on HR").outcome).toBe("Members of Design keep their own access and what other groups give. Only what Design gave on HR goes.");
+    expect(groupRemoveCopy("Everyone", "on HR", true, true).outcome).toContain("People in Everyone, you too, lose HR");
+    expect(groupRemoveCopy("Design", "on HR", false, true).outcome).toContain("People in Design, you too, won't get HR");
+    expect(groupRemoveCopy("Design", "on HR").outcome).toBe("People in Design won't get HR from this group anymore. Anyone who has it another way keeps it.");
   });
 
   it("fills the tree and every count from one access-board call, with no summary reads", async () => {

@@ -67,7 +67,7 @@ function ColumnGlyph({ mode }: { mode: TeamAccessMode }) {
   );
 }
 
-const LOCKED_TITLE = "Read-only for everyone. Moving to Can edit will ask to unlock";
+const LOCKED_TITLE = "Read-only for everyone. Moving it to Can edit asks first.";
 
 /** One batcher for the board: a render's reads go out as one request. */
 const summaries = createAccessSummaryBatcher({
@@ -163,13 +163,16 @@ export interface GroupGrantLite {
  *  A group that opens the whole vault (the converted "Everyone") is, for most
  *  people, their only way in: then it says plainly what leaves their computers. */
 export function groupRemoveCopy(group: string, where: string, opensWholeVault = false, includesMe = false): { title: string; button: string; outcome: string } {
-  const members = includesMe ? "Its members, you included," : "Its members";
+  // `where` is "everywhere" or "on <name>". Plain words (2026-11-29): no
+  // "settings", "server" or "sync"; say what people lose and that it comes back.
+  const what = where === "everywhere" ? "everything" : where.replace(/^on /, "");
+  const people = includesMe ? `People in ${group}, you too,` : `People in ${group}`;
   return {
-    title: `Remove what ${group} gives ${where}?`,
+    title: where === "everywhere" ? `Take away everything ${group} can open?` : `Take ${what} away from ${group}?`,
     button: "Remove",
     outcome: opensWholeVault
-      ? `${group} opens the whole vault. ${members} keep only their own access and other groups: what ${group} gave ${where} leaves their computers, notes they wrote included. It stays on the server for the team, and moving it back returns it.`
-      : `Members of ${group}${includesMe ? ", you included," : ""} keep their own access and what other groups give. Only what ${group} gave ${where} goes.`,
+      ? `${group} is how most people get into this vault. ${people} lose ${what} unless they have it another way. It leaves their computers, but nothing is deleted. You can give it back any time.`
+      : `${people} won't get ${what} from this group anymore. Anyone who has it another way keeps it.`,
   };
 }
 
@@ -590,9 +593,9 @@ export function MemberAccessBoard({
     };
     if (blockers.length) {
       setConfirm({
-        title: "Remove read-only rules for everyone?",
-        button: "Unlock and allow editing",
-        outcome: `${row.name} is affected by ${blockers.length === 1 ? "a read-only rule" : `${blockers.length} read-only rules`} for everyone. Removing ${blockers.length === 1 ? "it" : "them"} lets each person's other permissions apply, including on any locked parent folder's contents. Then ${isSelf ? "you" : who} can edit ${row.name}.`,
+        title: "Turn off read-only for everyone?",
+        button: "Turn off read-only",
+        outcome: `${row.name} is read-only for everyone right now. Turning that off lets ${isSelf ? "you" : who} edit it, and anyone else who is allowed to.`,
         danger: false,
         apply: run,
       });
@@ -613,11 +616,11 @@ export function MemberAccessBoard({
     }
     if (choice === "reset" && showSource) {
       setConfirm({
-        title: isSelf ? "Reset to Group Access?" : `Reset ${who} to Group Access?`,
+        title: isSelf ? "Go back to group access?" : `Put ${who} back on group access?`,
         button: "Reset",
         outcome: isSelf
-          ? "Your settings are removed and your groups decide what you get. What your groups don't give leaves your computer. It stays on the server for the team."
-          : "Their settings are removed and their groups decide what they get. What their groups don't give leaves their computer. It stays on the server for the team.",
+          ? "What was set just for you is cleared. You'll get only what your groups give. Anything else leaves your computer, but nothing is deleted."
+          : "What you set just for them is cleared. They'll get only what their groups give. Anything else leaves their computer, but nothing is deleted.",
         danger: true,
         apply: resetToDefault,
       });
@@ -630,8 +633,8 @@ export function MemberAccessBoard({
           : (isSelf ? "Reset your access to groups only?" : `Reset ${who}'s access to groups only?`),
         button: "Reset",
         outcome: legacyDefault
-          ? (isSelf ? "Your own settings are removed; you get what every member gets." : "Their own settings are removed; they get what every member gets.")
-          : (isSelf ? "Your own settings are removed. You keep what your groups give." : "Their own settings are removed. They keep what their groups give."),
+          ? (isSelf ? "What was set just for you is cleared. You get what every member gets." : "What you set just for them is cleared. They get what every member gets.")
+          : (isSelf ? "What was set just for you is cleared. You keep what your groups give." : "What you set just for them is cleared. They keep what their groups give."),
         danger: false,
         apply: resetToDefault,
       });
@@ -683,9 +686,9 @@ export function MemberAccessBoard({
     };
     if (mode === "private") {
       setConfirm({
-        title: "Move all existing items to No access?",
+        title: "Move everything to No access?",
         button: "Remove access",
-        outcome: `${isSelf ? "You" : who} will lose access to these items. The vault-wide access setting will stay the same.`,
+        outcome: `${isSelf ? "You" : who} will lose access to everything that's here now. Things added later aren't affected.`,
         danger: true,
         apply,
       });
@@ -932,7 +935,7 @@ export function MemberAccessBoard({
             type="button"
             className="member-access-pill is-lg access-board-everything"
             disabled={locked || !canSetAccess || busy}
-            title={isSelf ? "Remove the settings just for you; your groups decide." : "Remove the settings just for them; their groups decide."}
+            title={isSelf ? "Clear what was set just for you; your groups decide." : "Clear what you set just for them; their groups decide."}
             onClick={() => setEverything("reset")}
           >
             Reset to Group Access
@@ -944,14 +947,14 @@ export function MemberAccessBoard({
             { value: "open", label: "Can edit", hint: "Every folder and note" },
             { value: "readonly", label: "Can view", hint: "Read only" },
             ...(group
-              ? [{ value: "reset" as const, label: "No access", hint: `${who} gives nothing; each person keeps their own access` }]
+              ? [{ value: "reset" as const, label: "No access", hint: `${who} gives nothing. People keep their own access.` }]
               : [
                   { value: "private" as const, label: "No access", hint: "Hide everything" },
                   ...(showSource
                     ? []
                     : legacyDefault
                       ? [{ value: "reset" as const, label: "Reset to vault default", hint: "Back to what every member gets" }]
-                      : [{ value: "reset" as const, label: "Reset to groups only", hint: `Remove settings just for ${isSelf ? "you" : "them"}` }]),
+                      : [{ value: "reset" as const, label: "Reset to groups only", hint: `Clear what was set just for ${isSelf ? "you" : "them"}` }]),
                 ]),
           ]}
           triggerContent="Set everything to"
@@ -979,8 +982,8 @@ export function MemberAccessBoard({
                 hint: (showSource && accessSource === "personal") || (group && col.mode !== "private")
                   ? "Everything, including what's added later"
                   : col.mode === "private" && group ? `${group.name} gives nothing anywhere`
-                  : col.mode === "private" && showSource ? "No access to everything that exists now, just for them"
-                  : showSource || group ? "Share everything that exists now" : "Move existing items here; keep the vault default",
+                  : col.mode === "private" && showSource ? "Hide everything that's here now, just for them"
+                  : showSource || group ? "Share everything that's here now" : "Move everything that's here now",
               },
               { value: "expand", label: "Expand all", hint: "Show what's inside every folder" },
               { value: "collapse", label: "Collapse all", hint: "Show only the top level" },
@@ -1071,7 +1074,7 @@ export function MemberAccessBoard({
         </p>
       )}
       <p className="access-board-hint">
-        A folder includes what's inside unless you move it out. Gray folders only show the path. Up to 5 levels deep.
+        Moving a folder moves everything inside it too. Gray folders only show where things are.
       </p>
       {dragRow && (
         <div ref={ghostRef} className="access-board-ghost" aria-hidden="true">

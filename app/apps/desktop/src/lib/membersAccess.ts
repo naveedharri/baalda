@@ -214,9 +214,9 @@ export type ReduceScope =
 
 /** Said when access is removed outright. */
 export const REMOVAL_SENTENCE =
-  "Content they can no longer read is removed from their devices on the next sync. The server copy is kept and can be restored by granting access again.";
+  "Those notes and files leave their computer. Nothing is deleted, and you can give access back any time.";
 const REMOVAL_SENTENCE_SELF =
-  "Content you can no longer read is removed from your devices on the next sync. The server copy is kept and can be restored by granting access again.";
+  "Those notes and files leave your computer. Nothing is deleted, and access can be given back any time.";
 
 /**
  * Title, button and outcome sentence for a confirm that lowers access to
@@ -231,14 +231,14 @@ export function reduceAccessCopy(
   const button = to === "private" ? "Remove access" : "Make view only";
   const outcome = to === "private"
     ? (self ? REMOVAL_SENTENCE_SELF : REMOVAL_SENTENCE)
-    : (self ? "You can still read it but no longer edit." : "They can still read it but no longer edit.");
+    : (self ? "You can still open it, but you can't change it." : "They can still open it, but they can't change it.");
   let title: string;
   if (scope.kind === "item") {
     title = to === "private" ? `Remove access to “${scope.name}”?` : `Make “${scope.name}” view only?`;
   } else if (scope.kind === "person") {
     title = to === "private"
       ? (scope.self ? "Remove your access to this vault?" : `Remove ${scope.name}'s access to this vault?`)
-      : (scope.self ? "Make yourself view only across the vault?" : `Make ${scope.name} view only across the vault?`);
+      : (scope.self ? "Make the whole vault view only for you?" : `Make the whole vault view only for ${scope.name}?`);
   } else {
     title = to === "private" ? `Set default access to ${DEFAULT_PRIVATE_LABEL}?` : "Set default access to Can view?";
   }

@@ -157,7 +157,7 @@ export function GroupsList({ list, failed, members, manage, busy, query, onOpen,
           <p className="groups-empty-title">No access groups yet</p>
           <p className="muted groups-empty-line">
             Put people in a group (Design, Sales, Contractors) and give the group access once, instead of person by person.
-            {manage ? " A group only gives access, and a setting just for a person still decides for them." : ""}
+            {manage ? " If someone has their own access, you'll be asked before the group changes it." : ""}
           </p>
           {manage && onUseTemplate && (
             <div className="groups-templates">
@@ -532,7 +532,7 @@ function NewGroupWizard({ orgId, groups, candidates, myUserId, template, onClose
   const placeOf = (type: string, id: string) => type === "vault"
     ? "the whole vault"
     : (draft?.grants ?? []).find((g) => g.resourceId === id)?.path?.split("/").pop() ?? null;
-  const STEPS = { people: "Name and people", access: "Access", own: "Their own settings" } as const;
+  const STEPS = { people: "Name and people", access: "Access", own: "Their own access" } as const;
   const stepNo = step === "people" ? 1 : step === "access" ? 2 : 3;
   const close = step === "people" ? onClose : cancel;
 
@@ -603,7 +603,7 @@ function NewGroupWizard({ orgId, groups, candidates, myUserId, template, onClose
         ) : draft ? (
           <>
             <p className="field-hint group-wizard-note">
-              What {draft.name} can open. <span className="access-board-intro-drag">Drag</span> rows between columns; nothing reaches anyone until you create the group.
+              Choose what {draft.name} can open. <span className="access-board-intro-drag">Drag</span> things between the columns. Nothing changes for anyone until you create the group.
             </p>
             <GroupAccessTab
               orgId={orgId}
@@ -896,7 +896,7 @@ export function GroupPage({
                     </td>
                     <td>{ROLE_LABEL[m.role] ?? m.role}</td>
                     <td className="muted group-member-note">
-                      {m.access?.own ? "Has their own vault-wide access, so this group adds nothing for them" : ""}
+                      {m.access?.own ? "Already has their own access to everything, so this group changes nothing for them" : ""}
                     </td>
                     {manage && (
                       <td className="members-table-actions">
@@ -934,8 +934,7 @@ export function GroupPage({
             </table>
           )}
           <p className="field-hint group-members-note">
-            A group only gives access: someone in two groups gets the higher level. A setting just for a person decides
-            for them where it applies; adding them asks first.
+            Someone in two groups gets the higher level. If someone has their own access, you'll be asked first.
           </p>
         </div>
       ) : tab === "access" ? (
@@ -1015,7 +1014,7 @@ function GroupAccessTab({ orgId, group, includesMe, teamAccess, onGrantsChanged,
   return (
     <div className="group-access">
       {!setup && <p className="field-hint group-access-note">
-        What {group.name} can open for its members. Where someone has a setting just for them, that decides; a change here asks first. No access here means only that the group gives nothing there; people keep what they get from elsewhere.
+        What people in {group.name} can open. If someone has their own access, you'll be asked before it changes. No access here only means the group doesn't give it; people keep what they get another way.
       </p>}
       <MemberAccessBoard
         orgId={orgId}
@@ -1109,8 +1108,7 @@ function GroupSkillsTab({ orgId, group, includesMe, onChanged }: {
         })}
       </ul>
       <p className="field-hint skills-access-note group-tab-note">
-        A group only adds: members get the highest level their groups give. Someone set to No access for a
-        skill keeps that.
+        Members get the highest level any of their groups gives. Someone set to No access for a skill stays that way.
       </p>
     </div>
   );

@@ -19,9 +19,9 @@ export function NoteRemovedNotice() {
     <Banner show={visible} tone="danger">
       <span>
         {removed?.reason === "revoked" ? (
-          <>Your access to this note was removed. It is no longer on this device.</>
+          <>You no longer have access to this note, so it was removed from this computer.</>
         ) : (
-          <>A teammate deleted this note. It was permanently removed from this device.</>
+          <>A teammate deleted this note, so it's gone from this computer too.</>
         )}
       </span>
       <div className="banner-actions">

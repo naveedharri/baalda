@@ -103,12 +103,12 @@ describe("confirm copy for taking access away", () => {
   it("names the outcome in plain words", () => {
     expect(reduceAccessCopy({ kind: "item", name: "Specs" }, "private")).toMatchObject({ title: "Remove access to “Specs”?", button: "Remove access" });
     expect(reduceAccessCopy({ kind: "item", name: "Specs" }, "readonly")).toEqual({
-      title: "Make “Specs” view only?", button: "Make view only", outcome: "They can still read it but no longer edit.",
+      title: "Make “Specs” view only?", button: "Make view only", outcome: "They can still open it, but they can't change it.",
     });
     expect(reduceAccessCopy({ kind: "person", name: "Sara", self: false }, "private").title).toBe("Remove Sara's access to this vault?");
-    expect(reduceAccessCopy({ kind: "person", name: "Sara", self: false }, "readonly").title).toBe("Make Sara view only across the vault?");
+    expect(reduceAccessCopy({ kind: "person", name: "Sara", self: false }, "readonly").title).toBe("Make the whole vault view only for Sara?");
     expect(reduceAccessCopy({ kind: "person", name: "Me", self: true }, "private")).toMatchObject({
-      title: "Remove your access to this vault?", outcome: expect.stringContaining("removed from your devices"),
+      title: "Remove your access to this vault?", outcome: expect.stringContaining("leave your computer"),
     });
     expect(reduceAccessCopy({ kind: "everyone" }, "private").title).toBe("Set default access to No access?");
     expect(reduceAccessCopy({ kind: "everyone" }, "readonly").title).toBe("Set default access to Can view?");

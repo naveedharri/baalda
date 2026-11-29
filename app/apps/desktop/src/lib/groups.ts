@@ -167,22 +167,21 @@ export function groupOpensWholeVault(grants: readonly GroupGrant[] | null): bool
  *  their own. Nothing is deleted for the team. */
 export function groupRemoveNote(groupName: string, grants: readonly GroupGrant[] | null, who: { self: boolean; name: string }): string {
   const they = who.self ? "you" : who.name;
-  const their = who.self ? "your" : "their";
   const computer = who.self ? "this computer" : "their computer";
   if (groupOpensWholeVault(grants)) {
-    return `${groupName} opens the whole vault. Without it, ${they} ${who.self ? "keep" : "keeps"} only ${their} own access and other groups: everything else leaves ${computer}, notes ${who.self ? "you" : "they"} wrote included. It stays on the server for the team, and adding ${who.self ? "yourself" : "them"} back returns it.`;
+    return `${groupName} is how ${they} ${who.self ? "get" : "gets"} into this vault. Without it, most of the vault leaves ${computer}, even notes ${who.self ? "you" : "they"} wrote. Nothing is deleted, and adding ${who.self ? "yourself" : "them"} back brings it back.`;
   }
-  return `${who.self ? "You lose" : `${who.name} loses`} what ${groupName} gave, notes ${who.self ? "you" : "they"} wrote there included. ${who.self ? "Your" : "Their"} own access and other groups stay, and nothing is deleted for the team.`;
+  return `${who.self ? "You lose" : `${who.name} loses`} what ${groupName} gave, even notes ${who.self ? "you" : "they"} wrote there. ${who.self ? "Your" : "Their"} own access and other groups stay. Nothing is deleted.`;
 }
 
 /** The confirm text for deleting a group. */
 export function groupDeleteNote(groupName: string, grants: readonly GroupGrant[] | null, memberCount: number): string {
   const members = memberCount === 1 ? "Its member keeps" : `Its ${memberCount} members keep`;
   if (groupOpensWholeVault(grants)) {
-    return `${groupName} opens the whole vault. ${members} only their own access and other groups: everything else leaves their computers, notes they wrote included. It stays on the server. A new group can give the same access back, but not exactly who saw what before. This can't be undone.`;
+    return `${groupName} is how its members get into this vault. ${members} only their own access and other groups, so most of the vault leaves their computers, even notes they wrote. Nothing is deleted, but you can't undo this.`;
   }
   const lose = memberCount === 1 ? "Its member loses" : `Its ${memberCount} members lose`;
-  return `${lose} what ${groupName} gave, notes they wrote there included; their own access and other groups stay, and nothing is deleted for the team. This can't be undone.`;
+  return `${lose} what ${groupName} gave, even notes they wrote there. Their own access and other groups stay. Nothing is deleted, but you can't undo this.`;
 }
 
 const HELD_LEVEL: Record<HeldPerson["current"], string> = { edit: "Can edit", view: "Can view", none: "No access" };
@@ -193,15 +192,15 @@ const HELD_RANK: Record<HeldPerson["current"], number> = { none: 0, view: 1, edi
 export function heldPersonLine(h: HeldPerson, groupName: string, place: string | null, ownPlace: string | null): string {
   // Their own whole-vault level, above what the group gives (2026-11-28).
   if (h.resourceType === "vault" && h.ownAt === "here" && (h.current === "edit" || h.current === "view") && HELD_RANK[h.groupGives] < HELD_RANK[h.current]) {
-    return `${h.current === "edit" ? "Can edit everything" : "Can view everything"}, set just for them. Using the group's removes it, so they get only what their groups give.`;
+    return `Has ${h.current === "edit" ? "Can edit everything" : "Can view everything"} of their own. Using the group's takes that away, so they get only what their groups give.`;
   }
   const where = place ?? (h.resourceType === "vault" ? "the whole vault" : "here");
   const has = `${HELD_LEVEL[h.current]} on ${where}`;
   const why = h.ownAt === "here"
-    ? "set just for them there"
+    ? "set just for them"
     : h.ownPlace.resourceType === "vault"
-      ? "from their own vault-wide level"
-      : `from a setting just for them on ${ownPlace ?? "a folder above"}`;
+      ? "from their own access to everything"
+      : `from what was set for them on ${ownPlace ?? "a folder above"}`;
   return `${has}, ${why}. ${groupName} gives ${HELD_LEVEL[h.groupGives]}.`;
 }
 

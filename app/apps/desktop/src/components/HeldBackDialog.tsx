@@ -43,7 +43,7 @@ export function HeldChoices({ groupName, held, nameOf, imageOf, placeOf, chosen,
           a lone switch far from its label didn't read). */}
       {people.length > 1 && (
         <div className="held-head">
-          <span className="muted">{people.length} people have their own setting on some of these places.</span>
+          <span className="muted">{people.length} people have their own access that's different from the group's.</span>
           <button type="button" className="ghost-pill held-head-all" onClick={() => onChosen(all ? new Set() : new Set(people))}>
             {all ? "Keep everyone's own" : "Use the group's for everyone"}
           </button>
@@ -96,7 +96,7 @@ export function HeldChoices({ groupName, held, nameOf, imageOf, placeOf, chosen,
                       <span className={`held-pill${use ? "" : " is-dim"}`} data-mode={LEVEL_MODE[h.groupGives]}>{LEVEL[h.groupGives]}</span>
                     </div>
                   ))}
-                  {wide && <small className="held-wide">Their own whole-vault level is removed; they get only what their groups give.</small>}
+                  {wide && <small className="held-wide">This takes away the access set just for them. They'll get only what their groups give.</small>}
                 </div>
               )}
             </li>
@@ -128,13 +128,13 @@ export function HeldBackDialog({ groupName, held, nameOf, imageOf, placeOf, acti
   const [chosen, setChosen] = useState<Set<string>>(() => new Set());
   return (
     <ConfirmDialog
-      title={people.length === 1 ? `${nameOf(people[0]!)} has their own setting here` : `${people.length} people have their own setting here`}
+      title={people.length === 1 ? `${nameOf(people[0]!)} has different access` : `${people.length} people have different access`}
       confirmLabel={action}
       tone="accent"
       onCancel={onCancel}
       onConfirm={() => onApply(held.filter((h) => chosen.has(h.userId)))}
     >
-      <p className="held-intro">Keep theirs, or use the group's?</p>
+      <p className="held-intro">Their own access is different from what {groupName} gives. Keep theirs, or use the group's?</p>
       <HeldChoices groupName={groupName} held={held} nameOf={nameOf} imageOf={imageOf} placeOf={placeOf} chosen={chosen} onChosen={setChosen} />
     </ConfirmDialog>
   );

@@ -23,10 +23,10 @@ describe("summarizeReconcile", () => {
       item({ kind: "folderKept", path: "Projects/Q3" }),
     ]);
     expect(lines.map((l) => l.text)).toEqual([
-      "2 notes you edited offline were deleted by a teammate. Your unsent changes went with them.",
-      "1 note is kept on this device only: you no longer have access.",
-      "1 note you deleted didn't reach the server, so it was put back. Delete it again to remove it for everyone.",
-      "1 note was renamed to avoid a clash: plan.md → plan (2).md.",
+      "2 notes you changed while offline were deleted by a teammate, so your changes are gone too.",
+      "1 note is only on this computer now: you no longer have access.",
+      "1 note you deleted didn't go through, so it came back. Delete it again to remove it for everyone.",
+      "1 note was renamed because a teammate's note has the same name: plan.md → plan (2).md.",
       "Folder Q3 was kept because you added notes to it.",
     ]);
     expect(lines.map((l) => l.count)).toEqual([2, 1, 1, 1, 1]);
@@ -35,7 +35,7 @@ describe("summarizeReconcile", () => {
   it("uses singular wording for one and plural for many", () => {
     const one = summarizeReconcile([item({ kind: "deletedByTeammate", path: "a.md", docId: "1" })]);
     expect(one[0].text).toBe(
-      "1 note you edited offline was deleted by a teammate. Your unsent changes went with it.",
+      "1 note you changed while offline was deleted by a teammate, so your changes are gone too.",
     );
     const many = summarizeReconcile([
       item({ kind: "restoredFromServer", path: "a.md", docId: "1" }),
@@ -46,8 +46,8 @@ describe("summarizeReconcile", () => {
       item({ kind: "folderKept", path: "B" }),
     ]);
     expect(many.map((l) => l.text)).toEqual([
-      "2 notes you deleted didn't reach the server, so they were put back. Delete them again to remove them for everyone.",
-      "2 notes were renamed to avoid a clash with a teammate's note.",
+      "2 notes you deleted didn't go through, so they came back. Delete them again to remove them for everyone.",
+      "2 notes were renamed because a teammate's notes have the same names.",
       "2 folders were kept because you added notes to them.",
     ]);
   });
@@ -69,24 +69,24 @@ describe("keptLocally, read-only", () => {
       item({ kind: "keptLocally", path: "image.png", detail: ".context/trash/s/image.png" }),
     ]);
     expect(line.count).toBe(2);
-    expect(line.text).toBe("2 files were removed from this device because access was removed.");
+    expect(line.text).toBe("2 files were removed from this computer because you no longer have access.");
   });
   const RO = "read-only: your edit was not accepted";
   it("does not claim lost access for a read-only rejection", () => {
     const [line] = summarizeReconcile([item({ kind: "keptLocally", path: "a.md", docId: "1", detail: RO })]);
     expect(line.text).toBe(
-      "1 note is read-only for you, so your edit was not accepted.",
+      "1 note is view only for you, so your change wasn't saved for the team.",
     );
   });
   it("keeps the access wording when nothing was read-only, and blends a mixed group", () => {
     const [plain] = summarizeReconcile([item({ kind: "keptLocally", path: "a.md", docId: "1" })]);
-    expect(plain.text).toBe("1 note is kept on this device only: you no longer have access.");
+    expect(plain.text).toBe("1 note is only on this computer now: you no longer have access.");
     const [mixed] = summarizeReconcile([
       item({ kind: "keptLocally", path: "a.md", docId: "1" }),
       item({ kind: "keptLocally", path: "b.md", docId: "2", detail: RO }),
     ]);
     expect(mixed.text).toBe(
-      "2 notes are kept on this device only: you no longer have access, or can only read them.",
+      "2 notes are only on this computer now: you no longer have access, or can only view them.",
     );
   });
   it("describes notes and binaries separately when one group mixes them", () => {
@@ -96,8 +96,8 @@ describe("keptLocally, read-only", () => {
     ]);
     expect(line.count).toBe(2);
     expect(line.text).toBe(
-      "1 note is read-only for you, so your edit was not accepted. " +
-        "1 file was removed from this device because access was removed.",
+      "1 note is view only for you, so your change wasn't saved for the team. " +
+        "1 file was removed from this computer because you no longer have access.",
     );
   });
 });
@@ -108,14 +108,14 @@ describe("externalEditSaved", () => {
       item({ kind: "externalEditSaved", path: "a.md", detail: ".context/trash/x/a.md" }),
     ]);
     expect(one.map((l) => l.text)).toEqual([
-      "1 note changed by another app while you were offline could not be merged. The synced version replaced it.",
+      "1 note changed by another app while you were offline couldn't be combined with the team's. The team's version replaced it.",
     ]);
     const two = summarizeReconcile([
       item({ kind: "externalEditSaved", path: "a.md" }),
       item({ kind: "externalEditSaved", path: "b.md" }),
     ]);
     expect(two[0].text).toBe(
-      "2 notes changed by another app while you were offline could not be merged. The synced versions replaced them.",
+      "2 notes changed by another app while you were offline couldn't be combined with the team's. The team's versions replaced them.",
     );
   });
 
@@ -147,7 +147,7 @@ describe("unsent changes removed with a note whose access was removed", () => {
   it("names one note, and says why", () => {
     const [line] = summarizeReconcile([{ kind: "unsentRemoved", docId: "d1", path: "Team/Plan.md", at }]);
     expect(line.text).toBe(
-      "Your unsent changes to Plan.md were removed: your access to it was removed before they reached the team.",
+      "Changes to Plan.md that weren't sent yet are gone: your access was removed first.",
     );
   });
   it("counts several, and leads the summary", () => {
@@ -157,7 +157,7 @@ describe("unsent changes removed with a note whose access was removed", () => {
       { kind: "unsentRemoved", docId: "d2", path: "Team/B.md", at },
     ]);
     expect(lines[0].text).toBe(
-      "Your unsent changes to 2 notes were removed: your access to them was removed before they reached the team.",
+      "Changes to 2 notes that weren't sent yet are gone: your access was removed first.",
     );
   });
   it("says so plainly when the person removed their own access", () => {
@@ -165,7 +165,7 @@ describe("unsent changes removed with a note whose access was removed", () => {
       { kind: "unsentRemoved", docId: "d1", path: "Team/Plan.md", detail: SELF_REVOKED_DETAIL, at },
     ]);
     expect(line.text).toBe(
-      "Your unsent changes to Plan.md were removed: you removed your own access before they reached the team.",
+      "Changes to Plan.md that weren't sent yet are gone: you removed your own access first.",
     );
   });
 });
