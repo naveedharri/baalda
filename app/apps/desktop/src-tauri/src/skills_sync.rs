@@ -1119,7 +1119,7 @@ fn read_zip(path: &Path) -> AppResult<SkillBundle> {
     for index in 0..archive.len() {
         let f = archive.by_index_raw(index).map_err(zip_err)?;
         // Some Windows tools write `\`; normalise before any safety check.
-        let raw = f.name().replace('\\', "/");
+        let raw = f.name().map_err(zip_err)?.replace('\\', "/");
         let drive = raw.as_bytes().get(1) == Some(&b':');
         let components: Vec<String> = raw
             .split('/')
