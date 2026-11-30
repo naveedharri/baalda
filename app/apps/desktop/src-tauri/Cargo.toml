@@ -1,6 +1,6 @@
 [package]
 name = "desktop"
-version = "0.1.115"
+version = "0.1.116"
 description = "Baalda — local-first markdown app"
 authors = ["Baalda"]
 license = "Apache-2.0"
@@ -121,7 +121,7 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 # The same version wry uses, so its WebView2 types are ours (webview_recovery.rs).
-webview2-com = "0.38"
+webview2-com = "0.39"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Com", "Win32_UI_Shell", "Win32_Security"] }
 
 [dev-dependencies]

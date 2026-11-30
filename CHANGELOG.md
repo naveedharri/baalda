@@ -8,6 +8,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Changed
+- **0.1.116 (silent).** The Windows app builds again: its WebView2 bindings match the version Tauri 2.12 uses, so
+  Windows gets the 0.1.115 changes.
 - **0.1.115 (silent).** Security updates (`hono` 4.13.23 and `@hono/node-server` 2.1.11 on the server; `zip` 9 and
   the updater plugin 2.14 with Tauri 2.12 in the desktop), Linux plays local audio and video embeds and the AppImage
   bundles its media plugins (#424), and a shorter README.
