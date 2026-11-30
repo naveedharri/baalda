@@ -29,6 +29,7 @@ import {
   encodePubsubOrgChanged,
   encodePubsubAppearanceChanged,
   encodePubsubSkillsChanged,
+  encodePubsubSyncRulesChanged,
   encodePubsubMessagesChanged,
   MESSAGES_TOPIC,
   PS_MESSAGES_CHANGED,
@@ -221,8 +222,8 @@ export class VaultChannel {
   }
 
   /** Signal that shares changed in a vault; subscribers re-evaluate their ACL set. */
-  async publishAclChanged(vaultId: string): Promise<void> {
-    await this.pubsub.publish(vaultTopic(vaultId), encodePubsubAclChanged());
+  async publishAclChanged(vaultId: string, users: readonly string[] = []): Promise<void> {
+    await this.pubsub.publish(vaultTopic(vaultId), encodePubsubAclChanged(users));
   }
 
   /**
@@ -369,6 +370,11 @@ export class VaultChannel {
    *  manifest (same org-wide fan-out as {@link publishOrgChanged}). */
   async publishSkillsChanged(vaultId: string, orgId: string): Promise<void> {
     await this.pubsub.publish(vaultTopic(vaultId), encodePubsubSkillsChanged(orgId));
+  }
+
+  /** The vault's sync rules changed (#401); every subscriber refetches them. */
+  async publishSyncRulesChanged(vaultId: string, orgId: string, revision: number): Promise<void> {
+    await this.pubsub.publish(vaultTopic(vaultId), encodePubsubSyncRulesChanged(orgId, revision));
   }
 
   /** In-app messages changed for everyone. Rides {@link MESSAGES_TOPIC}, which
@@ -572,6 +578,8 @@ class VaultConnection {
    */
   private aclRefreshStarted = 0;
   private aclRefreshApplied = 0;
+  /** An `acl-changed` named this member: the next applied refresh says `readableChanged`. */
+  private aclChangedForMe = false;
   /**
    * The connect-time readable set is read AFTER subscribing to the vault topic,
    * so an ACL change committed while the hello was in flight is never missed.
@@ -1359,6 +1367,11 @@ class VaultConnection {
       this.send({ t: "skills-changed", orgId: msg.orgId });
       return;
     }
+    if (msg.type === "sync-rules-changed") {
+      // Org-wide: the rules are the vault's, every member applies the same ones.
+      this.send({ t: "sync-rules-changed", orgId: msg.orgId, revision: msg.revision });
+      return;
+    }
     if (msg.type === "presence") {
       // Forward a teammate's viewing state — but only for docs this client may
       // read (ACL-safe). A null docId ("not viewing"/gone) always passes so the
@@ -1403,6 +1416,7 @@ class VaultConnection {
       return;
     }
     // acl-changed: re-evaluate; drop revoked docs, backfill newly-granted ones.
+    if (msg.type === "acl-changed" && this.userId && msg.users.includes(this.userId)) this.aclChangedForMe = true;
     void this.refreshAcl({ trigger: payload });
   }
 
@@ -1425,6 +1439,9 @@ class VaultConnection {
     // A newer refresh already applied a fresher read: this one is stale.
     if (seq < this.aclRefreshApplied || this.closed) return;
     this.aclRefreshApplied = seq;
+    // Consumed only by a refresh that sends its `reauth` (a stale one, or one
+    // that sends nothing, leaves it for the next).
+    const forMe = this.aclChangedForMe;
     const prev = this.readable;
     this.readable = next;
     // A doc that fell out because it was DELETED is not a revocation: the
@@ -1478,7 +1495,13 @@ class VaultConnection {
     // re-mint for writes it made itself.
     const mode = opts.reauth ?? "always";
     if (mode !== "never" && (mode === "always" || added.length > 0 || lost > 0)) {
-      this.send({ t: "reauth" });
+      // Said when this member's own readable set moved: a client whose earlier
+      // re-pulls found nothing (other people's access changes) otherwise held
+      // this one back up to 30 s, and a folder just shared took that long.
+      // Also when the change was FOR this member and moved no doc (an empty
+      // folder shared with them): the folder still has to reach their tree.
+      this.aclChangedForMe = false;
+      this.send(added.length > 0 || lost > 0 || forMe ? { t: "reauth", readableChanged: true } : { t: "reauth" });
     }
     if (added.length > 0 && this.vaultId) {
       // We can now see docs we couldn't before — ask the vault to re-announce

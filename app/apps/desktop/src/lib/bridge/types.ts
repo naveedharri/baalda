@@ -106,6 +106,14 @@ export interface BridgeIO {
    * be the only thing that ever happened to them.
    */
   saveRecoveryCopy?(path: string, content: string): Promise<string | null>;
+  /**
+   * Optional: a write to `path` must wait (resolves when it may go), or null
+   * when it may go now. A folder swap check covering the path holds it: until
+   * the maps follow the swap, the file there holds the OTHER folder's
+   * same-named note, and a write (or the merge its compare-and-swap falls back
+   * to) put one note's text into the other.
+   */
+  writeHold?(path: string): Promise<void> | null;
   /** Optional: re-index a written file if `writeFileAtomic` doesn't itself. */
   reindex?(path: string): Promise<void> | void;
   /** Optional error sink (defaults to console.error). */

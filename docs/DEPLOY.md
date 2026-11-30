@@ -151,12 +151,11 @@ configuration:
    **8080**, matching `PORT`, then open `https://<your-domain>/health`.
    A successful deployment healthcheck alone does not verify public routing.
 
-> **`railway.json` is legacy.** The repo-root `railway.json` is Railway's older
-> "Config as Code" form of the same settings. Only services created before
-> mid-2026 still read it, and Railway stops reading it everywhere on 2026-12-01;
-> a newer service that has nothing but `railway.json` builds with Railpack, runs
-> no migrations, and answers every sign-in with HTTP 500 (`relation "user" does
-> not exist`). Keep the two files in step until `railway.json` is removed.
+> **No `railway.json`.** The repo used to carry Railway's older "Config as
+> Code" file; Railway stops reading it everywhere on 2026-12-01, so it is gone and
+> `app/.railway/railway.ts` is the only source. A service that never had the IaC
+> applied builds with Railpack, runs no migrations, and answers every sign-in
+> with HTTP 500 (`relation "user" does not exist`): apply it before the first deploy.
 
 Then point the desktop app at it — see
 [Point the desktop app at your server](#point-the-desktop-app-at-your-server)

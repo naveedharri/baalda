@@ -62,11 +62,15 @@ concurrency:
 
 env:
   # Master notarization switch for PUSH events; `workflow_dispatch` overrides it
-  # via the input above. Kept on by default so a tester gets a clean install with
-  # no Gatekeeper prompt — the whole point of a staging build is to rehearse the
-  # real install. Same escape hatch as production: Actions → staging-release →
-  # Run workflow → `notarize: false`.
-  NOTARIZE_ON_PUSH: 'yes'
+  # via the input above. OFF since 2026-11-29: the testers already have the app
+  # and take every build through the updater, which checks our minisign
+  # signature, never Apple's ticket, so the notary queue was only time spent.
+  # The Developer ID signature stays: it is seconds, and it is what keeps the
+  # app the same app to macOS, so its keychain items (sign-in, vault keys) don't
+  # ask for a password after every update. A first install from the .dmg says
+  # "cannot be verified": right-click → Open once. To rehearse a clean install,
+  # Actions → staging-release → Run workflow → `notarize: true`.
+  NOTARIZE_ON_PUSH: 'no'
   # The rolling prerelease tag. Hardcoded in three places that must agree: here,
   # `tagName` below, and the updater endpoint inside
   # app/apps/desktop/src-tauri/tauri.staging.conf.json.
@@ -85,11 +89,18 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      # The changes step reads the last staging run that finished.
+      actions: read
     outputs:
       version: ${{ steps.ver.outputs.version }}
       base: ${{ steps.ver.outputs.base }}
+      changes: ${{ steps.changes.outputs.changes }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The whole history: "what this build changes" reads the commits since
+          # the previous staging build (its tag), which a shallow clone lacks.
+          fetch-depth: 0
 
       # ── Fail fast rather than ship a staging app pointed at production ──────
       # STAGING_SERVER_URL is a repo Actions VARIABLE (Settings → Secrets and
@@ -167,6 +178,45 @@ jobs:
             echo "### Baalda Staging \`$version\`"
             echo "Base version \`$base\` · commit \`${{ github.sha }}\` · ref \`${{ github.ref_name }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # ── What this build changes (the in-app What's New) ────────────────────
+      # The one-line commit subjects since the previous staging build, newest
+      # first: every staging push opens What's New with what it brought. Read
+      # BEFORE the reset below deletes the old `staging` tag. Commit subjects
+      # describe behaviour in plain words (the repo's commit rule), so they read
+      # as release notes. No previous tag, or one that is not an ancestor (a
+      # dispatch from another branch): the last five commits. Nothing new (a
+      # re-run): empty, and the build ships silently.
+      - name: Collect the changes since the last staging build
+        id: changes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          prev=""
+          # The last staging build that FINISHED is what testers have
+          # installed. A run cancelled by a newer push has already deleted the
+          # tag below, so the tag alone would lose those changes.
+          last=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow staging-release.yml --status success --limit 1 --json headSha -q '.[0].headSha' 2>/dev/null || true)
+          if [ -n "$last" ] && git cat-file -e "$last^{commit}" 2>/dev/null && git merge-base --is-ancestor "$last" HEAD; then prev="$last"; fi
+          if [ -z "$prev" ] && ref=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${STAGING_TAG}" 2>/dev/null); then
+            sha=$(echo "$ref" | jq -r .object.sha)
+            kind=$(echo "$ref" | jq -r .object.type)
+            # An annotated tag points at a tag object: follow it to the commit.
+            if [ "$kind" = "tag" ]; then sha=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/$sha" | jq -r .object.sha); fi
+            if git cat-file -e "$sha^{commit}" 2>/dev/null && git merge-base --is-ancestor "$sha" HEAD; then prev="$sha"; fi
+          fi
+          if [ -n "$prev" ]; then
+            git log --no-merges --format=%s "$prev..HEAD" > "$RUNNER_TEMP/changes.txt"
+          else
+            git log --no-merges --format=%s -n 5 HEAD > "$RUNNER_TEMP/changes.txt"
+          fi
+          echo "Changes since ${prev:-<no previous staging build>}: $(wc -l < "$RUNNER_TEMP/changes.txt")"
+          {
+            echo 'changes<<CHANGES_EOF'
+            cut -c1-240 "$RUNNER_TEMP/changes.txt"
+            echo 'CHANGES_EOF'
+          } >> "$GITHUB_OUTPUT"
 
       # A dispatch from another branch is allowed (it is a handy way to get one
       # PR into a tester's hands), but say so loudly — the `staging` tag will
@@ -432,6 +482,9 @@ jobs:
       - name: Release notes
         id: relnotes
         shell: bash
+        env:
+          CHANGES: ${{ needs.prepare.outputs.changes }}
+          STAGING_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
 
@@ -467,41 +520,43 @@ jobs:
           prerelease version.
           NOTES
 
-          # Below the warning, what this build actually changes. docs/RELEASE_NOTES.md
-          # is per-version (`## <version>` sections, newest first); staging always
-          # wants the TOPMOST one, because the version bump happens at promotion —
-          # the base version here still names the release that already shipped.
-          # Missing file or empty section: the warning above stands on its own.
+          # Below the warning, what this build changes, under this build's own
+          # `## <version>` heading: the app shows only the section whose heading is
+          # the version it just installed (`notesForVersion`), so the warning
+          # above stays on the release page and never becomes a "change" in
+          # What's New. The changes are the commit subjects since the previous
+          # staging build (the prepare job); read from the environment, never
+          # pasted into this script, so a subject is only ever text.
+          # A `video:` line in the newest docs/RELEASE_NOTES.md section rides along.
+          video=""
           if [ -f docs/RELEASE_NOTES.md ]; then
-            heading=$(awk '
+            video=$(awk '
               incomment { if (index($0, "-->")) incomment = 0; next }
               index($0, "<!--") { if (!index($0, "-->")) incomment = 1; next }
-              /^##[ \t]/ { sub(/^##[ \t]+/, ""); print; exit }
+              /^##[ \t]/ { nsec++; next }
+              nsec == 1 && /^[ \t]*video:/ { print; exit }
             ' docs/RELEASE_NOTES.md)
-            section=$(awk '
-              function emit(arr, n,   i, a, b) {
-                a = 1; while (a <= n && arr[a] ~ /^[ \t]*$/) a++
-                b = n; while (b >= a && arr[b] ~ /^[ \t]*$/) b--
-                for (i = a; i <= b; i++) print arr[i]
-              }
-              incomment { if (index($0, "-->")) incomment = 0; next }
-              index($0, "<!--") { if (!index($0, "-->")) incomment = 1; next }
-              /^##[ \t]/ { nsec++; cur = (nsec == 1); next }
-              cur { first[++nfirst] = $0 }
-              END { emit(first, nfirst) }
-            ' docs/RELEASE_NOTES.md)
-            if [ -n "$section" ]; then
-              {
-                echo
-                echo "### What this build changes${heading:+ (queued for v$heading)}"
-                echo
-                echo "$section"
-              } >> "$RUNNER_TEMP/staging-notes.md"
-            else
-              # No queued points is a silent release, exactly as in release.yml
-              # (silent is the default): testers get the update without What's New.
-              printf '\n<!-- baalda:silent -->\n' >> "$RUNNER_TEMP/staging-notes.md"
-            fi
+          fi
+          total=$(printf '%s\n' "$CHANGES" | grep -c . || true)
+          if [ "$total" -gt 0 ] || [ -n "$video" ]; then
+            {
+              echo
+              echo "## $STAGING_VERSION"
+              echo
+              echo "### What this build changes"
+              echo
+              if [ -n "$video" ]; then echo "$video"; fi
+              # What's New lists five points at most: four and a count past five.
+              if [ "$total" -gt 5 ]; then
+                printf '%s\n' "$CHANGES" | grep . | head -n 4 | sed 's/^/- /'
+                echo "- And $((total - 4)) more changes."
+              else
+                printf '%s\n' "$CHANGES" | grep . | sed 's/^/- /' || true
+              fi
+            } >> "$RUNNER_TEMP/staging-notes.md"
+          else
+            # Nothing new since the last staging build (a re-run): ship silently.
+            printf '\n<!-- baalda:silent -->\n' >> "$RUNNER_TEMP/staging-notes.md"
           fi
 
           {

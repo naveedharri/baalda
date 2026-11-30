@@ -17,6 +17,7 @@ import {
   setMemberJoinedPublisher, setMemberRemovedPublisher,
   setOrgChangedPublisher,
   setSkillsChangedPublisher,
+  setSyncRulesChangedPublisher,
 } from "./sync/member-events.js";
 import { publishUserEvent, setUserEventPublisher } from "./sync/user-events.js";
 import { setMessagesPublisher } from "./messages/events.js";
@@ -155,6 +156,12 @@ async function main() {
     void vaultChannel
       .publishSkillsChanged(vaultId, orgId)
       .catch(broadcastFailed("skills-changed"));
+  });
+  // A sync-rules change (#401) reaches every member's desktop.
+  setSyncRulesChangedPublisher((vaultId, orgId, revision) => {
+    void vaultChannel
+      .publishSyncRulesChanged(vaultId, orgId, revision)
+      .catch(broadcastFailed("sync-rules-changed"));
   });
   // Soft delete / restore / purge → open Activity feeds refetch Trash (#260).
   // Messages (messages/events.ts): "all" rides the one process-wide topic every
@@ -359,9 +366,9 @@ async function main() {
     disconnectDoc: (vaultId, docId) => disconnectDoc(sync, vaultId, docId),
     evictDoc: (vaultId, docId) => evictDoc(sync, vaultId, docId),
     // Share create/revoke → subscribers re-evaluate their readable-doc set.
-    onAclChanged: (vaultId) => {
+    onAclChanged: (vaultId, users) => {
       invalidateReadableCache(vaultId);
-      void vaultChannel.publishAclChanged(vaultId).catch(broadcastFailed("acl-changed"));
+      void vaultChannel.publishAclChanged(vaultId, users).catch(broadcastFailed("acl-changed"));
     },
     // Folder/note create/rename/move/delete → subscribers re-pull the registry.
     // Coalesced per vault inside the channel, and skipped for the client whose

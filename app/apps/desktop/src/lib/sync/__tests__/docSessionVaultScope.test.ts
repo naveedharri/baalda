@@ -18,6 +18,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // plain `const` here would be initialized.
 const fakeRegistry = vi.hoisted(() => {
   const reg = {
+    // Sync rules (#401): these fixtures have none.
+    isParked: () => false,
+    filterBlobListing: <T,>(b: T[]) => b,
+    isFrozenPath: () => false,
+    isExcludedPath: () => false,
+    frozenFilePaths: () => [] as string[],
+    setSyncRules: () => {},
+    syncRules: () => ({ source: "", types: { code: false, extra: false }, isEmpty: true, sameAs: () => true }),
+    parkedCount: () => ({ notes: 0, files: 0 }),
     vaultId: null as string | null,
     // Phase A of `enable`: the local prime. False here — this suite is about the
     // reconcile-and-teardown path, and a prime that adopts nothing is exactly
@@ -654,6 +663,19 @@ describe("server-stated revocation (ready.revoked)", () => {
     sm.handleServerRevoked(["d1", "d2"], false, scope);
     sm.revocationRefused(["d1"]);
     expect(sm.authoritativeRevoked()).toEqual(new Set(["d2"]));
+    sm.disable();
+  });
+
+  it("a listing that started before an id was named does not un-name it", async () => {
+    const { sm, scope } = await liveManager();
+    const before = Date.now() - 1000;
+    sm.handleServerRevoked(["d1", "d2"], false, scope);
+    sm.revocationRefused(["d1", "d2"], before);
+    expect(sm.authoritativeRevoked()).toEqual(new Set(["d1", "d2"]));
+    sm.revocationRefused(["d1"], Date.now() + 1);
+    expect(sm.authoritativeRevoked()).toEqual(new Set(["d2"]));
+    sm.revocationRefused(["d2"]);
+    expect(sm.authoritativeRevoked()).toBeNull();
     sm.disable();
   });
 

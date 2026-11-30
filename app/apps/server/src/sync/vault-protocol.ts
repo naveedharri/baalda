@@ -192,7 +192,10 @@ export type ServerControl =
    * carry ops the server lacks. Old clients ignore an unknown `t`.
    */
   | { t: "rejected"; docId: string; reason: "read_only" }
-  | { t: "reauth" } // ACL changed in this vault -> client re-mints its open doc's token
+  /** ACL changed in this vault -> client re-mints its open doc's token.
+   *  `readableChanged`: what THIS connection may read moved (docs added or
+   *  lost), so its re-pull is news, not a maybe; old clients ignore it. */
+  | { t: "reauth"; readableChanged?: true }
   /**
    * Folders/notes structure changed -> client re-pulls the registry. `meta`
    * marks a window that carried ONLY "last edited by" stamps (no create, move,
@@ -226,6 +229,12 @@ export type ServerControl =
    * `GET /api/skills/manifest`; old clients ignore an unknown `t`.
    */
   | { t: "skills-changed"; orgId: string }
+  /**
+   * The vault's sync rules changed (owner/admin `PUT
+   * /api/orgs/:orgId/sync-rules`, #401). A hint to refetch them; old clients
+   * ignore an unknown `t`.
+   */
+  | { t: "sync-rules-changed"; orgId: string; revision: number }
   | ({ t: "presence" } & PresenceState) // a teammate's live viewing state changed
   /**
    * A new desktop release exists (`sync/release-watch.ts`, #269). A HINT to run
@@ -522,6 +531,18 @@ export const PS_SKILLS_CHANGED = 0x0f;
  *  subscribes once and tells its own `messages`-cap connections. No body. */
 export const PS_MESSAGES_CHANGED = 0x10;
 
+/** The vault's sync rules changed — see the `sync-rules-changed` frame. */
+export const PS_SYNC_RULES_CHANGED = 0x11;
+
+/** JSON body after the type: `{orgId, revision}`. */
+export function encodePubsubSyncRulesChanged(orgId: string, revision: number): Uint8Array {
+  const body = enc.encode(JSON.stringify({ orgId, revision }));
+  const out = new Uint8Array(1 + body.length);
+  out[0] = PS_SYNC_RULES_CHANGED;
+  out.set(body, 1);
+  return out;
+}
+
 /** The one process-wide topic message hints travel on. */
 export const MESSAGES_TOPIC = "messages";
 
@@ -563,8 +584,21 @@ export function encodePubsubUpdate(docId: string, update: Uint8Array): Uint8Arra
   return out;
 }
 
-export function encodePubsubAclChanged(): Uint8Array {
-  return new Uint8Array([PS_ACL_CHANGED]);
+/**
+ * Access changed in a vault. `users` names the people the change was FOR (a
+ * level of their own, a group they are in, a group they joined or left), so
+ * their connections say `readableChanged` even when no doc moved: an empty
+ * folder just shared reaches nobody's readable doc set, and without the hint
+ * that member's device held the pull back up to 30 s. Older instances read the
+ * first byte only.
+ */
+export function encodePubsubAclChanged(users: readonly string[] = []): Uint8Array {
+  if (users.length === 0) return new Uint8Array([PS_ACL_CHANGED]);
+  const body = enc.encode(JSON.stringify([...new Set(users)]));
+  const out = new Uint8Array(1 + body.length);
+  out[0] = PS_ACL_CHANGED;
+  out.set(body, 1);
+  return out;
 }
 
 /**
@@ -679,7 +713,7 @@ export function encodePubsubPresenceQuery(): Uint8Array {
 
 export type PubsubMessage =
   | { type: "update"; docId: string; update: Uint8Array }
-  | { type: "acl-changed" }
+  | { type: "acl-changed"; users: string[] }
   | { type: "registry-changed"; origins: string[] }
   | { type: "meta-changed" }
   | { type: "activity-changed" }
@@ -687,6 +721,7 @@ export type PubsubMessage =
   | { type: "org-changed"; change: OrgChange }
   | { type: "appearance-changed"; change: AppearanceChange }
   | { type: "skills-changed"; orgId: string }
+  | { type: "sync-rules-changed"; orgId: string; revision: number }
   | { type: "messages-changed" }
   | { type: "presence"; presence: PresenceState }
   | { type: "presence-query" }
@@ -702,8 +737,16 @@ export function decodePubsub(bytes: Uint8Array): PubsubMessage | null {
       const parsed = unframeDocPayload(bytes.subarray(1));
       return parsed ? { type: "update", ...parsed } : null;
     }
-    case PS_ACL_CHANGED:
-      return { type: "acl-changed" };
+    case PS_ACL_CHANGED: {
+      if (bytes.length === 1) return { type: "acl-changed", users: [] };
+      try {
+        const parsed: unknown = JSON.parse(dec.decode(bytes.subarray(1)));
+        const users = Array.isArray(parsed) ? parsed.filter((u): u is string => typeof u === "string") : [];
+        return { type: "acl-changed", users };
+      } catch {
+        return { type: "acl-changed", users: [] };
+      }
+    }
     case PS_REGISTRY_CHANGED: {
       if (bytes.length === 1) return { type: "registry-changed", origins: [] };
       try {
@@ -812,6 +855,15 @@ export function decodePubsub(bytes: Uint8Array): PubsubMessage | null {
     }
     case PS_MESSAGES_CHANGED:
       return { type: "messages-changed" };
+    case PS_SYNC_RULES_CHANGED: {
+      try {
+        const p = JSON.parse(dec.decode(bytes.subarray(1))) as { orgId?: unknown; revision?: unknown };
+        if (typeof p?.orgId !== "string" || typeof p.revision !== "number") return null;
+        return { type: "sync-rules-changed", orgId: p.orgId, revision: p.revision };
+      } catch {
+        return null;
+      }
+    }
     case PS_SKILLS_CHANGED: {
       try {
         const p = JSON.parse(dec.decode(bytes.subarray(1))) as { orgId?: unknown };

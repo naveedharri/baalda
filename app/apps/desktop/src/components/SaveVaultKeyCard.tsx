@@ -122,7 +122,7 @@ export function SaveVaultKeyCard({ vaultId, vaultName }: { vaultId: string; vaul
       {shown && (
         <div className="save-key-panel">
           <CopyField value={shown} label="vault key" wrap sensitive />
-          <AsyncButton className="ghost sm" onClick={confirmSaved}>
+          <AsyncButton className="secondary sm" onClick={confirmSaved}>
             I&apos;ve saved it
           </AsyncButton>
         </div>

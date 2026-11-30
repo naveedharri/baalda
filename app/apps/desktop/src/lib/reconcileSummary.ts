@@ -8,9 +8,11 @@
 import type { ReconcileItem, ReconcileKind } from "./sync/reconcileReport";
 import { READ_ONLY_DETAIL } from "./sync/readOnlyRejections";
 import { isNoteExt } from "./formats";
-import { NOT_CREATOR_DETAIL } from "./sync/deletePolicy";
+import { NOT_CREATOR_DETAIL, VIEW_ONLY_DELETE_DETAIL } from "./sync/deletePolicy";
+import { SELF_REVOKED_DETAIL } from "./sync/reconcileReport";
 
 export const RECONCILE_KIND_ORDER: readonly ReconcileKind[] = [
+  "unsentRemoved",
   "deletedByTeammate",
   "keptLocally",
   "externalEditSaved",
@@ -24,13 +26,14 @@ export const RECONCILE_KIND_ORDER: readonly ReconcileKind[] = [
 /** Short label for a kind, used in the Health list's first column. */
 export const RECONCILE_KIND_LABEL: Record<ReconcileKind, string> = {
   deletedByTeammate: "Deleted by a teammate",
-  keptLocally: "Kept on this device",
+  keptLocally: "Kept on this computer",
   selfRevoked: "You removed your access",
   restoredFromServer: "Restored",
   renamedConflict: "Renamed",
   folderKept: "Folder kept",
   externalEditSaved: "Replaced",
   conflictKeptServer: "Teammate's version kept",
+  unsentRemoved: "Unsent changes lost",
 };
 
 export interface ReconcileLine {
@@ -70,12 +73,12 @@ function keptNotesLine(group: ReconcileItem[]): string {
   const one = n === 1;
   const ro = group.filter((it) => it.detail === READ_ONLY_DETAIL).length;
   if (ro === 0) {
-    return `${notes(n)} ${one ? "is" : "are"} kept on this device only: you no longer have access.`;
+    return `${notes(n)} ${one ? "is" : "are"} only on this computer now: you no longer have access.`;
   }
   if (ro === n) {
-    return `${notes(n)} ${one ? "is" : "are"} read-only for you, so your ${one ? "edit was" : "edits were"} not accepted.`;
+    return `${notes(n)} ${one ? "is" : "are"} view only for you, so your ${one ? "change wasn't" : "changes weren't"} saved for the team.`;
   }
-  return `${notes(n)} ${one ? "is" : "are"} kept on this device only: you no longer have access, or can only read ${one ? "it" : "them"}.`;
+  return `${notes(n)} ${one ? "is" : "are"} only on this computer now: you no longer have access, or can only view ${one ? "it" : "them"}.`;
 }
 
 function lineFor(kind: ReconcileKind, group: ReconcileItem[]): string {
@@ -84,14 +87,20 @@ function lineFor(kind: ReconcileKind, group: ReconcileItem[]): string {
   const items = group.every((it) => isNoteExt(it.path)) ? notes(n) : `${n.toLocaleString()} ${one ? "file" : "files"}`;
   switch (kind) {
     case "deletedByTeammate":
-      return `${notes(n)} you edited offline ${one ? "was" : "were"} deleted by a teammate. Your ${one ? "version is" : "versions are"} in Trash.`;
+      return `${notes(n)} you changed while offline ${one ? "was" : "were"} deleted by a teammate, so your changes are gone too.`;
     case "restoredFromServer": {
       // A delete refused because a member may delete only what they created.
       const notMine = group.filter((it) => it.detail === NOT_CREATOR_DETAIL);
       if (notMine.length === n) {
         return one
-          ? `${base(group[0].path)} was put back: only the person who created it, or an admin, can delete it.`
-          : `${notes(n)} were put back: only the person who created them, or an admin, can delete them.`;
+          ? `${base(group[0].path)} came back: only the person who made it, or an admin, can delete it.`
+          : `${notes(n)} came back: only the person who made them, or an admin, can delete them.`;
+      }
+      // A delete refused because this person can only view the note.
+      if (group.every((it) => it.detail === VIEW_ONLY_DELETE_DETAIL)) {
+        return one
+          ? `${base(group[0].path)} came back: you can only view it, so you can't delete it.`
+          : `${notes(n)} came back: you can only view them, so you can't delete them.`;
       }
       // Binaries are restored too (#215); call them files when any are.
       const what = group.every((it) => isNoteExt(it.path))
@@ -99,14 +108,14 @@ function lineFor(kind: ReconcileKind, group: ReconcileItem[]): string {
         : `${n.toLocaleString()} ${one ? "file" : "files"}`;
       // Not "while offline": a delete made online that never reached the server
       // (refused, or raced the note's registration) lands here too.
-      return `${what} you deleted didn't reach the server, so ${one ? "it was" : "they were"} put back. Delete ${one ? "it" : "them"} again to remove ${one ? "it" : "them"} for everyone.`;
+      return `${what} you deleted didn't go through, so ${one ? "it came" : "they came"} back. Delete ${one ? "it" : "them"} again to remove ${one ? "it" : "them"} for everyone.`;
     }
     case "renamedConflict": {
       if (one) {
         const it = group[0];
-        return `1 note was renamed to avoid a clash: ${base(it.path)} → ${base(it.newPath ?? it.path)}.`;
+        return `1 note was renamed because a teammate's note has the same name: ${base(it.path)} → ${base(it.newPath ?? it.path)}.`;
       }
-      return `${notes(n)} were renamed to avoid a clash with a teammate's note.`;
+      return `${notes(n)} were renamed because a teammate's notes have the same names.`;
     }
     case "keptLocally": {
       // A group can mix notes and binaries: describe each kind on its own, so a
@@ -119,19 +128,26 @@ function lineFor(kind: ReconcileKind, group: ReconcileItem[]): string {
       if (files > 0) {
         const oneFile = files === 1;
         parts.push(
-          `${files.toLocaleString()} ${oneFile ? "file was" : "files were"} removed from this device because access was removed.`,
+          `${files.toLocaleString()} ${oneFile ? "file was" : "files were"} removed from this computer because you no longer have access.`,
         );
       }
       return parts.join(" ");
     }
+    case "unsentRemoved": {
+      const what = one ? base(group[0].path) : items;
+      if (group.every((it) => it.detail === SELF_REVOKED_DETAIL)) {
+        return `Changes to ${what} that weren't sent yet are gone: you removed your own access first.`;
+      }
+      return `Changes to ${what} that weren't sent yet are gone: your access was removed first.`;
+    }
     case "selfRevoked":
-      return `You removed your own access to ${items}; ${one ? "its copy stays" : "their copies stay"} on this device.`;
+      return `You removed your own access to ${items}; ${one ? "a copy stays" : "copies stay"} on this computer.`;
     case "externalEditSaved":
-      return `${notes(n)} changed by another app while you were offline could not be merged. The synced ${one ? "version replaced it" : "versions replaced them"}.`;
+      return `${notes(n)} changed by another app while you were offline couldn't be combined with the team's. The team's ${one ? "version replaced it" : "versions replaced them"}.`;
     case "conflictKeptServer":
       return one
-        ? `${base(group[0].path)}: a teammate's version was kept and replaced your text.`
-        : `${notes(n)}: a teammate's version was kept and replaced your text.`;
+        ? `${base(group[0].path)}: a teammate's version was kept instead of yours.`
+        : `${notes(n)}: a teammate's version was kept instead of yours.`;
     case "folderKept":
       return one
         ? `Folder ${base(group[0].path)} was kept because you added notes to it.`

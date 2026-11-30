@@ -5,6 +5,8 @@ import {
   notesForVersion,
   releaseNoteLines,
   releaseNoteItems,
+  releaseNoteVideo,
+  youtubeVideoId,
 } from "../releaseNotes";
 
 /** A body shaped like docs/RELEASE_NOTES.md: comment header, newest-first sections. */
@@ -180,5 +182,76 @@ describe("releaseNoteItems", () => {
       { title: "Safer and steadier", detail: "with security fixes." },
       { title: "", detail: "Plain line with bold inside." },
     ]);
+  });
+});
+
+describe("release video", () => {
+  const SECTION = [
+    'video: https://youtu.be/AbC123xyz_0 "Access groups in two minutes"',
+    "",
+    "- **Access groups.** One place for a whole team's access.",
+  ].join("\n");
+
+  it("reads the link and the quoted title", () => {
+    expect(releaseNoteVideo(SECTION)).toEqual({
+      id: "AbC123xyz_0",
+      url: "https://www.youtube.com/watch?v=AbC123xyz_0",
+      title: "Access groups in two minutes",
+    });
+  });
+
+  it("is never listed as a note", () => {
+    expect(releaseNoteLines(SECTION)).toEqual(["Access groups. One place for a whole team's access."]);
+    expect(releaseNoteItems(SECTION)).toEqual([
+      { title: "Access groups", detail: "One place for a whole team's access." },
+    ]);
+  });
+
+  it("takes every common YouTube link shape and refuses the rest", () => {
+    for (const url of [
+      "https://youtu.be/AbC123xyz_0?si=x",
+      "https://www.youtube.com/watch?v=AbC123xyz_0&t=4",
+      "https://m.youtube.com/watch?v=AbC123xyz_0",
+      "https://youtube.com/shorts/AbC123xyz_0",
+      "https://www.youtube-nocookie.com/embed/AbC123xyz_0",
+      "https://www.youtube.com/live/AbC123xyz_0",
+    ]) expect(youtubeVideoId(url)).toBe("AbC123xyz_0");
+    for (const url of [
+      "https://vimeo.com/123",
+      "https://youtube.com.evil.example/watch?v=AbC123xyz_0",
+      "javascript:alert(1)",
+      "https://youtu.be/short",
+      "not a url",
+    ]) expect(youtubeVideoId(url)).toBeNull();
+  });
+
+  it("a video without a title, and a non-YouTube line, read as expected", () => {
+    expect(releaseNoteVideo("video: https://youtu.be/AbC123xyz_0")?.title).toBe("");
+    expect(releaseNoteVideo("video: https://vimeo.com/123 \"x\"")).toBeNull();
+  });
+
+  it("a section with only a video still opens What's New", () => {
+    expect(isSilentRelease("## 0.1.115\nvideo: https://youtu.be/AbC123xyz_0", "0.1.115")).toBe(false);
+    expect(isSilentRelease("## 0.1.115\n", "0.1.115")).toBe(true);
+  });
+});
+
+// A staging release body as staging-release.yml writes it (2026-11-29): the
+// tester warning first, then this build's changes under its own version.
+const STAGING_BODY = "**This is a STAGING build. It is not the released Baalda app.**\n\nIt talks to the **staging server** (`STAGING_SERVER_URL`), not to the\nproduction one, and it auto-updates from this rolling `staging`\nprerelease rather than from `releases/latest`.\n\n- Staging version: `0.1.114-staging.600`\n- Base version: `0.1.114`\n- Commit: `x` (`x`)\n\n### ⚠️ Do not open your production vaults with this app\n\nA vault's `.context/config.json` binds that folder to one server's vault\nid and doc-id map. Opening a folder you also use with the released app\npoints the same notes at two different servers, and the result is not a\nmerge — it is divergence you cannot unpick. Make a fresh, throwaway\nfolder for staging.\n\nIt installs alongside the released app (separate bundle identifier,\nseparate app-data directory), so you can keep both. One caveat: both apps\nregister the `baalda://` link scheme and the OS picks a single handler, so\na shared note link may open in the other one.\n\nWindows here is the `-setup.exe` (NSIS) only; an MSI cannot carry a\nprerelease version.\n\n## 0.1.114-staging.600\n\n### What this build changes\n\n- Owners are asked once to save the vault key after the first sync\n- Empty access groups page offers templates\n";
+
+describe("staging What's New", () => {
+  it("lists only this build's changes, never the tester warning", () => {
+    const v = "0.1.114-staging.600";
+    expect(isSilentRelease(STAGING_BODY, v)).toBe(false);
+    const items = releaseNoteItems(notesForVersion(STAGING_BODY, v), 5);
+    expect(items.map((i) => i.detail)).toEqual([
+      "Owners are asked once to save the vault key after the first sync",
+      "Empty access groups page offers templates",
+    ]);
+  });
+
+  it("a build with nothing new is silent", () => {
+    expect(isSilentRelease("**This is a STAGING build.**\n\n- Staging version: x\n\n<!-- baalda:silent -->\n", "0.1.114-staging.601")).toBe(true);
   });
 });

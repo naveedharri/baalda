@@ -70,7 +70,7 @@ function ToastRow({
   // slice of the ttl rather than one long timeout is what lets a hover extend
   // the life of a toast that was already halfway gone.
   useEffect(() => {
-    if (toast.ttl === 0) return; // sticky (errors)
+    if (toast.ttl === 0) return; // sticky
     let left = toast.ttl;
     const STEP = 100;
     const tick = window.setInterval(() => {

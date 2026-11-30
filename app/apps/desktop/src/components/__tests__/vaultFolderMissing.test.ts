@@ -106,24 +106,24 @@ describe("the sidebar header path line", () => {
 describe("the Reset local copy confirm", () => {
   it("says Reset when everything is on the server", () => {
     const copy = resetLocalCopyCopy([]);
-    expect(copy.title).toBe("Reset this vault on this device?");
+    expect(copy.title).toBe("Reset this vault on this computer?");
     expect(copy.body).toBe(
-      "Baalda permanently deletes this vault's folder on this device and downloads a fresh copy from the Remote Vault. Nothing changes for your team.",
+      "Baalda deletes this vault's folder on this computer and downloads a fresh copy. Nothing changes for your team.",
     );
     expect(copy.warning).toBeNull();
     expect(copy.confirmLabel).toBe("Reset");
     const html = renderToStaticMarkup(
       createElement(ResetLocalCopyDialog, { unsynced: [], onConfirm: vi.fn(), onCancel: vi.fn() }),
     );
-    expect(html).toContain("Reset this vault on this device?");
-    expect(html).toContain("permanently deletes");
+    expect(html).toContain("Reset this vault on this computer?");
+    expect(html).toContain("downloads a fresh copy");
     expect(html).not.toContain("will be lost");
   });
 
   it("names unsynced notes and says Delete and reset", () => {
     const paths = ["a.md", "b.md", "c.md", "d.md", "e.md", "f.md", "g.md"];
     const copy = resetLocalCopyCopy(paths);
-    expect(copy.warning).toBe("7 notes have changes that haven't reached the server. They will be lost.");
+    expect(copy.warning).toBe("7 notes have changes that haven't been sent yet. They will be lost.");
     expect(copy.confirmLabel).toBe("Delete and reset");
     expect(copy.shown).toEqual(paths.slice(0, 5));
     expect(copy.more).toBe(2);
@@ -139,7 +139,7 @@ describe("the Reset local copy confirm", () => {
 
   it("uses the singular for one note", () => {
     expect(resetLocalCopyCopy(["a.md"]).warning).toBe(
-      "1 note has changes that haven't reached the server. They will be lost.",
+      "1 note has changes that haven't been sent yet. They will be lost.",
     );
   });
 });

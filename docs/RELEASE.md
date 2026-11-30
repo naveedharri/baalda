@@ -54,9 +54,13 @@ of its own, or an empty one, gets a one-line placeholder and ships silently. The
 `src/lib/releaseNotes.ts` re-selects the section for the received version and
 caps the modal at five points.
 
-`staging-release.yml` always appends the **topmost** section under its
-tester-facing warning, because the version bump only happens at promotion — the
-base version there still names the release that already shipped.
+`staging-release.yml` builds its own What's New from git, not from this file:
+the one-line commit subjects since the last staging build that finished
+(that run's commit; the old `staging` tag as a fallback, since a run cancelled
+by a newer push has already deleted the tag), newest first, four plus "And N more
+changes." past five, under a `## <staging version>` heading below the tester
+warning, so the app lists only the changes. A `video:` line in the topmost
+section of this file rides along. No new commits (a re-run) ships silently.
 
 **Silent updates are the default.** A release announces itself only when its
 own section has points; with no section or an empty one both workflows add a
@@ -209,9 +213,10 @@ build, pre-deploy `node dist/db/migrate.js`, `/health`, restart policy, memory
 cap — come from the same checked-in `app/.railway/railway.ts` as production,
 applied once per settings change with `railway link` (pick the staging project)
 then `railway config apply` from `app/`. See [DEPLOY.md → Option B](DEPLOY.md#option-b-railway).
-Services created after mid-2026 do **not** read the legacy `railway.json`: a
-staging service that only had that file built with Railpack, skipped migrations,
-and answered every sign-in with HTTP 500 until the IaC was applied (2026-09-07).
+There is no `railway.json` any more (removed 2026-11-29; Railway stopped reading
+it on 2026-12-01): a staging service that only had that file built with Railpack,
+skipped migrations, and answered every sign-in with HTTP 500 until the IaC was
+applied (2026-09-07).
 
 **The version is a semver prerelease** — `<base>-staging.<run_number>`, where base
 is `tauri.conf.json`'s version. It sorts *below* the base version, so nothing on
@@ -271,7 +276,12 @@ separate application: it installs to `/Applications/Baalda Staging.app`, gets it
 own Dock icon, and Tauri hands it **its own app-config directory**
 (`~/Library/Application Support/com.baalda.context.staging`), so the vault path and
 server URL it remembers never mix with the released app's. macOS builds are
-Developer ID signed and notarized exactly like production, so the install is clean.
+Developer ID signed like production but, since 2026-11-29, NOT notarized on a push
+(`NOTARIZE_ON_PUSH: 'no'`): testers take every build through the updater, which
+checks minisign, never Apple's ticket. The signature stays so macOS keeps seeing the
+same app and its keychain items don't ask for a password after each update. A first
+install from the `.dmg` says "cannot be verified" (right-click → Open once); Run
+workflow with `notarize: true` rehearses a clean install.
 
 Three things that are **not** isolated, in descending order of how much they can
 hurt you:
@@ -301,8 +311,8 @@ newest commit, and the rolling release only ever holds one version — so a newe
 push kills the older run. The cost is throwing away an Apple notarization already
 paid for in wall-clock, which is a fair trade on a test channel and not on a real
 one. Everything else matches production: `max-parallel: 1`, no `timeout-minutes`,
-and the same `notarize: false` escape hatch under Actions → *staging-release* →
-*Run workflow*.
+and the same `notarize` switch under Actions → *staging-release* → *Run workflow*
+(off on a push, see above).
 
 `release.yml` cannot be triggered by a `staging` push — it listens only on `main`
 and `v*` tags. `ci.yml` runs on pushes to `staging` as well as `main`, so the suite

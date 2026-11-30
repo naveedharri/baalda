@@ -100,7 +100,8 @@ export function SkillsShortcut() {
           )}
         </span>
         {attention && <span className="skills-shortcut-dot" aria-label={attention} role="img" />}
-        {count !== null && <span className="skills-shortcut-count">{count}</span>}
+        {/* No "0": the name alone until there is a skill. */}
+        {count !== null && count > 0 && <span className="skills-shortcut-count">{count}</span>}
       </button>
     </div>
   );

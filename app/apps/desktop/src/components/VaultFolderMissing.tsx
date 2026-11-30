@@ -114,13 +114,13 @@ export function resetLocalCopyCopy(unsynced: readonly string[]): {
 } {
   const n = unsynced.length;
   return {
-    title: "Reset this vault on this device?",
+    title: "Reset this vault on this computer?",
     body:
-      "Baalda permanently deletes this vault's folder on this device and downloads a fresh copy from the Remote Vault. Nothing changes for your team.",
+      "Baalda deletes this vault's folder on this computer and downloads a fresh copy. Nothing changes for your team.",
     warning:
       n === 0
         ? null
-        : `${n} ${n === 1 ? "note has changes" : "notes have changes"} that haven't reached the server. They will be lost.`,
+        : `${n} ${n === 1 ? "note has changes" : "notes have changes"} that haven't been sent yet. They will be lost.`,
     shown: unsynced.slice(0, RESET_LIST_MAX),
     more: Math.max(0, n - RESET_LIST_MAX),
     confirmLabel: n === 0 ? "Reset" : "Delete and reset",

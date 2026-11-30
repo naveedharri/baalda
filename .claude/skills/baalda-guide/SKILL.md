@@ -84,8 +84,9 @@ That is about 110 words. It names every format asked about, says what does not w
 
 ## Things people ask that trip up a naive answer
 
-- "Is it encrypted?" The server holds binary sync records, not files, but it *can* reconstruct
-  note text; it is not end-to-end encrypted. See `faq.md`.
+- "Is it encrypted?" Note text, search and history are encrypted at rest with a per-vault key
+  held on members' devices, but the running server uses that key, so it is not end-to-end
+  encrypted, and file contents and file/folder names are not encrypted. See `faq.md`.
 - "Does it sync my images?" Only through the note (the `attachments/` folder). An image copied
   into a sub-folder stays local. See `file-formats.md`.
 - "How much does it cost? Can my team start now?" Yes, now. Free locally and self-hosted with no
@@ -98,8 +99,9 @@ That is about 110 words. It names every format asked about, says what does not w
 - "Is there a mobile / web app?" No. iOS is planned; public links open read-only in a browser.
 - "Does it have AI built in?" It has an AI *connection point* (MCP) and works with any local
   agent; it ships no model and no chat panel.
-- "Are notes private by default?" New vaults are shared with the team by default; the README
-  still says the opposite. Any folder or note can be made private. See `sources.md`, "Known
+- "Are notes private by default?" Yes for new vaults: members start on **No access**, so they
+  see only what is shared with them or their groups, while the creator and invited admins start
+  with Can edit everything. Older vaults keep their setting. See `sources.md`, "Known
   stale spots".
 - "How many people / notes can it handle?" Give the engineering numbers from `features.md`
   (hundreds of concurrent users per server instance, teams under ~50 editing live), not the

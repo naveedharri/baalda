@@ -88,6 +88,10 @@ A condition is a rule built into the server. An unknown condition matches nobody
   saved it). A new key asks again. Use it with `perVault: true`. The app also skips it on a
   computer that cannot show the key.
 
+You don't need a message for new vaults: the app itself shows the save-your-key popup once, on
+the computer that encrypted a vault, a few seconds after that vault's first sync. A listed
+vault's message takes its place, so nobody gets both.
+
 ### Actions
 
 Each action has an `id` (unique in the message), a `label` (1 to 40 characters), a `kind`, an

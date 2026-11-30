@@ -150,7 +150,7 @@ export type ServerControl =
   /** Our READ-ONLY connection tried to push ops for `docId`, and the server
    *  dropped them (throttled server-side, ~5 s per connection). */
   | { t: "rejected"; docId: string; reason: "read_only" }
-  | { t: "reauth" }
+  | { t: "reauth"; readableChanged?: true }
   /** `meta`: the window carried only "last edited by" stamps, nothing
    *  structural (#262) — the session folds it into a throttled pull. */
   | { t: "registry"; meta?: true }
@@ -167,6 +167,8 @@ export type ServerControl =
   /** The vault's team skills changed (publish, delivery, pin, delete,
    *  settings): a hint to refetch the skills manifest, nothing more. */
   | { t: "skills-changed"; orgId: string }
+  /** The vault's sync rules changed (#401): a hint to refetch and apply them. */
+  | { t: "sync-rules-changed"; orgId: string; revision: number }
   /** This user's pending messages changed: a hint to refetch `GET /api/messages`. */
   | { t: "messages-changed" }
   | ({ t: "presence" } & PresenceState)
@@ -248,7 +250,11 @@ export function parseServerControl(text: string): ServerControl | null {
         !docIds.every((id) => typeof id === "string" && id.length > 0)) return null;
     return { t: "revoked", docIds };
   }
-  if (t === "reauth") return { t: "reauth" };
+  if (t === "reauth") {
+    return (v as { readableChanged?: unknown }).readableChanged === true
+      ? { t: "reauth", readableChanged: true }
+      : { t: "reauth" };
+  }
   if (t === "registry") {
     return (v as { meta?: unknown }).meta === true ? { t: "registry", meta: true } : { t: "registry" };
   }
@@ -297,6 +303,12 @@ export function parseServerControl(text: string): ServerControl | null {
   if (t === "skills-changed") {
     const orgId = (v as { orgId?: unknown }).orgId;
     return typeof orgId === "string" && orgId ? { t: "skills-changed", orgId } : null;
+  }
+  if (t === "sync-rules-changed") {
+    const o = v as { orgId?: unknown; revision?: unknown };
+    return typeof o.orgId === "string" && o.orgId
+      ? { t: "sync-rules-changed", orgId: o.orgId, revision: typeof o.revision === "number" ? o.revision : 0 }
+      : null;
   }
   if (t === "messages-changed") return { t: "messages-changed" };
   if (t === "presence") {

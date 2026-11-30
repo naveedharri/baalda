@@ -39,6 +39,46 @@ function pull(bridge: NoteBridge, server: Y.Doc): void {
   Y.applyUpdate(bridge.doc, delta, ORIGIN_REMOTE);
 }
 
+describe("reopened after a folder swap let it go without a write", () => {
+  // The swap closes the open note WITHOUT writing (its old path names the other
+  // folder's note now). Whatever its doc held beyond the file (a teammate's
+  // edit that arrived during the swap check, a keystroke inside the debounce)
+  // exists only in the CRDT until the note is reopened where it lives now.
+  it("a teammate's edit the file never got survives the reopen and is written", async () => {
+    const { server, base } = serverWithPeerEdit("A text\n", (t) => t.insert(t.length, "teammate\n"));
+    // The doc took the teammate's edit (persisted); the file did not.
+    const { io, fs, persistence } = makeHarness({ [PATH]: "A text\n" });
+    await persistence.appendUpdate(DOC, Y.encodeStateAsUpdate(server));
+    persistence.diskBases.set(DOC, sha256Hex("A text\n"));
+    void base;
+    const b = await NoteBridge.open(io, { docId: DOC, path: PATH, seedFromFile: false });
+    expect(b.serialize()).toBe("A text\nteammate\n");
+    pull(b, server);
+    expect(await b.reconcileAfterPull()).toBe(false);
+    await sleep(400);
+    expect(b.serialize()).toBe("A text\nteammate\n");
+    expect(fs.get(PATH)).toBe("A text\nteammate\n");
+    b.destroy();
+  });
+
+  it("a keystroke the server never got survives the reopen too", async () => {
+    const { server, base } = serverWithPeerEdit("A text\n", () => {});
+    const local = new Y.Doc();
+    Y.applyUpdate(local, base);
+    local.getText("content").insert(0, "typed ");
+    const { io, fs, persistence } = makeHarness({ [PATH]: "A text\n" });
+    await persistence.appendUpdate(DOC, Y.encodeStateAsUpdate(local));
+    persistence.diskBases.set(DOC, sha256Hex("A text\n"));
+    const b = await NoteBridge.open(io, { docId: DOC, path: PATH, seedFromFile: false });
+    pull(b, server);
+    expect(await b.reconcileAfterPull()).toBe(false);
+    await sleep(400);
+    expect(b.serialize()).toBe("typed A text\n");
+    expect(fs.get(PATH)).toBe("typed A text\n");
+    b.destroy();
+  });
+});
+
 describe("hot open: pull before merge", () => {
   it("does not re-insert a server edit the file already holds (97 → 127, never 12127)", async () => {
     const { server, base } = serverWithPeerEdit("Price: 97\n", (t) => {

@@ -47,9 +47,8 @@ describe("saveAttachment", () => {
     const toasts = getToasts();
     expect(toasts).toHaveLength(1);
     expect(toasts[0].tone).toBe("error");
-    // Errors are sticky (ttl 0) — a size refusal the user blinked past becomes
-    // "the drop did nothing" in a bug report.
-    expect(toasts[0].ttl).toBe(0);
+    // Errors fade too (2026-11-30), but stay up longer than a success.
+    expect(toasts[0].ttl).toBeGreaterThan(4200);
     expect(toasts[0].text).toMatch(/26 MB/);
     expect(toasts[0].text).toMatch(/25 MB/);
   });

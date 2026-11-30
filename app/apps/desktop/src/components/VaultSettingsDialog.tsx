@@ -111,7 +111,7 @@ const SETTINGS_TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNo
   },
   {
     id: "members",
-    label: "Members and access",
+    label: "People and access",
     icon: (
       <MenuIcon>
         <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
@@ -229,22 +229,52 @@ export function VaultSettingsDialog({
   const contentRef = useRef<HTMLElement>(null);
   useEffect(() => { if (contentRef.current) contentRef.current.scrollTop = 0; }, [tab, tabReset]);
   useEffect(() => {
-    // The section can render a beat after the tab (it loads its own state), so
-    // look for it for up to 3 s, once per opening.
+    // The section renders a beat after the tab and then fills in (it loads its
+    // own state: the key row arrives last), and the dialog is still opening.
+    // So wait, up to 4 s, until the section is there AND the page has stopped
+    // changing height for 300 ms; scrolling at first sight left it off-screen
+    // on some window sizes once the page grew under it (2026-11-29).
     if (!initialSection) return;
+    const timers: number[] = [];
     let tries = 0;
+    let lastHeight = -1;
+    let steady = 0;
+    const inView = (el: HTMLElement, box: HTMLElement): boolean => {
+      const r = el.getBoundingClientRect();
+      const b = box.getBoundingClientRect();
+      return r.top >= b.top - 1 && r.bottom <= b.bottom + 1;
+    };
+    const place = (el: HTMLElement, box: HTMLElement, smooth: boolean): void => {
+      // Taller than the pane: its top, so the heading shows. Else centred,
+      // which for the last section of a page means the bottom of the page.
+      const fits = el.getBoundingClientRect().height <= box.clientHeight - 48;
+      el.scrollIntoView({ block: fits ? "center" : "start", behavior: smooth ? "smooth" : "auto" });
+    };
     const timer = window.setInterval(() => {
-      const el = contentRef.current?.querySelector<HTMLElement>(
-        `[data-settings-section="${CSS.escape(initialSection)}"]`,
-      );
-      if (!el && ++tries < 30) return;
+      const box = contentRef.current;
+      const el = box?.querySelector<HTMLElement>(`[data-settings-section="${CSS.escape(initialSection)}"]`) ?? null;
+      tries++;
+      if (box && el) {
+        const h = box.scrollHeight;
+        steady = h === lastHeight ? steady + 1 : 0;
+        lastHeight = h;
+      }
+      if (!(box && el && steady >= 3) && tries < 40) return;
       window.clearInterval(timer);
-      if (!el) return;
-      el.scrollIntoView({ block: "center", behavior: "smooth" });
-      el.classList.add("settings-section-flash");
-      window.setTimeout(() => el.classList.remove("settings-section-flash"), 1400);
+      if (!box || !el) return;
+      place(el, box, true);
+      // Once the smooth scroll has landed: still not in view (the page moved
+      // again), go there at once; then light it up where the eye now is.
+      timers.push(window.setTimeout(() => {
+        if (!inView(el, box)) place(el, box, false);
+        el.classList.add("settings-section-flash");
+        timers.push(window.setTimeout(() => el.classList.remove("settings-section-flash"), 2600));
+      }, 450));
     }, 100);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      for (const t of timers) window.clearTimeout(t);
+    };
   }, [initialSection]);
   const setTab = (t: SettingsTab) => setTabRaw(visibleTab(t));
 
@@ -370,7 +400,7 @@ export function VaultSettingsDialog({
         </nav>
 
         <section key={shown} ref={contentRef} className="settings-content rd-tab-in" aria-label={activeTab.label}>
-          {/* Members and access (and Skills) swap the title for a back link
+          {/* People and access (and Skills) swap the title for a back link
               while a profile (or a skill) is open. */}
           {!((shown === "members" || shown === "skills") && !lockedTab) && <h2 className="settings-section-title">{rdLabel(activeTab)}</h2>}
           {shown === "general" ? (

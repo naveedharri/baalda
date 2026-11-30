@@ -19,7 +19,20 @@
   - SILENT IS THE DEFAULT. A release shows What's New only when its own
     `## <version>` section has points; no section or an empty one ships silently
     (every app still installs it). Ask before each release: silent, or notes?
+  - A section may start with ONE video line, shown at the top of What's New:
+    `video: https://youtu.be/<id> "Title"` (YouTube only; the title is optional).
+    A section with only a video line still opens What's New.
 -->
+
+## 0.1.114
+
+video: https://youtu.be/f7f5Jr_ssiA "Access groups in Baalda"
+
+- **Access groups.** Put people in groups and give the whole group access in one place.
+- **Simpler access for each person.** It is easier to see and choose what each person can open and change.
+- **Faster, more reliable sharing.** Giving and removing access reaches everyone's computer quicker and more reliably.
+- **More reliable team sync.** Changes your team makes reach your computer cleanly and stay in step.
+- **Many smaller fixes and improvements.**
 
 ## 0.1.110
 

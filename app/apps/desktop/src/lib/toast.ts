@@ -11,10 +11,10 @@ import { useEffect, useState } from "react";
  * emitter also means non-React code (sync callbacks, IPC error paths) can raise
  * one without reaching for the store.
  *
- * Three tones, and the distinction matters: `error` toasts do NOT auto-dismiss,
- * because a failure the user blinked past is a failure they will report as
- * "nothing happened". Successes and neutrals do — they're confirmations, and a
- * confirmation you have to dismiss is a chore.
+ * Three tones. Every toast fades on its own (2026-11-30: errors used to stay
+ * until closed, which left them sitting in the corner). Errors stay about
+ * twice as long so there is time to read them, and hovering keeps any toast
+ * up (`Toasts.tsx`).
  *
  * This is for things that are *fine to miss twice*. Anything requiring a
  * decision stays a banner (see `App.tsx`), which persists and has actions.
@@ -25,7 +25,7 @@ export interface Toast {
   id: number;
   text: string;
   tone: ToastTone;
-  /** ms until auto-dismiss; 0 = sticky (errors). */
+  /** ms until auto-dismiss; 0 = sticky. */
   ttl: number;
   /** One optional action ("Retry", "Undo"): runs, then the toast closes. */
   action?: ToastAction;
@@ -37,6 +37,8 @@ export interface ToastAction {
 }
 
 const DEFAULT_TTL = 4200;
+/** Errors get longer to be read, but still go away. */
+const ERROR_TTL = 9000;
 /** Beyond this the oldest are dropped — a stack taller than the app is noise. */
 const MAX_VISIBLE = 4;
 
@@ -53,11 +55,10 @@ function emit(): void {
 export function toast(
   text: string,
   tone: ToastTone = "success",
-  opts: { action?: ToastAction } = {},
+  opts: { action?: ToastAction; ttl?: number } = {},
 ): number {
   const id = nextId++;
-  // Errors stay until dismissed; everything else fades on its own.
-  const ttl = tone === "error" ? 0 : DEFAULT_TTL;
+  const ttl = opts.ttl ?? (tone === "error" ? ERROR_TTL : DEFAULT_TTL);
   const next: Toast = { id, text, tone, ttl, ...(opts.action ? { action: opts.action } : {}) };
   toasts = [...toasts, next].slice(-MAX_VISIBLE);
   emit();

@@ -99,12 +99,18 @@ export const BOOTSTRAP_ONLY = "bootstrap-only";
 /** One-step file upload: a blob intent may carry `register`, and the `files`
  *  row is created with the bytes (no separate `POST /api/files`). */
 export const FILES_WITH_BYTES = "files-with-bytes";
+/** A blob intent takes `size: 0`: empty tree files sync like any other. */
+export const EMPTY_FILES = "empty-files";
 /** Client-held vault keys (W3): `/api/vaults/:id/keys/*`, `/api/me/keys`,
  *  `X-Baalda-VK`. Absent ⇒ every vault-key step is a no-op. */
 export const VAULT_KEYS = "vault-keys";
 /** `DELETE /api/folders/:id?ifEmpty=1`: a folder deleted on disk can reach the
  *  server without cascading over anything this device did not delete. */
 export const FOLDER_DELETE_IF_EMPTY = "folder-delete-if-empty";
+/** `POST /api/folders/swap`: two folders trade places in one step. */
+export const FOLDER_SWAP = "folder-swap";
+/** The same route takes `{cycle: [ids]}`: folders trading places in a ring. */
+export const FOLDER_CYCLE = "folder-cycle";
 
 const featureCache = new Map<string, Promise<ServerHealth | null>>();
 

@@ -37,7 +37,9 @@ describe("vault channel framing", () => {
   });
 
   it("decodes the acl-changed control payload", () => {
-    expect(decodePubsub(encodePubsubAclChanged())).toEqual({ type: "acl-changed" });
+    // `users` is always present, empty when the change named nobody.
+    expect(decodePubsub(encodePubsubAclChanged())).toEqual({ type: "acl-changed", users: [] });
+    expect(decodePubsub(encodePubsubAclChanged(["u1"]))).toEqual({ type: "acl-changed", users: ["u1"] });
   });
 
   it("decodes the registry-changed control payload", () => {

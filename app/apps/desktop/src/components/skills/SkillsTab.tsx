@@ -116,9 +116,10 @@ function ScopeToggle({
       {/* Distinct keys: reused in place, WebKit kept spinning the number. */}
       {count === null ? (
         <span key="spin" className="spinner spinner-xs spinner-inherit skills-scope-spin" aria-label="Counting" />
-      ) : (
+      ) : count > 0 ? (
+        // No "0": the name alone until there is something to count.
         <span key="count" className="skills-chip-count">{count}</span>
-      )}
+      ) : null}
       {extra}
     </button>
   );

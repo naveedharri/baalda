@@ -114,7 +114,7 @@ export interface VaultSyncEngineOptions {
   /** Fired when the server signals an ACL change in this vault (`reauth`). The
    *  open note syncs over its own socket, not this feed, so the owner re-mints
    *  that doc's token to pick up a view↔edit / lock change in realtime. */
-  onAclChanged?: () => void;
+  onAclChanged?: (opts?: { readableChanged: boolean }) => void;
   /** Fired when the folder/note structure changed in this vault (`registry`):
    *  a teammate created/renamed/moved/deleted a folder or note. The client
    *  re-pulls the registry so its local tree reflects the change live.
@@ -137,6 +137,8 @@ export interface VaultSyncEngineOptions {
   onAppearanceChanged?: (change: { orgId?: string; settings: VaultAppearanceSettings }) => void;
   /** Fired when the vault's team skills changed (`skills-changed`). */
   onSkillsChanged?: (orgId: string) => void;
+  /** Fired when the vault's sync rules changed (`sync-rules-changed`, #401). */
+  onSyncRulesChanged?: (orgId: string) => void;
   /** Fired for each teammate presence update (`presence`): who is now viewing
    *  which note (docId null = they left / closed the note). The sink aggregates
    *  these into the sidebar roster. */
@@ -349,7 +351,7 @@ export class VaultSyncEngine {
   private readonly wsUrl: string;
   private readonly onStatus?: (s: VaultSyncStatus) => void;
   private readonly onSessionRejected?: () => void;
-  private readonly onAclChanged?: () => void;
+  private readonly onAclChanged?: (opts?: { readableChanged: boolean }) => void;
   private readonly onRegistryChanged?: (meta?: boolean) => void;
   private readonly onActivityChanged?: () => void;
   private readonly onMemberJoined?: (name: string) => void;
@@ -357,6 +359,7 @@ export class VaultSyncEngine {
   private readonly onOrgChanged?: (change: { name?: string; logo?: string | null }) => void;
   private readonly onAppearanceChanged?: (change: { orgId?: string; settings: VaultAppearanceSettings }) => void;
   private readonly onSkillsChanged?: (orgId: string) => void;
+  private readonly onSyncRulesChanged?: (orgId: string) => void;
   private readonly onPresence?: (peer: VaultPeer) => void;
   private readonly onVoice?: (frame: VoiceFrame) => void;
   private readonly onInboundProgress?: (done: number, total: number) => void;
@@ -466,6 +469,7 @@ export class VaultSyncEngine {
     this.onOrgChanged = opts.onOrgChanged;
     this.onAppearanceChanged = opts.onAppearanceChanged;
     this.onSkillsChanged = opts.onSkillsChanged;
+    this.onSyncRulesChanged = opts.onSyncRulesChanged;
     this.onPresence = opts.onPresence;
     this.onVoice = opts.onVoice;
     this.onInboundProgress = opts.onInboundProgress;
@@ -926,7 +930,7 @@ export class VaultSyncEngine {
       } else if (control.t === "reauth") {
         // ACL changed in this vault — the open note (synced over its own socket)
         // must re-mint its token to flip read-only/edit live. See onAclChanged.
-        this.onAclChanged?.();
+        this.onAclChanged?.({ readableChanged: control.readableChanged === true });
       } else if (control.t === "registry") {
         // Folder/note structure changed — re-pull the registry + refresh tree.
         this.onRegistryChanged?.(control.meta === true);
@@ -944,6 +948,8 @@ export class VaultSyncEngine {
         this.onAppearanceChanged?.({ orgId: control.orgId, settings: control.settings });
       } else if (control.t === "skills-changed") {
         this.onSkillsChanged?.(control.orgId);
+      } else if (control.t === "sync-rules-changed") {
+        this.onSyncRulesChanged?.(control.orgId);
       } else if (control.t === "messages-changed") {
         notifyMessagesChanged();
       } else if (control.t === "presence") {

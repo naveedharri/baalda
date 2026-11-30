@@ -22,6 +22,15 @@
 //     (`failures()`), so a vault with failures can never report fully synced.
 
 import { UnmaterializablePaths, isWindowsHost, strippedServerIndex, windowsStrip } from "./windowsPaths";
+import { NO_RULES, type SyncRuleSet } from "../syncRules/match";
+import { formatFor, setEnabledOptIns, type OptInGroup } from "../formats";
+import { hasHiddenSegment, setFolderSwitches } from "../syncRules/folders";
+
+/** The slice of a blob listing entry {@link VaultRegistry.filterBlobListing} reads. */
+interface ServerBlobLike {
+  relPath: string | null;
+  docId?: string | null;
+}
 import { markAccessTreeStale } from "../accessTreeStale";
 import {
   ACCESS_CHECK_MAX,
@@ -46,11 +55,14 @@ import * as perf from "../perf";
 // lowercase, #259): a Mac's decomposed `Café.md` and a Windows box's composed
 // one are the same note. Compare-time only — paths are never rewritten.
 import { pathKey } from "../pathIdentity";
+import { planSpellings, type SpellingItem } from "./caseSpelling";
+import { orderMoves, swapTempPath } from "./moveOrder";
+import { findFolderRings } from "./folderSwap";
 import { seedWelcomeContent } from "../vault/seed";
 import { Checkpointer, checkpointBatchFor } from "./checkpoint";
 import { sha256Hex } from "../bridge/adapter";
 import { mergeSv, svFromBase64, svIsEmpty, svToBase64, unseenWork } from "./ackedSv";
-import { reconcileReport } from "./reconcileReport";
+import { reconcileReport, SELF_REVOKED_DETAIL } from "./reconcileReport";
 import { vaultVisibility } from "./vaultVisibility";
 import { isSelfAccessChange } from "./selfAccessChanges";
 
@@ -98,7 +110,7 @@ import {
   SEED_BATCH_MAX_ITEMS,
   SEED_SINGLE_MAX_BYTES,
 } from "./seedRegister";
-import { NOTES_WITH_STATE } from "../serverFeatures";
+import { FOLDER_CYCLE, FOLDER_SWAP, NOTES_WITH_STATE } from "../serverFeatures";
 import { EMPTY_SHA256 } from "./emptyRename";
 import { bytesToBase64 } from "./vaultProtocol";
 import {
@@ -113,6 +125,7 @@ import {
 import { nullProgressSink, type SyncProgressSink } from "./progress";
 import { isSymlinkRefusal, SYMLINK_REFUSAL_REASON } from "./linkRefusals";
 import { toast } from "../toast";
+import { renameRefusedMessage } from "../renameGate";
 import { isHeldCreateCode } from "./createRefusals";
 import { isSafeTreeBinaryRelPath } from "./attachments";
 import { NOT_CREATOR_DETAIL, NOT_CREATOR_MESSAGE, isNotCreatorCode, notCreatorCodeOf } from "./deletePolicy";
@@ -140,6 +153,19 @@ export interface NoteDeleteOutcome {
 }
 
 interface VaultSyncConfig {
+  /**
+   * Items the vault's sync rules hide (#401), kept apart from `docs`/`files`
+   * so no sync step can act on them: neither deleted, revoked, materialized
+   * nor pushed. `docs` is note doc_id → the path it sits at on THIS disk;
+   * `files` is `files` id → path. `frozenFiles` are binaries a teammate
+   * moved into a hidden folder: this device keeps its copy where it was,
+   * tagged Local, and stops syncing it. Omitted when empty.
+   */
+  parked?: {
+    docs?: Record<string, string>;
+    files?: Record<string, string>;
+    frozenFiles?: Record<string, string>;
+  };
   /**
    * The vault (Better Auth org) this folder was last reconciled under. The
    * org→folder binding itself lives in webview localStorage (`context.orgVaults`),
@@ -204,6 +230,11 @@ interface VaultSyncConfig {
    * still hashing to its sha is removed; an `up` one is never touched.
    */
   attachmentBases?: Record<string, { sha: string; origin: "up" | "down" }>;
+  /**
+   * Note/folder id → its own name as both sides last spelled it (capitals and
+   * all). What a capitals-only rename is judged against (`caseSpelling.ts`).
+   */
+  spellings?: Record<string, string>;
   /**
    * Folders awaiting removal (revoked, or a deleted folder whose disk removal
    * failed), path → last server id (`VaultRegistry.revokedFolders`). The empty-only
@@ -341,6 +372,27 @@ function adoptAcked(
 
 export interface InboundHost {
   /**
+   * A pass released the baseline claim on a path a deleted note used to hold,
+   * because a file WITH content sits there now. This pass suppressed it; only
+   * the next one registers it as the new note it is. Ask for that pass: with
+   * no later disk change nothing would, and the file stayed unsynced while the
+   * app said Synced (a folder deleted, then re-created at the same paths).
+   */
+  claimsReleased?(): void;
+  /**
+   * A local file was held back from registering because this device deleted
+   * its path (or a folder above it) moments ago (`isOwnDelete`). Pull again
+   * once that mark has aged out, `delayMs` from now, so a file re-created
+   * there registers without waiting for some unrelated change.
+   */
+  pullAfter?(delayMs: number): void;
+  /**
+   * The server just created these folders for this device. The host checks
+   * them against disk: one already deleted again is a disk delete whose
+   * watcher event came while it was unmapped.
+   */
+  foldersRegistered?(paths: readonly string[]): void;
+  /**
    * This device's local Yjs state vector for `docId` (resident bridge first,
    * else the SQLite CRDT store), or null when it holds no CRDT for it. Used by
    * {@link VaultRegistry.hasUnseenWork}. Optional: no host ⇒ file fallback only.
@@ -367,9 +419,19 @@ export interface InboundHost {
    * new file and mints a fresh docId, so the note is resurrected *and* forked into
    * a second server row.
    */
-  releaseDoc(docId: string): Promise<void>;
+  /** `write: false`: without writing its file first (see `SyncManager.releaseDoc`). */
+  releaseDoc(docId: string, opts?: { write?: boolean }): Promise<void>;
   /** The file moved: re-point anything showing it (e.g. the open editor). */
   notePathChanged(docId: string, from: string, to: string): void;
+  /** Several files moved AT ONCE (a swap: each takes another's path). Applied
+   *  one by one, a same-named pair re-pointed the open note there and back. */
+  notePathsChanged?(moves: ReadonlyArray<{ docId: string; from: string; to: string }>): void;
+  /** The vault's sync rules (#401) now hide this note: close it if it is open
+   *  (the file stays on disk, the app just stops showing and syncing it). */
+  noteParked?(docId: string, relPath: string): void;
+  /** A parked note the rules no longer hide is mapped again: send whatever
+   *  was edited in it while hidden, through the external-edit route. */
+  parkedReturned?(docId: string, relPath: string): void;
   /**
    * The file is gone: close anything showing it. Confirmed deletions and
    * revocations now pass `null`; the nullable destination remains in the host
@@ -443,8 +505,17 @@ export interface InboundHost {
    * removal was refused. Drop them from the named-revocation set: leaving them
    * there would let a later pass try again on the strength of a claim that has
    * already been contradicted.
+   *
+   * `listedAt`: the evidence is a listing that started then; an id the server
+   * named after that moment stays named (the listing predates the change).
    */
-  revocationRefused?(docIds: string[]): void;
+  revocationRefused?(docIds: string[], listedAt?: number): void;
+  /**
+   * When this device last heard that access changed (an ACL frame, a reauth,
+   * `ready.revoked`), in ms; 0 = never. A removal pass that hears of a newer
+   * change than its listing asks the server again before going on.
+   */
+  accessSignalAt?(): number;
   /**
    * The vault root folder is gone (renamed, moved, unmounted) while the app is
    * open (#221). Every structural step stops while this holds — materialize,
@@ -531,6 +602,8 @@ export interface InboundHost {
    * today's two-step flow (register, then push).
    */
   serverFeatures?(): Promise<ReadonlySet<string>>;
+  /** A due folder swap check ran, or was given up: updates held for it may land. */
+  swapCheckSettled?(): void;
   /**
    * The one-step create state for a note about to register: its local CRDT
    * encoded, or — when the local doc is empty — a THROWAWAY doc seeded from the
@@ -599,6 +672,13 @@ const frozenRootNotified = new Set<string>();
  * re-asks at once ({@link VaultRegistry.retryHeldRefusals}); this is the slow
  * backstop for a grant whose announcement never reached this device.
  */
+/** How long a revoked note with unsent work waits before the access re-check
+ *  that decides whether it leaves the disk (a quick access flap keeps it). */
+export const REVOKE_UNSENT_SETTLE_MS = 2_000;
+
+/** Rust's answer when a removal guarded by `ifAtBaseOf` found the file saved
+ *  since it last synced (`commands.rs CHANGED_ON_DISK`). */
+export const CHANGED_ON_DISK = "changed on disk since it last synced; kept";
 export const HELD_REFUSAL_RETRY_MS = 10 * 60_000;
 /** Each refused re-ask doubles the hold (10 → 20 → 40 min …), up to this. */
 export const HELD_REFUSAL_MAX_MS = 6 * 60 * 60_000;
@@ -662,6 +742,9 @@ const PULL_PAGE_LIMIT = 5000;
  * pairing's `FOLDER_MOVE_MIN_RATIO` in `docSession.ts`.
  */
 const FOLDER_MOVE_MIN_RATIO = 0.8;
+/** Passes a due folder swap check may be put off by a passing failure (a
+ *  stale pass, the index or the health call) before it is given up. */
+const SWAP_CHECK_MAX_RETRIES = 5;
 
 /** How long a registry-made move stays "ours" (see `RegistrySync.isOwnMove`):
  *  comfortably past the watcher debounce and the 2.5 s disk-delete grace. */
@@ -670,6 +753,10 @@ const OWN_MOVE_TTL_MS = 120_000;
 /** How long a path this device deleted in-app stays "ours" (see
  *  `RegistrySync.isOwnDelete`): past the pulls its own delete triggers. */
 export const OWN_DELETE_TTL_MS = 60_000;
+/** How long a path the registry removed from disk ITSELF stays "ours" (see
+ *  `VaultRegistry.isOwnRemoval`): past the watcher's echo, the 2.5 s delete
+ *  window and the slowest removal pass, with room for a long one on Windows. */
+export const OWN_REMOVAL_TTL_MS = 120_000;
 
 /**
  * The longest a sidebar delete of a not-yet-registered path waits for the
@@ -782,6 +869,22 @@ function chunked<T>(items: readonly T[], size: number): T[][] {
   return out;
 }
 
+/**
+ * The server answered a rename/move with a "no" on the merits (view-only, a
+ * lock, a frozen root, the creator rule, the rename brake, a read-only plan):
+ * asking again gets the same answer. Network errors, 401 and 5xx are not
+ * refusals; those are retried by the next pass.
+ */
+export function isMoveRefusal(err: unknown): boolean {
+  return err instanceof ApiError && [400, 402, 403, 409, 429].includes(err.status);
+}
+
+/** What `RegistrySync.moveOnServer` reports. `refused`: the server said no
+ *  (see {@link isMoveRefusal}); the caller should put the disk back. */
+export type ServerMoveResult =
+  | { ok: true }
+  | { ok: false; refused: boolean; code: string | null; status: number | null };
+
 function reasonOf(err: unknown): string {
   if (err instanceof ApiError) return `${err.status}: ${err.message}`;
   if (err instanceof Error) return err.message;
@@ -862,6 +965,22 @@ export class VaultRegistry {
   private fileBases = new Map<string, string>();
   /** `attachments/` path → agreed sha + origin (see `VaultSyncConfig.attachmentBases`). */
   private attachmentBases = new Map<string, { sha: string; origin: "up" | "down" }>();
+  /** id → agreed own-name spelling (see `VaultSyncConfig.spellings`). */
+  private spellings = new Map<string, string>();
+  /** `id\u0000name` capitals the server refused, or a disk rename that failed: not retried this session. */
+  private spellingRefused = new Set<string>();
+  /** When this device last changed a spelling: an older listing can't judge it. */
+  private spellingActedAt = 0;
+  /** Folders the watcher saw change while still present: the next pass looks
+   *  for two of them having swapped names (`folderSwap.ts`). */
+  private swapHints = false;
+  private swapHintAt = 0;
+  /** A refused swap put two folders back: this pass's disk listing is stale. */
+  private swapPutBack = false;
+  /** The first pass of this registry also looks (a swap made while closed). */
+  private swapCheckedOnce = false;
+  /** Passes that bailed out of a due swap check before it could look. */
+  private swapCheckRetries = 0;
   /** docIds whose content this device has confirmed on the server. See
    *  `VaultSyncConfig.pushed` for why this is an optimization, not a guarantee. */
   private pushed = new Set<string>();
@@ -1057,6 +1176,17 @@ export class VaultRegistry {
    */
   private aliasPaths = new Set<string>();
   /**
+   * docId → the local path its file still sits at, for a teammate's rename this
+   * pass did NOT carry out because a per-pass safety cap refused it, or because
+   * this OS cannot hold the new name. (A taken destination keeps its own rule,
+   * #129: the note maps at the server's path.) The mapping step keeps
+   * the note there instead of re-mapping it to the server path: re-mapping left
+   * the old file unmapped (it re-registered as a duplicate, with its folders)
+   * and wrote the note again at the new path. Reset every pass; the next pass
+   * plans the move again.
+   */
+  private heldRenames = new Map<string, string>();
+  /**
    * Lower-cased local paths the server answered `not_readable` for: a folder or
    * note already exists there, and this user cannot see it (an item set to
    * Private after it reached their disk). Registering them again can only get
@@ -1074,6 +1204,28 @@ export class VaultRegistry {
    * server lists that doc again (access came back) or the file is removed.
    */
   private revokedKept = new Map<string, string>();
+  /**
+   * Doc ids of revoked notes whose guarded removal Rust refused with
+   * {@link CHANGED_ON_DISK}: the file's bytes are not the ones last synced,
+   * although the index still says they are (a save it has not read yet, or
+   * a row left stale by a same-second swap while the app was closed). The
+   * index alone would judge them clean on every later pass, and Rust would
+   * refuse every time, so the file stayed on disk forever showing "You don't
+   * have access" (2026-11-30). The next pass treats them as unsent work: asked
+   * about once more, then removed with a notice if access is still off.
+   */
+  private changedSinceIndex = new Set<string>();
+  /**
+   * Notes this pass let go of and is about to remove (a teammate's delete, an
+   * access removal), from `releaseDoc` until the file is gone. A teammate's
+   * update for one is held meanwhile (`isBeingRemoved` → the store's
+   * `holdUpdates`): applied in that window it opened a fresh bridge on the
+   * file, which wrote the note back right after the removal, unmapped.
+   */
+  private removingDocs = new Set<string>();
+  /** When this pass's listing was requested: an access change heard after it
+   *  may have given back what the listing left out (see {@link regrantedSince}). */
+  private listingStartedAt = 0;
   /**
    * Lower-cased local note paths, and the doc_ids they carried, that the server
    * refused with `note_deleted`: the id names a note a teammate DELETED, and
@@ -1136,7 +1288,18 @@ export class VaultRegistry {
    * never retried: creating them either fails on every pull or lands under a
    * stripped name the watcher reports back as a new folder (`windowsPaths.ts`).
    */
-  unmaterializable = new UnmaterializablePaths();
+  unmaterializable = new UnmaterializablePaths(isWindowsHost, (p) => this.isExcludedPath(p));
+
+  // ---- Sync rules (#401) --------------------------------------------------
+  /** The vault's rules as Rust walks with them (`setSyncRules`). */
+  private rules: SyncRuleSet = NO_RULES;
+  /** Notes the rules hide: doc_id → path on this disk. See `VaultSyncConfig.parked`. */
+  private parkedDocs = new Map<string, string>();
+  /** Tree binaries the rules hide: `files` id → path on this disk. */
+  private parkedFiles = new Map<string, string>();
+  /** Binaries a teammate moved into a hidden folder: id → the VISIBLE path
+   *  this device keeps them at, unsynced and tagged Local. */
+  private frozenFiles = new Map<string, string>();
   /**
    * Paths the same-path conflict step ({@link resolveSamePathConflicts}) just
    * moved a local file away from or onto, with the time it did so.
@@ -1149,7 +1312,7 @@ export class VaultRegistry {
    * TEAMMATE'S note on the server to the conflict name — for everyone. See
    * {@link isOwnMove}.
    */
-  private ownMoves = new Map<string, number>();
+  private ownMoves = new Map<string, { at: number; source: boolean }>();
   /**
    * Paths (case-folded) this device deleted in-app moments ago, keyed to when.
    * A sidebar delete is server-first, then disk: between the two, a pull the
@@ -1160,6 +1323,21 @@ export class VaultRegistry {
    * never a teammate's delete to second-guess. See {@link isOwnDelete}.
    */
   private ownDeletes = new Map<string, number>();
+  /**
+   * Paths (`echoKey`) this registry took off the disk ITSELF moments ago: a
+   * revoked or deleted note, a revoked tree binary or embed, a removed folder,
+   * an empty stub. Keyed to when.
+   *
+   * The watcher reports those removals like any other, and to the disk-delete
+   * drain a mapped, pushed note that vanished IS a user delete. The mapping is
+   * only pruned at the END of the pass that removed the file, so whenever the
+   * echo arrived first (a long pass: a thousand revoked notes, a slow disk) the
+   * app's own access-change cleanup went back to the server as soft deletes in
+   * this user's name. Refused while access was off, ACCEPTED the moment it came
+   * back: an owner who set Everyone to No access and then granted folders again
+   * deleted 1,038 notes for the whole team (#419, #420). See {@link isOwnRemoval}.
+   */
+  private ownRemovals = new Map<string, number>();
   private unhydratedPlaceholders = new Set<string>();
   /** Everything that could not be registered in the last run. */
   private failed: RegistryFailure[] = [];
@@ -1419,6 +1597,7 @@ export class VaultRegistry {
     this.aliasPaths.clear();
     this.hiddenPaths.clear();
     this.revokedKept.clear();
+    this.changedSinceIndex.clear();
     this.deletedPaths.clear();
     this.deletedDocIds.clear();
     this.heldRefused.clear();
@@ -1430,6 +1609,9 @@ export class VaultRegistry {
     this.filesConfirmed.clear();
     this.fileBases.clear();
     this.attachmentBases.clear();
+    this.spellings.clear();
+    this.spellingRefused.clear();
+    this.spellingActedAt = 0;
     this.pushed.clear();
     this.ackedSvs.clear();
     this.serverTombstones.clear();
@@ -1449,7 +1631,11 @@ export class VaultRegistry {
     this.materializedByKey.clear();
     this.ownMoves.clear();
     this.ownDeletes.clear();
+    this.ownRemovals.clear();
     this.unhydratedPlaceholders.clear();
+    this.parkedDocs.clear();
+    this.parkedFiles.clear();
+    this.frozenFiles.clear();
     // The identical-config memo (see {@link writeConfig}) is only honest while
     // this registry is the last thing that wrote `.context/config.json`. A
     // teardown ends that: `store.clearVaultStamp` writes the same file through
@@ -1583,6 +1769,8 @@ export class VaultRegistry {
     }
     this.materialized.add(relPath);
     this.materializedByKey.set(echoKey(relPath), relPath);
+    // The file is back, written by us: a later removal of it is news again.
+    this.ownRemovals.delete(echoKey(relPath));
     this.clearPendingPath(relPath);
   }
 
@@ -1618,9 +1806,9 @@ export class VaultRegistry {
    * so entries simply age out.
    */
   isOwnMove(relPath: string): boolean {
-    const at = this.ownMoves.get(pathKey(relPath));
-    if (at === undefined) return false;
-    if (Date.now() - at > OWN_MOVE_TTL_MS) {
+    const entry = this.ownMoves.get(pathKey(relPath));
+    if (entry === undefined) return false;
+    if (Date.now() - entry.at > OWN_MOVE_TTL_MS) {
       this.ownMoves.delete(pathKey(relPath));
       return false;
     }
@@ -1628,13 +1816,42 @@ export class VaultRegistry {
   }
 
   /**
+   * Did the registry move a file AWAY from `relPath` moments ago? Only that
+   * side's removal is ours. The path a move put a file ONTO is the person's
+   * file again at once: deleting it is a real delete (a refused rename put
+   * back, then deleted, must still be put back if the server refuses).
+   */
+  isOwnMoveSource(relPath: string): boolean {
+    return this.isOwnMove(relPath) && this.ownMoves.get(pathKey(relPath))?.source === true;
+  }
+
+  /**
+   * The file an own move put onto `relPath` has left it again (the watcher
+   * found the path empty): whatever arrives there next is the person's, not
+   * our move's echo, so the mark ends now instead of aging out. Without this,
+   * a note moved away and straight back within {@link OWN_MOVE_TTL_MS} was not
+   * paired as a rename: the old path went out as a delete and the words came
+   * back under a new id (2026-11-28). Source marks are left alone.
+   */
+  releaseOwnMoveTarget(relPath: string): void {
+    const entry = this.ownMoves.get(pathKey(relPath));
+    if (entry !== undefined && entry.source === false) this.ownMoves.delete(pathKey(relPath));
+  }
+
+  /**
    * Did this device delete `relPath`, or a folder above it, in-app within
    * {@link OWN_DELETE_TTL_MS}? Not consumed, entries age out.
    */
   isOwnDelete(relPath: string): boolean {
-    if (this.ownDeletes.size === 0) return false;
+    return this.ownDeleteExpiry(relPath) !== null;
+  }
+
+  /** When the youngest own-delete mark covering `relPath` ages out, or null. */
+  private ownDeleteExpiry(relPath: string): number | null {
+    if (this.ownDeletes.size === 0) return null;
     const now = Date.now();
     const parts = pathKey(relPath).split("/");
+    let until: number | null = null;
     for (let i = parts.length; i > 0; i--) {
       const key = parts.slice(0, i).join("/");
       const at = this.ownDeletes.get(key);
@@ -1643,9 +1860,56 @@ export class VaultRegistry {
         this.ownDeletes.delete(key);
         continue;
       }
-      return true;
+      until = Math.max(until ?? 0, at + OWN_DELETE_TTL_MS);
     }
-    return false;
+    return until;
+  }
+
+  /**
+   * Did this registry remove `relPath` from disk itself within
+   * {@link OWN_REMOVAL_TTL_MS} (see {@link ownRemovals})? Such a removal is
+   * never a user delete: not a note delete, not a file delete, not a folder
+   * delete, and never half of a rename. Not consumed (the watcher may report a
+   * path more than once); the entry ends when the file is written back
+   * (`markMaterialized`, {@link forgetOwnRemoval}) or ages out.
+   */
+  /** Whether this pass is removing `docId` right now (see {@link removingDocs}). */
+  isBeingRemoved(docId: string): boolean {
+    return this.removingDocs.has(docId);
+  }
+
+  isOwnRemoval(relPath: string): boolean {
+    if (this.ownRemovals.size === 0) return false;
+    const k = echoKey(relPath);
+    const at = this.ownRemovals.get(k);
+    if (at === undefined) return false;
+    if (Date.now() - at > OWN_REMOVAL_TTL_MS) {
+      this.ownRemovals.delete(k);
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Mark paths this registry (or the blob mirror on its behalf) is ABOUT to
+   * remove from disk. Before the removal, never after: the watcher's debounce
+   * is 150 ms and the mark has to be in place when the echo is read.
+   */
+  markOwnRemovals(paths: readonly string[]): void {
+    if (paths.length === 0) return;
+    const now = Date.now();
+    // Bounded by AGE, never by clearing: a revocation of 30,000 notes must not
+    // wipe the marks of the chunks whose echoes have not arrived yet.
+    if (this.ownRemovals.size > 20_000) {
+      for (const [k, at] of this.ownRemovals) if (now - at > OWN_REMOVAL_TTL_MS) this.ownRemovals.delete(k);
+    }
+    for (const p of paths) this.ownRemovals.set(echoKey(p), now);
+  }
+
+  /** The file is on disk again (a watcher event said so): its removal is over. */
+  forgetOwnRemoval(relPath: string): void {
+    if (this.ownRemovals.size === 0) return;
+    this.ownRemovals.delete(echoKey(relPath));
   }
 
   /** Mark in-app deletes as this device's own (see {@link ownDeletes}). */
@@ -1659,11 +1923,24 @@ export class VaultRegistry {
     this.ownDeletes.delete(pathKey(path));
   }
 
+  /** The registry is moving a file `from` → `to` on this disk. */
   private noteOwnMove(from: string, to: string): void {
-    if (this.ownMoves.size > 20_000) this.ownMoves.clear();
-    const now = Date.now();
-    this.ownMoves.set(pathKey(from), now);
-    this.ownMoves.set(pathKey(to), now);
+    // Expired marks go first; clearing everything instead dropped the marks of
+    // the move still running (a 10,000-note folder move crosses 20,000).
+    if (this.ownMoves.size > 20_000) {
+      const now = Date.now();
+      for (const [k, e] of this.ownMoves) if (now - e.at > OWN_MOVE_TTL_MS) this.ownMoves.delete(k);
+      if (this.ownMoves.size > 200_000) this.ownMoves.clear();
+    }
+    const at = Date.now();
+    this.ownMoves.set(pathKey(from), { at, source: true });
+    this.ownMoves.set(pathKey(to), { at, source: false });
+  }
+
+  /** A move that did not happen marks nothing as ours. */
+  private forgetOwnMove(from: string, to: string): void {
+    this.ownMoves.delete(pathKey(from));
+    this.ownMoves.delete(pathKey(to));
   }
 
   markUnhydratedPlaceholder(docId: string): void {
@@ -1716,6 +1993,13 @@ export class VaultRegistry {
     const me = this.host?.localUserId?.() ?? null;
     if (opts.authored || (me !== null && opts.createdBy === me)) this.claimAuthorship(id);
     if (this.fileByPath.get(relPath) === id) return;
+    // A pass whose listings were read before a followed move finished names
+    // the OLD path again. The id already lives at the path the move put it on;
+    // mapping it back made the old name's watcher echo look like this user
+    // deleting the file, and the delete queue removed it for everyone.
+    if (this.isOwnMoveSource(relPath)) {
+      for (const [p, other] of this.fileByPath) if (other === id && !samePath(p, relPath)) return;
+    }
     this.fileByPath.set(relPath, id);
     this.persist();
     markAccessTreeStale();
@@ -1734,6 +2018,20 @@ export class VaultRegistry {
     if (this.authoredDocs.has(docId)) return;
     this.authoredDocs.add(docId);
     this.persist();
+  }
+
+  private fileMovedListener: ((from: string, to: string, id: string) => void) | null = null;
+
+  /** Told of every registration that moved with its file (see {@link moveFileId}). */
+  setFileMovedListener(fn: ((from: string, to: string, id: string) => void) | null): void {
+    this.fileMovedListener = fn;
+  }
+
+  /** Drop one path's id mapping and nothing else: the same `files` id lives on
+   *  at another path, so its confirmation and base stay with it. */
+  forgetStaleFilePath(relPath: string): void {
+    if (this.stale()) return;
+    if (this.fileByPath.delete(relPath)) this.persist();
   }
 
   /** Forget a tree binary whose file is gone (the delete queue drained it), so
@@ -1795,6 +2093,93 @@ export class VaultRegistry {
     this.persist();
   }
 
+  /**
+   * Move this device's NEW work (unmapped notes and files, see `applyInbound`)
+   * out of folders a teammate moved, into the same place under each folder's new
+   * path. The deepest moved folder that holds a path decides where it goes.
+   * True when anything moved.
+   */
+  private async carryNewWorkIntoMovedFolders(
+    plan: InboundPlan,
+    notes: readonly TreeNode[],
+    binaries: readonly string[],
+    knownFiles: ReadonlySet<string>,
+  ): Promise<boolean> {
+    const moves = [...(plan.movedFolders ?? [])].sort((a, b) => b.from.length - a.from.length);
+    const destOf = (p: string): string | null => {
+      const key = pathKey(p);
+      const mf = moves.find((m) => key.startsWith(pathKey(m.from) + "/"));
+      return mf ? mf.to + p.slice(mf.from.length) : null;
+    };
+    const handled = new Set<string>([
+      ...plan.renames.map((r) => pathKey(r.from)),
+      ...plan.trash.map((t) => pathKey(t.path)),
+    ]);
+    const fresh = (p: string): boolean =>
+      !handled.has(pathKey(p)) &&
+      !plan.suppress.has(p) &&
+      !this.inboundSuppressed.has(p) &&
+      !this.deletedPaths.has(pathKey(p)) &&
+      !this.isOwnDelete(p) &&
+      !this.isOwnRemoval(p);
+    const candidates = [
+      ...notes.map((n) => n.path).filter((p) => !this.byPath.has(p) && fresh(p)),
+      ...binaries.filter((p) => !knownFiles.has(p) && !this.fileByPath.has(p) && fresh(p)),
+    ];
+    let moved = false;
+    for (const from of candidates) {
+      if (this.stopRun() || this.stale()) break;
+      const to = destOf(from);
+      if (!to || this.unmaterializable.skip(to)) continue;
+      this.noteOwnMove(from, to);
+      try {
+        await ipc.renamePath(from, to, this.epoch());
+        moved = true;
+        console.info(`[registry] ${from} → ${to} (made here in a folder a teammate moved; following the folder)`);
+      } catch (e) {
+        this.forgetOwnMove(from, to);
+        if (ipc.isVaultMismatch(e)) return moved;
+        console.info(`[registry] couldn't carry ${from} into the moved folder`, e);
+      }
+    }
+    return moved;
+  }
+
+  /**
+   * Follow a teammate's move of a tree binary on THIS disk: `from` → `to`,
+   * keeping its `files` id, marked as our own move so the watcher's echo is
+   * never read as a delete or a new file. A destination already taken, or a
+   * file already gone, leaves everything as it was. True when it moved.
+   */
+  async followFileMove(from: string, to: string): Promise<boolean> {
+    if (this.stale() || samePath(from, to) || !this.fileByPath.has(from)) return false;
+    const id = this.fileByPath.get(from);
+    this.noteOwnMove(from, to);
+    try {
+      await ipc.renamePath(from, to, this.epoch());
+    } catch (e) {
+      if (!ipc.isVaultMismatch(e)) console.info(`[registry] couldn't follow the move ${from} → ${to}`, e);
+      return false;
+    }
+    // Released while the rename ran: the blob pass removed this file because
+    // the server deleted it (or access went). Its removal found nothing at
+    // `from`, so the bytes now sit at `to` with no id, and the next pass
+    // uploaded them as a NEW file: a teammate's delete came back.
+    if (this.fileByPath.get(from) !== id) {
+      this.markOwnRemovals([to]);
+      try {
+        await ipc.deleteFile(to, this.epoch());
+        console.info(`[registry] ${to} was removed on the server while following its move — removed here too`);
+      } catch (e) {
+        if (!ipc.isVaultMismatch(e)) console.warn(`[registry] couldn't remove ${to} after a raced move`, e);
+      }
+      return false;
+    }
+    this.moveFileId(from, to);
+    console.info(`[registry] ${from} → ${to} (moved by a teammate; keeping the file id)`);
+    return true;
+  }
+
   /** Move a registration with its file — a rename done outside the app, where
    *  the server row moved rather than died (`binaryDeletes.applyRename`). */
   moveFileId(from: string, to: string): void {
@@ -1803,6 +2188,7 @@ export class VaultRegistry {
     if (!id) return;
     this.fileByPath.delete(from);
     this.fileByPath.set(to, id);
+    this.fileMovedListener?.(from, to, id);
     // `filesConfirmed` is keyed by doc_id precisely so a move needs no entry of
     // its own: the row travelled, and so did what we know about its bytes.
     this.persist();
@@ -1889,6 +2275,13 @@ export class VaultRegistry {
     }
   }
 
+  private adoptSpellings(rec: VaultSyncConfig["spellings"]): void {
+    if (!rec || typeof rec !== "object") return;
+    for (const [id, name] of Object.entries(rec)) {
+      if (id && typeof name === "string" && name) this.spellings.set(id, name);
+    }
+  }
+
   private adoptAttachmentBases(rec: VaultSyncConfig["attachmentBases"]): void {
     if (!rec || typeof rec !== "object") return;
     for (const [rp, v] of Object.entries(rec)) {
@@ -1911,6 +2304,15 @@ export class VaultRegistry {
   /** All mapped doc ids (for the vault sync engine's initial doc set). */
   allDocIds(): string[] {
     return [...this.byDocId.keys()];
+  }
+
+  /** Every note whose local CRDT and disk base must survive a garbage sweep:
+   *  the mapped ones AND the ones the sync rules set aside (#401). A hidden
+   *  note has no index row, so without this the sweep deleted its history
+   *  and disk base, and when the rule went the server text was written over
+   *  whatever had been typed into the file meanwhile. */
+  crdtKeepIds(): string[] {
+    return [...this.byDocId.keys(), ...this.parkedDocs.keys()];
   }
 
   /** Every mapped note as {docId, relPath} — the bulk upload's work list. */
@@ -1936,6 +2338,19 @@ export class VaultRegistry {
   /** Server folder id for a folder's vault-relative path, if registered. */
   getFolderId(relPath: string): string | null {
     return this.folderByPath.get(relPath) ?? null;
+  }
+
+  /**
+   * Every mapped folder, note and tree file as id → path. The sidebar tree is
+   * lazy (an unexpanded folder has no children), so a lock check made away from
+   * the sidebar resolves ids here instead (`locks.ts lockScopesByPath` index).
+   */
+  idToPathIndex(): Map<string, string> {
+    const out = new Map<string, string>();
+    for (const [rp, id] of this.folderByPath) out.set(id, rp);
+    for (const [rp, m] of this.byPath) out.set(m.docId, rp);
+    for (const [rp, id] of this.fileByPath) out.set(id, rp);
+    return out;
   }
 
   /**
@@ -2000,9 +2415,13 @@ export class VaultRegistry {
    * skip it in every future content run, so the freshly-emptied server doc would
    * never be re-filled from the file.
    */
-  unmarkPushed(docId: string): void {
+  unmarkPushed(docId: string, opts: { keepAck?: boolean } = {}): void {
     if (!this.pushed.delete(docId)) return;
-    this.ackedSvs.delete(docId);
+    // A re-check (Retry, an access change, publishing Home) only re-queues the
+    // doc: what the server holds is unchanged, so its ack stays. Dropping it made
+    // every op this device holds read as unsent, and a later teammate delete or
+    // access removal then said "your unsent changes went" about nothing.
+    if (!opts.keepAck) this.ackedSvs.delete(docId);
     this.checkpoint?.touch();
   }
 
@@ -2385,6 +2804,7 @@ export class VaultRegistry {
       ...(this.attachmentBases.size > 0
         ? { attachmentBases: Object.fromEntries(this.attachmentBases) }
         : {}),
+      ...(this.spellings.size > 0 ? { spellings: Object.fromEntries(this.spellings) } : {}),
       ...(this.revokedFolders.size > 0
         ? { revokedFolders: Object.fromEntries(this.revokedFolders) }
         : {}),
@@ -2394,6 +2814,15 @@ export class VaultRegistry {
         ? { unhydratedPlaceholders: [...this.unhydratedPlaceholders] }
         : {}),
       baseline,
+      ...(this.parkedDocs.size + this.parkedFiles.size + this.frozenFiles.size > 0
+        ? {
+            parked: {
+              ...(this.parkedDocs.size > 0 ? { docs: Object.fromEntries(this.parkedDocs) } : {}),
+              ...(this.parkedFiles.size > 0 ? { files: Object.fromEntries(this.parkedFiles) } : {}),
+              ...(this.frozenFiles.size > 0 ? { frozenFiles: Object.fromEntries(this.frozenFiles) } : {}),
+            },
+          }
+        : {}),
       // Written only when we know whose it is; an unattributed list is worse
       // than none (see `VaultSyncConfig.authored`).
       ...(this.authoredBy
@@ -2467,14 +2896,26 @@ export class VaultRegistry {
   private async learnFileAuthorship(vaultId: string): Promise<void> {
     const me = this.host?.localUserId?.() ?? null;
     const list = (this.api as { listFiles?: ApiClient["listFiles"] }).listFiles;
-    if (me === null || typeof list !== "function") return;
+    if (typeof list !== "function") return;
     let files: RegisteredFile[];
+    const listedAt = Date.now();
     try {
       files = await list.call(this.api, vaultId);
     } catch {
       return;
     }
-    if (this.stale() || (this.host?.localUserId?.() ?? null) !== me) return;
+    if (this.stale()) return;
+    // A file listed again is readable again: it leaves the session's
+    // named-revocation set, as a listed note does. Kept there, every later
+    // access signal (a teammate's delete sends one) planned to remove every
+    // file whose access had once been taken away and given back; only the
+    // access-check stood between that and the disk.
+    const named = this.host?.authoritativeRevoked?.();
+    if (named && named.size > 0) {
+      const again = files.map((f) => f.id).filter((id) => named.has(id));
+      if (again.length > 0) this.host?.revocationRefused?.(again, listedAt);
+    }
+    if (me === null || (this.host?.localUserId?.() ?? null) !== me) return;
     if (this.authoredBy !== me) {
       this.authoredBy = me;
       this.authoredDocs.clear();
@@ -2564,6 +3005,7 @@ export class VaultRegistry {
       return false;
     }
     // BEFORE the removal, so the claim beats the watcher to the queue.
+    this.markOwnRemovals([gone.path]);
     this.host?.suppressBinaryDelete?.(gone.path);
     try {
       // Access removal deletes outright: no local copy, whoever made the file
@@ -2604,6 +3046,97 @@ export class VaultRegistry {
         code: null,
       });
       return false;
+    }
+  }
+
+  /**
+   * The file holds bytes the doc never took in: edited on disk (an editor, an
+   * AI agent, a script) and not yet ingested, which the CRDT-based verdict
+   * cannot see. Any read failure answers false (nothing provable to keep).
+   */
+  private async fileAheadOfDiskBase(docId: string, relPath: string): Promise<boolean> {
+    try {
+      const text = await ipc.readNote(relPath, this.epoch());
+      if (text.trim().length === 0) return false;
+      const diskBase = (await ipc.getDiskBase(docId, this.epoch()).catch(() => null)) ?? null;
+      if (diskBase === null) return false;
+      return (await sha256Hex(text)) !== diskBase;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * The revoked notes with unsent work that must NOT be removed now: readable
+   * again after {@link REVOKE_UNSENT_SETTLE_MS}, or unanswerable (any failed
+   * slice keeps the whole group, like {@link confirmRevocations}).
+   */
+  /** The person's unsent edits left with a note or file whose access was
+   *  removed (deleted means deleted): say so, never silently (2026-11-26). */
+  private reportUnsentRemoved(gone: { docId: string; path: string }): void {
+    console.info(`[sync] ${gone.path}: removed with unsent changes (access removed); told the person`);
+    reconcileReport.record({
+      kind: "unsentRemoved",
+      docId: gone.docId,
+      path: gone.path,
+      ...(this.isSelfRevocation(gone.docId, gone.path) ? { detail: SELF_REVOKED_DETAIL } : {}),
+    });
+  }
+
+  private async recheckUnsentRevocations(
+    vaultId: string,
+    gone: InboundTrash[],
+  ): Promise<{ kept: Set<string>; readable: Set<string> }> {
+    const ids = gone.map((g) => g.docId);
+    if (ids.length === 0) return { kept: new Set(), readable: new Set() };
+    await new Promise<void>((resolve) => setTimeout(resolve, REVOKE_UNSENT_SETTLE_MS));
+    try {
+      // `accessCheck` answers the ids that are still unreadable (`none`); every
+      // other id — readable again, or unanswered — stays on disk.
+      const stillRevoked = new Set<string>();
+      for (let i = 0; i < ids.length; i += ACCESS_CHECK_MAX) {
+        for (const docId of await this.api.accessCheck(vaultId, ids.slice(i, i + ACCESS_CHECK_MAX))) {
+          stillRevoked.add(docId);
+        }
+        if (this.stopRun()) return { kept: new Set(ids), readable: new Set() };
+      }
+      const readable = new Set(ids.filter((id) => !stillRevoked.has(id)));
+      if (stillRevoked.size > 0) {
+        console.info(`[sync] re-checked ${ids.length} revoked item(s) with unsent changes: ${stillRevoked.size} still without access, removing`);
+      }
+      return { kept: readable, readable };
+    } catch (e) {
+      console.warn("[sync] could not re-check access before removing unsent edits; kept them", reasonOf(e));
+      return { kept: new Set(ids), readable: new Set() };
+    }
+  }
+
+  /**
+   * Of these planned revocations, the ones the server no longer answers `none`
+   * for (access given back while the pass was removing): they stay on disk, as
+   * {@link recheckUnsentRevocations} keeps a note the server reads again. A
+   * failed check stops nothing: the removal was already confirmed, and only an
+   * answer may change it. The kept ones leave the named-revocation set.
+   */
+  private async regrantedSince(vaultId: string, items: InboundTrash[]): Promise<string[]> {
+    const ids = items.map((t) => t.docId);
+    if (ids.length === 0) return [];
+    try {
+      const readable: string[] = [];
+      for (let i = 0; i < ids.length; i += ACCESS_CHECK_MAX) {
+        const slice = ids.slice(i, i + ACCESS_CHECK_MAX);
+        const none = new Set(await this.api.accessCheck(vaultId, slice));
+        for (const id of slice) if (!none.has(id)) readable.push(id);
+        if (this.stopRun()) return [];
+      }
+      if (readable.length > 0) {
+        console.info(`[sync] access came back for ${readable.length} of ${ids.length} item(s) mid-removal; kept`);
+        this.host?.revocationRefused?.(readable);
+      }
+      return readable;
+    } catch (e) {
+      console.warn("[sync] could not re-check access mid-removal; removing as planned", reasonOf(e));
+      return [];
     }
   }
 
@@ -2679,6 +3212,8 @@ export class VaultRegistry {
       serverNotes: RegisteredNote[];
       tombstones: string[] | null;
       folderTombstones: string[] | null;
+      /** Tree binaries on disk, as listed before this pass moved anything. */
+      binaries?: readonly string[];
     },
   ): Promise<{ changedDisk: boolean; suppress: Set<string> }> {
     const none = { changedDisk: false, suppress: new Set<string>() };
@@ -2723,6 +3258,20 @@ export class VaultRegistry {
         claimed.add(path);
       }
     }
+    // Then the same file under this disk's spelling: `byPath` is keyed by the
+    // SERVER's path, so a teammate's `casef/b.md` that landed in this disk's
+    // `CaseF/` folder is named `CaseF/b.md` by the tree. Missed here, it fell
+    // to the index, whose older rows carry a fresh local id for it: a delete of
+    // the real id then found no local note and the file was re-registered as a
+    // new one, for everyone. One disk path per doc; exact matches win.
+    for (const path of localNotePaths) {
+      if (claimed.has(path)) continue;
+      const m = this.getMappingCi(path);
+      if (m && m.vaultId === vaultId && !local.has(m.docId)) {
+        local.set(m.docId, path);
+        claimed.add(path);
+      }
+    }
     // Only notes that are BOTH in the tree and in the index have a docId we can
     // match on. The index now covers the WHOLE note family (`index.rs` asks
     // `vault::is_note_file`), so a `.txt`/`.canvas` note is inbound-renameable
@@ -2743,9 +3292,37 @@ export class VaultRegistry {
       if (rp) server.set(noteDocId(n), rp);
     }
 
+    // A folder a teammate moved carries the tree files this device knows under
+    // it. The vault channel names deleted FILES (`ready.tombstones`) only once it
+    // is connected, so a pass that runs first (an app opened after a teammate's
+    // move and delete) would carry deleted files to the new path and re-create
+    // the deleted folders there. Asked once, only when a known folder moved and
+    // files sit under it; the planner then judges those deletes like any other
+    // (same per-pass limit). A failed listing leaves today's behaviour.
+    let tombstones = args.tombstones ? new Set(args.tombstones) : null;
+    if (tombstones && this.fileByPath.size > 0 && typeof this.api.listFileTombstones === "function") {
+      const serverPathById = new Map(args.serverFolders.map((f) => [f.id, f.path] as const));
+      const movedFrom = [...this.revokedFolders, ...this.folderByPath]
+        .filter(([p, id]) => {
+          const at = serverPathById.get(id);
+          return at !== undefined && pathKey(at) !== pathKey(p);
+        })
+        .map(([p]) => pathKey(p) + "/");
+      const carries =
+        movedFrom.length > 0 &&
+        [...this.fileByPath.keys()].some((rp) => movedFrom.some((f) => pathKey(rp).startsWith(f)));
+      if (carries) {
+        try {
+          for (const id of await this.api.listFileTombstones(vaultId)) tombstones.add(id);
+        } catch (e) {
+          console.warn("[registry] couldn't list deleted files before following a folder move", e);
+        }
+        if (this.stale()) return none;
+      }
+    }
     const plan = planInbound({
       server,
-      tombstones: args.tombstones ? new Set(args.tombstones) : null,
+      tombstones,
       baseline: this.baselineDocs,
       local,
       serverFolders: new Set(args.serverFolders.map((f) => f.path)),
@@ -2791,6 +3368,10 @@ export class VaultRegistry {
     }
 
     for (const r of plan.rejected) {
+      if (r.kind === "rename" && r.capped && r.docId) {
+        const at = this.byDocId.get(r.docId);
+        if (at) this.heldRenames.set(r.docId, at);
+      }
       this.recordFailure({
         kind: "inbound-blocked",
         path: r.path,
@@ -2801,6 +3382,8 @@ export class VaultRegistry {
     }
 
     let changedDisk = false;
+    /** Baseline claims released this pass; see {@link InboundHost.claimsReleased}. */
+    let releasedClaims = 0;
 
     // Folders first: a rename or materialize below may need one as a parent.
     // `ensureFolder` is idempotent, so a folder that already exists costs nothing
@@ -2834,21 +3417,43 @@ export class VaultRegistry {
       }
     }
 
+    // Many renames (a teammate moved a folder of notes): each one skips the
+    // index's whole-vault link pass and ONE runs after the loop. Paid per
+    // rename it was ~50 ms a note on a 1,200-note vault, growing with the
+    // vault, all under the index lock the UI and the watcher wait on.
+    const deferLinks = plan.renames.length > 1;
+    let linksOwed = false;
     for (const move of plan.renames) {
       if (this.stopRun()) break;
       // A destination this OS cannot hold (Windows): keep the old local path.
-      if (this.unmaterializable.skip(move.to)) continue;
+      if (this.unmaterializable.skip(move.to)) {
+        this.heldRenames.set(move.docId, move.from);
+        continue;
+      }
       // Nothing may still hold the old path when we move it.
       await this.host?.releaseDoc(move.docId);
       if (this.stale()) return { changedDisk, suppress: plan.suppress };
+      // Ours, before the watcher can report it: a pass that follows a big folder
+      // move runs for minutes, and the mapping still names `from` until it ends.
+      // Unmarked, the delete drain paired each echo as THIS user's rename and
+      // sent it back to the server, where a member is refused moving a
+      // teammate's note, and the refusal put the file back: a loop.
+      this.noteOwnMove(move.from, move.to);
       try {
         // Rust refuses a rename onto an existing file, so this cannot overwrite
         // content — we lean on that rather than pre-checking and racing.
-        await ipc.renamePath(move.from, move.to, this.epoch());
+        if (deferLinks) {
+          linksOwed = true;
+          await ipc.renamePath(move.from, move.to, this.epoch(), { deferLinks: true });
+        } else {
+          await ipc.renamePath(move.from, move.to, this.epoch());
+        }
         changedDisk = true;
         this.host?.notePathChanged(move.docId, move.from, move.to);
       } catch (e) {
         if (ipc.isVaultMismatch(e)) return { changedDisk, suppress: plan.suppress };
+        // Not moved: the old path is still this note, and deleting it is a real delete.
+        this.forgetOwnMove(move.from, move.to);
         this.recordFailure({
           kind: "inbound",
           path: move.to,
@@ -2858,6 +3463,59 @@ export class VaultRegistry {
         });
       }
     }
+    if (linksOwed) {
+      // Best effort: a failure here leaves the owed pass recorded in the index,
+      // which runs it with its next link pass or the next open.
+      try {
+        await ipc.flushDeferredLinks(this.epoch());
+      } catch (e) {
+        if (!ipc.isVaultMismatch(e)) console.warn("[registry] deferred link pass failed", e);
+      }
+    }
+
+    // A folder a teammate moved: its notes went above, its tree binaries go
+    // here (the server's folder move carried their rows along at the same
+    // sub-path). Without this the old directory kept them, was never emptied,
+    // and the outbound half registered it again as a new folder.
+    // A file the server DELETED is not carried: the folder's move took only its
+    // live rows. Carried, it made the deleted subfolder again at the new path,
+    // and the outbound half registered it as new folders: a teammate's delete
+    // came back, empty, for everyone. It stays where it is; the removal loop
+    // below deletes it there, under the same per-pass limit as every delete.
+    const deadIds = tombstones ?? new Set<string>();
+    const knownFiles = new Set(this.fileByPath.keys());
+    // Collected first and ordered vacate-first: in a teammate's swap of two
+    // folders, a file whose same-named twin has yet to leave steps aside
+    // through a temporary name (`moveOrder.ts`) instead of being refused.
+    const fileMoves: Array<{ from: string; to: string; id: string }> = [];
+    for (const mf of plan.movedFolders ?? []) {
+      const prefix = pathKey(mf.from) + "/";
+      for (const [rp, fileId] of this.fileByPath) {
+        if (!pathKey(rp).startsWith(prefix)) continue;
+        if (deadIds.has(fileId)) continue;
+        const to = mf.to + rp.slice(mf.from.length);
+        if (this.unmaterializable.skip(to)) continue;
+        fileMoves.push({ from: rp, to, id: fileId });
+      }
+    }
+    for (const m of orderMoves(fileMoves, (x) => swapTempPath(x.from, x.id))) {
+      if (this.stopRun()) break;
+      if (await this.followFileMove(m.from, m.to)) changedDisk = true;
+      if (this.stale()) return { changedDisk, suppress: plan.suppress };
+    }
+    // New work made here in that folder (a note or file the server has never
+    // seen: written offline, or before the move reached this device) follows it
+    // too, to the same place under the new path. Left behind, it kept the old
+    // directory alive and the outbound half registered the old name again as a
+    // second folder holding just that note. Only what no server row and no
+    // removal accounts for moves; a destination already taken keeps it where it
+    // is (Rust refuses to rename onto an existing path).
+    if ((plan.movedFolders ?? []).length > 0) {
+      if (await this.carryNewWorkIntoMovedFolders(plan, args.notes, args.binaries ?? [], knownFiles)) {
+        changedDisk = true;
+      }
+      if (this.stale()) return { changedDisk, suppress: plan.suppress };
+    }
 
     // Use bounded IPC batches for large revocations. Only one batch is resident
     // and in flight, and each yields to the UI before preparing the next one.
@@ -2865,6 +3523,8 @@ export class VaultRegistry {
     const removalTotal = plan.trash.length + plan.removeFolders.length;
     if (removalTotal > 0) this.sink.phase("removing", removalTotal);
     const bulkRemoval = useBulkPath(plan.trash.length);
+    /** Parent folders of the notes a teammate deleted that this pass removed. */
+    const deletedNoteParents = new Set<string>();
     /** path → `.context/trash` copy made for unseen work before removal. */
     // The disk's binary hashes, listed once per pass and only if a revoked
     // binary needs them. A failed listing answers null: kept, never deleted.
@@ -2876,13 +3536,72 @@ export class VaultRegistry {
       );
       return (await binaryShas)?.get(relPath) ?? null;
     };
-    for (const group of chunked(plan.trash, bulkRemoval ? 64 : INBOUND_REMOVE_CONCURRENCY)) {
+    /** Revoked items the server answered readable again mid-pass: they stay. */
+    const regranted = new Set<string>();
+    let accessHeardAt = this.listingStartedAt;
+    /** How many of `plan.trash` the chunks before this one held. */
+    let reached = 0;
+    try {
+    for (const planned of chunked(plan.trash, bulkRemoval ? 64 : INBOUND_REMOVE_CONCURRENCY)) {
+      const from = reached;
+      reached += planned.length;
       if (this.stopRun()) return { changedDisk, suppress: plan.suppress };
+      // Access changed again after this pass's listing (given back 30 s after a
+      // removal, say): the rest of the plan may be out of date. Asked once per
+      // new change, never per chunk, so a removal still in force only pays one
+      // more check; before, a whole vault went on leaving the disk for minutes
+      // after it was given back, then downloaded again.
+      const heard = this.host?.accessSignalAt?.() ?? 0;
+      if (heard > accessHeardAt) {
+        accessHeardAt = heard;
+        const left = plan.trash.slice(from).filter((t) => t.reason === "revoked" && !regranted.has(t.docId));
+        for (const id of await this.regrantedSince(vaultId, left)) regranted.add(id);
+        if (this.stopRun()) return { changedDisk, suppress: plan.suppress };
+      }
+      // Kept, and still out of this pass's sight (`suppress`): its listing is
+      // the one that left them out, so registering them from it would send
+      // every kept note up again as new. The access change already asked for
+      // the pull whose listing names them.
+      const group = regranted.size === 0 ? planned : planned.filter((g) => {
+        if (!regranted.has(g.docId)) return true;
+        this.sink.item("ok");
+        return false;
+      });
+      if (group.length === 0) continue;
       const ready: InboundTrash[] = [];
+      /** Revoked notes holding work the server never saw: judged again just
+       *  before they leave the disk (see below). */
+      const unsentRevoked = new Set<string>();
+      /** Revoked binaries whose bytes left their agreed base (edited here and
+       *  not uploaded yet): judged again with the notes, removed after. */
+      const unsentBinaries: InboundTrash[] = [];
+      /** Notes a teammate deleted that held work the server never saw: they
+       *  leave all the same (deleted means deleted), and the person is told. */
+      const unsentDeleted = new Set<string>();
+      /** Which of them hold CRDT ops the server never saw (the rest: the file left its disk base). */
+      const heldUnseenOf = new Set<string>();
+      // Revoked or deleted notes whose file left its disk base (edited on disk,
+      // not yet taken in): one index query per chunk, never a read per note. A
+      // failed query falls back to reading each one.
+      const revokedNotes = group.filter((g) => (g.reason === "revoked" || g.reason === "deleted") && !g.binary);
+      const drifted: Set<string> | null =
+        revokedNotes.length === 0
+          ? new Set()
+          : await (async () =>
+              ipc.listDiskDrift(revokedNotes.map((g) => ({ docId: g.docId, path: g.path })), this.epoch()))()
+              .then((rows) => new Set(rows.map((r) => r.docId)), () => null);
       let cancelled = false;
       await runPool(group, async (gone) => {
         try {
           if (gone.binary) {
+            if (gone.reason === "revoked") {
+              const base = this.fileBases.get(gone.docId) ?? null;
+              const local = base === null ? null : await localBinarySha(gone.path);
+              if (base !== null && local !== null && local !== base) {
+                unsentBinaries.push(gone);
+                return;
+              }
+            }
             const removed = await this.removeRevokedBinary(gone, localBinarySha);
             if (removed) changedDisk = true;
             this.sink.item(removed ? "ok" : "failed");
@@ -2920,6 +3639,10 @@ export class VaultRegistry {
           if (gone.reason === "revoked" && verdict !== "none") {
             verdict = await this.revokedVerdict(gone, verdict, args.titles);
           }
+          // What this device holds that the server never saw, before "unknown"
+          // is promoted below: a never-opened file with no baseline is not an
+          // offline edit, and must not be reported as one.
+          const heldUnseen = verdict === "unseen";
           if (verdict === "unknown" && gone.reason === "deleted") {
             // No content baseline is not the same as no identity. Newly created
             // or never-opened files can lack CRDT/disk-base state, while the
@@ -2945,14 +3668,30 @@ export class VaultRegistry {
             // it: `planInbound` suppresses any local note whose own id is
             // tombstoned, and the server refuses a dead id with `note_deleted`
             // besides (prod 2026-09-23).
-            if (gone.reason !== "revoked") this.baselineDocs.delete(gone.docId);
+            if (gone.reason !== "revoked" && this.baselineDocs.delete(gone.docId)) releasedClaims++;
             this.sink.item("failed");
             return;
           }
+          this.removingDocs.add(gone.docId);
           await this.host?.releaseDoc(gone.docId);
           // A delete or an access removal leaves this disk outright (decided
           // 2026-11-19): no local copy, and unsent edits are not pushed into
           // the deleted note either. Deleted means deleted.
+          if (
+            gone.reason === "revoked" &&
+            (verdict === "unseen" || this.changedSinceIndex.has(gone.docId) ||
+              (drifted ? drifted.has(gone.docId) : await this.fileAheadOfDiskBase(gone.docId, gone.path)))
+          ) {
+            unsentRevoked.add(gone.docId);
+          }
+          if (
+            gone.reason === "deleted" &&
+            !this.isOwnDelete(gone.path) &&
+            (heldUnseen || (drifted ? drifted.has(gone.docId) : await this.fileAheadOfDiskBase(gone.docId, gone.path)))
+          ) {
+            unsentDeleted.add(gone.docId);
+            if (heldUnseen) heldUnseenOf.add(gone.docId);
+          }
           if (!this.stopRun()) ready.push(gone);
         } catch (e) {
           if (ipc.isVaultMismatch(e) || this.stale()) {
@@ -2966,15 +3705,73 @@ export class VaultRegistry {
         }
       }, { concurrency: INBOUND_REMOVE_CONCURRENCY, shouldStop: () => cancelled || this.stopRun() });
       if (cancelled || this.stopRun()) return { changedDisk, suppress: plan.suppress };
+      // A quick access flap (No access, then back a second later) must not cost
+      // the person what they typed: the revocation was confirmed while access
+      // was off, but this pass can reach the removal after it came back, and
+      // the files then returned from the server WITHOUT the unsent edits. So a
+      // revoked note holding unsent work is asked about once more, after a
+      // short settle, and stays (and is pushed) if the server reads it as
+      // readable again. A failed check also keeps it: removal needs an answer.
+      // A revocation still in force removes it exactly as before.
+      if (unsentRevoked.size > 0 || unsentBinaries.length > 0) {
+        const { kept, readable } = await this.recheckUnsentRevocations(vaultId, [
+          ...ready.filter((g) => unsentRevoked.has(g.docId)),
+          ...unsentBinaries,
+        ]);
+        if (this.stopRun()) return { changedDisk, suppress: plan.suppress };
+        for (const g of unsentBinaries) {
+          if (kept.has(g.docId)) {
+            plan.suppress.delete(g.path);
+            console.info(`[sync] ${g.path}: access came back before its unsent changes were removed; kept`);
+            this.sink.item("ok");
+            continue;
+          }
+          const removed = await this.removeRevokedBinary(g, localBinarySha);
+          if (removed) {
+            changedDisk = true;
+            this.reportUnsentRemoved(g);
+          }
+          this.sink.item(removed ? "ok" : "failed");
+        }
+        if (kept.size > 0) {
+          for (let i = ready.length - 1; i >= 0; i--) {
+            const g = ready[i];
+            if (!kept.has(g.docId)) continue;
+            ready.splice(i, 1);
+            plan.suppress.delete(g.path);
+            this.changedSinceIndex.delete(g.docId);
+            console.info(`[sync] ${g.path}: access came back before its unsent edits were removed; kept`);
+          }
+          // Only an id the server ANSWERED as readable leaves the named set;
+          // an unanswered one stays named, so the next pass judges it again
+          // (as `confirmRevocations` does on a failed check).
+          if (readable.size > 0) this.host?.revocationRefused?.([...readable]);
+        }
+      }
       let outcomes: Array<{ path: string; error: string | null }>;
+      // BEFORE the removal: the watcher echo of these files must never read as
+      // the user deleting them (#419). The mappings are still in place until
+      // this pass prunes them, so nothing else would tell the two apart.
+      this.markOwnRemovals(ready.map((gone) => gone.path));
       try {
+        // A revoked note judged clean was judged from the index, which can lag
+        // a save by up to a second: removed only while its bytes are still the
+        // ones last synced. A save that raced the access change stays, and the
+        // next pass sees it as unsent work (kept if access came back).
+        const atBase = (gone: InboundTrash) =>
+          gone.reason === "revoked" && !unsentRevoked.has(gone.docId) ? gone.docId : null;
         if (bulkRemoval) {
           outcomes = ready.length === 0 ? [] : await ipc.deleteFilesBatch(ready.map((gone) => ({
-            path: gone.path, docId: gone.reason === "revoked" ? gone.docId : null,
+            path: gone.path, docId: gone.reason === "revoked" ? gone.docId : null, ifAtBaseOf: atBase(gone),
           })), this.epoch());
         } else {
           outcomes = await Promise.all(ready.map(async (gone) => {
             try {
+              const base = atBase(gone);
+              if (base !== null) {
+                const [out] = await ipc.deleteFilesBatch([{ path: gone.path, docId: null, ifAtBaseOf: base }], this.epoch());
+                return out ?? { path: gone.path, error: "local cleanup did not return a result" };
+              }
               await ipc.deleteFile(gone.path, this.epoch());
               return { path: gone.path, error: null };
             } catch (e) {
@@ -2992,19 +3789,42 @@ export class VaultRegistry {
       for (const gone of ready) {
         const out = byPath.get(gone.path);
         if (!out || out.error) {
+          this.forgetOwnRemoval(gone.path); // still on disk: nothing of ours to echo
           if (gone.reason === "revoked") this.revokedKept.set(pathKey(gone.path), gone.docId);
+          if (out?.error === CHANGED_ON_DISK) {
+            if (gone.reason === "revoked") this.changedSinceIndex.add(gone.docId);
+            console.info(`[sync] ${gone.path}: saved while its access changed; kept for the next pass`);
+            this.sink.item("ok");
+            continue;
+          }
           this.sink.item(this.recordFailure({ kind: "inbound", path: gone.path, docId: gone.docId,
             reason: out?.error ?? "local cleanup did not return a result", code: null }));
           continue;
         }
         this.revokedKept.delete(pathKey(gone.path));
+        this.changedSinceIndex.delete(gone.docId);
         changedDisk = true;
         this.baselineDocs.delete(gone.docId);
         this.authoredDocs.delete(gone.docId);
         this.host?.noteRemoved(gone.docId, gone.path, null, gone.reason, bulkRemoval);
+        if (gone.reason === "revoked" && unsentRevoked.has(gone.docId)) this.reportUnsentRemoved(gone);
+        if (gone.reason === "deleted" && unsentDeleted.has(gone.docId)) {
+          // Said once, like an access removal's unsent work: since the trash
+          // went (2026-11-19) the words just vanished with no notice.
+          console.info(`[sync] ${gone.path}: deleted by a teammate with unsent changes here (${heldUnseenOf.has(gone.docId) ? "ops the server never saw" : "file changed on disk"}); told the person`);
+          reconcileReport.record({ kind: "deletedByTeammate", docId: gone.docId, path: gone.path });
+        }
+        if (gone.reason === "deleted" && gone.path.includes("/")) {
+          deletedNoteParents.add(gone.path.slice(0, gone.path.lastIndexOf("/")));
+        }
         this.sink.item("ok");
       }
+      // Removed (dropped by its host) or kept: either way no longer held.
+      for (const g of group) this.removingDocs.delete(g.docId);
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+    } finally {
+      this.removingDocs.clear();
     }
 
     // A tombstoned doc whose old path a live note has since taken: its baseline
@@ -3050,6 +3870,7 @@ export class VaultRegistry {
         for (const [docId, rp] of [...this.baselineDocs]) {
           if (rp !== path) continue;
           this.baselineDocs.delete(docId);
+          releasedClaims++;
           this.recordFailure({
             kind: "inbound",
             path,
@@ -3063,6 +3884,7 @@ export class VaultRegistry {
       }
       if (this.stale()) return { changedDisk, suppress: plan.suppress };
       try {
+        this.markOwnRemovals([path]);
         await ipc.deleteFile(path, this.epoch());
         changedDisk = true;
         // Nothing is at that path any more, so no baseline entry may keep
@@ -3073,6 +3895,14 @@ export class VaultRegistry {
       } catch (e) {
         if (ipc.isVaultMismatch(e)) return { changedDisk, suppress: plan.suppress };
         // Left on disk; it stays suppressed and harmless, as before.
+      }
+    }
+
+    if (releasedClaims > 0) {
+      try {
+        this.host?.claimsReleased?.();
+      } catch (e) {
+        console.warn("[registry] claimsReleased listener threw", e);
       }
     }
 
@@ -3088,18 +3918,78 @@ export class VaultRegistry {
     // pending; whether one is kept for this device's new notes (D8) is judged
     // in the outbound half, which can tell new work from leftovers.
     const listedFolderIds = new Set(args.serverFolders.map((f) => f.id));
+    const listedFolderPath = new Map(args.serverFolders.map((f) => [f.id, f.path] as const));
+    // A folder a teammate's delete just emptied that NO server folder owns (the
+    // directories a followed move created, deleted before this device recorded
+    // their ids): removed, deepest first and empty-only, up to the first folder
+    // the server knows. Left, the outbound half saw an empty unknown folder and
+    // registered it, bringing the deleted folder back, empty, for everyone.
+    {
+      const known = new Set(
+        [...args.serverFolders.map((f) => f.path), ...this.folderByPath.keys(), ...this.revokedFolders.keys()].map(pathKey),
+      );
+      const tried = new Set<string>();
+      const chains = [...deletedNoteParents].sort((a, b) => b.split("/").length - a.split("/").length);
+      for (const start of chains) {
+        if (this.stopRun()) break;
+        for (let dir = start; dir; dir = dir.includes("/") ? dir.slice(0, dir.lastIndexOf("/")) : "") {
+          const key = pathKey(dir);
+          if (known.has(key) || tried.has(key)) break;
+          tried.add(key);
+          this.markOwnRemovals([dir]);
+          let removed = false;
+          try {
+            removed = await ipc.deleteFolderIfEmpty(dir, this.epoch());
+          } catch (e) {
+            this.forgetOwnRemoval(dir);
+            if (ipc.isVaultMismatch(e)) return { changedDisk, suppress: plan.suppress };
+            break;
+          }
+          if (!removed) {
+            this.forgetOwnRemoval(dir);
+            break;
+          }
+          changedDisk = true;
+          this.markMaterialized(dir);
+        }
+      }
+    }
+    // Empty directories inside a folder being removed that no server folder
+    // owns (a teammate's move made them while the folder was being deleted):
+    // gone first, deepest first, each empty-only. Left, they held the dead
+    // folder open on this one disk forever, an empty tree nobody else had.
+    const ownedFolder = new Set([...this.folderByPath.keys(), ...this.revokedFolders.keys()].map(pathKey));
+    const localDirs = args.folders.map((f) => f.path).sort((a, b) => b.split("/").length - a.split("/").length);
     for (const path of plan.removeFolders) {
       if (this.stopRun()) break;
       const folderId = this.folderByPath.get(path) ?? this.revokedFolders.get(path);
+      const prefix = pathKey(path) + "/";
+      for (const sub of localDirs) {
+        if (!pathKey(sub).startsWith(prefix) || ownedFolder.has(pathKey(sub))) continue;
+        this.markOwnRemovals([sub]);
+        try {
+          if (await ipc.deleteFolderIfEmpty(sub, this.epoch())) {
+            changedDisk = true;
+            this.markMaterialized(sub);
+          } else this.forgetOwnRemoval(sub);
+        } catch (e) {
+          this.forgetOwnRemoval(sub);
+          if (ipc.isVaultMismatch(e)) return { changedDisk, suppress: plan.suppress };
+        }
+      }
       try {
         // A folder this device deleted in-app is removed whole (the sidebar's
         // own recursive delete), never kept as a teammate's delete would be.
         const own = this.isOwnDelete(path);
+        // A folder this pass removes is not one the user deleted on disk: its
+        // `tree` echo must never reach the server as a folder delete.
+        this.markOwnRemovals([path]);
         let removed = await ipc.deleteFolderIfEmpty(path, this.epoch());
         if (!removed && own) {
           await ipc.deletePath(path, this.epoch());
           removed = true;
         }
+        if (!removed) this.forgetOwnRemoval(path);
         // A failed child removal also keeps its parents pending. Their being
         // non-empty is not evidence of NEW local work and must not resurrect
         // an otherwise deleted subtree.
@@ -3110,7 +4000,15 @@ export class VaultRegistry {
         // the folder as brand-new and it came back, empty, for everyone. The
         // outbound prune judges real new work (`newLocalWork`: an unmapped
         // note no deletion accounts for) and only then lets it re-register.
-        const pending = !removed && folderId !== undefined && !listedFolderIds.has(folderId);
+        // A folder a teammate MOVED whose old directory still holds leftovers
+        // (deleted notes a cap kept for now) is pending as well: forgotten, the
+        // outbound half registered the old name as a brand-new folder.
+        const movedAway =
+          folderId !== undefined &&
+          listedFolderIds.has(folderId) &&
+          pathKey(listedFolderPath.get(folderId) ?? "") !== pathKey(path);
+        const pending =
+          !removed && folderId !== undefined && (!listedFolderIds.has(folderId) || movedAway);
         if (pending) {
           if (this.revokedFolders.get(path) !== folderId) {
             this.revokedFolders.set(path, folderId);
@@ -3211,7 +4109,21 @@ export class VaultRegistry {
       const to = byHash.get(await sha256Hex(text));
       if (!to) continue;
       byHash.delete(await sha256Hex(text));
-      if (!(await this.renamePath(from, to))) continue;
+      const res = await this.moveOnServer(from, to);
+      if (!res.ok) {
+        // Renamed in Finder while the app was closed, and the server says no
+        // (view-only, a lock…): the old name goes back, or the next pull
+        // would bring the note back at the old path AND keep the renamed copy.
+        if (res.refused && (await this.revertRefusedMove(from, to))) {
+          try {
+            await ipc.rebindNoteId(from, docId, this.epoch());
+          } catch (e) {
+            if (ipc.isVaultMismatch(e)) return out;
+          }
+          toast(renameRefusedMessage(from, false, res.code, res.status), "error");
+        }
+        continue;
+      }
       try {
         await ipc.rebindNoteId(to, docId, this.epoch());
       } catch (e) {
@@ -3261,9 +4173,25 @@ export class VaultRegistry {
     serverFolders: RegisteredFolder[],
     serverNotes: RegisteredNote[],
     folderTombstones: readonly string[] | null,
+    titles?: () => Promise<ipc.NoteTitle[]>,
   ): Promise<Map<string, string>> {
     const out = new Map<string, string>();
     if (this.folderByPath.size === 0 || localFolders.length === 0) return out;
+    // The local index carries a note's id with its file (filesystem identity),
+    // so a note EDITED while the folder moved still proves the move: by bytes
+    // alone a one-note folder edited while closed never paired, its old path
+    // came back from the server and the edited copy stayed unsynced.
+    let indexAt: Map<string, string> | null | undefined;
+    const indexPathOf = async (docId: string): Promise<string | undefined> => {
+      if (indexAt === undefined) {
+        try {
+          indexAt = titles ? new Map((await titles()).map((t) => [t.id, t.path] as const)) : null;
+        } catch {
+          indexAt = null;
+        }
+      }
+      return indexAt?.get(docId);
+    };
     const under = (p: string, root: string) => p === root || p.startsWith(root + "/");
     const topmost = (paths: readonly string[]) =>
       paths.filter((p) => !paths.some((q) => q !== p && under(p, q)));
@@ -3272,20 +4200,29 @@ export class VaultRegistry {
     const serverCi = new Set(serverFolders.map((f) => pathKey(f.path)));
     const mappedCi = new Set([...this.folderByPath.keys()].map((p) => pathKey(p)));
     const dead = new Set(folderTombstones ?? []);
-    const gone = topmost(
-      [...this.folderByPath]
-        .filter(([p, id]) => {
-          if (localCi.has(pathKey(p)) || dead.has(id)) return false;
-          const now = serverPathById.get(id);
-          return now !== undefined && samePath(now, p);
-        })
-        .map(([p]) => p),
-    );
+    const allGone = [...this.folderByPath]
+      .filter(([p, id]) => {
+        if (localCi.has(pathKey(p)) || dead.has(id)) return false;
+        const now = serverPathById.get(id);
+        return now !== undefined && samePath(now, p);
+      })
+      .map(([p]) => p);
+    const gone = topmost(allGone);
     if (gone.length === 0) return out;
+    // Its parent must be the root, a registered folder, or itself a folder only
+    // this disk has (the move registers it first, `moveOnServer`), up to one
+    // that is. Requiring a REGISTERED parent missed every folder moved into a
+    // new folder while the app was closed: its notes went over one by one
+    // into a second folder with no sharing rows, and the people the old one
+    // was shared with lost them (2026-11-28 five-app test).
+    const newHere = (p: string) => !serverCi.has(pathKey(p)) && !mappedCi.has(pathKey(p));
     const cands = localFolders.filter((c) => {
-      if (serverCi.has(pathKey(c)) || mappedCi.has(pathKey(c))) return false;
-      const parent = parentDir(c);
-      return parent === "" || this.folderByPath.has(parent);
+      if (!newHere(c)) return false;
+      for (let a = parentDir(c); a !== ""; a = parentDir(a)) {
+        if (this.folderByPath.has(a)) return true;
+        if (!newHere(a)) return false;
+      }
+      return true;
     });
     if (cands.length === 0) return out;
 
@@ -3329,73 +4266,266 @@ export class VaultRegistry {
     };
     const usedCands = new Set<string>();
 
-    for (const g of gone) {
-      if (this.stopRun()) break;
+    // PLAN deepest first, MOVE parents first: the same rule as the live
+    // `docSession.drainFolderMoves`. A paired sub-folder counts for its parent
+    // when its new place lies under the parent's candidate and is no evidence
+    // either way when it went elsewhere, so "rename P and P/Sub" stays two
+    // folder moves and "move Sub out, delete the emptied P" stays Sub's move;
+    // by position alone the parent sank and its notes went over one by one into
+    // a folder without its sharing rows (2026-11-28 five-app test).
+    type Plan = {
+      g: string;
+      to: string;
+      notesUnder: typeof mappedNotes;
+      matched: Set<string>;
+      matchedFiles: Set<string>;
+      score: number;
+      total: number;
+    };
+    const plans: Plan[] = [];
+    // The TOPMOST planned folder below `g` holding `p`, counted only where it
+    // landed at its parent's spot under the candidate (see the live drain's
+    // `landsUnder`: counted under any candidate above, a folder two levels
+    // down paired with the renamed top folder).
+    const ownerBelow = (p: string, g: string): Plan | undefined => {
+      let best: Plan | undefined;
+      for (const pl of plans) {
+        if (pl.g === g || !under(pl.g, g) || !under(p, pl.g)) continue;
+        if (!best || pl.g.length < best.g.length) best = pl;
+      }
+      return best;
+    };
+    const landsUnder = (o: Plan, g: string, c: string): boolean => {
+      const rel = o.g.slice(g.length + 1);
+      const i = rel.lastIndexOf("/");
+      const want = i === -1 ? c : c + "/" + rel.slice(0, i);
+      return parentDir(o.to) === want;
+    };
+    const goneBelow = (g: string) => topmost(allGone.filter((p) => p !== g && under(p, g)));
+    const planFor = async (g: string): Promise<boolean> => {
+      for (const s of goneBelow(g)) if (!(await planFor(s))) return false;
+      if (this.stopRun()) return false;
       const notesUnder = mappedNotes.filter((n) => under(n.relPath, g));
       const filesUnder = mappedFiles.filter((f) => under(f.relPath, g));
-      const total = notesUnder.length + filesUnder.length;
-      if (total === 0) continue; // no evidence either way — as before
-      const need = Math.ceil(total * FOLDER_MOVE_MIN_RATIO);
+      if (notesUnder.length + filesUnder.length === 0) return true; // no evidence either way — as before
       const shas = filesUnder.length > 0 ? await localBinaryShas() : null;
-      if (this.stale()) return out;
-      let best: { to: string; matched: string[]; score: number } | null = null;
+      if (this.stale()) return false;
+      let best: Plan | null = null;
       for (const c of cands) {
         if (usedCands.has(c)) continue;
         const at = (p: string) => c + p.slice(g.length);
-        const present = notesUnder.filter((n) => notesOnDisk.has(at(n.relPath)));
-        const filesPresent = shas ? filesUnder.filter((f) => shas.has(at(f.relPath))) : [];
-        if (present.length + filesPresent.length < need) continue; // no hashing at all
-        const matched: string[] = [];
+        let total = 0;
+        const matched = new Set<string>();
+        const matchedFiles = new Set<string>();
+        const present: typeof mappedNotes = [];
+        const filesPresent: typeof mappedFiles = [];
+        for (const n of notesUnder) {
+          const o = ownerBelow(n.relPath, g);
+          if (!o) {
+            total++;
+            if (notesOnDisk.has(at(n.relPath))) present.push(n);
+          } else if (landsUnder(o, g, c)) {
+            total++;
+            if (o.matched.has(n.docId)) matched.add(n.docId);
+          }
+        }
+        for (const f of filesUnder) {
+          const o = ownerBelow(f.relPath, g);
+          if (!o) {
+            total++;
+            if (shas?.has(at(f.relPath))) filesPresent.push(f);
+          } else if (landsUnder(o, g, c)) {
+            total++;
+            if (o.matchedFiles.has(f.relPath)) matchedFiles.add(f.relPath);
+          }
+        }
+        if (total === 0) continue;
+        const need = Math.ceil(total * FOLDER_MOVE_MIN_RATIO);
+        if (matched.size + matchedFiles.size + present.length + filesPresent.length < need) continue; // no hashing at all
         for (const n of present) {
+          const carried = await indexPathOf(n.docId);
+          if (this.stale()) return false;
+          if (carried !== undefined && samePath(carried, at(n.relPath))) {
+            matched.add(n.docId);
+            continue;
+          }
           const a = await docSha(n.docId);
-          if (this.stale()) return out;
+          if (this.stale()) return false;
           if (a == null) continue;
           const b = await fileSha(at(n.relPath));
-          if (this.stale()) return out;
-          if (a === b) matched.push(n.docId);
+          if (this.stale()) return false;
+          if (a === b) matched.add(n.docId);
         }
-        const files = filesPresent.filter((f) => shas!.get(at(f.relPath)) === f.base).length;
-        const score = matched.length + files;
-        if (score >= need && (!best || score > best.score)) best = { to: c, matched, score };
-      }
-      if (!best) continue;
-      usedCands.add(best.to);
-      const to = best.to;
-      // Nothing may still write to the OLD paths once they move: a bridge that
-      // egests after the move re-creates the file (and forks the note).
-      for (const n of notesUnder) await this.host?.releaseDoc(n.docId);
-      if (this.stale()) return out;
-      if (!(await this.renamePath(g, to))) continue;
-      if (this.stale()) return out;
-      // The index row at each new note path was minted a fresh id on launch;
-      // give it the kept doc id back (same local half `pairClosedAppRenames` does).
-      for (const n of notesUnder) {
-        const np = to + n.relPath.slice(g.length);
-        if (!notesOnDisk.has(np)) continue;
-        try {
-          await ipc.rebindNoteId(np, n.docId, this.epoch());
-        } catch (e) {
-          if (ipc.isVaultMismatch(e)) return out;
-          console.warn(`[registry] couldn't rebind ${np} to ${n.docId}`, e);
+        for (const f of filesPresent) if (shas!.get(at(f.relPath)) === f.base) matchedFiles.add(f.relPath);
+        const score = matched.size + matchedFiles.size;
+        if (score >= need && (!best || score > best.score)) {
+          best = { g, to: c, notesUnder, matched, matchedFiles, score, total };
         }
-        this.host?.notePathChanged(n.docId, n.relPath, np);
       }
-      const remap = (p: string) => (under(p, g) ? to + p.slice(g.length) : p);
-      for (const f of serverFolders) {
-        if (!under(f.path, g)) continue;
-        if (f.path === g) f.name = baseName(to);
-        f.path = remap(f.path);
+      if (best) {
+        usedCands.add(best.to);
+        plans.push(best);
       }
-      for (const n of serverNotes) {
-        const rp = noteRelPath(n);
-        if (!rp || !under(rp, g)) continue;
-        if (n.relPath !== undefined) n.relPath = remap(rp);
-        if (n.rel_path !== undefined || n.relPath === undefined) n.rel_path = remap(rp);
+      return true;
+    };
+    for (const g of gone) if (!(await planFor(g))) return out;
+
+    // A ROTATION (`mv B C && mv A B`): A's items sit in B, a folder still on
+    // disk and registered. Same rule as the live `docSession.drainFolderMoves`:
+    // B is A's target only when A's items match there AND B's own items no
+    // longer match at their own paths but match under a new folder (or the next
+    // folder of a chain); B moves first, then A takes its path. By name alone
+    // B's sharing reached A's notes (2026-11-28 five-app test).
+    const regDirs = [...this.folderByPath.keys()].filter((p) => localCi.has(pathKey(p)));
+    const notesOf = (g: string) => mappedNotes.filter((n) => under(n.relPath, g));
+    const filesOf = (g: string) => mappedFiles.filter((f) => under(f.relPath, g));
+    const scoreAt = async (g: string, c: string) => {
+      const notes = notesOf(g);
+      const files = filesOf(g);
+      const total = notes.length + files.length;
+      const need = Math.ceil(total * FOLDER_MOVE_MIN_RATIO);
+      const shas = files.length > 0 ? await localBinaryShas() : null;
+      const at = (p: string) => c + p.slice(g.length);
+      const present = notes.filter((n) => notesOnDisk.has(at(n.relPath)));
+      const filesPresent = shas ? files.filter((f) => shas.has(at(f.relPath))) : [];
+      if (total === 0 || present.length + filesPresent.length < need) return null;
+      const matched = new Set<string>();
+      const matchedFiles = new Set<string>();
+      for (const n of present) {
+        const a = await docSha(n.docId);
+        if (a != null && a === (await fileSha(at(n.relPath)))) matched.add(n.docId);
       }
-      console.info(
-        `[registry] ${g} → ${to} (folder moved while the app was closed; ${best.score}/${total} items matched, keeping folder and file ids)`,
-      );
-      out.set(g, to);
+      for (const f of filesPresent) if (shas!.get(at(f.relPath)) === f.base) matchedFiles.add(f.relPath);
+      const score = matched.size + matchedFiles.size;
+      return score >= need ? { notes, matched, matchedFiles, score, total } : null;
+    };
+    const vacated = async (r: string): Promise<boolean> => {
+      const notes = notesOf(r);
+      const files = filesOf(r);
+      const total = notes.length + files.length;
+      if (total === 0) return false;
+      const shas = files.length > 0 ? await localBinaryShas() : null;
+      let home = 0;
+      for (const n of notes) {
+        if (!notesOnDisk.has(n.relPath)) continue;
+        const a = await docSha(n.docId);
+        if (a != null && a === (await fileSha(n.relPath))) home++;
+      }
+      for (const f of files) if (shas?.get(f.relPath) === f.base) home++;
+      return total - home >= Math.ceil(total * FOLDER_MOVE_MIN_RATIO);
+    };
+    const claimed = (p: string) => plans.some((pl) => under(p, pl.g) || under(pl.g, p) || under(p, pl.to) || under(pl.to, p));
+    const rotateFrom = async (src: string, chain: ReadonlySet<string>): Promise<Plan[] | null> => {
+      for (const r of regDirs) {
+        if (chain.has(r) || under(r, src) || under(src, r) || claimed(r)) continue;
+        const here = await scoreAt(src, r);
+        if (this.stale()) return null;
+        if (!here || !(await vacated(r))) continue;
+        let best: { c: string; s: NonNullable<Awaited<ReturnType<typeof scoreAt>>> } | null = null;
+        for (const c of cands) {
+          if (usedCands.has(c) || under(c, r)) continue;
+          const s = await scoreAt(r, c);
+          if (s && (!best || s.score > best.s.score)) best = { c, s };
+        }
+        const next: Plan[] | null = best
+          ? [{ g: r, to: best.c, notesUnder: best.s.notes, matched: best.s.matched, matchedFiles: best.s.matchedFiles, score: best.s.score, total: best.s.total }]
+          : await rotateFrom(r, new Set([...chain, r]));
+        if (!next) continue;
+        if (best) usedCands.add(best.c);
+        return [
+          ...next,
+          { g: src, to: r, notesUnder: here.notes, matched: here.matched, matchedFiles: here.matchedFiles, score: here.score, total: here.total },
+        ];
+      }
+      return null;
+    };
+    for (const g of gone) {
+      if (plans.some((p) => under(p.g, g))) continue;
+      const chain = await rotateFrom(g, new Set([g]));
+      if (this.stale()) return out;
+      if (chain) {
+        console.info(`[registry] folder rotation: ${chain.map((p) => `${p.g} → ${p.to}`).join(", ")}`);
+        plans.push(...chain);
+      }
+    }
+
+    const done: Plan[] = [];
+    const failed: Plan[] = [];
+    // Parents before children, and a folder whose path another plan takes over
+    // before that plan; index rows are re-keyed afterwards in REVERSE (in a
+    // rotation a path of B's still carries B's note id until A's note takes it).
+    const order: Plan[] = [];
+    const waiting = [...plans].sort((a, b) => a.g.split("/").length - b.g.split("/").length);
+    const blocks = (q: Plan, p: Plan) => q !== p && (under(p.g, q.g) || under(p.to, q.g));
+    while (waiting.length > 0) {
+      const i = waiting.findIndex((p) => !waiting.some((q) => blocks(q, p)));
+      if (i < 0) break;
+      order.push(waiting.splice(i, 1)[0]);
+    }
+    const rebinds: Array<() => Promise<boolean>> = [];
+    for (const p of order) {
+      if (this.stopRun()) break;
+      if (failed.some((f) => under(p.g, f.g) || under(p.to, f.g))) continue;
+      let anc: Plan | undefined;
+      for (const d of done) if (d.g !== p.g && under(p.g, d.g) && (!anc || d.g.length > anc.g.length)) anc = d;
+      const now = (q: string) => (anc ? anc.to + q.slice(anc.g.length) : q);
+      const from = now(p.g);
+      const to = p.to;
+      if (from !== to) {
+        // Nothing may still write to the OLD paths once they move: a bridge that
+        // egests after the move re-creates the file (and forks the note).
+        for (const n of p.notesUnder) await this.host?.releaseDoc(n.docId);
+        if (this.stale()) return out;
+        const res = await this.moveOnServer(from, to);
+        if (!res.ok) {
+          // Same as a note above: a refused folder rename is put back on disk.
+          if (res.refused && (await this.revertRefusedMove(from, to))) {
+            toast(renameRefusedMessage(from, true, res.code, res.status), "error");
+          }
+          failed.push(p);
+          continue;
+        }
+        if (this.stale()) return out;
+        // The index row at each new note path was minted a fresh id on launch;
+        // give it the kept doc id back (same local half `pairClosedAppRenames` does).
+        const items = p.notesUnder
+          .map((n) => ({ n, np: to + now(n.relPath).slice(from.length) }))
+          .filter((i) => notesOnDisk.has(i.np));
+        rebinds.push(async () => {
+          for (const { n, np } of items) {
+            try {
+              await ipc.rebindNoteId(np, n.docId, this.epoch());
+            } catch (e) {
+              if (ipc.isVaultMismatch(e)) return false;
+              console.warn(`[registry] couldn't rebind ${np} to ${n.docId}`, e);
+            }
+            this.host?.notePathChanged(n.docId, n.relPath, np);
+          }
+          return true;
+        });
+        const remap = (q: string) => (under(q, from) ? to + q.slice(from.length) : q);
+        for (const f of serverFolders) {
+          if (!under(f.path, from)) continue;
+          if (f.path === from) f.name = baseName(to);
+          f.path = remap(f.path);
+        }
+        for (const n of serverNotes) {
+          const rp = noteRelPath(n);
+          if (!rp || !under(rp, from)) continue;
+          if (n.relPath !== undefined) n.relPath = remap(rp);
+          if (n.rel_path !== undefined || n.relPath === undefined) n.rel_path = remap(rp);
+        }
+      }
+      if (from !== to) {
+        console.info(
+          `[registry] ${p.g} → ${to} (folder moved while the app was closed; ${p.score}/${p.total} items matched, keeping folder and file ids)`,
+        );
+      }
+      done.push(p);
+      out.set(p.g, to);
+    }
+    for (const rebind of rebinds.reverse()) {
+      if (!(await rebind()) || this.stale()) return out;
     }
     return out;
   }
@@ -3726,6 +4856,8 @@ export class VaultRegistry {
     this.adoptRevokedFolders(cfg.revokedFolders);
     this.adoptConfigFiles(cfg.files ?? {}, cfg.filesConfirmed ?? [], cfg.fileBases ?? {});
     this.adoptAttachmentBases(cfg.attachmentBases);
+    this.adoptSpellings(cfg.spellings);
+    this.adoptParked(cfg.parked);
     this.pushed = new Set(cfg.pushed ?? []);
     this.ackedSvs = adoptAcked(cfg.ackedSv, null);
     this.unhydratedPlaceholders = new Set(cfg.unhydratedPlaceholders ?? []);
@@ -3911,6 +5043,8 @@ export class VaultRegistry {
       this.adoptConfigFiles(cfg.files, cfg.filesConfirmed ?? [], cfg.fileBases ?? {});
     }
     if (cfg.serverVaultId === vaultId) this.adoptAttachmentBases(cfg.attachmentBases);
+    if (cfg.serverVaultId === vaultId) this.adoptSpellings(cfg.spellings);
+    if (cfg.serverVaultId === vaultId) this.adoptParked(cfg.parked);
     this.adoptBootstrap(cfg, vaultId);
 
     // 1b. First-run seeding. A vault the user JUST created (`seedIfEmpty`) —
@@ -4091,6 +5225,7 @@ export class VaultRegistry {
     // permission grants. The cutoff is the request start, never its completion.
     const listingStartedAt = this.prefetchedListings?.vaultId === vaultId
       ? this.prefetchedListings.startedAt : Date.now();
+    this.listingStartedAt = listingStartedAt;
     const [folderRegistry, noteRegistry] = await this.takeListings(vaultId);
     if (this.stale()) return false;
     // The empty state of a member who can read nothing yet reads this.
@@ -4100,8 +5235,22 @@ export class VaultRegistry {
       hiddenContent: noteRegistry.hiddenContent ?? null,
       canCreateRoot: noteRegistry.canCreateRoot ?? null,
     });
-    const serverFolders = folderRegistry.folders;
+    let serverFolders = folderRegistry.folders;
     let serverNotes = noteRegistry.notes;
+    // The vault's sync rules (#401) FIRST: everything below sees neither a
+    // hidden server row nor a parked mapping, so no step can delete, revoke,
+    // materialize or push one.
+    {
+      const part = await this.partitionByRules(vaultId, workingTree, serverFolders, serverNotes);
+      if (this.stale()) return false;
+      serverFolders = part.serverFolders;
+      serverNotes = part.serverNotes;
+      if (part.changedDisk) {
+        mutated = true;
+        workingTree = await this.readFullTree();
+        if (this.stale()) return false;
+      }
+    }
     let { folders, notes } = flattenTree(workingTree);
     let binaries = treeBinaryPaths(workingTree);
     // The paths this device already knew BEFORE this pass (#221 drift report).
@@ -4146,6 +5295,24 @@ export class VaultRegistry {
         return rows;
       })());
 
+    // 0a. Two folders that swapped names (`folderSwap.ts`): one server swap,
+    //     before anything below reads their notes as moved one by one.
+    const swapWasOwed = this.swapHints;
+    this.swapChecking = swapWasOwed;
+    try {
+      if (await this.pairFolderSwaps(folders, serverFolders, serverNotes, titles)) mutated = true;
+    } finally {
+      this.swapChecking = false;
+    }
+    if (swapWasOwed && !this.swapHints) this.host?.swapCheckSettled?.();
+    if (this.stale()) return false;
+    if (this.swapPutBack) {
+      // The disk changed under this pass's listing: the next pass reads it again.
+      this.swapPutBack = false;
+      void this.pull();
+      return false;
+    }
+
     // 0. A folder renamed or moved while the app was closed (#276), BEFORE the
     //    inbound step: left alone, inbound read the stale server row at the old
     //    path as "missing locally" and re-created it on disk as an empty ghost
@@ -4156,6 +5323,7 @@ export class VaultRegistry {
       serverFolders,
       serverNotes,
       folderRegistry.tombstones,
+      titles,
     );
     if (this.stale()) return false;
     if (movedFolders.size > 0) mutated = true;
@@ -4181,15 +5349,17 @@ export class VaultRegistry {
     const named = this.host?.authoritativeRevoked?.();
     if (named && named.size > 0) {
       const again = serverNotes.map((n) => noteDocId(n)).filter((id) => named.has(id));
-      if (again.length > 0) this.host?.revocationRefused?.(again);
+      if (again.length > 0) this.host?.revocationRefused?.(again, listingStartedAt);
     }
     if (this.revokedKept.size > 0) {
       const listed = new Set(serverNotes.map((n) => noteDocId(n)));
       for (const [key, docId] of this.revokedKept) if (listed.has(docId)) this.revokedKept.delete(key);
+      for (const docId of this.changedSinceIndex) if (listed.has(docId)) this.changedSinceIndex.delete(docId);
     }
 
     // 1. Inbound: apply the server's structural changes to disk. Runs first so the
     //    outbound steps below see a tree that already agrees about paths.
+    this.heldRenames = new Map();
     if (opts.inbound) {
       const applied = await this.applyInbound(vaultId, {
         folders,
@@ -4197,11 +5367,17 @@ export class VaultRegistry {
         titles,
         serverFolders,
         serverNotes,
-        tombstones:
-          noteRegistry.tombstones && this.serverTombstones.size > 0
-            ? [...new Set([...noteRegistry.tombstones, ...this.serverTombstones])]
-            : noteRegistry.tombstones,
+        // A teammate deleting a note the rules hide here changes nothing here:
+        // the file is outside sync, and keeping it is the rule (#401).
+        tombstones: (() => {
+          const t =
+            noteRegistry.tombstones && this.serverTombstones.size > 0
+              ? [...new Set([...noteRegistry.tombstones, ...this.serverTombstones])]
+              : noteRegistry.tombstones;
+          return t && this.parkedDocs.size > 0 ? t.filter((id) => !this.parkedDocs.has(id)) : t;
+        })(),
         folderTombstones: folderRegistry.tombstones,
+        binaries,
       });
       if (this.stale()) return false;
       if (applied.changedDisk) {
@@ -4222,9 +5398,66 @@ export class VaultRegistry {
         // raced, and a stale list here would undo the move we just applied.
         const fresh = await this.api.listNoteRegistryPaged(vaultId, { limit: PULL_PAGE_LIMIT });
         if (this.stale()) return false;
-        serverNotes = fresh.notes;
+        const planned = serverNotes;
+        serverNotes = this.filterServerNotes(fresh.notes);
+        // A note the PLANNED listing had and this one lacks was deleted (or its
+        // access removed) while the pass ran. Nothing above judged that, so the
+        // steps below would see a local note missing from the server and register
+        // it as NEW: a teammate deleting three folders in a row made every other
+        // device re-register the second and third ("No folder at …"), then their
+        // folders, empty, for everyone. Held for this pass; the next pull (the
+        // delete's own broadcast asks for one) judges it like any other.
+        const freshIds = new Set(serverNotes.map((n) => noteDocId(n)));
+        // Both paths: a note this pass moved (a teammate's folder move) sits
+        // at the listing's path already, while the mapping still names the old
+        // one until the pass ends. Holding only the old path let 608 deleted
+        // notes register as new at the moved path, then their folders.
+        // And the note's identity follows its file. Its mapping goes at the end
+        // of this pass (the server no longer lists it), so what the next pass
+        // knows it by is the local index and the baseline. Both still named the
+        // path this pass moved it AWAY from, or a different local id: the next
+        // pass found an unknown file at the new path and registered it as a new
+        // note, which brought the teammate's deleted folder back for everyone.
+        const onDiskCi = new Set(notes.map((x) => pathKey(x.path)));
+        const followed: Array<[string, string]> = [];
+        for (const n of planned) {
+          const id = noteDocId(n);
+          if (freshIds.has(id)) continue;
+          const mapped = this.byDocId.get(id);
+          if (mapped) applied.suppress.add(mapped);
+          const listed = noteRelPath(n);
+          if (listed) applied.suppress.add(listed);
+          if (
+            mapped && listed && pathKey(mapped) !== pathKey(listed) &&
+            !onDiskCi.has(pathKey(mapped)) && onDiskCi.has(pathKey(listed))
+          ) {
+            followed.push([listed, id]);
+          }
+        }
+        for (const [listed, id] of followed) {
+          this.baselineDocs.set(id, listed);
+          try {
+            await ipc.rebindNoteId(listed, id, this.epoch());
+          } catch (e) {
+            if (ipc.isVaultMismatch(e) || this.stale()) return false;
+            console.warn("[registry] couldn't re-key a moved note the server deleted", listed, e);
+          }
+          if (this.stale()) return false;
+        }
       }
       this.inboundSuppressed = applied.suppress;
+      // Capitals-only renames, both ways, once the tree agrees about everything
+      // else (`caseSpelling.ts`).
+      const spelled = await this.settleSpellings(folders, notes, serverFolders, serverNotes, listingStartedAt);
+      if (this.stale()) return false;
+      if (spelled) {
+        mutated = true;
+        const reread = await this.readFullTree();
+        if (this.stale()) return false;
+        ({ folders, notes } = flattenTree(reread));
+        binaries = treeBinaryPaths(reread);
+        titlesCache = null;
+      }
     } else {
       this.inboundSuppressed = new Set();
     }
@@ -4312,10 +5545,16 @@ export class VaultRegistry {
     // upload held by `isInsideDeadFolder`.
     const newLocalWork = (rp: string): boolean => {
       const prefix = pathKey(rp) + "/";
+      // A path this app is removing itself is not new work either: the
+      // attachment pass removes a deleted file and forgets its id while this
+      // pass runs, so the file it is taking away read as a new drop and released
+      // the deleted folder to be registered again (a teammate's delete during a
+      // move came back as empty folders).
       const fresh = (p: string) =>
         pathKey(p).startsWith(prefix) &&
         !this.deletedPaths.has(pathKey(p)) &&
-        !this.isOwnDelete(p);
+        !this.isOwnDelete(p) &&
+        !this.isOwnRemoval(p);
       return (
         notes.some(
           (n) => fresh(n.path) && !this.byPath.has(n.path) && !this.inboundSuppressed.has(n.path),
@@ -4323,13 +5562,22 @@ export class VaultRegistry {
         binaries.some((p) => fresh(p) && !this.fileByPath.has(p))
       );
     };
+    const serverFolderPathById = new Map(serverFolders.map((f) => [f.id, f.path] as const));
+    /** Pending because its id now lives at ANOTHER path (see `applyInbound`). */
+    const movedAway = (rp: string, id: string): boolean => {
+      const at = serverFolderPathById.get(id);
+      return at !== undefined && pathKey(at) !== pathKey(rp);
+    };
     for (const [rp, id] of [...this.revokedFolders]) {
       const kept =
         opts.inbound === true &&
-        deadFolderIds.has(id) &&
+        (deadFolderIds.has(id) || movedAway(rp, id)) &&
         onDiskFoldersCi.has(pathKey(rp)) &&
         newLocalWork(rp);
-      if (listedFolderIds.has(id) || !onDiskFoldersCi.has(pathKey(rp)) || kept) {
+      // A moved-away entry ends once a server folder lives at that path again
+      // (a teammate made a new one there): the directory is that folder now.
+      const reused = movedAway(rp, id) && serverFolderByPathCi.has(pathKey(rp));
+      if ((listedFolderIds.has(id) && !movedAway(rp, id)) || !onDiskFoldersCi.has(pathKey(rp)) || kept || reused) {
         this.revokedFolders.delete(rp);
         this.persist();
         if (kept) {
@@ -4382,11 +5630,32 @@ export class VaultRegistry {
     // pass. Such a folder waits; a NOTE made inside re-registers the parent
     // (`newLocalWork` above), and then its subfolders go too.
     const insideDeadFolder = (path: string): boolean => this.isInsideDeadFolder(path);
+    // A folder holding nothing but notes the server no longer gives us (deleted
+    // or revoked, kept on disk by a refusal: `inboundSuppressed`) is not one the
+    // user made. A teammate's folder move followed here creates the new
+    // directories; a delete landing before this device recorded their ids left
+    // them unmapped, and registering them brought the deleted folders back,
+    // empty, for everyone. An empty folder, or one with any other note or file,
+    // still registers.
+    const holdsOnlySuppressed = (rp: string): boolean => {
+      const prefix = pathKey(rp) + "/";
+      const under = (p: string) => pathKey(p).startsWith(prefix);
+      // Only a file this device has no id for (and is not removing) is new,
+      // like `newLocalWork`: a known one the move carried here, deleted since,
+      // is the attachment pass's to remove.
+      const files = binaries.filter(under);
+      if (files.some((p) => !this.fileByPath.has(p) && !this.isOwnRemoval(p))) return false;
+      const inside = notes.filter((n) => under(n.path));
+      if (inside.some((n) => !this.inboundSuppressed.has(n.path))) return false;
+      return inside.length + files.length > 0;
+    };
     const missingFolders = folders.filter(
       (f) =>
         !this.folderByPath.has(f.path) &&
+        !holdsOnlySuppressed(f.path) &&
         !this.unmaterializable.skipShadow(f.path, strippedServer) &&
         !deadFolderIds.has(this.revokedFolders.get(f.path) ?? "") &&
+        !movedAway(f.path, this.revokedFolders.get(f.path) ?? "") &&
         !insideDeadFolder(f.path) &&
         !this.hiddenPaths.has(pathKey(f.path)) &&
         !this.isOwnDelete(f.path) &&
@@ -4403,7 +5672,11 @@ export class VaultRegistry {
     /** The same set, lower-cased — what every membership test below compares on. */
     const resolvedNotePathsCi = new Set<string>();
     const resolveNote = (serverPath: string, docId: string) => {
-      const mapped = localNotePathCi.get(pathKey(serverPath)) ?? serverPath;
+      // A teammate's move this pass did not carry out: the file is still at its
+      // old path, so the note stays mapped there (see `heldRenames`).
+      const heldAt = this.heldRenames.get(docId);
+      const kept = heldAt === undefined ? undefined : localNotePathCi.get(pathKey(heldAt));
+      const mapped = kept ?? localNotePathCi.get(pathKey(serverPath)) ?? serverPath;
       this.setMapping(mapped, docId, vaultId);
       resolvedNotePaths.add(mapped);
       resolvedNotePathsCi.add(pathKey(mapped));
@@ -4473,6 +5746,18 @@ export class VaultRegistry {
       const listed = new Set(serverNotes.map((n) => noteDocId(n)));
       for (const id of [...this.deletedDocIds]) if (listed.has(id)) this.deletedDocIds.delete(id);
     }
+    // A file at a path this device deleted moments ago is held back (it may be
+    // the deleted note itself, its disk removal still to come). One the user
+    // re-created there is not, but it looks the same until the mark ages out,
+    // and then nothing asked again: it stayed unsynced until some unrelated
+    // change. So remember when the last such mark ends and pull right after.
+    let ownDeleteWaitUntil = 0;
+    const heldByOwnDelete = (p: string): boolean => {
+      const until = this.ownDeleteExpiry(p);
+      if (until === null) return false;
+      ownDeleteWaitUntil = Math.max(ownDeleteWaitUntil, until);
+      return true;
+    };
     let missingNotes = notes.filter(
       (n) =>
         !resolvedNotePathsCi.has(pathKey(n.path)) &&
@@ -4481,9 +5766,16 @@ export class VaultRegistry {
         !this.aliasPaths.has(n.path) &&
         !this.hiddenPaths.has(pathKey(n.path)) &&
         !this.deletedPaths.has(pathKey(n.path)) &&
-        !this.isOwnDelete(n.path) &&
+        !heldByOwnDelete(n.path) &&
         !this.isHeldRefusal(n.path),
     );
+    if (ownDeleteWaitUntil > 0) {
+      try {
+        this.host?.pullAfter?.(ownDeleteWaitUntil - Date.now() + 500);
+      } catch (e) {
+        console.warn("[registry] pullAfter listener threw", e);
+      }
+    }
 
     // 3b. A rename made while the app was closed (offline reconciliation, row
     // 4b): a mapped note's file is missing AND an unmapped file holds exactly
@@ -4541,6 +5833,8 @@ export class VaultRegistry {
     const titleByPath = new Map(titleRows.map((t) => [t.path, t.title] as const));
     const idByPath = new Map(titleRows.map((t) => [t.path, t.id] as const));
 
+    // Folders this pass creates on the server, to check against disk at the end.
+    const hadFolder = new Set(this.folderByPath.keys());
     // ---- folders, level by level ----
     const byDepth = new Map<number, TreeNode[]>();
     for (const f of missingFolders) {
@@ -4756,15 +6050,17 @@ export class VaultRegistry {
     // Pruning `pushed` by `byDocId` alone erased that confirmation in between,
     // which is how already-synced notes turned into permanent "left on disk"
     // orphans with an error badge that never cleared.
+    // A doc a rule hides (parked) keeps both, like its CRDT (`crdtKeepIds`):
+    // dropped, un-hiding read everything it had received as this device's
+    // own unsent work, and a later access change said "your unsent changes
+    // went" about nothing.
+    const kept = (docId: string) =>
+      this.byDocId.has(docId) || this.baselineDocs.has(docId) || this.parkedDocs.has(docId);
     for (const docId of [...this.pushed]) {
-      if (!this.byDocId.has(docId) && !this.baselineDocs.has(docId)) {
-        this.pushed.delete(docId);
-      }
+      if (!kept(docId)) this.pushed.delete(docId);
     }
     for (const docId of [...this.ackedSvs.keys()]) {
-      if (!this.byDocId.has(docId) && !this.baselineDocs.has(docId)) {
-        this.ackedSvs.delete(docId);
-      }
+      if (!kept(docId)) this.ackedSvs.delete(docId);
     }
     checkpoint.touch();
     await checkpoint.flush();
@@ -4821,8 +6117,14 @@ export class VaultRegistry {
     // D5: a path this device had MAPPED before the pass and no longer has on
     // disk was removed here without the delete reaching the team (app closed,
     // or a refused propagation). Re-creating it undoes that; say so.
+    // Never one this device removed itself (an access change, a teammate's
+    // delete): access given back while that removal was under way lists the
+    // note again before any pass has dropped its mapping, and "removed on this
+    // device without reaching the team" was then said for every such note.
     this.restoreCandidatesCi = new Set(
-      toMaterialize.filter((rp) => priorMappedCi.has(pathKey(rp))).map((rp) => pathKey(rp)),
+      toMaterialize
+        .filter((rp) => priorMappedCi.has(pathKey(rp)) && !this.isOwnRemoval(rp))
+        .map((rp) => pathKey(rp)),
     );
     // PR4: no placeholders for notes that are about to arrive WITH content —
     // a bootstrap download (a fresh device joining a 20,000-note vault used to
@@ -4875,7 +6177,7 @@ export class VaultRegistry {
           // wrong "server-only" verdict cost nothing (see above), and its boolean
           // says whether THIS pass created the file, so an existing real note is
           // never touched by the hydrate below.
-          const created = await ipc.writeNoteIfMissing(rp, "", this.epoch());
+          const created = await ipc.writeNoteIfMissing(rp, "", this.epoch(), this.byPath.get(rp)?.docId);
           // A path that already held a file is not a change: claiming one made a
           // pull with nothing to do report "changed" (and re-read the registry,
           // and refresh the UI) on every pass it ran.
@@ -4962,6 +6264,28 @@ export class VaultRegistry {
     //    leave when the file leaves (see `applyInbound`).
     for (const [docId, rp] of this.byDocId) this.baselineDocs.set(docId, rp);
     this.baselineVaultId = vaultId;
+    // …and each item's own spelling wherever disk and server now spell it the
+    // same (`caseSpelling.ts`). Here, not only in the spelling step: a note
+    // registered or arriving in this pass had no row there yet, and a
+    // capitals-only rename made before the next pass found nothing to judge.
+    {
+      const own = (p: string) => p.slice(p.lastIndexOf("/") + 1).normalize("NFC");
+      const diskNotesExact = new Set(notes.map((n) => n.path));
+      const diskFoldersExact = new Set(folders.map((f) => f.path));
+      const listedNote = new Map(serverNotes.map((n) => [noteDocId(n), noteRelPath(n)] as const));
+      const listedFolder = new Map(serverFolders.map((f) => [f.id, f.path] as const));
+      // Not listed yet = registered by this pass under the path we sent.
+      for (const [docId, rp] of this.byDocId) {
+        const sp = listedNote.has(docId) ? listedNote.get(docId) : rp;
+        if (!sp) continue;
+        const here = diskNotesExact.has(rp) || this.pendingFromBootstrap.has(pathKey(rp)) || this.materialized.has(rp);
+        if (here && own(rp) === own(sp)) this.spellings.set(docId, own(sp));
+      }
+      for (const [fp, id] of this.folderByPath) {
+        const sp = listedFolder.get(id) ?? fp;
+        if (diskFoldersExact.has(fp) && own(fp) === own(sp)) this.spellings.set(id, own(sp));
+      }
+    }
     // Flushed, not just touched: the baseline is only useful to the NEXT run, so
     // one that never reaches disk is one inbound reconciliation that silently
     // can't happen after a relaunch.
@@ -4970,6 +6294,20 @@ export class VaultRegistry {
     // The run is over, so the short idle window comes back — and the flush above
     // means nothing is owed across the switch.
     checkpoint.setBulk(false);
+    // A folder this pass registered that is already gone from disk again (made
+    // and deleted within a second): its removal came while it was unmapped and
+    // was dropped, so without this the next pull re-created it, empty, on
+    // every device.
+    const createdFolders = missingFolders
+      .map((f) => f.path)
+      .filter((p) => !hadFolder.has(p) && this.folderByPath.has(p));
+    if (createdFolders.length > 0) {
+      try {
+        this.host?.foldersRegistered?.(createdFolders);
+      } catch (e) {
+        console.warn("[registry] foldersRegistered listener threw", e);
+      }
+    }
     perf.mark("reconcile-done");
     return mutated;
   }
@@ -5007,7 +6345,21 @@ export class VaultRegistry {
     }
     for (const depth of [...byDepth.keys()].sort((a, b) => a - b)) {
       if (this.stopRun()) break;
-      if (await this.registerFolderChunks(vaultId, chunked(byDepth.get(depth)!, BATCH_MAX_FOLDERS), checkpoint)) {
+      // Only folders whose parent the server holds (registered before this
+      // pass or at the depth above): a parent refused for ANY reason used to
+      // send its whole subtree anyway, every pass, each one answered "No
+      // folder at …" (production, 2026-11-20 → 27: ~9,000 refusals, 131 a
+      // batch, hourly, from one vault). The per-level path below has always
+      // held them back with the folder they sit in.
+      const all = byDepth.get(depth)!;
+      const level = all.filter((f) => {
+        if (this.isHeldRefusal(f.path)) return false;
+        const parent = parentDir(f.path);
+        return !parent || this.folderByPath.has(parent) || this.folderByPath.has(this.canonicalFolderPath(parent) ?? parent);
+      });
+      for (let i = level.length; i < all.length; i++) this.sink.item("failed");
+      if (level.length === 0) continue;
+      if (await this.registerFolderChunks(vaultId, chunked(level, BATCH_MAX_FOLDERS), checkpoint)) {
         mutated = true;
       }
     }
@@ -5101,6 +6453,11 @@ export class VaultRegistry {
     list: ReadonlyArray<{ docId: string; sv: Uint8Array | null; seed: NoteSeedState }>,
   ): Promise<void> {
     const hook = this.host?.noteSeeded;
+    // The server has answered for every one of these: it holds the state we
+    // sent. Settling is one note at a time and each does disk work, so a batch
+    // of 40 took several seconds, and a file deleted meanwhile was refused as
+    // "never confirmed" and came back for everyone.
+    for (const { docId } of list) this.seedAnswered.add(docId);
     for (const { docId, sv, seed } of list) {
       try {
         if (hook) await hook.call(this.host, docId, sv, seed);
@@ -5110,8 +6467,29 @@ export class VaultRegistry {
         }
       } catch (e) {
         console.warn(`[registry] settling the one-step create of ${docId} failed`, e);
+      } finally {
+        this.seedAnswered.delete(docId);
       }
     }
+  }
+
+  /** Notes whose one-step create the server answered, not yet settled here. */
+  private readonly seedAnswered = new Set<string>();
+  /**
+   * Notes this device created on the server in this session WITHOUT state (not
+   * indexed yet, or the state could not be built): the server row is empty and
+   * nothing else holds content for it, so deleting it loses nothing. Refused as
+   * "never confirmed", the file came back empty on every device.
+   */
+  private readonly registeredBlank = new Set<string>();
+
+  /**
+   * Does the server hold this note's content? {@link isPushed}, or a one-step
+   * create the server has answered and this device is still settling. Only for
+   * the disk-delete gate: a delete of such a note is a real delete.
+   */
+  serverHoldsContent(docId: string): boolean {
+    return this.pushed.has(docId) || this.seedAnswered.has(docId) || this.registeredBlank.has(docId);
   }
 
   /** Hand the session the ids that need an HTTP pull-then-merge. */
@@ -5145,12 +6523,20 @@ export class VaultRegistry {
       async (outerGroup) => {
         // States are built per outer group, so memory stays at
         // REGISTRY_CONCURRENCY × 100 notes rather than the whole import.
-        const seeds = oneStep ? await this.buildSeeds(outerGroup, ctx.idByPath) : new Map<string, NoteSeedState>();
+        const gone = new Set<string>();
+        const seeds = oneStep ? await this.buildSeeds(outerGroup, ctx.idByPath, gone) : new Map<string, NoteSeedState>();
+        // A file deleted between the listing and its state build is not a new
+        // note. Registered without state it became an EMPTY note on the server,
+        // its disk delete was refused as "never confirmed", and every teammate
+        // got an empty copy of a file that no longer existed anywhere.
+        for (const _ of gone) this.sink.item("ok");
+        const live = gone.size > 0 ? outerGroup.filter((n) => !gone.has(n.path)) : outerGroup;
+        if (live.length === 0) return;
         const groups = oneStep
           ? packSeedChunks(
-              outerGroup.map((n) => ({ n, stateBytes: seeds.get(n.path)?.state.byteLength ?? 0 })),
+              live.map((n) => ({ n, stateBytes: seeds.get(n.path)?.state.byteLength ?? 0 })),
             ).map((c) => c.map((x) => x.n))
-          : [outerGroup];
+          : [live];
         for (const group of groups) {
           if (this.stopRun()) return;
           if (await this.sendNoteGroup(vaultId, group, seeds, ctx)) mutated = true;
@@ -5179,6 +6565,7 @@ export class VaultRegistry {
   private async buildSeeds(
     group: TreeNode[],
     idByPath: Map<string, string>,
+    gone?: Set<string>,
   ): Promise<Map<string, NoteSeedState>> {
     const seeds = new Map<string, NoteSeedState>();
     const build = this.host?.buildNoteState;
@@ -5187,13 +6574,23 @@ export class VaultRegistry {
       group,
       async (n) => {
         const docId = idByPath.get(n.path);
-        if (!docId) return;
+        if (!docId) {
+          // Not indexed yet (a file written a moment ago): it registers without
+          // state and its text follows later. Unless it is already gone again.
+          if (gone && !(await ipc.noteExists(n.path, this.epoch()).catch(() => true))) gone.add(n.path);
+          return;
+        }
         try {
           const seed = await build.call(this.host, docId, n.path);
           if (seed && seed.state.byteLength > 0 && seed.state.byteLength <= SEED_SINGLE_MAX_BYTES) {
             seeds.set(n.path, seed);
           }
         } catch (e) {
+          // Gone from disk since the listing: nothing to register (see the caller).
+          if (gone && !(await ipc.noteExists(n.path, this.epoch()).catch(() => true))) {
+            gone.add(n.path);
+            return;
+          }
           console.warn(`[registry] couldn't build state for ${n.path}; registering without it`, e);
         }
       },
@@ -5325,6 +6722,9 @@ export class VaultRegistry {
               !!seed,
               !!localDocId && res.docId === localDocId,
             );
+            if (!seed && res.status === "created" && !this.pushed.has(res.docId)) {
+              this.registeredBlank.add(res.docId);
+            }
             if (next === "seeded" && seed) {
               seededNow.push({ docId: res.docId, sv: base64ToBytes(res.sv), seed });
             } else if (next === "merge") {
@@ -5387,7 +6787,24 @@ export class VaultRegistry {
    * download ends however it ends; calling it with nothing pending is free.
    * Returns whether it created anything.
    */
-  async materializePendingFromBootstrap(): Promise<boolean> {
+  materializePendingFromBootstrap(): Promise<boolean> {
+    if (this.pendingFromBootstrap.size === 0) return Promise.resolve(false);
+    // In pull order, like a rules change. Run beside a pull, it resolved a
+    // doc's path while that pull was deleting the doc: the pull found no file
+    // to remove and unmapped it, then this create-only write landed, leaving
+    // an empty orphan at the old name until the next pass (a teammate's note
+    // created, renamed and deleted within ~2 s). After the pull, a deleted or
+    // moved doc resolves to nothing or to its new path.
+    const step = () => this.materializePendingNow();
+    const run = this.pullChain.then(step, step);
+    this.pullChain = run.then(
+      () => false,
+      () => false,
+    );
+    return run;
+  }
+
+  private async materializePendingNow(): Promise<boolean> {
     if (this.pendingFromBootstrap.size === 0) return false;
     const epoch = this.pendingFromBootstrapEpoch;
     const docIds = [...this.pendingFromBootstrapByDoc.keys()];
@@ -5507,6 +6924,531 @@ export class VaultRegistry {
   isHiddenPath(relPath: string): boolean {
     const key = pathKey(relPath);
     return this.hiddenPaths.has(key) || this.revokedKept.has(key);
+  }
+
+  // ---- Sync rules (#401) --------------------------------------------------
+  //
+  // One vault-wide setting (owners/admins) for which paths no device syncs.
+  // An item the rules hide is PARKED: it leaves `byPath`/`byDocId`/`fileByPath`
+  // and the baseline, so no step of a pull, the delete drain, the content run
+  // or the vault channel can act on it — never deleted, revoked, materialized
+  // or pushed. Its file stays on disk exactly as it was and its local CRDT
+  // stays in SQLite; when the rule goes, it returns under the SAME doc_id
+  // (`rebindNoteId`) and any edit made meanwhile goes up through the ordinary
+  // external-edit route. The server copy is untouched for everyone.
+
+  /**
+   * Install the rules Rust walks with. The caller then calls
+   * {@link parkExcluded} BEFORE Rust starts hiding the paths (a mapped note
+   * that vanishes from the tree while still mapped would read as missing), and
+   * pulls only after Rust installed them (an un-parked note needs its index
+   * row back for `rebindNoteId`). `docSession.applySyncRules` keeps that order.
+   */
+  setSyncRules(rules: SyncRuleSet): void {
+    this.rules = rules;
+    // What every "does this format sync?" question reads (formats.ts).
+    setEnabledOptIns(
+      (Object.keys(rules.types) as OptInGroup[]).filter((g) => rules.types[g]),
+    );
+    // And what every "may this folder name sync?" question reads.
+    setFolderSwitches(rules.folders);
+  }
+
+  syncRules(): SyncRuleSet {
+    return this.rules;
+  }
+
+  /**
+   * Swap the rules in pull order: no pull runs between "TS parks what the new
+   * rules hide" and "Rust hides it" (`install`). A failed install puts the old
+   * rules back, so the two layers never disagree about what is visible.
+   */
+  changeRules(rules: SyncRuleSet, install: () => Promise<void>): Promise<void> {
+    const previous = this.rules;
+    const step = async () => {
+      this.setSyncRules(rules);
+      this.parkExcluded();
+      try {
+        await install();
+      } catch (e) {
+        this.setSyncRules(previous);
+        throw e;
+      }
+    };
+    const run = this.pullChain.then(step, step);
+    this.pullChain = run.then(
+      () => false,
+      () => false,
+    );
+    return run;
+  }
+
+  /** Does the vault's rules hide this path (as a file or a folder)? */
+  isExcludedPath(relPath: string): boolean {
+    if (!relPath) return false;
+    if (this.typeHidden(relPath)) return true;
+    // A dot or build folder the vault switched off again: what synced under
+    // it is parked, never read as deleted.
+    if (hasHiddenSegment(relPath, this.rules.folders)) return true;
+    if (this.rules.isEmpty) return false;
+    return this.rules.excludes(relPath, false) || this.rules.excludes(relPath, true);
+  }
+
+  /**
+   * A file of an optional type whose group this vault has not switched on
+   * (formats.ts `optIn`). Treated exactly like a hidden path, so turning a
+   * group OFF parks what synced under it instead of reading as deletes.
+   * Never the root `attachments/` store: an embedded drop of any openable
+   * type syncs there as before.
+   */
+  private typeHidden(relPath: string): boolean {
+    if (relPath.toLowerCase().startsWith("attachments/")) return false;
+    const group = formatFor(relPath)?.optIn;
+    return !!group && !this.rules.types[group];
+  }
+
+  /** Is anything at all hidden beyond the fixed floor? The fast paths below
+   *  skip their walk only when not. An optional group left off counts: a file
+   *  of that type may still be mapped from when it was on. */
+  private rulesHideNothing(): boolean {
+    return (
+      this.rules.isEmpty &&
+      this.rules.types.code &&
+      this.rules.types.extra &&
+      this.rules.folders.hidden &&
+      this.rules.folders.build
+    );
+  }
+
+  /** Is this note or `files` id set aside by the rules? Every receiver that
+   *  is handed ids by the server (`ready.empty/behind/revoked`, tombstones)
+   *  asks this before acting. */
+  isParked(id: string): boolean {
+    return this.parkedDocs.has(id) || this.parkedFiles.has(id) || this.frozenFiles.has(id);
+  }
+
+  /** How much the rules set aside on this computer. */
+  parkedCount(): { notes: number; files: number } {
+    return { notes: this.parkedDocs.size, files: this.parkedFiles.size + this.frozenFiles.size };
+  }
+
+  /** Folders kept on this disk after access to them ended, because they still
+   *  hold files that never synced (`revokedFolders`): the sidebar tags them Local. */
+  keptFolderPaths(): string[] {
+    return [...this.revokedFolders.keys()];
+  }
+
+  /** Visible binaries kept here unsynced because a teammate moved them into a
+   *  hidden folder: the sidebar tags them Local. */
+  frozenFilePaths(): string[] {
+    return [...this.frozenFiles.values()];
+  }
+
+  isFrozenPath(relPath: string): boolean {
+    if (this.frozenFiles.size === 0) return false;
+    const key = pathKey(relPath);
+    for (const p of this.frozenFiles.values()) if (pathKey(p) === key) return true;
+    return false;
+  }
+
+  private adoptParked(rec: VaultSyncConfig["parked"]): void {
+    const take = (src: Record<string, string> | undefined, into: Map<string, string>) => {
+      for (const [id, rp] of Object.entries(src ?? {})) {
+        if (typeof rp === "string" && rp && typeof id === "string" && id) into.set(id, rp);
+      }
+    };
+    take(rec?.docs, this.parkedDocs);
+    take(rec?.files, this.parkedFiles);
+    take(rec?.frozenFiles, this.frozenFiles);
+    // A config can name the same note in `docs` too (written before the park
+    // reached disk): parked wins, the mapping goes.
+    for (const [docId, rp] of this.parkedDocs) {
+      if (this.byDocId.get(docId) === rp) {
+        this.byPath.delete(rp);
+        this.byDocId.delete(docId);
+      }
+    }
+  }
+
+  private parkDoc(docId: string, relPath: string): void {
+    if (this.byPath.get(relPath)?.docId === docId) this.byPath.delete(relPath);
+    const at = this.byDocId.get(docId);
+    if (at !== undefined) {
+      if (this.byPath.get(at)?.docId === docId) this.byPath.delete(at);
+      this.byDocId.delete(docId);
+    }
+    this.byPathCi = null;
+    // Out of the baseline too: a baseline doc absent from the (filtered)
+    // listing with no tombstone is exactly what inbound reads as a revocation.
+    this.baselineDocs.delete(docId);
+    this.parkedDocs.set(docId, relPath);
+    void this.host?.releaseDoc(docId);
+    this.host?.noteParked?.(docId, relPath);
+  }
+
+  /**
+   * Set aside every mapped note and binary the current rules hide. Synchronous
+   * and offline: no server call, no disk write. Returns how many moved.
+   */
+  parkExcluded(): number {
+    if (this.rulesHideNothing()) return 0;
+    let n = 0;
+    for (const [rp, m] of [...this.byPath]) {
+      if (!this.isExcludedPath(rp)) continue;
+      this.parkDoc(m.docId, rp);
+      n++;
+    }
+    for (const [rp, id] of [...this.fileByPath]) {
+      if (!this.isExcludedPath(rp)) continue;
+      this.fileByPath.delete(rp);
+      this.parkedFiles.set(id, rp);
+      n++;
+    }
+    for (const rp of [...this.folderByPath.keys()]) {
+      if (this.isExcludedPath(rp)) this.folderByPath.delete(rp);
+    }
+    if (n > 0) {
+      this.persist();
+      this.notifyMapChanged();
+    }
+    return n;
+  }
+
+  /** A mapped note was moved on THIS disk into a hidden folder (the delete
+   *  drain paired it by content): park it at its new path, no server call. */
+  parkMovedOut(docId: string, from: string, to: string): void {
+    if (this.byDocId.get(docId) !== from && this.byPath.get(from)?.docId !== docId) return;
+    this.parkDoc(docId, to);
+    this.persist();
+    this.notifyMapChanged();
+  }
+
+  /** The binary twin of {@link parkMovedOut}. False when `from` maps no file. */
+  parkMovedFile(from: string, to: string): boolean {
+    const id = this.fileByPath.get(from);
+    if (!id) return false;
+    this.fileByPath.delete(from);
+    this.parkedFiles.set(id, to);
+    this.persist();
+    this.notifyMapChanged();
+    return true;
+  }
+
+  /** Notes whose listing entry this pass keeps despite a hidden server path:
+   *  a teammate's move into a hidden folder this device could not follow, so
+   *  inbound skips the move (as for a path Windows cannot hold) and the note
+   *  stays where it is. Reset per partition. */
+  private rulesKeep = new Set<string>();
+  /** Listing paths this pass rewrote after telling the server about a move
+   *  made while the note was hidden. Reset per partition. */
+  private rulesPathOverride = new Map<string, string>();
+
+  /** The note listing as this device may act on it. */
+  private filterServerNotes(notes: RegisteredNote[]): RegisteredNote[] {
+    if (this.rulesHideNothing() && this.parkedDocs.size === 0 && this.rulesPathOverride.size === 0) {
+      return notes;
+    }
+    const out: RegisteredNote[] = [];
+    for (const n of notes) {
+      const id = noteDocId(n);
+      const override = this.rulesPathOverride.get(id);
+      if (override) {
+        out.push({ ...n, relPath: override, rel_path: override } as RegisteredNote);
+        continue;
+      }
+      if (this.parkedDocs.has(id)) continue;
+      const rp = noteRelPath(n);
+      if (rp && this.isExcludedPath(rp) && !this.rulesKeep.has(id)) continue;
+      out.push(n);
+    }
+    return out;
+  }
+
+  /**
+   * The blob listing as this device may act on it (the file-sync pass and the
+   * binary delete queue both read through this). A binary a teammate moved
+   * into a hidden folder is FROZEN: this device keeps its copy at the visible
+   * path, stops syncing it and tags it Local; it thaws when the rules stop
+   * hiding the server path, and the ordinary three-way pass follows the move.
+   */
+  filterBlobListing<T extends ServerBlobLike>(blobs: T[]): T[] {
+    if (this.rulesHideNothing() && this.parkedFiles.size === 0 && this.frozenFiles.size === 0) {
+      return blobs;
+    }
+    const out: T[] = [];
+    let changed = false;
+    for (const b of blobs) {
+      const id = b.docId ?? null;
+      const hidden = !!b.relPath && this.isExcludedPath(b.relPath);
+      if (id && this.frozenFiles.has(id)) {
+        if (hidden) continue;
+        const kept = this.frozenFiles.get(id)!;
+        this.frozenFiles.delete(id);
+        if (!this.fileByPath.has(kept)) this.fileByPath.set(kept, id);
+        changed = true;
+        out.push(b);
+        continue;
+      }
+      if (id && this.parkedFiles.has(id)) continue;
+      if (!hidden) {
+        out.push(b);
+        continue;
+      }
+      if (id) {
+        for (const [rp, fid] of this.fileByPath) {
+          if (fid !== id || this.isExcludedPath(rp)) continue;
+          this.fileByPath.delete(rp);
+          this.frozenFiles.set(id, rp);
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (changed) {
+      this.persist();
+      this.notifyMapChanged();
+    }
+    return out;
+  }
+
+  /**
+   * The rules step at the top of every pull: park what the rules now hide,
+   * return what they stopped hiding, follow a teammate's move INTO a hidden
+   * folder (then park it), and hand back the listings with every hidden or
+   * parked entry taken out — so nothing below this point ever sees them.
+   */
+  private async partitionByRules(
+    vaultId: string,
+    tree: FullTree,
+    serverFolders: FolderRegistry["folders"],
+    serverNotes: RegisteredNote[],
+  ): Promise<{ serverFolders: FolderRegistry["folders"]; serverNotes: RegisteredNote[]; changedDisk: boolean }> {
+    this.rulesKeep = new Set();
+    this.rulesPathOverride = new Map();
+    if (
+      this.rulesHideNothing() &&
+      this.parkedDocs.size === 0 &&
+      this.parkedFiles.size === 0
+    ) {
+      return { serverFolders, serverNotes, changedDisk: false };
+    }
+    this.parkExcluded();
+    let changedDisk = false;
+    let dirty = false;
+    const onDisk = new Set(flattenTree(tree).notes.map((n) => pathKey(n.path)));
+    const serverPathOf = new Map<string, string | undefined>(
+      serverNotes.map((n) => [noteDocId(n), noteRelPath(n)] as const),
+    );
+    const epoch = this.epoch();
+
+    // 1. Return what the rules no longer hide, under the same doc_id.
+    for (const [docId, rp] of [...this.parkedDocs]) {
+      if (this.isExcludedPath(rp)) continue;
+      this.parkedDocs.delete(docId);
+      dirty = true;
+      // Gone from disk while hidden: the server row materializes as usual.
+      if (!onDisk.has(pathKey(rp)) || this.byPath.has(rp)) continue;
+      try {
+        await ipc.rebindNoteId(rp, docId, epoch);
+      } catch (e) {
+        console.warn(`[registry] could not restore the id of ${rp}`, e);
+      }
+      if (this.stale()) return { serverFolders, serverNotes: [], changedDisk };
+      const sp = serverPathOf.get(docId);
+      if (sp && !samePath(sp, rp) && !onDisk.has(pathKey(sp))) {
+        // Moved on THIS disk while hidden (e.g. into the hidden folder in
+        // Finder, then the rule went): tell the server, like a Finder rename.
+        this.setMapping(sp, docId, vaultId);
+        this.baselineDocs.set(docId, sp);
+        const moved = await this.moveOnServer(sp, rp, { reportRefusal: true });
+        if (this.stale()) return { serverFolders, serverNotes: [], changedDisk };
+        if (moved.ok) {
+          this.baselineDocs.set(docId, rp);
+          this.rulesPathOverride.set(docId, rp);
+        }
+      } else {
+        this.setMapping(rp, docId, vaultId);
+        this.baselineDocs.set(docId, rp);
+      }
+      // Whatever was typed into it while hidden goes up now.
+      this.host?.parkedReturned?.(docId, this.byDocId.get(docId) ?? rp);
+    }
+    for (const [id, rp] of [...this.parkedFiles]) {
+      if (this.isExcludedPath(rp)) continue;
+      this.parkedFiles.delete(id);
+      if (!this.fileByPath.has(rp)) this.fileByPath.set(rp, id);
+      dirty = true;
+    }
+
+    // 2. A teammate moved a note this device maps into a hidden folder:
+    //    follow it there (id kept, marked our own move), then park it. Left
+    //    alone, the old file would read as a new note on the next pass.
+    for (const n of serverNotes) {
+      const rp = noteRelPath(n);
+      const id = noteDocId(n);
+      if (!rp || !this.isExcludedPath(rp)) continue;
+      const from = this.byDocId.get(id);
+      if (!from || this.isExcludedPath(from) || !onDisk.has(pathKey(from))) continue;
+      await this.host?.releaseDoc(id);
+      if (this.stale()) return { serverFolders, serverNotes: [], changedDisk };
+      this.noteOwnMove(from, rp);
+      try {
+        await ipc.renamePath(from, rp, epoch, { allowExcludedTarget: true });
+      } catch (e) {
+        // Could not follow (the target exists, say): keep it where it is,
+        // still mapped. Inbound skips the move like a path Windows can't hold.
+        console.warn(`[registry] could not follow ${from} into a folder that doesn't sync`, e);
+        this.rulesKeep.add(id);
+        continue;
+      }
+      if (this.stale()) return { serverFolders, serverNotes: [], changedDisk };
+      changedDisk = true;
+      this.parkDoc(id, rp);
+      dirty = true;
+    }
+    if (dirty) {
+      this.persist();
+      this.notifyMapChanged();
+    }
+    // Access ended for team files the rules hide: they leave this disk like
+    // any other revoked file (membership loss already removed them).
+    if (await this.revokeParked(vaultId, serverNotes)) changedDisk = true;
+    if (this.stale()) return { serverFolders, serverNotes: [], changedDisk };
+    return {
+      serverFolders: serverFolders.filter((f) => !this.isExcludedPath(f.path)),
+      serverNotes: this.filterServerNotes(serverNotes),
+      changedDisk,
+    };
+  }
+
+  /**
+   * Rule-hidden copies of TEAM notes and files whose access ended. Parking
+   * keeps them out of every step that could delete, so without this a person
+   * set to No access kept the team's `.github/` workflows, `node_modules`
+   * leftovers and the like on disk. Three locks, each one enough to keep a
+   * file: a fresh access change on a live session (`revocationAuthority`), the
+   * listing no longer naming a parked note, and the server's own resolver
+   * (`access-check`, different SQL) answering `none` for it. Any failed check
+   * keeps everything; a failed removal keeps that file and its parking.
+   */
+  /**
+   * The server's own resolver (`access-check`) on ids this device knows: the
+   * subset this user can no longer read. Used by the file pass before it
+   * uploads a known file the server stopped listing. A throw means "no answer".
+   */
+  async noAccessIds(ids: readonly string[]): Promise<Set<string>> {
+    const vaultId = this.serverVaultId;
+    if (!vaultId) throw new Error("no vault");
+    const none = new Set<string>();
+    for (let i = 0; i < ids.length; i += ACCESS_CHECK_MAX) {
+      for (const id of await this.api.accessCheck(vaultId, ids.slice(i, i + ACCESS_CHECK_MAX))) none.add(id);
+    }
+    return none;
+  }
+
+  private async revokeParked(vaultId: string, listed: RegisteredNote[]): Promise<boolean> {
+    if (this.parkedDocs.size + this.parkedFiles.size === 0) return false;
+    if (this.host?.revocationAuthority?.() !== true) return false;
+    const listedIds = new Set(listed.map((n) => noteDocId(n)));
+    const ids = [
+      ...[...this.parkedDocs.keys()].filter((id) => !listedIds.has(id)),
+      ...this.parkedFiles.keys(),
+    ];
+    if (ids.length === 0) return false;
+    const none = new Set<string>();
+    try {
+      for (let i = 0; i < ids.length; i += ACCESS_CHECK_MAX) {
+        for (const id of await this.api.accessCheck(vaultId, ids.slice(i, i + ACCESS_CHECK_MAX))) none.add(id);
+        if (this.stopRun()) return false;
+      }
+    } catch (e) {
+      console.warn("[sync] could not confirm access for rule-hidden files; kept them", reasonOf(e));
+      return false;
+    }
+    // A rule-hidden file never uploads, so any of these may hold edits made
+    // here: the same second look a revoked note with unsent work gets, after
+    // `REVOKE_UNSENT_SETTLE_MS`, so a quick No access flip back keeps them
+    // all. Unanswered or readable again ⇒ kept. A binary whose bytes this
+    // device never confirmed upstream is kept too (`removeRevokedBinary`).
+    const first = ids.filter((id) => none.has(id) && (this.parkedDocs.has(id) || this.filesConfirmed.has(id)));
+    if (first.length === 0) return false;
+    const { kept } = await this.recheckUnsentRevocations(
+      vaultId,
+      first.map((docId) => ({ docId }) as InboundTrash),
+    );
+    if (this.stopRun()) return false;
+    const gone = first
+      .filter((id) => !kept.has(id) && (this.parkedDocs.has(id) || this.parkedFiles.has(id)))
+      .map((id) => ({ id, doc: this.parkedDocs.has(id), path: this.parkedDocs.get(id) ?? this.parkedFiles.get(id)! }));
+    if (gone.length === 0) return false;
+    let removedCount = 0;
+    const removed: typeof gone = [];
+    for (let i = 0; i < gone.length; i += 64) {
+      const chunk = gone.slice(i, i + 64);
+      // BEFORE the removal: the watcher's echo is ours, never a user delete.
+      this.markOwnRemovals(chunk.map((g) => g.path));
+      for (const g of chunk) if (!g.doc) this.host?.suppressBinaryDelete?.(g.path);
+      let outcomes: Array<{ path: string; error: string | null }>;
+      try {
+        outcomes = await ipc.deleteFilesBatch(
+          chunk.map((g) => ({ path: g.path, docId: g.doc ? g.id : null })),
+          this.epoch(),
+          { allowExcluded: true },
+        );
+      } catch (e) {
+        for (const g of chunk) this.forgetOwnRemoval(g.path);
+        if (ipc.isVaultMismatch(e) || this.stale()) break;
+        console.warn("[sync] could not remove rule-hidden files after access ended; kept them", reasonOf(e));
+        continue;
+      }
+      if (this.stale()) break;
+      const byPath = new Map(outcomes.map((o) => [o.path, o]));
+      for (const g of chunk) {
+        const out = byPath.get(g.path);
+        if (!out || out.error) {
+          this.forgetOwnRemoval(g.path);
+          console.warn(`[sync] ${g.path} stays: ${out?.error ?? "no result"}`);
+          continue;
+        }
+        removedCount++;
+        removed.push(g);
+        this.authoredDocs.delete(g.id);
+        if (g.doc) {
+          this.parkedDocs.delete(g.id);
+          this.baselineDocs.delete(g.id);
+          this.host?.noteRemoved(g.id, g.path, null, "revoked", true);
+        } else {
+          this.parkedFiles.delete(g.id);
+          this.host?.fileRemoved?.(g.id, g.path, null);
+        }
+      }
+    }
+    if (removedCount === 0) return false;
+    // The folders those files emptied go too, deepest first and only when
+    // empty: the rule hides them from the folder pass, which is how a whole
+    // hidden tree of empty folders used to stay behind. A folder that still
+    // holds anything (this person's own files) stays.
+    const dirs = new Set<string>();
+    for (const g of removed) {
+      const parts = g.path.split("/");
+      for (let i = parts.length - 1; i > 0; i--) dirs.add(parts.slice(0, i).join("/"));
+    }
+    const ordered = [...dirs].sort((a, b) => b.split("/").length - a.split("/").length);
+    let foldersRemoved = 0;
+    for (const dir of ordered) {
+      if (this.stale()) break;
+      try {
+        if (await ipc.deleteFolderIfEmpty(dir, this.epoch(), { allowExcluded: true })) foldersRemoved++;
+      } catch (e) {
+        if (ipc.isVaultMismatch(e)) break;
+      }
+    }
+    console.info(
+      `[sync] access ended: removed ${removedCount} rule-hidden file(s) the team holds and ${foldersRemoved} emptied folder(s)`,
+    );
+    this.persist();
+    this.notifyMapChanged();
+    return true;
   }
 
   registerNote(
@@ -5677,16 +7619,440 @@ export class VaultRegistry {
    * whole subtree of paths) and a single note. doc_ids never change — only the
    * path columns move — so open docs and backlinks survive (spec invariant).
    */
-  async renamePath(oldPath: string, newPath: string): Promise<boolean> {
+  /** A present folder changed on disk: look for a swap on the next pass. */
+  hintFolderSwapCheck(): void {
+    this.swapHints = true;
+    this.swapHintAt = Date.now();
+  }
+
+  /** A swap check is due and no pass has run it yet (bounded: 15 s). Local
+   *  pushes and the disk-delete drain wait for it, or each note of a swapped
+   *  pair would go up as an edit or a move of its own first. */
+  swapCheckOwed(): boolean {
+    // While a check runs too: it spends the hint before its server call, and a
+    // teammate's update landing in that call must still wait for the remap, or
+    // it is written at the old path, over the other folder's same-named note.
+    return this.swapChecking || (this.swapHints && Date.now() - this.swapHintAt < 15_000);
+  }
+
+  /** A swap check is between reading the hint and finishing its remap. */
+  private swapChecking = false;
+
+  /**
+   * Two mapped folders that traded names on this disk become ONE server swap
+   * (`POST /api/folders/swap`), so each folder id, and the sharing on it,
+   * stays with its own notes. Refused, the two folders are put back where the
+   * team has them. True when the maps changed.
+   */
+  private async pairFolderSwaps(
+    folders: ReadonlyArray<{ path: string }>,
+    serverFolders: RegisteredFolder[],
+    serverNotes: RegisteredNote[],
+    titles: () => Promise<ipc.NoteTitle[]>,
+  ): Promise<boolean> {
+    const owed = this.swapHints || !this.swapCheckedOnce;
+    // Spent only once the check has really looked, or can never look. A pass
+    // that bailed out before that (a stale pass, the index or the health call
+    // failing for a moment) used to spend it anyway, and the swapped notes then
+    // went up one by one: each folder's sharing stayed with its NAME, so a
+    // member read the other folder's notes. A kept hint asks for another pass a
+    // second later, at most SWAP_CHECK_MAX_RETRIES times.
+    const spend = () => {
+      this.swapHints = false;
+      this.swapCheckedOnce = true;
+      this.swapCheckRetries = 0;
+      return false;
+    };
+    const keep = (why: string) => {
+      if (++this.swapCheckRetries > SWAP_CHECK_MAX_RETRIES) {
+        console.warn(`[registry] folder swap check given up: ${why}`);
+        return spend();
+      }
+      console.info(`[registry] folder swap check deferred: ${why}`);
+      this.host?.pullAfter?.(1_000);
+      return false;
+    };
+    if (!owed || this.folderByPath.size < 2) return spend();
+    const diskCi = new Set(folders.map((f) => pathKey(f.path)));
+    const serverPathById = new Map(serverFolders.map((f) => [f.id, f.path] as const));
+    const present = [...this.folderByPath]
+      .filter(([p, id]) => diskCi.has(pathKey(p)) && samePath(serverPathById.get(id) ?? "", p))
+      .map(([path, id]) => ({ id, path }));
+    if (present.length < 2) return this.swapHints ? keep("a folder is not where the server has it") : spend();
+    const features = await this.host?.serverFeatures?.();
+    if (this.stale()) return keep("the pass ended");
+    // An empty answer is "unknown" (the health call failed): look again.
+    if (!features || features.size === 0) return keep("server features unknown");
+    if (!features.has(FOLDER_SWAP)) return spend();
+    let rows: ipc.NoteTitle[];
+    try {
+      rows = await titles();
+    } catch {
+      return keep("the index could not be read");
+    }
+    if (this.stale()) return keep("the pass ended");
+    const at = new Map(rows.map((r) => [r.id, r.path] as const));
+    const notes = [...this.byPath].map(([relPath, m]) => ({ relPath, docId: m.docId }));
+    let evidence: { bases: Array<[string, string]>; files: Array<[string, string]> } | null = null;
+    try {
+      evidence = await ipc.contentEvidence(notes.map((n) => n.docId), this.epoch());
+    } catch (e) {
+      if (ipc.isVaultMismatch(e)) return keep("the vault changed");
+    }
+    if (this.stale()) return keep("the pass ended");
+    spend();
+    const bases = new Map(evidence?.bases ?? []);
+    const shas = new Map((evidence?.files ?? []).map(([p, s]) => [pathKey(p), s] as const));
+    const rings = findFolderRings({
+      folders: present,
+      notes,
+      indexPathOf: (id) => at.get(id),
+      baseOf: (id) => bases.get(id),
+      shaAt: (p) => shas.get(pathKey(p)),
+    }).filter((r) => r.length === 2 || features.has(FOLDER_CYCLE));
+    console.info(`[registry] folder swap check: ${present.length} folders, ${rings.length} ring(s)`);
+    let changed = false;
+    for (const ring of rings) {
+      if (this.stopRun() || this.stale()) break;
+      // ring[i]'s notes now sit where ring[i + 1] was.
+      const n = ring.length;
+      const within = (p: string, root: string) => pathKey(p) === pathKey(root) || pathKey(p).startsWith(pathKey(root) + "/");
+      const move = (p: string) => {
+        const i = ring.findIndex((f) => within(p, f.path));
+        return i < 0 ? p : ring[(i + 1) % n]!.path + p.slice(ring[i]!.path.length);
+      };
+      const label = ring.map((f) => f.path).join(n === 2 ? " ⇄ " : " → ");
+      const moving = [...this.byPath]
+        .filter(([rp]) => ring.some((f) => within(rp, f.path)))
+        .map(([rp, m]) => ({ rp, docId: m.docId }));
+      try {
+        if (n === 2) await this.api.swapFolders(ring[0]!.id, ring[1]!.id);
+        else await this.api.cycleFolders(ring.map((f) => f.id));
+      } catch (e) {
+        if (ipc.isVaultMismatch(e) || this.stale()) return changed;
+        if (!isMoveRefusal(e)) {
+          console.warn(`[registry] ${label}: couldn't move the folders on the server`, e);
+          continue;
+        }
+        // Refused (view only, not the creator): the team keeps its folders, so
+        // this disk puts them back. Index rows first: a note named alike in
+        // them kept its row at its old path, and the renames below carry rows
+        // with their folders, so each would end up naming another file.
+        try {
+          await ipc.swapNoteIds(moving.map((m) => ({ docId: m.docId, path: move(m.rp) })), this.epoch());
+        } catch (e2) {
+          if (ipc.isVaultMismatch(e2)) return changed;
+        }
+        try {
+          // ring[i]'s content is at ring[i + 1]'s path: everything out of the
+          // way first, then each back home.
+          const temps = ring.map((f) => swapTempPath(f.path, f.id));
+          for (let i = 0; i < n; i++) await ipc.renamePath(ring[(i + 1) % n]!.path, temps[i]!, this.epoch());
+          for (let i = 0; i < n; i++) await ipc.renamePath(temps[i]!, ring[i]!.path, this.epoch());
+          changed = true;
+          this.swapPutBack = true;
+        } catch (e2) {
+          if (!ipc.isVaultMismatch(e2)) console.warn(`[registry] couldn't put ${label} back`, e2);
+          this.swapPutBack = true;
+        }
+        console.info(`[registry] ${label}: the server refused the folder moves; all put back`);
+        toast(renameRefusedMessage(ring[0]!.path, true, errorCode(e), e instanceof ApiError ? e.status : null), "error");
+        continue;
+      }
+      // Let go of every moved note WITHOUT a write: the disk already swapped,
+      // so each path names the other folder's note now (see
+      // `SyncManager.releaseDoc`). Only now the server took the swap: refused,
+      // the disk is put back and every note stays where it is, open (its
+      // writes waited out the check, `swapWriteHold`) and never reopened.
+      for (const m of moving) await this.host?.releaseDoc(m.docId, { write: false });
+      if (this.stale()) return changed;
+      const remap = <V,>(map: Map<string, V>): Map<string, V> => {
+        const out = new Map<string, V>();
+        for (const [k, v] of map) out.set(move(k), v);
+        return out;
+      };
+      const movedFiles = [...this.fileByPath]
+        .filter(([rp]) => ring.some((f) => within(rp, f.path)))
+        .map(([rp, id]) => ({ from: rp, to: move(rp), id }));
+      this.folderByPath = remap(this.folderByPath);
+      this.byPath = remap(this.byPath);
+      this.fileByPath = remap(this.fileByPath);
+      // The blob mirror keeps its own path → id cache: untold, its next pass
+      // wrote each same-named file's old id back over the swap.
+      for (const m of movedFiles) this.fileMovedListener?.(m.from, m.to, m.id);
+      for (const [id, rp] of this.baselineDocs) this.baselineDocs.set(id, move(rp));
+      this.rebuildByDocId();
+      // What the rest of this pass reads: the server's answer, applied here.
+      const places = ring.map((f) => {
+        const s = serverFolders.find((x) => x.id === f.id);
+        return { parent: s ? (s.parentId ?? s.parent_id ?? null) : null, name: baseName(f.path) };
+      });
+      for (const f of serverFolders) {
+        const i = ring.findIndex((r) => r.id === f.id);
+        if (i >= 0) {
+          const place = places[(i + 1) % n]!;
+          f.parentId = place.parent;
+          f.parent_id = place.parent;
+          f.name = place.name;
+        }
+        f.path = move(f.path);
+      }
+      for (const sn of serverNotes) {
+        const rp = noteRelPath(sn);
+        if (!rp) continue;
+        if (sn.relPath !== undefined) sn.relPath = move(rp);
+        if (sn.rel_path !== undefined) sn.rel_path = move(rp);
+      }
+      // A note named alike in them kept its index row at its old path: each
+      // row now names another file. Trade the ids back.
+      try {
+        await ipc.swapNoteIds(moving.map((m) => ({ docId: m.docId, path: move(m.rp) })), this.epoch());
+      } catch (e) {
+        if (!ipc.isVaultMismatch(e)) console.warn("[registry] couldn't re-key the moved notes' index rows", e);
+      }
+      const moves = moving.map((m) => ({ docId: m.docId, from: m.rp, to: move(m.rp) }));
+      if (this.host?.notePathsChanged) this.host.notePathsChanged(moves);
+      else for (const m of moves) this.host?.notePathChanged(m.docId, m.from, m.to);
+      changed = true;
+      console.info(`[registry] ${label}: folders traded names; moved on the server in one step, each keeps its notes and sharing`);
+    }
+    if (changed) {
+      this.persist();
+      this.notifyMapChanged();
+    }
+    return changed;
+  }
+
+  /**
+   * Capitals-only renames (`caseSpelling.ts`): a note or folder renamed here
+   * only in its capitals goes to the server; one a teammate renamed that way
+   * is renamed on this disk. Judged against `spellings`, so a mismatch nobody
+   * made (old vaults, two devices' folders) is never touched. True when the
+   * disk changed.
+   */
+  private async settleSpellings(
+    folders: ReadonlyArray<{ path: string }>,
+    notes: ReadonlyArray<{ path: string }>,
+    serverFolders: RegisteredFolder[],
+    serverNotes: RegisteredNote[],
+    listingStartedAt: number,
+  ): Promise<boolean> {
+    // A listing fetched before this device's last spelling change still shows
+    // the old capitals; judged by it, the next step would rename them back.
+    if (listingStartedAt < this.spellingActedAt) {
+      void this.pull();
+      return false;
+    }
+    const serverFolderById = new Map(serverFolders.map((f) => [f.id, f] as const));
+    // A case-sensitive disk (Linux) can hold `a` and `A` as two items: one
+    // whose own spelling is mapped exactly is never respelled by its twin.
+    const diskFolders = new Set(folders.map((f) => f.path));
+    const diskNotes = new Set(notes.map((n) => n.path));
+    const folderItems: SpellingItem[] = [];
+    for (const f of folders) {
+      const key = this.canonicalFolderPath(f.path);
+      if (key && key !== f.path && diskFolders.has(key)) continue;
+      const id = key ? this.folderByPath.get(key) : undefined;
+      const sf = id ? serverFolderById.get(id) : undefined;
+      if (id && sf) folderItems.push({ id, disk: f.path, server: sf.path });
+    }
+    const serverNoteById = new Map(serverNotes.map((n) => [noteDocId(n), n] as const));
+    const noteItems: SpellingItem[] = [];
+    for (const n of notes) {
+      if (this.inboundSuppressed.has(n.path) || this.pendingFromBootstrap.has(pathKey(n.path))) continue;
+      const m = this.getMappingCi(n.path);
+      const mappedAt = m ? this.byDocId.get(m.docId) : undefined;
+      if (mappedAt && mappedAt !== n.path && diskNotes.has(mappedAt)) continue;
+      const sn = m ? serverNoteById.get(m.docId) : undefined;
+      const sp = sn ? noteRelPath(sn) : undefined;
+      if (m && sp) noteItems.push({ id: m.docId, disk: n.path, server: sp });
+    }
+    const plan = planSpellings({ folders: folderItems, notes: noteItems, agreed: this.spellings, refused: this.spellingRefused });
+    const recordChanged = plan.agreed.size !== this.spellings.size ||
+      [...plan.agreed].some(([id, name]) => this.spellings.get(id) !== name);
+    this.spellings = plan.agreed;
+    if (plan.actions.length === 0) {
+      if (recordChanged) this.persist();
+      return false;
+    }
+    let changedDisk = false;
+    let acted = false;
+    const itemOf = new Map([...folderItems, ...noteItems].map((i) => [i.id, i] as const));
+    for (const a of plan.actions) {
+      if (this.stopRun()) break;
+      const item = itemOf.get(a.id);
+      if (!item) continue;
+      const nameNow = (p: string) => p.slice(p.lastIndexOf("/") + 1);
+      if (a.dir === "toDisk") {
+        if (await this.respellOnDisk(a.kind, a.id, a.from, a.to)) {
+          this.spellings.set(a.id, nameNow(a.to));
+          console.info(`[registry] ${a.from} → ${nameNow(a.to)}: renamed by a teammate (capitals only)`);
+          changedDisk = true;
+        } else {
+          this.spellingRefused.add(`${a.id}\u0000${nameNow(item.server)}`);
+        }
+        acted = true;
+        continue;
+      }
+      // toServer
+      try {
+        if (a.kind === "folder") {
+          const sf = serverFolderById.get(a.id);
+          await this.api.updateFolder(a.id, {
+            name: nameNow(a.to),
+            path: a.to,
+            parentId: sf?.parentId ?? sf?.parent_id ?? null,
+          });
+          const under = (p: string) => pathKey(p) === pathKey(a.from) || pathKey(p).startsWith(pathKey(a.from) + "/");
+          for (const f of serverFolders) {
+            if (!under(f.path)) continue;
+            if (f.id === a.id) f.name = nameNow(a.to);
+            f.path = a.to + f.path.slice(a.from.length);
+          }
+          for (const n of serverNotes) {
+            const rp = noteRelPath(n);
+            if (!rp || !under(rp)) continue;
+            const np = a.to + rp.slice(a.from.length);
+            if (n.relPath !== undefined) n.relPath = np;
+            if (n.rel_path !== undefined) n.rel_path = np;
+          }
+        } else {
+          const sn = serverNoteById.get(a.id);
+          await this.api.updateNote(a.id, { relPath: a.to, folderId: sn?.folderId ?? sn?.folder_id ?? null });
+          if (sn) {
+            if (sn.relPath !== undefined) sn.relPath = a.to;
+            if (sn.rel_path !== undefined) sn.rel_path = a.to;
+          }
+        }
+        this.spellings.set(a.id, nameNow(a.to));
+        this.rekeyLocal(item.disk, item.disk);
+        console.info(`[registry] ${a.from} → ${nameNow(a.to)}: sent (capitals only)`);
+        acted = true;
+      } catch (e) {
+        if (ipc.isVaultMismatch(e) || this.stale()) return changedDisk;
+        if (!isMoveRefusal(e)) {
+          console.warn(`[registry] couldn't send the new capitals of ${item.disk}`, e);
+          continue;
+        }
+        // Refused (view only, not the creator): put the team's capitals back
+        // here, once, and say so.
+        this.spellingRefused.add(`${a.id}\u0000${nameNow(item.disk)}`);
+        const back = item.disk.slice(0, item.disk.length - nameNow(item.disk).length) + nameNow(item.server);
+        console.info(`[registry] ${item.disk}: the server refused the new capitals (${errorCode(e) ?? "refused"}); the team's name is back`);
+        if (await this.respellOnDisk(a.kind, a.id, item.disk, back)) changedDisk = true;
+        toast(renameRefusedMessage(item.disk, a.kind === "folder", errorCode(e), e instanceof ApiError ? e.status : null), "error");
+        acted = true;
+      }
+    }
+    if (acted) {
+      this.spellingActedAt = Date.now();
+      this.persist();
+      this.notifyMapChanged();
+      // The next depth (or the notes under a respelled folder) waits for a
+      // pass that sees this one's result.
+      if (plan.more) void this.pull();
+    }
+    return changedDisk;
+  }
+
+  /** Rename `from` → `to` on disk where only capitals differ, carrying
+   *  every map, open tab and the index with it. No own-move mark: both
+   *  spellings are one key, and the watcher drops the old spelling's echo. */
+  private async respellOnDisk(kind: "folder" | "note", id: string, from: string, to: string): Promise<boolean> {
+    const under = (p: string) => pathKey(p) === pathKey(from) || pathKey(p).startsWith(pathKey(from) + "/");
+    const notesUnder = [...this.byPath].filter(([rp]) => under(rp)).map(([rp, m]) => ({ rp, docId: m.docId }));
+    if (kind === "note" && notesUnder.length === 0) notesUnder.push({ rp: from, docId: id });
+    for (const n of notesUnder) await this.host?.releaseDoc(n.docId);
     if (this.stale()) return false;
+    try {
+      await ipc.renamePath(from, to, this.epoch());
+    } catch (e) {
+      if (!ipc.isVaultMismatch(e)) console.warn(`[registry] couldn't rename ${from} to ${to}`, e);
+      return false;
+    }
+    if (this.stale()) return false;
+    this.rekeyLocal(from, to);
+    for (const n of notesUnder) this.host?.notePathChanged(n.docId, n.rp, to + n.rp.slice(from.length));
+    return true;
+  }
+
+  /** Re-key every local map entry at or under `from` (compared ignoring case)
+   *  to `to`'s spelling. */
+  private rekeyLocal(from: string, to: string): void {
+    const want = pathKey(from);
+    const move = <V,>(map: Map<string, V>): Map<string, V> => {
+      const out = new Map<string, V>();
+      for (const [k, v] of map) {
+        const pk = pathKey(k);
+        if (pk === want || pk.startsWith(want + "/")) out.set(to + k.slice(from.length), v);
+        else out.set(k, v);
+      }
+      return out;
+    };
+    this.folderByPath = move(this.folderByPath);
+    this.byPath = move(this.byPath);
+    this.fileByPath = move(this.fileByPath);
+    for (const [id, rp] of this.baselineDocs) {
+      const pk = pathKey(rp);
+      if (pk === want || pk.startsWith(want + "/")) this.baselineDocs.set(id, to + rp.slice(from.length));
+    }
+    this.rebuildByDocId();
+  }
+
+  async renamePath(oldPath: string, newPath: string): Promise<boolean> {
+    return (await this.moveOnServer(oldPath, newPath, { reportRefusal: true })).ok;
+  }
+
+  /**
+   * {@link renamePath} with the server's answer kept apart: a REFUSAL (the
+   * person can only view the item, a lock, a frozen root, …) is returned as
+   * `refused` so the caller can move the files back on disk. Left moved, the
+   * new name is a folder or note the server never heard of: it shows as local,
+   * can't sync, and the old one comes back on the next pull. A refusal is not
+   * recorded as a sync failure unless `reportRefusal` (the caller that cannot
+   * put it back) asks for it.
+   */
+  async moveOnServer(
+    oldPath: string,
+    newPath: string,
+    opts: { reportRefusal?: boolean } = {},
+  ): Promise<ServerMoveResult> {
+    const fail = (e: unknown | null): ServerMoveResult =>
+      e === null
+        ? { ok: false, refused: false, code: null, status: null }
+        : {
+            ok: false,
+            refused: isMoveRefusal(e),
+            code: errorCode(e),
+            status: e instanceof ApiError ? e.status : null,
+          };
+    if (this.stale()) return fail(null);
     const vaultId = this.serverVaultId;
-    if (!vaultId) return false;
+    if (!vaultId) return fail(null);
     const folderId = this.folderByPath.get(oldPath);
     if (folderId) {
       // Folder move: rewrite the server subtree, then the local prefix maps.
-      const parentId = this.folderByPath.get(parentDir(newPath)) ?? null;
+      // Into a parent made in the same breath, as a note move does (#410):
+      // without its row the server answers `path_folder_mismatch`.
+      await this.ensureFolderChain(parentDir(newPath));
+      if (this.stale() || this.serverVaultId !== vaultId) return fail(null);
+      const parentId =
+        this.folderByPath.get(this.canonicalFolderPath(parentDir(newPath)) ?? parentDir(newPath)) ?? null;
       try {
-        await this.api.updateFolder(folderId, { name: baseName(newPath), path: newPath, parentId });
+        try {
+          await this.api.updateFolder(folderId, { name: baseName(newPath), path: newPath, parentId });
+        } catch (e) {
+          // The folder twin of the note retry below: a rename in place racing
+          // a teammate's move of the PARENT names the parent where it was.
+          const inPlace = samePath(parentDir(newPath), parentDir(oldPath));
+          if (!(inPlace && parentId && errorCode(e) === "path_folder_mismatch")) throw e;
+          const listing = await this.api.listFolderRegistry(vaultId);
+          if (this.stale() || this.serverVaultId !== vaultId) throw e;
+          const now = listing.folders.find((f) => f.id === parentId)?.path;
+          if (!now || samePath(now, parentDir(newPath))) throw e;
+          console.info(`[registry] ${oldPath} → ${newPath}: its parent is now ${now} on the server; renaming there`);
+          await this.api.updateFolder(folderId, { name: baseName(newPath), path: `${now}/${baseName(newPath)}`, parentId });
+        }
       } catch (e) {
         // REPORTED, not just logged. The server can refuse this move on its
         // merits — dragging a folder out to a frozen root is the common one —
@@ -5695,18 +8061,20 @@ export class VaultRegistry {
         // swallowing the refusal left the two sides disagreeing with nothing
         // said. `recordFailure` owns the one-toast-per-path explanation.
         console.error("[registry] updateFolder failed", oldPath, e);
-        this.recordFailure({
-          kind: "folder",
-          path: newPath,
-          docId: null,
-          reason: reasonOf(e),
-          code: errorCode(e),
-        });
-        return false;
+        if (!isMoveRefusal(e) || opts.reportRefusal) {
+          this.recordFailure({
+            kind: "folder",
+            path: newPath,
+            docId: null,
+            reason: reasonOf(e),
+            code: errorCode(e),
+          });
+        }
+        return fail(e);
       }
       // The maps may belong to a different vault by now — remapping them would
       // rewrite that vault's paths with this one's move.
-      if (this.stale() || this.serverVaultId !== vaultId) return false;
+      if (this.stale() || this.serverVaultId !== vaultId) return fail(null);
       this.folderByPath = remapPrefix(this.folderByPath, oldPath, newPath);
       this.byPath = remapPrefix(this.byPath, oldPath, newPath);
       // The server moved the subtree's `files` rows too (`planFolderMove`), so
@@ -5715,7 +8083,7 @@ export class VaultRegistry {
       this.rebuildByDocId();
       this.persist();
       this.notifyMapChanged();
-      return true;
+      return { ok: true };
     }
     const mapping = this.byPath.get(oldPath);
     if (mapping) {
@@ -5726,11 +8094,28 @@ export class VaultRegistry {
       // refused, the notes went back to their old paths and the moved files
       // were left unsynced (#410).
       await this.ensureFolderChain(parentDir(newPath));
-      if (this.stale() || this.serverVaultId !== vaultId) return false;
+      if (this.stale() || this.serverVaultId !== vaultId) return fail(null);
       const newFolderId =
         this.folderByPath.get(this.canonicalFolderPath(parentDir(newPath)) ?? parentDir(newPath)) ?? null;
       try {
-        await this.api.updateNote(mapping.docId, { relPath: newPath, folderId: newFolderId });
+        try {
+          await this.api.updateNote(mapping.docId, { relPath: newPath, folderId: newFolderId });
+        } catch (e) {
+          // A rename in place racing a teammate's move of the folder (five-app
+          // test, 2026-11-28): our path still names the folder where it WAS, so
+          // the server refuses the pair as a mismatch, and the rename used to be
+          // lost while the note followed the folder under its old name. The
+          // folder id is the truth: rename under its CURRENT path, once; the
+          // next pull carries the local directory after it.
+          const inPlace = samePath(parentDir(newPath), parentDir(oldPath));
+          if (!(inPlace && newFolderId && errorCode(e) === "path_folder_mismatch")) throw e;
+          const listing = await this.api.listFolderRegistry(vaultId);
+          if (this.stale() || this.serverVaultId !== vaultId) throw e;
+          const now = listing.folders.find((f) => f.id === newFolderId)?.path;
+          if (!now || samePath(now, parentDir(newPath))) throw e;
+          console.info(`[registry] ${oldPath} → ${newPath}: its folder is now ${now} on the server; renaming there`);
+          await this.api.updateNote(mapping.docId, { relPath: `${now}/${baseName(newPath)}`, folderId: newFolderId });
+        }
       } catch (e) {
         // Same reason as the folder branch above. This one is the path an
         // EXTERNAL rename takes (`docSession.applyDiskRename`), which treats a
@@ -5739,24 +8124,56 @@ export class VaultRegistry {
         // with the note quietly back in its old folder and not a word to the
         // user about why.
         console.error("[registry] updateNote failed", oldPath, e);
-        this.recordFailure({
-          kind: "note",
-          path: newPath,
-          docId: mapping.docId,
-          reason: reasonOf(e),
-          code: errorCode(e),
-        });
-        return false;
+        if (!isMoveRefusal(e) || opts.reportRefusal) {
+          this.recordFailure({
+            kind: "note",
+            path: newPath,
+            docId: mapping.docId,
+            reason: reasonOf(e),
+            code: errorCode(e),
+          });
+        }
+        return fail(e);
       }
-      if (this.stale() || this.serverVaultId !== vaultId) return false;
+      if (this.stale() || this.serverVaultId !== vaultId) return fail(null);
       this.byPath.delete(oldPath);
       this.byPath.set(newPath, mapping);
       this.byDocId.set(mapping.docId, newPath);
       this.persist();
       this.notifyMapChanged();
-      return true;
+      return { ok: true };
     }
-    return false;
+    return fail(null);
+  }
+
+  /**
+   * Put a refused rename back on disk: `to` → `from`, marked as this device's
+   * own move so the watcher's echo is never read as a delete or a new rename.
+   * True when the old name is back.
+   */
+  async revertRefusedMove(from: string, to: string): Promise<boolean> {
+    // The file goes `to` → `from`: `to` is the side it leaves.
+    this.noteOwnMove(to, from);
+    try {
+      await ipc.renamePath(to, from, this.epoch());
+      return true;
+    } catch (e) {
+      if (ipc.isVaultMismatch(e)) return false;
+      console.warn(`[registry] couldn't put ${to} back to ${from}`, e);
+      // Couldn't put it back (something already took the old name): at least
+      // say why the new name isn't syncing, as before. (A tree binary has no
+      // failure row of its own; the mirror keeps it unregistered.)
+      if (this.fileByPath.has(from)) return false;
+      const docId = this.byPath.get(from)?.docId ?? null;
+      this.recordFailure({
+        kind: docId ? "note" : "folder",
+        path: to,
+        docId,
+        reason: `The server refused renaming ${from}, and the old name couldn't be restored: ${reasonOf(e)}`,
+        code: "rename_refused",
+      });
+      return false;
+    }
   }
 
   /**
@@ -5797,11 +8214,18 @@ export class VaultRegistry {
    * it. The mapping was never dropped, so nothing is re-registered and the
    * delete is not retried. Reported once per note per session.
    */
-  async restoreRefusedDelete(relPath: string, docId: string): Promise<boolean> {
+  async restoreRefusedDelete(
+    relPath: string,
+    docId: string,
+    detail: string = NOT_CREATOR_DETAIL,
+  ): Promise<boolean> {
     if (this.stale()) return false;
     let created = false;
     try {
-      created = await ipc.writeNoteIfMissing(relPath, "", this.epoch());
+      // With the note's id: a put-back placeholder is that note, and indexed
+      // without it the file got a fresh id the server never knew, so a later
+      // delete of the real id found no local note and the file came back.
+      created = await ipc.writeNoteIfMissing(relPath, "", this.epoch(), docId);
     } catch (e) {
       if (ipc.isVaultMismatch(e)) return false;
       console.warn(`[registry] putting back ${relPath} failed`, e);
@@ -5823,7 +8247,7 @@ export class VaultRegistry {
         kind: "restoredFromServer",
         docId,
         path: relPath,
-        detail: NOT_CREATOR_DETAIL,
+        detail,
       });
     }
     return true;
@@ -5861,6 +8285,11 @@ export class VaultRegistry {
       this.unmarkOwnDelete(path);
       throw e;
     }
+  }
+
+  /** Every registered folder path (the sidebar's dot on an empty folder). */
+  mappedFolderPaths(): string[] {
+    return [...this.folderByPath.keys()];
   }
 
   /** Registered folder paths at or under `path`, deepest first. */
@@ -6144,15 +8573,17 @@ export class VaultRegistry {
    *  baseline (see the pass-end prune in `syncStructure` for why the baseline
    *  keeps a confirmation alive until the file actually leaves). */
   private prunePushed(): void {
+    // A doc a rule hides (parked) keeps both, like its CRDT (`crdtKeepIds`):
+    // dropped, un-hiding read everything it had received as this device's
+    // own unsent work, and a later access change said "your unsent changes
+    // went" about nothing.
+    const kept = (docId: string) =>
+      this.byDocId.has(docId) || this.baselineDocs.has(docId) || this.parkedDocs.has(docId);
     for (const docId of [...this.pushed]) {
-      if (!this.byDocId.has(docId) && !this.baselineDocs.has(docId)) {
-        this.pushed.delete(docId);
-      }
+      if (!kept(docId)) this.pushed.delete(docId);
     }
     for (const docId of [...this.ackedSvs.keys()]) {
-      if (!this.byDocId.has(docId) && !this.baselineDocs.has(docId)) {
-        this.ackedSvs.delete(docId);
-      }
+      if (!kept(docId)) this.ackedSvs.delete(docId);
     }
   }
 
