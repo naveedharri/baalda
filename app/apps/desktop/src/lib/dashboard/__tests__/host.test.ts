@@ -19,7 +19,7 @@ vi.mock("../../sync/docSession", () => ({ syncManager: { registry: { vaultId: "s
 vi.mock("../../ipc", () => mocks.ipc);
 vi.mock("../queries", () => ({ queryNotes: mocks.queryNotes }));
 
-import { dashboardHost } from "../host";
+import { DASHBOARD_LISTING_TIMEOUT_MS, dashboardHost } from "../host";
 
 const home = { id: "home", path: "Home.html", title: "Home", mtime: 1, frontmatter: null, tags: [] };
 const note = { id: "note", path: "Notes/A.md", title: "A", mtime: 2, frontmatter: '{"status":"active"}', tags: ["project"] };
@@ -112,6 +112,15 @@ describe("dashboard host reads", () => {
     mocks.listNotes.mockResolvedValue([{ id: "home" }]);
     expect(await host["notes.list"]({})).toEqual([home]);
     expect(mocks.listNotes).toHaveBeenCalledTimes(2);
+  });
+  it("bounds the shared permission listing and retries after a failure", async () => {
+    synced();
+    mocks.listNotes.mockRejectedValueOnce(new Error("The operation was aborted."));
+    const host = dashboardHost(7, "home", () => {});
+    await expect(host["notes.read"]("note")).rejects.toThrow("aborted");
+    expect(mocks.listNotes).toHaveBeenCalledWith("server-vault", { timeoutMs: DASHBOARD_LISTING_TIMEOUT_MS });
+    expect(await host["notes.read"]("note")).toBe("safe note");
+    expect(mocks.listNotes).toHaveBeenCalledTimes(3);
   });
   it("refuses an in-flight read after the vault switches", async () => {
     let done!: (value: string) => void;

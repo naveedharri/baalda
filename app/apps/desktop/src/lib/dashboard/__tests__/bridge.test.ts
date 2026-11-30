@@ -21,7 +21,36 @@ describe("dashboard boundary", () => {
     let done!: (result: string) => void;
     const bridge = createDashboardBridge({ source: () => source, current: () => current, methods: { read: () => new Promise<string>((resolve) => { done = resolve; }) }, reply: (reply) => replies.push(reply) });
     const running = bridge.handle({ source, origin: "null", data: { channel: DASHBOARD_PROTOCOL, id: "1", method: "read" } });
-    current = false; done("private"); await running; expect(replies).toEqual([]);
+    current = false; done("private"); await running;
+    expect(replies).toEqual([{ channel: DASHBOARD_PROTOCOL, id: "1", error: "Dashboard is not active" }]);
+  });
+  it("answers instead of dropping while the frame is mounted but not current", async () => {
+    const source = {}, replies: DashboardReply[] = []; let calls = 0;
+    const bridge = createDashboardBridge({ source: () => source, current: () => false, methods: { read: () => { calls++; return "private"; } }, reply: (reply) => replies.push(reply) });
+    await bridge.handle({ source, origin: "null", data: { channel: DASHBOARD_PROTOCOL, id: "1", method: "read" } });
+    expect(calls).toBe(0);
+    expect(replies).toEqual([{ channel: DASHBOARD_PROTOCOL, id: "1", error: "Dashboard is not active" }]);
+  });
+  it("answers a read that never settles and frees its slot (2026-11-30 saturation)", async () => {
+    const source = {}, replies: DashboardReply[] = [];
+    let hang = true;
+    const bridge = createDashboardBridge({ source: () => source, current: () => true, timeoutMs: 20, reply: (reply) => replies.push(reply),
+      methods: { read: () => hang ? new Promise(() => {}) : "ok" } });
+    const send = (id: string) => bridge.handle({ source, origin: "null", data: { channel: DASHBOARD_PROTOCOL, id, method: "read" } });
+    // 25 reads behind one hung permission listing: before the deadline the
+    // 21st+ were refused, and the first 20 held their slots forever.
+    await Promise.all(Array.from({ length: 25 }, (_, i) => send(String(i))));
+    expect(replies.filter((r) => r.error === "Too many pending requests")).toHaveLength(5);
+    expect(replies.filter((r) => r.error === "Baalda took too long to answer")).toHaveLength(20);
+    expect(replies.every((r) => !("result" in r))).toBe(true);
+    hang = false; await send("next");
+    expect(replies[replies.length - 1]).toEqual({ channel: DASHBOARD_PROTOCOL, id: "next", result: "ok" });
+  });
+  it("turns a synchronous method throw into an error answer", async () => {
+    const source = {}, replies: DashboardReply[] = [];
+    const bridge = createDashboardBridge({ source: () => source, current: () => true, reply: (reply) => replies.push(reply), methods: { read: () => { throw new Error("Invalid state key"); } } });
+    await bridge.handle({ source, origin: "null", data: { channel: DASHBOARD_PROTOCOL, id: "1", method: "read" } });
+    expect(replies[0]).toEqual({ channel: DASHBOARD_PROTOCOL, id: "1", error: "Invalid state key" });
   });
   it("drops an old frame's reply after the frame is replaced", async () => {
     let source: object = {};

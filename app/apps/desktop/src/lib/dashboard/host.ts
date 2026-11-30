@@ -24,6 +24,11 @@ function limit(value: unknown, fallback = 50): number {
 function propertyObject(note: DashboardNote): Record<string, unknown> {
   try { return object(note.frontmatter ? JSON.parse(note.frontmatter) : {}); } catch { return {}; }
 }
+// Every dashboard read waits on one shared listing. A fetch with no deadline
+// that never settled (seen on the HTTP/3 connection, 2026-11-30) left that
+// promise pending, so every later read hung and filled the bridge's 20 slots.
+// The server answers in well under a second; 10 s stays below sdk.js's 15 s.
+export const DASHBOARD_LISTING_TIMEOUT_MS = 10_000;
 // A watcher reload creates a new host, but its scroll restore must wait for the
 // old frame's already-accepted state write. Entries disappear when work settles.
 const stateQueues = new Map<string, Promise<unknown>>();
@@ -63,7 +68,7 @@ export function dashboardHost(epoch: number, docId: string, focusHost: () => voi
     if (!vaultId || !userId || syncManager.registry.vaultId !== vaultId) throw new Error("Vault access unavailable");
     // Share only concurrent requests. Keeping a settled cache would let a
     // revoked note leak until a timer or UI title refresh caught up.
-    if (!readableInFlight) readableInFlight = authManager.api.listNotes(vaultId).then((notes) => {
+    if (!readableInFlight) readableInFlight = authManager.api.listNotes(vaultId, { timeoutMs: DASHBOARD_LISTING_TIMEOUT_MS }).then((notes) => {
       current();
       const ids = new Set(notes.map((note) => note.docId ?? note.doc_id ?? note.id));
       if (!ids.has(docId)) throw new Error("Dashboard unavailable");
