@@ -8530,6 +8530,8 @@ export class SyncManager implements InboundHost {
       },
       holdUpdates: (docId) => {
         if (this.pendingDiskDeletes.has(docId) || this.drainingDocs.has(docId)) return true;
+        // A teammate's delete or an access removal is taking it off this disk.
+        if (this.registry.isBeingRemoved?.(docId)) return true;
         // Two folders around it may have traded names: the path the registry
         // still gives holds the OTHER folder's same-named note until the swap
         // check has run (`swapCheckSettled` applies these where it lives then).

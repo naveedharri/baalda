@@ -36,6 +36,7 @@ function registry() {
   return {
     resolvePath: (id: string) => paths.get(id) ?? null,
     map: (id: string, path: string) => paths.set(id, path),
+    unmap: (id: string) => paths.delete(id),
   };
 }
 
@@ -126,6 +127,36 @@ describe("VaultDocStore — a known note whose file left the disk", () => {
     await store.applyUpdate("docN", server.full());
     expect(store.parkedDocs()).toEqual([]);
     expect(fs.get("new.md")).toBe("fresh");
+  });
+
+  it("never writes back a note removed for lost access when a late update for it arrives", async () => {
+    const server = serverDoc("team text");
+    const { io, fs } = makeHarness({ "r.md": "" });
+    const reg = registry();
+    reg.map("docR", "r.md");
+    const store = new VaultDocStore({ io, resolvePath: reg.resolvePath, fileMissing: async (p) => fs.get(p) === undefined });
+    await store.applyUpdate("docR", server.full());
+    expect(fs.get("r.md")).toBe("team text");
+
+    // Access removed: the pass deletes the file and drops the doc; the registry
+    // still maps it until the pass ends.
+    fs.externalRemove("r.md");
+    store.drop("docR");
+    // An update the server sent before the change arrives now.
+    await store.applyUpdate("docR", server.append(" + late"));
+    expect(fs.get("r.md")).toBeUndefined();
+
+    // The pass ends and unmaps it: the held update is discarded, still no file.
+    reg.unmap("docR");
+    await store.settleParked(store.parkMark());
+    expect(fs.get("r.md")).toBeUndefined();
+    expect(store.parkedDocs()).toEqual([]);
+
+    // Access given back: the pull maps it and writes its placeholder; content lands.
+    reg.map("docR", "r.md");
+    fs.externalWrite("r.md", "");
+    await store.applyUpdate("docR", server.full());
+    expect(fs.get("r.md")).toBe("team text + late");
   });
 });
 

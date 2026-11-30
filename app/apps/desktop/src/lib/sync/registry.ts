@@ -1207,6 +1207,14 @@ export class VaultRegistry {
    */
   private changedSinceIndex = new Set<string>();
   /**
+   * Notes this pass let go of and is about to remove (a teammate's delete, an
+   * access removal), from `releaseDoc` until the file is gone. A teammate's
+   * update for one is held meanwhile (`isBeingRemoved` → the store's
+   * `holdUpdates`): applied in that window it opened a fresh bridge on the
+   * file, which wrote the note back right after the removal, unmapped.
+   */
+  private removingDocs = new Set<string>();
+  /**
    * Lower-cased local note paths, and the doc_ids they carried, that the server
    * refused with `note_deleted`: the id names a note a teammate DELETED, and
    * this device still holds a copy it never confirmed uploading (so the inbound
@@ -1853,6 +1861,11 @@ export class VaultRegistry {
    * path more than once); the entry ends when the file is written back
    * (`markMaterialized`, {@link forgetOwnRemoval}) or ages out.
    */
+  /** Whether this pass is removing `docId` right now (see {@link removingDocs}). */
+  isBeingRemoved(docId: string): boolean {
+    return this.removingDocs.has(docId);
+  }
+
   isOwnRemoval(relPath: string): boolean {
     if (this.ownRemovals.size === 0) return false;
     const k = echoKey(relPath);
@@ -3481,6 +3494,7 @@ export class VaultRegistry {
       );
       return (await binaryShas)?.get(relPath) ?? null;
     };
+    try {
     for (const group of chunked(plan.trash, bulkRemoval ? 64 : INBOUND_REMOVE_CONCURRENCY)) {
       if (this.stopRun()) return { changedDisk, suppress: plan.suppress };
       const ready: InboundTrash[] = [];
@@ -3587,6 +3601,7 @@ export class VaultRegistry {
             this.sink.item("failed");
             return;
           }
+          this.removingDocs.add(gone.docId);
           await this.host?.releaseDoc(gone.docId);
           // A delete or an access removal leaves this disk outright (decided
           // 2026-11-19): no local copy, and unsent edits are not pushed into
@@ -3733,7 +3748,12 @@ export class VaultRegistry {
         }
         this.sink.item("ok");
       }
+      // Removed (dropped by its host) or kept: either way no longer held.
+      for (const g of group) this.removingDocs.delete(g.docId);
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+    } finally {
+      this.removingDocs.clear();
     }
 
     // A tombstoned doc whose old path a live note has since taken: its baseline

@@ -1268,6 +1268,45 @@ describe("inbound delete", () => {
     expect(reg.isOwnRemoval("shared.md")).toBe(false);
   });
 
+  it("holds a teammate's updates for a note from its release until its file is gone", async () => {
+    // Between letting the note's bridge go and removing its file, an update a
+    // teammate sent before deleting it could open a fresh bridge on the file,
+    // which then wrote the note back after the removal: unmapped, kept forever.
+    const disk = new FakeDisk();
+    disk.notes.set("gone.md", "d1");
+    install(disk);
+    const reg1 = new VaultRegistry(fakeApi({ notes: [{ id: "d1", rel_path: "gone.md" }] }));
+    reg1.setInboundHost(recordingHost().host);
+    await reg1.reconcile({ organizationId: ORG, vaultName: "v" });
+    const writes = vi.mocked(ipc.setVaultConfig).mock.calls;
+    vi.mocked(ipc.getVaultConfig).mockResolvedValue(writes[writes.length - 1]?.[0] as never);
+
+    const reg = new VaultRegistry(fakeApi({ notes: [], tombstones: ["d1"] }));
+    const h = recordingHost();
+    const atRelease: boolean[] = [];
+    const atDelete: boolean[] = [];
+    reg.setInboundHost({
+      ...h.host,
+      releaseDoc: async (docId) => {
+        atRelease.push(reg.isBeingRemoved("d1"));
+        await h.host.releaseDoc(docId);
+      },
+    });
+    const single = vi.mocked(ipc.deleteFile).getMockImplementation()!;
+    vi.mocked(ipc.deleteFile).mockImplementation(async (path, epoch) => {
+      atDelete.push(reg.isBeingRemoved("d1"));
+      return single(path, epoch);
+    });
+    await reg.reconcile({ organizationId: ORG, vaultName: "v" });
+
+    expect(disk.notes.has("gone.md")).toBe(false);
+    expect(atRelease).toEqual([true]);
+    expect(atDelete.length).toBeGreaterThan(0);
+    expect(atDelete.every(Boolean)).toBe(true);
+    // Once it is gone the hold lifts (the store's dropped-doc guard takes over).
+    expect(reg.isBeingRemoved("d1")).toBe(false);
+  });
+
   it("a huge removal keeps every fresh mark (no wholesale clear)", () => {
     const reg = new VaultRegistry(fakeApi({ notes: [] }));
     const paths = Array.from({ length: 30_000 }, (_, i) => `n${i}.md`);

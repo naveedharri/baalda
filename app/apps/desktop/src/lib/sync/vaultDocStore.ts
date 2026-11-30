@@ -165,6 +165,14 @@ export class VaultDocStore implements DocUpdateSink {
   private readonly resolvePath: (docId: string) => string | null;
   private readonly holdUpdates?: (docId: string) => boolean;
   private readonly fileMissing?: (path: string) => Promise<boolean>;
+  /**
+   * Docs {@link drop}ped (access lost, deleted by a teammate). `drop` forgets
+   * the cached state vector, which is what told `coldApply` this device held
+   * the doc's file; without this, an update the server sent before the change
+   * and applied after the file was removed wrote the note back, unmapped and
+   * unreadable to its holder, once the pass ended.
+   */
+  private readonly dropped = new Set<string>();
   private readonly onExternalMerge?: (docId: string) => void;
   private readonly onConverged?: (docId: string) => void;
   private readonly onServerOps?: (docId: string, sv: Uint8Array) => void;
@@ -469,6 +477,7 @@ export class VaultDocStore implements DocUpdateSink {
       void this.retireHeld(docId, entry.bridge);
     }
     this.svCache.delete(docId);
+    this.dropped.add(docId);
     this.dirtySv.delete(docId);
     this.unpark(docId);
     this.overflowed.delete(docId);
@@ -626,6 +635,7 @@ export class VaultDocStore implements DocUpdateSink {
     // incremental instead of a full re-download of every doc.
     await this.flushStateVectors();
     this.svCache.clear();
+    this.dropped.clear();
   }
 
   // ---- durable manifest --------------------------------------------------
@@ -827,10 +837,14 @@ export class VaultDocStore implements DocUpdateSink {
     // folder, deleted): never bring the old path back from here.
     // Only for a doc this device already held (it had a file here): a new
     // arrival or a pending bootstrap note has no file yet by design.
-    if (this.fileMissing && this.svCache.has(docId) && (await this.fileMissing(path).catch(() => false))) {
+    // A dropped doc counts as held too: its file was taken away on purpose.
+    const held = this.svCache.has(docId) || this.dropped.has(docId);
+    if (this.fileMissing && held && (await this.fileMissing(path).catch(() => false))) {
       this.park(docId, update);
       return;
     }
+    // Its file is back (access given back, a placeholder written): ordinary again.
+    this.dropped.delete(docId);
     // Transient bridge: hydrate from local CRDT, apply the delta, write, persist,
     // evict. seedFromFile:false — the server feed is the source for background docs.
     const bridge = await NoteBridge.open(this.io, { docId, path, seedFromFile: false });
