@@ -508,6 +508,12 @@ export interface InboundHost {
    */
   revocationRefused?(docIds: string[]): void;
   /**
+   * When this device last heard that access changed (an ACL frame, a reauth,
+   * `ready.revoked`), in ms; 0 = never. A removal pass that hears of a newer
+   * change than its listing asks the server again before going on.
+   */
+  accessSignalAt?(): number;
+  /**
    * The vault root folder is gone (renamed, moved, unmounted) while the app is
    * open (#221). Every structural step stops while this holds — materialize,
    * register, move, delete — because each of them would act on a folder that no
@@ -1214,6 +1220,9 @@ export class VaultRegistry {
    * file, which wrote the note back right after the removal, unmapped.
    */
   private removingDocs = new Set<string>();
+  /** When this pass's listing was requested: an access change heard after it
+   *  may have given back what the listing left out (see {@link regrantedSince}). */
+  private listingStartedAt = 0;
   /**
    * Lower-cased local note paths, and the doc_ids they carried, that the server
    * refused with `note_deleted`: the id names a note a teammate DELETED, and
@@ -3098,6 +3107,35 @@ export class VaultRegistry {
     }
   }
 
+  /**
+   * Of these planned revocations, the ones the server no longer answers `none`
+   * for (access given back while the pass was removing): they stay on disk, as
+   * {@link recheckUnsentRevocations} keeps a note the server reads again. A
+   * failed check stops nothing: the removal was already confirmed, and only an
+   * answer may change it. The kept ones leave the named-revocation set.
+   */
+  private async regrantedSince(vaultId: string, items: InboundTrash[]): Promise<string[]> {
+    const ids = items.map((t) => t.docId);
+    if (ids.length === 0) return [];
+    try {
+      const readable: string[] = [];
+      for (let i = 0; i < ids.length; i += ACCESS_CHECK_MAX) {
+        const slice = ids.slice(i, i + ACCESS_CHECK_MAX);
+        const none = new Set(await this.api.accessCheck(vaultId, slice));
+        for (const id of slice) if (!none.has(id)) readable.push(id);
+        if (this.stopRun()) return [];
+      }
+      if (readable.length > 0) {
+        console.info(`[sync] access came back for ${readable.length} of ${ids.length} item(s) mid-removal; kept`);
+        this.host?.revocationRefused?.(readable);
+      }
+      return readable;
+    } catch (e) {
+      console.warn("[sync] could not re-check access mid-removal; removing as planned", reasonOf(e));
+      return [];
+    }
+  }
+
   private async confirmRevocations(vaultId: string, plan: InboundPlan): Promise<void> {
     const asked = new Set(plan.needsAccessCheck);
     let confirmed: Set<string>;
@@ -3494,9 +3532,38 @@ export class VaultRegistry {
       );
       return (await binaryShas)?.get(relPath) ?? null;
     };
+    /** Revoked items the server answered readable again mid-pass: they stay. */
+    const regranted = new Set<string>();
+    let accessHeardAt = this.listingStartedAt;
+    /** How many of `plan.trash` the chunks before this one held. */
+    let reached = 0;
     try {
-    for (const group of chunked(plan.trash, bulkRemoval ? 64 : INBOUND_REMOVE_CONCURRENCY)) {
+    for (const planned of chunked(plan.trash, bulkRemoval ? 64 : INBOUND_REMOVE_CONCURRENCY)) {
+      const from = reached;
+      reached += planned.length;
       if (this.stopRun()) return { changedDisk, suppress: plan.suppress };
+      // Access changed again after this pass's listing (given back 30 s after a
+      // removal, say): the rest of the plan may be out of date. Asked once per
+      // new change, never per chunk, so a removal still in force only pays one
+      // more check; before, a whole vault went on leaving the disk for minutes
+      // after it was given back, then downloaded again.
+      const heard = this.host?.accessSignalAt?.() ?? 0;
+      if (heard > accessHeardAt) {
+        accessHeardAt = heard;
+        const left = plan.trash.slice(from).filter((t) => t.reason === "revoked" && !regranted.has(t.docId));
+        for (const id of await this.regrantedSince(vaultId, left)) regranted.add(id);
+        if (this.stopRun()) return { changedDisk, suppress: plan.suppress };
+      }
+      // Kept, and still out of this pass's sight (`suppress`): its listing is
+      // the one that left them out, so registering them from it would send
+      // every kept note up again as new. The access change already asked for
+      // the pull whose listing names them.
+      const group = regranted.size === 0 ? planned : planned.filter((g) => {
+        if (!regranted.has(g.docId)) return true;
+        this.sink.item("ok");
+        return false;
+      });
+      if (group.length === 0) continue;
       const ready: InboundTrash[] = [];
       /** Revoked notes holding work the server never saw: judged again just
        *  before they leave the disk (see below). */
@@ -5154,6 +5221,7 @@ export class VaultRegistry {
     // permission grants. The cutoff is the request start, never its completion.
     const listingStartedAt = this.prefetchedListings?.vaultId === vaultId
       ? this.prefetchedListings.startedAt : Date.now();
+    this.listingStartedAt = listingStartedAt;
     const [folderRegistry, noteRegistry] = await this.takeListings(vaultId);
     if (this.stale()) return false;
     // The empty state of a member who can read nothing yet reads this.

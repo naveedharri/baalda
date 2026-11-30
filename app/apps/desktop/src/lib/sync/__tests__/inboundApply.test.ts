@@ -2001,12 +2001,12 @@ describe("inbound folder deletion", () => {
 describe("whole-vault Private reaches the member's disk", () => {
   const N = 40;
 
-  function memberVault(nested = false): { disk: FakeDisk; state: ServerState } {
+  function memberVault(nested = false, count = N): { disk: FakeDisk; state: ServerState } {
     const disk = new FakeDisk();
     disk.folders.add("Docs");
     if (nested) disk.folders.add("Docs/Guides");
     const notes: Array<{ id: string; rel_path: string }> = [];
-    for (let i = 0; i < N; i++) {
+    for (let i = 0; i < count; i++) {
       const path = nested && i % 2 === 1 ? `Docs/Guides/n${i}.md` : `Docs/n${i}.md`;
       disk.notes.set(path, `d${i}`);
       // Real content, and confirmed upstream below: the trash executor refuses
@@ -2034,9 +2034,18 @@ describe("whole-vault Private reaches the member's disk", () => {
       thenAuthoritative?: boolean;
       /** Half the notes in a nested `Docs/Guides` subfolder. */
       nested?: boolean;
+      /** Per-call answers of the resolver, consumed in order. */
+      accessCheckSeq?: Array<"confirm" | "grant">;
+      /** Access changes again once this many files have left the disk. */
+      signalAfterDeletes?: number;
+      /** Notes in the vault (default {@link N}); past 64 a removal runs in chunks. */
+      count?: number;
+      /** Answer this many access-check calls, then throw. */
+      accessCheckFailAfter?: number;
     } = {},
   ) {
-    const { disk, state } = memberVault(opts.nested);
+    const count = opts.count ?? N;
+    const { disk, state } = memberVault(opts.nested, count);
     install(disk);
     const reg1 = new VaultRegistry(fakeApi(state));
     reg1.setInboundHost(recordingHost().host);
@@ -2046,13 +2055,16 @@ describe("whole-vault Private reaches the member's disk", () => {
 
     // The owner set the vault to Private: the member's ACL-filtered listings are
     // empty, and both tombstone questions are ANSWERED (nothing was deleted).
-    const api = fakeApi({
+    const serverNow: ServerState = {
       notes: [],
       tombstones: [],
       folders: [],
       folderTombstones: [],
       accessCheck: opts.accessCheck,
-    });
+      accessCheckSeq: opts.accessCheckSeq,
+      accessCheckFailAfter: opts.accessCheckFailAfter,
+    };
+    const api = fakeApi(serverNow);
     if (opts.nested) {
       // A member with No access may not create anything, so the server refuses
       // to re-register a leftover folder rather than handing it a fresh id.
@@ -2067,18 +2079,23 @@ describe("whole-vault Private reaches the member's disk", () => {
     // The authority is read at plan time, so a two-pass run can change it
     // between passes exactly the way a launch does.
     (host.host as { revocationAuthority?: () => boolean }).revocationAuthority = () => live;
+    if (opts.signalAfterDeletes !== undefined) {
+      const after = opts.signalAfterDeletes;
+      const at = Date.now() + 60_000;
+      (host.host as InboundHost).accessSignalAt = () => (disk.deleted.length >= after ? at : 0);
+    }
     reg.setInboundHost(host.host);
-    const pushed = opts.pushed ?? N;
+    const pushed = opts.pushed ?? count;
     for (let i = 0; i < pushed; i++) reg.markPushed(`d${i}`);
     // "Never confirmed upstream" is now modelled as what it always stood for:
     // work on this device the server has not seen.
-    for (let i = pushed; i < N; i++) disk.unseen.add(`d${i}`);
+    for (let i = pushed; i < count; i++) disk.unseen.add(`d${i}`);
     await reg.reconcile({ organizationId: ORG, vaultName: "v" });
     if (opts.thenAuthoritative !== undefined) {
       live = opts.thenAuthoritative;
       await reg.pull();
     }
-    return { disk, reg, api, ...host };
+    return { disk, reg, api, serverNow, shared: state, ...host };
   }
 
   it("removes every note and the folder on the pull the ACL frame asked for", async () => {
@@ -2157,6 +2174,54 @@ describe("whole-vault Private reaches the member's disk", () => {
     // Not suppressed either: a doc the server says we can still read is an
     // ordinary note again, not one frozen out of every later pass.
     expect(r.reg.hasFailures()).toBe(true);
+  });
+
+  it("stops removing what the server reads again when access comes back mid-removal", async () => {
+    // A 30-second flap: the removal was confirmed, then access was given back
+    // while the files were still leaving. Before, the rest of the vault went on
+    // leaving the disk for minutes, then every note downloaded again.
+    const M = 200;
+    const r = await afterPrivate(true, { accessCheckSeq: ["confirm", "grant"], signalAfterDeletes: 1, count: M });
+
+    expect(vi.mocked(r.api.accessCheck)).toHaveBeenCalledTimes(2);
+    // Asked only about what had not left yet.
+    expect(vi.mocked(r.api.accessCheck).mock.calls[1][1]).toHaveLength(M - 64);
+    // The first chunk had already gone; the rest stayed.
+    expect(r.disk.deleted).toHaveLength(64);
+    expect(r.disk.notes.size).toBe(M - 64);
+    // Kept because the server answered, never a failure to show, and never
+    // sent up again as new notes from the listing that left them out.
+    expect(r.reg.failures()).toEqual([]);
+    expect(vi.mocked(r.api.createNote)).not.toHaveBeenCalled();
+    const kept = `Docs/n${M - 1}.md`;
+    expect(r.disk.bodies.get(kept)).toBe(`note ${M - 1}`);
+
+    // The pull the access change asked for lists them again: back in sight,
+    // the removed ones come back, nothing is doubled.
+    r.serverNow.notes = r.shared.notes;
+    r.serverNow.folders = r.shared.folders;
+    await r.reg.pull();
+    expect(r.reg.isHiddenPath(kept)).toBe(false);
+    expect(r.disk.notes.get(kept)).toBe(`d${M - 1}`);
+    // (The removed ones come back through the download, which this fake has not.)
+    expect(r.disk.notes.size).toBe(M - 64);
+    expect(vi.mocked(r.api.createNote)).not.toHaveBeenCalled();
+  });
+
+  it("removes everything when the access change heard mid-removal was the same removal", async () => {
+    const r = await afterPrivate(true, { accessCheckSeq: ["confirm", "confirm"], signalAfterDeletes: 1, count: 200 });
+
+    // Asked once for the new change, not once per chunk.
+    expect(vi.mocked(r.api.accessCheck)).toHaveBeenCalledTimes(2);
+    expect(r.disk.notes.size).toBe(0);
+    expect(r.disk.deleted).toHaveLength(200);
+  });
+
+  it("removes as planned when the re-check mid-removal cannot be reached", async () => {
+    // The removal was already confirmed; only an answer may stop it.
+    const r = await afterPrivate(true, { accessCheckSeq: ["confirm"], accessCheckFailAfter: 1, signalAfterDeletes: 1, count: 200 });
+    expect(vi.mocked(r.api.accessCheck)).toHaveBeenCalledTimes(2);
+    expect(r.disk.notes.size).toBe(0);
   });
 
   it("removes nothing when the second opinion cannot be reached", async () => {

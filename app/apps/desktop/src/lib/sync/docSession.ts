@@ -2260,6 +2260,10 @@ export class SyncManager implements InboundHost {
     for (const docId of docIds) this.serverRevoked.delete(docId);
   }
 
+  accessSignalAt(): number {
+    return this.aclChangedAt;
+  }
+
   /**
    * The inbound plan is about to remove a revoked TREE BINARY from disk.
    *
