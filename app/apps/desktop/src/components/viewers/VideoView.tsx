@@ -3,6 +3,9 @@
 // The bytes stay on disk and stream over the asset protocol (which serves
 // single-range requests, so the scrubber works) — never through `readBinaryFile`,
 // which would pull a 200 MB recording into JS to hand it back as a blob.
+// Linux is the exception (#424): WebKitGTK's player refuses `asset:`, so there
+// `useMediaSource` reads files up to `BLOB_MEDIA_MAX_BYTES` into a blob and
+// shows the card for anything bigger.
 //
 // Codec reality is why the card fallback matters here more than anywhere else:
 // macOS WKWebView decodes mp4/mov (H.264, HEVC) and WebM VP8/VP9, WebView2
@@ -17,6 +20,8 @@ import { useState } from "react";
 import { mimeForPath } from "../../lib/formats";
 import { FileCard } from "./FileCard";
 import type { ViewerProps } from "./types";
+import { useMediaSource } from "./useMediaSource";
+import { tooLargeReason } from "../../lib/media/blobMedia";
 
 /** "" from `canPlayType` means no. Anything else ("maybe"/"probably") is a go.
  *  Outside a DOM (a node test) we do not pre-judge — the element decides. */
@@ -33,6 +38,11 @@ export function engineCanPlay(kind: "video" | "audio", mime: string): boolean {
 export function VideoView({ path, abs, src }: ViewerProps) {
   const mime = mimeForPath(path);
   const [failed, setFailed] = useState(!engineCanPlay("video", mime));
+  const source = useMediaSource(path, src);
+
+  if (source.kind === "tooLarge") {
+    return <FileCard path={path} abs={abs} reason={tooLargeReason(source.bytes)} />;
+  }
 
   if (failed) {
     return (
@@ -50,7 +60,7 @@ export function VideoView({ path, abs, src }: ViewerProps) {
         {/* No autoplay: opening a file is not a request to make noise. */}
         <video
           className="file-preview-media"
-          src={src}
+          src={source.kind === "ready" ? source.src : undefined}
           controls
           preload="metadata"
           onError={() => setFailed(true)}

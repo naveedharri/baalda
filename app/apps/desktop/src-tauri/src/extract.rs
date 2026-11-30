@@ -318,8 +318,9 @@ fn read_entry(zip: &mut Archive<'_>, name: &str) -> Option<String> {
 fn parts_in_order(zip: &Archive<'_>, prefix: &str, suffix: &str) -> Vec<String> {
     let mut names: Vec<String> = zip
         .file_names()
+        .filter_map(Result::ok)
         .filter(|n| n.starts_with(prefix) && n.ends_with(suffix))
-        .map(|n| n.to_string())
+        .map(|n| n.into_owned())
         .collect();
     names.sort_by_key(|n| (trailing_number(n), n.clone()));
     names
@@ -541,7 +542,12 @@ fn shared_strings(xml: &str) -> Vec<String> {
 /// read standalone, at a size we refused to read at all.
 fn zip_names(bytes: &[u8]) -> Result<String, TextStatus> {
     let zip = open_archive(bytes)?;
-    let mut names: Vec<&str> = zip.file_names().take(MAX_ZIP_NAMES).collect();
+    let mut names: Vec<String> = zip
+        .file_names()
+        .filter_map(Result::ok)
+        .take(MAX_ZIP_NAMES)
+        .map(|n| n.into_owned())
+        .collect();
     names.sort_unstable();
     Ok(names.join("\n"))
 }

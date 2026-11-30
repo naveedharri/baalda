@@ -8,6 +8,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Changed
+- **0.1.115 (silent).** Security updates (`hono` 4.13.23 and `@hono/node-server` 2.1.11 on the server; `zip` 9 and
+  the updater plugin 2.14 with Tauri 2.12 in the desktop), Linux plays local audio and video embeds and the AppImage
+  bundles its media plugins (#424), and a shorter README.
 - **0.1.114 (not silent).** Access groups (with templates on the empty Access groups page; join codes can add people to
   groups) and a per-person access model (Can edit everything / Can view everything / only what's shared), vault sync
   rules as a `.baaldaignore` file with code files syncing by default, the Account Settings → Vaults card grid with

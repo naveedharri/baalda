@@ -1,6 +1,6 @@
 [package]
 name = "desktop"
-version = "0.1.114"
+version = "0.1.115"
 description = "Baalda — local-first markdown app"
 authors = ["Baalda"]
 license = "Apache-2.0"
@@ -70,7 +70,7 @@ tauri-plugin-deep-link = "2.4.9"
 # `default-features = false` on purpose: zip's defaults pull bzip2/zstd/lzma
 # (C toolchains on four release targets) and AES, none of which an OOXML part
 # uses — Office writes deflate. Both MIT.
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 quick-xml = "0.37"
 # Attachment transport (`attachments.rs`): bytes move through Rust, not the
 # webview — no bucket CORS, no `connect-src` to widen for a self-hosted MinIO,
