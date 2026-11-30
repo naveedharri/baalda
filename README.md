@@ -23,12 +23,6 @@ Baalda is a desktop app for your team's notes and knowledge. Every note is a pla
 - **Works offline.** Search, links and tags run locally. Changes sync when you are back online.
 - **Open source and self-hostable.** Apache-2.0. Use the managed service or run your own server.
 
-<div align="center">
-<br>
-<img alt="A group access board: folders and notes sorted into Can edit, Can view and No access" src="docs/assets/readme-access.png" width="680">
-<br><br>
-</div>
-
 ## How it works
 
 The `.md` file on disk is the source of truth. A live CRDT keeps every open copy in sync, so edits from a person, an AI and a teammate merge instead of overwriting each other.
@@ -39,29 +33,29 @@ The `.md` file on disk is the source of truth. A live CRDT keeps every open copy
 <br><br>
 </div>
 
-## Download
+## Share with your team
 
-Get Baalda for macOS, Windows or Linux at **[baalda.com/download](https://baalda.com/download)**. The app updates itself.
-
-> **Windows:** the installer is not code-signed yet, so SmartScreen may warn you. Click **More info**, then **Run anyway**.
-
-## Connect your AI
+Notes are private until you share them. Give a person or a group **Can edit**, **Can view** or **No access** on a folder or a single note. Add someone to a group and they get everything the group can see. An AI connected over MCP gets exactly the access of the person who connected it.
 
 <div align="center">
 <br>
-<img alt="Baalda works with Claude: a connector for Claude, Claude Code and any MCP client" src="docs/assets/readme-claude.png" width="680">
+<img alt="A group's access board: folders and notes sorted into Can edit, Can view and No access" src="docs/assets/readme-access.png" width="680">
 <br>
-<b><a href="https://claude.ai/directory/baalda">View Baalda in Claude's connector directory →</a></b>
+<sub>A group's access board. Drag a folder or note to change what the group can see.</sub>
 <br><br>
 </div>
 
-**Local agents** need no setup. Point Claude Code, Codex or any CLI tool at your vault folder and it edits the notes directly. Your team sees the changes live.
+## Connect your AI
+
+There are two ways in, and both see the same notes with the same access.
 
 <div align="center">
 <br>
 <img alt="Local agents edit the vault files directly; cloud agents such as Claude and ChatGPT connect over MCP" src="docs/assets/readme-ai.png" width="680">
 <br><br>
 </div>
+
+**Local agents** need no setup. Point Claude Code, Codex or any CLI tool at your vault folder and it edits the notes directly. Your team sees the changes live.
 
 **Cloud agents** use MCP. Create a token in **Vault settings → MCP**, then add the server, for example in Claude Code:
 
@@ -71,6 +65,22 @@ claude mcp add --transport http baalda https://api.baalda.com/api/mcp \
 ```
 
 On your own server, use your server URL plus `/api/mcp`. The AI gets the same access as the person who made the token. More in the [MCP guide](docs/MCP.md).
+
+**Using Claude?** Baalda is in Claude's connector directory. Add it there and sign in, no token needed.
+
+<div align="center">
+<br>
+<img alt="Baalda works with Claude: a connector for Claude, Claude Code and any MCP client" src="docs/assets/readme-claude.png" width="680">
+<br>
+<b><a href="https://claude.ai/directory/baalda">View Baalda in Claude's connector directory →</a></b>
+<br><br>
+</div>
+
+## Download
+
+Get Baalda for macOS, Windows or Linux at **[baalda.com/download](https://baalda.com/download)**. The app updates itself.
+
+> **Windows:** the installer is not code-signed yet, so SmartScreen may warn you. Click **More info**, then **Run anyway**.
 
 ## Self-host
 
