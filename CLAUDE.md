@@ -155,7 +155,7 @@ Pure TS with injected I/O (vitest in Node); `adapter.ts` wires production I/O. `
 - **Membership loss** (`delete_departed_vault` → `remove_departed_contents`) deletes every path the folder's config registered (parked included), everything syncable under its cached rules, the root `.baaldaignore` and `.context`; only never-registered unsyncable files and symlinks stay.
 
 ### Sidebar marks (`syncRollup.ts`)
-Outside a run an `unsynced` file stays hollow with its reason on hover; a folder holding some says "N of M files not on the server yet" (`folderUnsentTitle`) but stays green unless nothing inside reached the server; `error`/`queued` read green outside a run. A vault waiting for its key shows **Sync paused** and no marks (`useVaultKeyBlocked`). Launching offline is not signing out (`authManager.waitingForServer`, `authOffline`/`retryAuth`, 3 s → 30 s).
+Outside a run an `unsynced` file stays hollow with its reason on hover; a folder holding some says "N of M files not on the server yet" (`folderUnsentTitle`) but stays green unless nothing inside reached the server; `error`/`queued` read green outside a run. A run left on `error` by registry failures alone is re-judged after the next successful pull (`clearPullFailures`; never while the channel is stalled), since the idle edge never overwrites `error`. A vault waiting for its key shows **Sync paused** and no marks (`useVaultKeyBlocked`). Launching offline is not signing out (`authManager.waitingForServer`, `authOffline`/`retryAuth`, 3 s → 30 s).
 
 ## Desktop — React (`src/`)
 
