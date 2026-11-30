@@ -50,6 +50,8 @@ Get Baalda for macOS, Windows or Linux at **[baalda.com/download](https://baalda
 <div align="center">
 <br>
 <img alt="Baalda works with Claude: a connector for Claude, Claude Code and any MCP client" src="docs/assets/readme-claude.png" width="680">
+<br>
+<b><a href="https://claude.ai/directory/baalda">View Baalda in Claude's connector directory →</a></b>
 <br><br>
 </div>
 
