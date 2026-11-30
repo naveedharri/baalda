@@ -666,6 +666,19 @@ describe("server-stated revocation (ready.revoked)", () => {
     sm.disable();
   });
 
+  it("a listing that started before an id was named does not un-name it", async () => {
+    const { sm, scope } = await liveManager();
+    const before = Date.now() - 1000;
+    sm.handleServerRevoked(["d1", "d2"], false, scope);
+    sm.revocationRefused(["d1", "d2"], before);
+    expect(sm.authoritativeRevoked()).toEqual(new Set(["d1", "d2"]));
+    sm.revocationRefused(["d1"], Date.now() + 1);
+    expect(sm.authoritativeRevoked()).toEqual(new Set(["d2"]));
+    sm.revocationRefused(["d2"]);
+    expect(sm.authoritativeRevoked()).toBeNull();
+    sm.disable();
+  });
+
   it("a `reauth` stamps the clock but never clears the named list", async () => {
     // The production handler. `reauth` reaches every connected client on every
     // ACL change in the vault — a lock toggled on a note this user cannot even

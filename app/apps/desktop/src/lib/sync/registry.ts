@@ -505,8 +505,11 @@ export interface InboundHost {
    * removal was refused. Drop them from the named-revocation set: leaving them
    * there would let a later pass try again on the strength of a claim that has
    * already been contradicted.
+   *
+   * `listedAt`: the evidence is a listing that started then; an id the server
+   * named after that moment stays named (the listing predates the change).
    */
-  revocationRefused?(docIds: string[]): void;
+  revocationRefused?(docIds: string[], listedAt?: number): void;
   /**
    * When this device last heard that access changed (an ACL frame, a reauth,
    * `ready.revoked`), in ms; 0 = never. A removal pass that hears of a newer
@@ -2895,6 +2898,7 @@ export class VaultRegistry {
     const list = (this.api as { listFiles?: ApiClient["listFiles"] }).listFiles;
     if (typeof list !== "function") return;
     let files: RegisteredFile[];
+    const listedAt = Date.now();
     try {
       files = await list.call(this.api, vaultId);
     } catch {
@@ -2909,7 +2913,7 @@ export class VaultRegistry {
     const named = this.host?.authoritativeRevoked?.();
     if (named && named.size > 0) {
       const again = files.map((f) => f.id).filter((id) => named.has(id));
-      if (again.length > 0) this.host?.revocationRefused?.(again);
+      if (again.length > 0) this.host?.revocationRefused?.(again, listedAt);
     }
     if (me === null || (this.host?.localUserId?.() ?? null) !== me) return;
     if (this.authoredBy !== me) {
@@ -5345,7 +5349,7 @@ export class VaultRegistry {
     const named = this.host?.authoritativeRevoked?.();
     if (named && named.size > 0) {
       const again = serverNotes.map((n) => noteDocId(n)).filter((id) => named.has(id));
-      if (again.length > 0) this.host?.revocationRefused?.(again);
+      if (again.length > 0) this.host?.revocationRefused?.(again, listingStartedAt);
     }
     if (this.revokedKept.size > 0) {
       const listed = new Set(serverNotes.map((n) => noteDocId(n)));

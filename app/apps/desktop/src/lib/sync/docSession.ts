@@ -991,6 +991,9 @@ export class SyncManager implements InboundHost {
    * null, the same as a fresh session that was never told anything.
    */
   private serverRevoked = new Set<string>();
+  /** When each {@link serverRevoked} id was named, so a listing taken BEFORE
+   *  that cannot un-name it (see {@link revocationRefused}). */
+  private serverRevokedAt = new Map<string, number>();
   /** Docs holding local-only ops from an out-of-band merge (a resident bridge
    *  or a cold apply ingested an external edit). For these, "file == doc" does
    *  NOT mean "nothing to send", so the push must connect regardless. Cleared
@@ -2256,8 +2259,16 @@ export class SyncManager implements InboundHost {
    * every later authoritative pass, each one paying for a round trip to be told
    * the same thing.
    */
-  revocationRefused(docIds: string[]): void {
-    for (const docId of docIds) this.serverRevoked.delete(docId);
+  revocationRefused(docIds: string[], listedAt?: number): void {
+    for (const docId of docIds) {
+      // A listing that started before the server named this doc still showed
+      // the access that was then taken away. Read after the naming, it un-named
+      // the whole revocation, and the next pass kept every note on disk under
+      // the plain safety limit (access removed while its download was landing).
+      if (listedAt !== undefined && (this.serverRevokedAt.get(docId) ?? 0) > listedAt) continue;
+      this.serverRevoked.delete(docId);
+      this.serverRevokedAt.delete(docId);
+    }
   }
 
   accessSignalAt(): number {
@@ -2323,6 +2334,7 @@ export class SyncManager implements InboundHost {
   handleServerDrop(docId: string, scope: VaultScope): void {
     if (!scope.isCurrent()) return;
     this.serverRevoked.add(docId);
+    this.serverRevokedAt.set(docId, Date.now());
   }
 
   /**
@@ -2427,7 +2439,10 @@ export class SyncManager implements InboundHost {
    */
   handleServerTombstones(docIds: string[], scope: VaultScope): void {
     if (!scope.isCurrent() || docIds.length === 0) return;
-    for (const docId of docIds) this.serverRevoked.delete(docId);
+    for (const docId of docIds) {
+      this.serverRevoked.delete(docId);
+      this.serverRevokedAt.delete(docId);
+    }
     this.registry.noteServerTombstones?.(docIds);
     console.info(`[sync] server says ${docIds.length} doc(s) we hold were deleted`);
     this.handleRegistryChanged("registry-frame"); // a server-stated structural change
@@ -2443,7 +2458,9 @@ export class SyncManager implements InboundHost {
     // still in the manifest, and a doc already removed from disk has left it.
     // Replacing would quietly widen the authority back out for the rest.
     for (const docId of docIds) {
-      if (!this.registry.isServerTombstoned?.(docId)) this.serverRevoked.add(docId);
+      if (this.registry.isServerTombstoned?.(docId)) continue;
+      this.serverRevoked.add(docId);
+      this.serverRevokedAt.set(docId, this.aclChangedAt);
     }
     console.info(
       `[sync] server revoked ${docIds.length} doc(s) we hold${truncated ? " (truncated)" : ""}`,
@@ -8232,6 +8249,7 @@ export class SyncManager implements InboundHost {
     // Another vault's permission news says nothing about this one's listings.
     this.aclChangedAt = 0;
     this.serverRevoked.clear();
+    this.serverRevokedAt.clear();
     this.divergedDocs.clear();
     // Scoped to the vault like everything else here: another vault's empty-doc
     // list would put ITS doc ids at the head of this vault's upload queue.

@@ -2098,6 +2098,70 @@ describe("whole-vault Private reaches the member's disk", () => {
     return { disk, reg, api, serverNow, shared: state, ...host };
   }
 
+  it("a listing that started before the server named the removal does not cancel it", async () => {
+    // Access given, then taken away while its download was still landing: a
+    // pull's listing was fetched just before the change (so it still lists the
+    // notes) and read just after the server named them. Taken as "readable
+    // again", it un-named every one, and the next pass met the plain safety
+    // limit and kept all of them on the member's disk.
+    const { disk, state } = memberVault(false, N);
+    install(disk);
+    const reg1 = new VaultRegistry(fakeApi(state));
+    reg1.setInboundHost(recordingHost().host);
+    await reg1.reconcile({ organizationId: ORG, vaultName: "v" });
+    const writes = vi.mocked(ipc.setVaultConfig).mock.calls;
+    vi.mocked(ipc.getVaultConfig).mockResolvedValue(writes[writes.length - 1]?.[0] as never);
+
+    const serverNow: ServerState = { notes: state.notes, tombstones: [], folders: state.folders, folderTombstones: [] };
+    const api = fakeApi(serverNow);
+    // The session's named set, with the time each id was named (as docSession).
+    // Something else was named earlier this session, as on a real device
+    // (an empty set would read as an older server's wholesale lift).
+    const named = new Set<string>(["elsewhere"]);
+    const namedAt = new Map<string, number>();
+    const listedAts: Array<number | undefined> = [];
+    let live = false;
+    const host = recordingHost(false);
+    Object.assign(host.host, {
+      revocationAuthority: () => live,
+      authoritativeRevoked: () => (named.size === 0 ? null : named),
+      revocationRefused: (ids: string[], listedAt?: number) => {
+        listedAts.push(listedAt);
+        for (const id of ids) {
+          if (listedAt !== undefined && (namedAt.get(id) ?? 0) > listedAt) continue;
+          named.delete(id);
+        }
+      },
+    });
+    const stale = state.notes;
+    vi.mocked(api.listNoteRegistryPaged).mockImplementationOnce(async () => {
+      // The answer was computed before the change; the naming lands meanwhile.
+      await new Promise((r) => setTimeout(r, 5));
+      for (const n of stale) {
+        named.add(n.id);
+        namedAt.set(n.id, Date.now());
+      }
+      return { notes: stale, tombstones: [] } as never;
+    });
+    const reg = new VaultRegistry(api);
+    reg.setInboundHost(host.host);
+    for (let i = 0; i < N; i++) reg.markPushed(`d${i}`);
+    await reg.reconcile({ organizationId: ORG, vaultName: "v" });
+    expect(disk.notes.size).toBe(N);
+    expect(listedAts.length).toBeGreaterThan(0);
+    expect(listedAts.every((t) => t !== undefined)).toBe(true);
+    expect(named.size).toBe(N + 1);
+
+    // The pull the change asked for: nothing listed, the session live.
+    serverNow.notes = [];
+    serverNow.folders = [];
+    live = true;
+    await reg.pull();
+    expect(disk.notes.size).toBe(0);
+    expect(disk.deleted).toHaveLength(N);
+    expect(vi.mocked(api.createNote)).not.toHaveBeenCalled();
+  });
+
   it("removes every note and the folder on the pull the ACL frame asked for", async () => {
     const r = await afterPrivate(true);
 
