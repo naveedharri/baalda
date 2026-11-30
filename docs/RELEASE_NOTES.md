@@ -26,13 +26,13 @@
 
 ## 0.1.114
 
-video: https://youtu.be/dInClsVjQEA "Team Second Brain for Agencies"
+video: https://youtu.be/f7f5Jr_ssiA "Access groups in Baalda"
 
-- **Access groups.** Put people in groups like Sales or Contractors and give the whole group access in one place. Start from a template, and join codes can add new people straight to a group.
-- **Clear access for each person.** Everyone has their own level: Can edit everything, Can view everything, or only what's shared. Their profile shows where each part of their access comes from.
-- **Choose what syncs.** A .baaldaignore file in the vault decides what stays on your computer, and code files now sync too.
-- **A new Vaults page.** Search and filter your vaults as cards. New vaults start on your computer, and you turn on sync when you're ready.
-- **More reliable sync.** Folder moves, renames, swaps and deletes reach your team cleanly, and you're reminded once to save your vault key after your first sync.
+- **Access groups.** Put people in groups and give the whole group access in one place.
+- **Simpler access for each person.** It is easier to see and choose what each person can open and change.
+- **Faster, more reliable sharing.** Giving and removing access reaches everyone's computer quicker and more reliably.
+- **More reliable team sync.** Changes your team makes reach your computer cleanly and stay in step.
+- **Many smaller fixes and improvements.**
 
 ## 0.1.110
 
