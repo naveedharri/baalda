@@ -1084,6 +1084,39 @@ describe("AttachmentSync per-file state (store.fileSyncState)", () => {
     expect(asked()).toBe(2);
   });
 
+  it("asks again for a new file whose registration was refused for access, once access changes", async () => {
+    // A new picture added just as the person lost access to its folder: the
+    // registration is refused (403), the id-less fallback then answers 400
+    // `invalid_rel_path`. That answer is about the missing row, not the bytes,
+    // yet it was remembered for good, so the file never synced after access
+    // came back, even across a relaunch.
+    let refuse = true;
+    const registered: string[] = [];
+    const { deps, log } = withStates(
+      [{ relPath: "Team/new.png", bytes: new Uint8Array([5]) }],
+      () => (refuse ? serverError(400, "invalid_rel_path") : SINGLE_INTENT),
+      {
+        registerFile: async ({ relPath }) => {
+          if (refuse) throw serverError(403, "no_write_access");
+          registered.push(relPath);
+          return "file-1";
+        },
+        localFileIds: async () => new Map([["Team/new.png", "local-new"]]),
+      },
+    );
+    const sync = new AttachmentSync(deps);
+    await sync.reconcile();
+    await sync.reconcile();
+    const asked = () => log.intents.filter((i) => i.relPath === "Team/new.png").length;
+    expect(asked()).toBeLessThanOrEqual(1);
+
+    refuse = false;
+    sync.forgetAccessRefusals();
+    await sync.reconcile();
+    expect(registered).toEqual(["Team/new.png"]);
+    expect(asked()).toBeGreaterThanOrEqual(1);
+  });
+
   it("marks a file green only when the server holds its bytes at that path", async () => {
     const { deps, last } = withStates(
       [{ relPath: "Docs/kept.pdf", bytes: new Uint8Array([7]) }],

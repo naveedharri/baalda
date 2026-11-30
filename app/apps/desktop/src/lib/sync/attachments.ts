@@ -1453,6 +1453,10 @@ export class AttachmentSync {
    *  short No access left every file's bytes, an empty file's included, skipped
    *  until the next launch, so a new empty file never synced. */
   private readonly accessSkips = new Set<string>();
+  /** Paths whose `files` row was refused with a 403 (no write access): asked
+   *  again on an access change, with the id-less fallback refusal that follows
+   *  (a 400 `invalid_rel_path`, about the missing row, never the bytes). */
+  private readonly registerAccessRefused = new Set<string>();
   /** The text pass said once that it could not read the lock view. */
   private lockViewWarned = false;
   /** Per path: passes that found no id for it yet (see {@link NotIndexedYet}). */
@@ -1644,6 +1648,7 @@ export class AttachmentSync {
     if (docId) this.bases.delete(docId);
     this.fileIds.delete(relPath);
     this.registerRefused.delete(relPath);
+    this.registerAccessRefused.delete(relPath);
     this.permanentSkips.delete(relPath);
     this.localIds?.delete(relPath);
     this.indexWaits.delete(relPath);
@@ -1782,9 +1787,11 @@ export class AttachmentSync {
    */
   /** This user's access changed: uploads refused for access are asked again. */
   forgetAccessRefusals(): void {
-    if (this.accessSkips.size === 0) return;
+    if (this.accessSkips.size === 0 && this.registerAccessRefused.size === 0) return;
     for (const sha of this.accessSkips) this.permanentSkips.delete(sha);
     this.accessSkips.clear();
+    for (const p of this.registerAccessRefused) this.registerRefused.delete(p);
+    this.registerAccessRefused.clear();
     this.scheduleReconcile();
   }
 
@@ -2799,7 +2806,11 @@ export class AttachmentSync {
           // (other paths may hold the same bytes, every empty file does).
           throw new NotIndexedYet();
         }
-        if (status === 403) {
+        // No row because its registration was refused for access: the same
+        // access answer, never a verdict on the bytes.
+        const accessRow =
+          status === 400 && errCode(e) === "invalid_rel_path" && !docId && this.registerAccessRefused.has(a.relPath);
+        if (status === 403 || accessRow) {
           this.permanentSkips.add(a.sha256);
           this.accessSkips.add(a.sha256);
         } else this.skipPermanently(a.sha256);
@@ -3409,6 +3420,7 @@ export class AttachmentSync {
       // transient, the file would wait for a row that never comes.
       const permanent = status != null && status >= 400 && status < 500 && code !== "path_folder_mismatch";
       if (permanent) this.registerRefused.add(relPath);
+      if (permanent && status === 403) this.registerAccessRefused.add(relPath);
       console.warn(
         `[attachments] ${relPath} — no files row (${status ?? "?"} ${code ?? "?"})${
           permanent ? "; uploading without a doc_id" : "; retrying next pass"
