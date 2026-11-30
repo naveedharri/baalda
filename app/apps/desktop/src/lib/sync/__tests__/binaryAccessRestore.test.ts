@@ -117,6 +117,55 @@ describe("AttachmentSync — a download the user can see", () => {
   });
 });
 
+describe("AttachmentSync — a file removed for lost access, then shared again", () => {
+  it("never reads a same-bytes new file as a rename of the teammate's file it lost", async () => {
+    // Mia had the owner's picture, lost access (it left her disk), added her own
+    // copy of the same picture, and was given access back. The mirror still
+    // remembered agreeing on those bytes for the owner's file, so it took her
+    // copy for that file renamed while closed and moved the owner's row onto
+    // it (refused for a member; for an owner or admin it renamed the file for
+    // everyone), and the owner's picture never came down.
+    const OWNER = "F/owner.png";
+    const MINE = "F/mia.png";
+    let server: ServerBlob[] = [{ id: "b1", relPath: OWNER, sha256: "S", docId: "f1" }];
+    let local: Array<{ relPath: string; sha256: string }> = [];
+    const written: string[] = [];
+    const moves: Array<{ relPath: string; id: string }> = [];
+    const sync = new AttachmentSync({
+      listLocal: async () => local,
+      readLocal: async () => new Uint8Array(),
+      writeLocal: async () => {},
+      writeTreeLocal: async (relPath) => {
+        written.push(relPath);
+        local = [...local.filter((a) => a.relPath !== relPath), { relPath, sha256: "S" }];
+      },
+      listServer: async () => server,
+      uploadServer: async () => {},
+      downloadServer: async () => new Uint8Array([1, 2, 3]),
+      registerFile: async (input) => {
+        moves.push(input);
+        return null;
+      },
+    });
+    await sync.reconcile();
+    expect(written).toEqual([OWNER]);
+
+    // Access removed: the registry deletes the file and tells the mirror.
+    server = [];
+    local = [];
+    sync.forgetFile(OWNER, "f1");
+    // Her own copy of the same picture, then access back.
+    local = [{ relPath: MINE, sha256: "S" }];
+    server = [{ id: "b1", relPath: OWNER, sha256: "S", docId: "f1" }];
+    written.length = 0;
+    await sync.reconcile();
+
+    // No rename of the teammate's file onto hers. (Her unbound copy of the
+    // same bytes still holds the download back, as for any unproven rename.)
+    expect(moves.filter((m) => m.id === "f1")).toEqual([]);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Part 2 — the trigger. A SyncManager with a reconciled vault, so the mirror
 // exists; the registry, ipc, api and the engine are faked exactly as far as

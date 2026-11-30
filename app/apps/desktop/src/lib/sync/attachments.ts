@@ -1634,7 +1634,14 @@ export class AttachmentSync {
    * any claim to. The dot goes immediately rather than at the next pass, because
    * the row it belongs to has just left the sidebar.
    */
-  forgetFile(relPath: string): void {
+  forgetFile(relPath: string, docId?: string): void {
+    // The agreement about its bytes goes with it (the registry drops its copy
+    // in `dropFileId`). Kept here, a same-bytes file added later read as this
+    // one renamed while closed once access came back, and the mirror moved the
+    // teammate's row onto it instead of downloading the teammate's file.
+    const id = this.fileIds.get(relPath);
+    if (id) this.bases.delete(id);
+    if (docId) this.bases.delete(docId);
     this.fileIds.delete(relPath);
     this.registerRefused.delete(relPath);
     this.permanentSkips.delete(relPath);

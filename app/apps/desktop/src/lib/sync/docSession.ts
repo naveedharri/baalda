@@ -2287,7 +2287,7 @@ export class SyncManager implements InboundHost {
    * `hello` and stops the server naming it revoked forever.
    */
   fileRemoved(docId: string, path: string, trashedTo: string | null): void {
-    this.attachments?.forgetFile(path);
+    this.attachments?.forgetFile(path, docId);
     this.attachments?.scheduleReconcile();
     this.note(
       "warn",
