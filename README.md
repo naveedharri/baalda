@@ -80,8 +80,6 @@ On your own server, use your server URL plus `/api/mcp`. The AI gets the same ac
 
 Get Baalda for macOS, Windows or Linux at **[baalda.com/download](https://baalda.com/download)**. The app updates itself.
 
-> **Windows:** the installer is not code-signed yet, so SmartScreen may warn you. Click **More info**, then **Run anyway**.
-
 ## Self-host
 
 The server is the same code that runs the managed service: Node and Postgres.
