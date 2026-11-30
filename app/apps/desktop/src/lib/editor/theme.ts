@@ -313,6 +313,14 @@ export const editorThemeSpec: Record<string, Record<string, string>> = {
     paddingBlock: "var(--sp-2)",
     width: "100%",
   },
+  // Linux only (#424): a file over the in-memory playback cap shows this line
+  // where its player would be.
+  ".cm-md-media-unavailable": {
+    display: "block",
+    paddingBlock: "var(--sp-2)",
+    color: "var(--text-secondary)",
+    fontSize: "0.9em",
+  },
   // `![alt](src.csv)` embeds rendered as a glance-sized table. Containment for
   // the same reason `.cm-md-table` has it: without it a wide table's natural
   // width propagates into `.cm-content` and widens the whole sheet instead of

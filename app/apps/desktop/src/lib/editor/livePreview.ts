@@ -46,6 +46,13 @@ import {
 } from "@codemirror/view";
 import type { SyntaxNodeRef } from "@lezer/common";
 import { formatFor } from "../formats";
+import {
+  acquireMediaBlob,
+  type MediaLease,
+  MediaTooLarge,
+  mediaNeedsBlob,
+  tooLargeReason,
+} from "../media/blobMedia";
 import * as ipc from "../ipc";
 import { requestOpenFile } from "../openFileRequest";
 import { fenceRenderKind } from "./fenceKind";
@@ -367,13 +374,17 @@ function humanSize(n: number): string {
  * embed (`display:block` on the element itself, so it reads as a block without
  * being a block decoration). `preload="metadata"` so a note full of clips costs
  * a few headers, not a few hundred megabytes — the asset protocol serves range
- * requests, so seeking still works.
+ * requests, so seeking still works. Linux is the exception: its player cannot
+ * open `asset:` at all, so there the file plays from a capped `blob:` URL
+ * (`lib/media/blobMedia.ts`, #424).
  */
 class MediaEmbedWidget extends WidgetType {
   constructor(
     readonly kind: "video" | "audio",
     readonly src: string,
     readonly name: string,
+    /** Vault-relative path, for the Linux `blob:` read; null when unknown. */
+    readonly rel: string | null = null,
   ) {
     super();
   }
@@ -385,14 +396,61 @@ class MediaEmbedWidget extends WidgetType {
     el.className = this.kind === "video" ? "cm-md-video" : "cm-md-audio";
     el.controls = true;
     if (this.kind === "video") (el as HTMLVideoElement).preload = "metadata";
-    el.src = this.src;
     if (this.name) el.title = this.name;
-    return el;
+    const rel = this.rel;
+    if (!rel || !mediaNeedsBlob()) {
+      el.src = this.src;
+      return el;
+    }
+    // Linux: GStreamer refuses `asset:` (#424), so the player gets a `blob:`
+    // URL once the file is read. A wrapper that lays out as nothing
+    // (`display: contents`) lets a too-large file swap the player for a line
+    // of text without CodeMirror losing the widget's root.
+    const wrap = document.createElement("span");
+    wrap.className = "cm-md-media-wrap";
+    wrap.style.display = "contents";
+    wrap.appendChild(el);
+    const state: { lease: MediaLease | null; gone: boolean } = { lease: null, gone: false };
+    mediaWidgetState.set(wrap, state);
+    acquireMediaBlob(rel).then(
+      (lease) => {
+        if (state.gone) return lease.release();
+        state.lease = lease;
+        el.src = lease.url;
+      },
+      (e: unknown) => {
+        if (state.gone) return;
+        if (e instanceof MediaTooLarge) {
+          const note = document.createElement("span");
+          note.className = "cm-md-media-unavailable";
+          note.textContent = tooLargeReason(e.bytes);
+          el.replaceWith(note);
+        } else {
+          // Not readable through the vault: the old URL at least shows the
+          // player's own error, as before.
+          el.src = this.src;
+        }
+      },
+    );
+    return wrap;
+  }
+  destroy(dom: HTMLElement) {
+    const state = mediaWidgetState.get(dom);
+    if (!state) return;
+    state.gone = true;
+    state.lease?.release();
+    state.lease = null;
   }
   ignoreEvent() {
     return true; // the player owns its clicks, drags and keyboard
   }
 }
+
+/** Per-widget blob lease on Linux, keyed by the widget's root. */
+const mediaWidgetState = new WeakMap<
+  HTMLElement,
+  { lease: MediaLease | null; gone: boolean }
+>();
 
 /** Rows × columns a CSV shows INSIDE a note. The pane viewer is where a big
  *  table belongs; here it is a glance, and a 40k-row table in the middle of a
@@ -594,9 +652,9 @@ function embedWidget(
     case "pdf":
       return new PdfEmbedWidget(resolved, alt);
     case "video":
-      return new MediaEmbedWidget("video", resolved, name);
+      return new MediaEmbedWidget("video", resolved, name, rel);
     case "audio":
-      return new MediaEmbedWidget("audio", resolved, name);
+      return new MediaEmbedWidget("audio", resolved, name, rel);
     case "csv":
       // No vault path (a remote URL, or a `../` climb) → the chip, which at
       // least names the file, rather than a table we cannot fill.

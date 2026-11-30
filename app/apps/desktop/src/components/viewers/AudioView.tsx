@@ -11,11 +11,18 @@ import { mimeForPath } from "../../lib/formats";
 import { FileCard } from "./FileCard";
 import { engineCanPlay } from "./VideoView";
 import type { ViewerProps } from "./types";
+import { useMediaSource } from "./useMediaSource";
+import { tooLargeReason } from "../../lib/media/blobMedia";
 
 export function AudioView({ path, abs, src }: ViewerProps) {
   const mime = mimeForPath(path);
   const [failed, setFailed] = useState(!engineCanPlay("audio", mime));
+  const source = useMediaSource(path, src);
   const name = path.split("/").pop() ?? path;
+
+  if (source.kind === "tooLarge") {
+    return <FileCard path={path} abs={abs} reason={tooLargeReason(source.bytes)} />;
+  }
 
   if (failed) {
     return (
@@ -36,7 +43,7 @@ export function AudioView({ path, abs, src }: ViewerProps) {
           </div>
           <audio
             className="file-preview-media"
-            src={src}
+            src={source.kind === "ready" ? source.src : undefined}
             controls
             preload="metadata"
             onError={() => setFailed(true)}

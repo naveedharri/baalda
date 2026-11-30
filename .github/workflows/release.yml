@@ -203,6 +203,12 @@ jobs:
       # falls back to an in-memory mock, so the session token dies with the
       # process (#136/#129). Runtime only needs libdbus-1-3, which ships with
       # every desktop install that has a Secret Service.
+      # The GStreamer plugin packages are for the AppImage only (#424):
+      # `bundle.linux.appimage.bundleMediaFramework` copies GStreamer AND these
+      # plugins from this host into the AppImage. Without them it shipped
+      # GStreamer 1.20 core with no plugins, loaded the user's newer ones and
+      # crashed opening a note with audio or video. The .deb keeps using the
+      # system's GStreamer.
       - name: Install Linux build dependencies
         if: matrix.platform == 'ubuntu-22.04'
         run: |
@@ -215,7 +221,11 @@ jobs:
             libssl-dev \
             libdbus-1-dev \
             build-essential \
-            curl wget file patchelf
+            curl wget file patchelf \
+            gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad \
+            gstreamer1.0-libav
 
       # pnpm must be installed before setup-node: its pnpm cache support
       # shells out to the pnpm binary. The version comes from the
