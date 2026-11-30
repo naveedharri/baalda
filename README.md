@@ -24,10 +24,7 @@ Baalda is a desktop app for your team's notes and knowledge. Every note is a pla
 - **Open source and self-hostable.** Apache-2.0. Use the managed service or run your own server.
 
 <div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-access-dark.png">
-  <img alt="A group access board: folders and notes sorted into Can edit, Can view and No access" src="docs/assets/readme-access-light.png" width="680">
-</picture>
+<img alt="A group access board: folders and notes sorted into Can edit, Can view and No access" src="docs/assets/readme-access.png" width="680">
 </div>
 
 ## How it works
@@ -35,10 +32,7 @@ Baalda is a desktop app for your team's notes and knowledge. Every note is a pla
 The `.md` file on disk is the source of truth. A live CRDT keeps every open copy in sync, so edits from a person, an AI and a teammate merge instead of overwriting each other.
 
 <div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-team-dark.png">
-  <img alt="You, Ayesha and Bilal, plus Claude Code, Codex and Gemini, all editing the same Markdown note" src="docs/assets/readme-team-light.png" width="680">
-</picture>
+<img alt="You, Ayesha and Bilal, plus Claude Code, Codex and Gemini, all editing the same Markdown note" src="docs/assets/readme-team.png" width="680">
 </div>
 
 ## Download
@@ -50,19 +44,13 @@ Get Baalda for macOS, Windows or Linux at **[baalda.com/download](https://baalda
 ## Connect your AI
 
 <div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-claude-dark.png">
-  <img alt="Baalda works with Claude: a connector for Claude, Claude Code and any MCP client" src="docs/assets/readme-claude-light.png" width="680">
-</picture>
+<img alt="Baalda works with Claude: a connector for Claude, Claude Code and any MCP client" src="docs/assets/readme-claude.png" width="680">
 </div>
 
 **Local agents** need no setup. Point Claude Code, Codex or any CLI tool at your vault folder and it edits the notes directly. Your team sees the changes live.
 
 <div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-ai-dark.png">
-  <img alt="Local agents edit the vault files directly; cloud agents such as Claude and ChatGPT connect over MCP" src="docs/assets/readme-ai-light.png" width="680">
-</picture>
+<img alt="Local agents edit the vault files directly; cloud agents such as Claude and ChatGPT connect over MCP" src="docs/assets/readme-ai.png" width="680">
 </div>
 
 **Cloud agents** use MCP. Create a token in **Vault settings → MCP**, then add the server, for example in Claude Code:
