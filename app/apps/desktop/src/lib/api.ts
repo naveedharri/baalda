@@ -3365,9 +3365,10 @@ export class ApiClient {
     return data.files ?? [];
   }
 
-  async listNotes(vaultId: string): Promise<RegisteredNote[]> {
+  async listNotes(vaultId: string, opts: { timeoutMs?: number } = {}): Promise<RegisteredNote[]> {
     const { data } = await this.request<{ notes: RegisteredNote[] }>("GET", "/api/notes", {
       query: { vaultId },
+      timeoutMs: opts.timeoutMs,
     });
     return data.notes ?? [];
   }

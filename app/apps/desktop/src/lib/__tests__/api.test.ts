@@ -583,6 +583,24 @@ describe("ApiClient.health", () => {
       vi.useRealTimers();
     }
   });
+
+  it("aborts a notes listing that never answers when given a deadline", async () => {
+    // The dashboard's shared permission listing: without the deadline one
+    // stalled fetch kept every later dashboard read waiting forever.
+    const stalling = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+      })) as unknown as typeof fetch;
+    vi.useFakeTimers();
+    try {
+      const api = new ApiClient({ baseUrl: "http://localhost:3010", token: "t", fetchImpl: stalling });
+      const assertion = expect(api.listNotes("v1", { timeoutMs: 10_000 })).rejects.toThrow("aborted");
+      await vi.advanceTimersByTimeAsync(10_001);
+      await assertion;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("listNoteRegistryPaged — the keyset listing the reconciler pulls", () => {
