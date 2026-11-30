@@ -5632,7 +5632,14 @@ export class SyncManager implements InboundHost {
   private clearPullFailures(scope: VaultScope): void {
     const was = this.pullStreakRaised();
     this.pullFailures = null;
-    if (was) this.rejudgeFinishedRun(scope);
+    // A pass's registry failures describe THAT pass, and a pull that succeeded
+    // has just replaced them. A run left on `error` by one (a file kept on disk
+    // while access flapped) was re-judged by nothing, since the idle edge never
+    // overwrites `error`; so the vault said "not synced" until the next upload.
+    // `completeRun` reads every fact again, so a real failure stays `error`.
+    if (was || (this.progress?.snapshot().phase === "error" && !this.registry.hasFailures())) {
+      this.rejudgeFinishedRun(scope);
+    }
   }
 
   /** No run follows a pull's verdict, so re-stamp a finished run's phase here. */

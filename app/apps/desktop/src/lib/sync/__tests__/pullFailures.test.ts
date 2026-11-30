@@ -184,6 +184,30 @@ describe("failed registry pulls", () => {
     expect(progress.phase).toHaveBeenLastCalledWith("error");
   });
 
+  it("put a finished run back on done once a later pull no longer finds the item it could not place", async () => {
+    // A quick remove and re-add of someone's access: one pass keeps a file on
+    // disk for safety and ends on `error`. The next pass finds nothing wrong,
+    // yet nothing re-judged the run, so the vault kept saying it was not synced.
+    const { inner, progress } = manager();
+    fakeRegistry.hasFailures.mockReturnValue(true);
+    await inner.pullRegistry(scope);
+    (inner as unknown as { completeRun(s: VaultScope): void }).completeRun(scope);
+    expect(progress.phase).toHaveBeenLastCalledWith("error");
+
+    fakeRegistry.hasFailures.mockReturnValue(false);
+    await inner.pullRegistry(scope);
+    expect(progress.phase).toHaveBeenLastCalledWith("done");
+  });
+
+  it("keep a finished run on error while a pull still finds the item it could not place", async () => {
+    const { inner, progress } = manager();
+    fakeRegistry.hasFailures.mockReturnValue(true);
+    (inner as unknown as { completeRun(s: VaultScope): void }).completeRun(scope);
+    await inner.pullRegistry(scope);
+    expect(progress.phase).toHaveBeenLastCalledWith("error");
+    fakeRegistry.hasFailures.mockReturnValue(false);
+  });
+
   it("say a timed-out listing in plain words", async () => {
     const { sm, inner } = manager();
     for (let i = 0; i < PULL_FAILURE_THRESHOLD; i++) {
