@@ -77,6 +77,51 @@ env:
   STAGING_TAG: staging
 
 jobs:
+  # ── Skip the pushes a production release makes ──────────────────────────────
+  # A production release pushes `staging` twice: the four-file version bump,
+  # then the fast-forward onto `main`'s merge commit. Neither brings testers
+  # anything (the bump changes no behaviour, the merge commit is what they
+  # already have), and a staging build then only competes with the production
+  # build for the same runners. So no staging build when the pushed commit is
+  # already on `main`, or when the push changes the version in tauri.conf.json.
+  # The concurrency group above still cancels a staging build those pushes
+  # superseded. A manual run always builds.
+  release-gate:
+    name: Skip production release pushes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.gate.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Decide
+        id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          build=true
+          conf=app/apps/desktop/src-tauri/tauri.conf.json
+          if [ "$EVENT" = "push" ]; then
+            git fetch -q origin main
+            if git merge-base --is-ancestor HEAD origin/main; then
+              echo "This commit is already on main: a production release's fast-forward."
+              build=false
+            elif git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+              old=$(git show "$BEFORE:$conf" | jq -r .version)
+              new=$(jq -r .version "$conf")
+              if [ "$old" != "$new" ]; then
+                echo "The version moved $old -> $new: a production release's version bump."
+                build=false
+              fi
+            fi
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "Staging build: $build" >> "$GITHUB_STEP_SUMMARY"
+
   # ── Runs once, before the matrix ────────────────────────────────────────────
   # Two jobs' worth of work that must happen exactly once: refuse to build if the
   # staging server URL is missing, and reset the rolling release so tauri-action
@@ -85,6 +130,8 @@ jobs:
   # upload into, so a per-job delete would wipe the previous job's assets.
   prepare:
     name: Check config and reset the rolling staging release
+    needs: release-gate
+    if: needs.release-gate.outputs.build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
