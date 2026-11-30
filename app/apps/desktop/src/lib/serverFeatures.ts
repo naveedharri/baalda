@@ -22,6 +22,11 @@ export interface ServerHealth {
   features: string[];
   version?: string;
   minDesktopVersion?: string;
+  /**
+   * The newest desktop release the server has seen, and whether its build is
+   * out on every platform. Absent while the server does not know (or predates it).
+   */
+  desktopRelease?: { version: string; complete: boolean };
 }
 
 export interface BackendStatus {
@@ -49,6 +54,10 @@ export function parseHealth(body: unknown): ServerHealth | null {
   if (typeof b.version === "string" && b.version) out.version = b.version;
   if (typeof b.minDesktopVersion === "string" && b.minDesktopVersion) {
     out.minDesktopVersion = b.minDesktopVersion;
+  }
+  const dr = b.desktopRelease as { version?: unknown; complete?: unknown } | null | undefined;
+  if (dr && typeof dr === "object" && typeof dr.version === "string" && dr.version && typeof dr.complete === "boolean") {
+    out.desktopRelease = { version: dr.version, complete: dr.complete };
   }
   return out;
 }

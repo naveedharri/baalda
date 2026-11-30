@@ -48,7 +48,8 @@ import {
   shrinkBrake,
 } from "./versions/shrink-guard.js";
 import { recordBrakeEngaged, updateBrakeCount } from "./versions/brake-events.js";
-import { createReleaseWatch, releaseWatchConfig } from "./sync/release-watch.js";
+import { createReleaseWatch, releaseWatchConfig, setActiveReleaseWatch } from "./sync/release-watch.js";
+import { setReleaseAvailability } from "./http/client-version.js";
 import {
   loadTopUpWindow,
   maybeDailyCheckpoint,
@@ -412,6 +413,9 @@ async function main() {
         },
       })
     : null;
+  // A raised MIN_CLIENT_VERSION waits for its build on every platform.
+  if (releaseWatch) setReleaseAvailability((min) => releaseWatch.buildsAvailableAtLeast(min));
+  setActiveReleaseWatch(releaseWatch);
 
   // Index any pre-existing notes missing from note_index (best-effort, async).
   backfillIndex()

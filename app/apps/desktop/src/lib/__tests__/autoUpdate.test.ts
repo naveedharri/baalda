@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The auto-update lifecycle: a check that finds something newer downloads,
-// installs and restarts with nothing asked of the user, and only a second
-// consecutive INSTALL failure raises the full-screen wall. The Tauri surfaces
+// installs and restarts with nothing asked of the user. A failed install never
+// walls anyone out on its own: the full-screen wall needs the SERVER to refuse
+// this build (client_outdated) and the update to fail too. The Tauri surfaces
 // (updater, process, app) and the bridge are mocked; the quiet-moment wait has
 // its own suite, so here it is stubbed to resolve at once.
 
@@ -80,7 +81,8 @@ beforeEach(() => {
   vi.stubGlobal("localStorage", {
     getItem: (k: string) => store[k] ?? null,
     setItem: (k: string, v: string) => {
-      trace.push("stash");
+      // The just-updated stash is what the order checks follow.
+      if (k === "context.justUpdated") trace.push("stash");
       store[k] = v;
     },
     removeItem: (k: string) => {
@@ -165,7 +167,7 @@ describe("the silent path", () => {
 });
 
 describe("failures", () => {
-  it("retries once silently, and only then raises the wall", async () => {
+  it("retries once silently, then keeps working with no wall and tries again on the next poll", async () => {
     const update = fakeUpdate("0.2.0", { fail: true });
     check.mockResolvedValue(update);
     const updater = await loadUpdater();
@@ -180,14 +182,64 @@ describe("failures", () => {
 
     await vi.advanceTimersByTimeAsync(updater.AUTO_RETRY_DELAY_MS);
 
-    // Second failure: the app is knowingly stale and cannot fix itself.
+    // Second failure: still no wall. The build they have works and the server
+    // has not refused it, so the failure only shows in Settings → About.
     expect(update.downloadAndInstall).toHaveBeenCalledTimes(2);
-    expect(updater.updateState()).toMatchObject({
-      phase: "failed",
-      version: "0.2.0",
-    });
-    expect(updater.isUpdateBlocking(updater.updateState())).toBe(true);
+    expect(updater.updateState().phase).toBe("error");
+    expect(updater.isUpdateBlocking(updater.updateState())).toBe(false);
     expect(relaunch).not.toHaveBeenCalled();
+
+    // The next poll starts a fresh pair of attempts.
+    await updater.backgroundUpdateCheck();
+    expect(update.downloadAndInstall).toHaveBeenCalledTimes(3);
+    expect(updater.isUpdateBlocking(updater.updateState())).toBe(false);
+  });
+
+  it("raises the wall after two failed installs once the server says the release is out everywhere", async () => {
+    const update = fakeUpdate("0.2.0", { fail: true });
+    check.mockResolvedValue(update);
+    const updater = await loadUpdater();
+    let complete = false;
+    const probe = vi.fn(async () => complete);
+    updater.setReleaseCompleteProbe(probe);
+
+    // Still publishing on some platform: two failures, no wall.
+    await updater.backgroundUpdateCheck();
+    await vi.advanceTimersByTimeAsync(updater.AUTO_RETRY_DELAY_MS);
+    expect(probe).toHaveBeenCalledWith("0.2.0");
+    expect(updater.isUpdateBlocking(updater.updateState())).toBe(false);
+
+    // Out on every platform: the next poll's two failures are a real problem.
+    complete = true;
+    await updater.backgroundUpdateCheck();
+    await vi.advanceTimersByTimeAsync(updater.AUTO_RETRY_DELAY_MS);
+    expect(updater.updateState()).toMatchObject({ phase: "failed", version: "0.2.0" });
+    expect(updater.isUpdateBlocking(updater.updateState())).toBe(true);
+  });
+
+  it("treats a probe that cannot reach the server as not complete", async () => {
+    check.mockResolvedValue(fakeUpdate("0.2.0", { fail: true }));
+    const updater = await loadUpdater();
+    updater.setReleaseCompleteProbe(async () => {
+      throw new Error("offline");
+    });
+    await updater.backgroundUpdateCheck();
+    await vi.advanceTimersByTimeAsync(updater.AUTO_RETRY_DELAY_MS);
+    expect(updater.isUpdateBlocking(updater.updateState())).toBe(false);
+  });
+
+  it("raises the wall after two failed installs only when the server refuses this build", async () => {
+    const update = fakeUpdate("0.2.0", { fail: true });
+    check.mockResolvedValue(update);
+    const updater = await loadUpdater();
+
+    await updater.serverRequiresUpdate();
+    expect(updater.isUpdateBlocking(updater.updateState())).toBe(false);
+    await vi.advanceTimersByTimeAsync(updater.AUTO_RETRY_DELAY_MS);
+
+    expect(update.downloadAndInstall).toHaveBeenCalledTimes(2);
+    expect(updater.updateState()).toMatchObject({ phase: "failed", version: "0.2.0" });
+    expect(updater.isUpdateBlocking(updater.updateState())).toBe(true);
   });
 
   it("lets the silent retry succeed without ever showing the wall", async () => {
@@ -488,6 +540,22 @@ describe("a release still being published (server ahead of the feed)", () => {
     expect(check.mock.calls.length).toBe(calls);
   });
 
+  it("waits again from the start when a later hint says another platform's build landed", async () => {
+    check.mockResolvedValue(null);
+    const updater = await loadUpdater();
+    await updater.onServerReleaseHint("0.1.61", () => 0);
+    // Most of the window spent waiting for this platform's build...
+    await vi.advanceTimersByTimeAsync(updater.RELEASE_PENDING_WINDOW_MS - 5 * MIN);
+    expect(updater.pendingRelease()?.version).toBe("0.1.61");
+    // ...when the server says the release grew (the next platform is out).
+    await updater.onServerReleaseHint("0.1.61", () => 0);
+    expect(updater.pendingRelease()?.attempt).toBe(0);
+    await vi.advanceTimersByTimeAsync(30 * MIN);
+    // Past the first window, still waiting: the hint started it over.
+    expect(updater.pendingRelease()?.version).toBe("0.1.61");
+    expect(updater.updateState().phase).toBe("pending");
+  });
+
   it("treats a half-published feed (no entry for this platform) as in progress", async () => {
     check.mockRejectedValue(
       new Error("None of the fallback platforms `[\"windows-x86_64\"]` were found in the response `platforms` object"),
@@ -534,7 +602,9 @@ describe("a release still being published (server ahead of the feed)", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(updater.updateState()).toEqual({ phase: "error", message: "signature verification failed" });
     await vi.advanceTimersByTimeAsync(updater.AUTO_RETRY_DELAY_MS);
-    expect(updater.updateState().phase).toBe("failed");
+    // A real error, kept as one, but never a wall the server did not ask for.
+    expect(updater.updateState().phase).toBe("error");
+    expect(updater.isUpdateBlocking(updater.updateState())).toBe(false);
   });
 
   it("ignores a hint for the version already running", async () => {

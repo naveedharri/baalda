@@ -71,11 +71,13 @@ import {
   checkForUpdate,
   clearJustUpdated,
   installUpdate,
+  isNewerVersion,
   isUpdateBlocking,
   justUpdatedTo,
   launchUpdateGate,
   RELEASES_PAGE_URL,
   onServerReleaseHint,
+  setReleaseCompleteProbe,
   UPDATE_POLL_MS,
   serverRequiresUpdate,
   useUpdateState,
@@ -781,14 +783,17 @@ function VaultFolderPrompt() {
  *
  * Updates install themselves: a newer version found at launch or by the poll is
  * downloaded, installed and restarted into silently, and this component never
- * renders. It appears only once the silent path has spent both its attempts
- * (`failed`), when the app is knowingly stale and needs the user to fix a
- * network before it can heal itself.
+ * renders. It appears only when the app must move and could not install the
+ * update (`failed`): this server refuses this build (`426 client_outdated`, a
+ * raised `MIN_CLIENT_VERSION`), or the server says the release is out on every
+ * platform (`/health` `desktopRelease.complete`) and it still will not install.
  *
- * Why a wall rather than a dismissible bar at that point: old builds are
- * exactly where the bugs we just fixed live — one stale client can resurrect
- * deleted folders for a whole team. Keeping everyone on the latest version is a
- * correctness feature here, not a nag.
+ * A failed install before that is NOT a wall: the build the person
+ * has still works and the next check tries again (`lib/updater.ts autoInstall`). The
+ * protection against a build too old to sync safely is the server's floor,
+ * which waits until every platform's build is out
+ * (`server/src/http/client-version.ts`), so nobody is walled in with nothing to
+ * update to while a release is still publishing.
  *
  * The version is LATCHED on `failed`, so the wall stays up through a manual
  * retry and its download progress instead of vanishing mid-install and letting
@@ -1278,7 +1283,7 @@ export default function App() {
       // next pause in typing (see lib/quietMoment.ts). Nothing is shown on the
       // way through — the user meets the new version in the What's New modal
       // after the restart. The required-update wall (UpdateGate) is the
-      // fallback for when that silent path has failed twice.
+      // fallback for when the app must move and cannot update itself.
       //
       // Failures (offline, non-bundled dev build) are swallowed by the updater
       // store — surfaced only in Settings → Updates. App-lifetime interval —
@@ -1294,6 +1299,12 @@ export default function App() {
         // The server's release hint (#269) runs the same check early; the
         // poll above stays as the fallback for servers that never send it.
         setUpdateHintHandler((v) => void onServerReleaseHint(v));
+        // Failed installs raise "Update required" only once the server says
+        // the release is out on every platform (or refuses this build).
+        setReleaseCompleteProbe(async (version) => {
+          const release = (await authManager.api.getHealth())?.desktopRelease;
+          return !!release && release.complete && !isNewerVersion(version, release.version);
+        });
       }
     })();
   }, []);

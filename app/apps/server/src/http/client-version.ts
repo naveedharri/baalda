@@ -36,7 +36,14 @@ import type { MiddlewareHandler } from "hono";
  * can flip it and a self-host sees exactly what it configured:
  *  - `MIN_CLIENT_VERSION` — `x.y.z`; default {@link DEFAULT_MIN_CLIENT_VERSION}.
  *    `0` or `off` disables the version floor.
- *  - `MIN_CLIENT_VERSION_GRACE_MINUTES` — default 60; `0` disables. For this
+ *  - The RELEASE comes first: while the release watch (`sync/release-watch.ts`)
+ *    knows the release feed, a raised floor applies only once every desktop
+ *    platform has published a build at or above it. Platforms publish one at a
+ *    time over about an hour, and a platform's build can fail and come later
+ *    (0.1.115 on Windows), so a floor raised early would wall people in with
+ *    nothing to update to. Below the hard safety floor never waits.
+ *  - `MIN_CLIENT_VERSION_GRACE_MINUTES` — default 60; `0` disables. Used only
+ *    while the release feed is unknown (watch off, unreachable, not read yet). For this
  *    long after the process boots, a RAISED floor only refuses clients below
  *    the hard safety floor {@link DEFAULT_MIN_CLIENT_VERSION}. The server
  *    deploys in minutes but the desktop release (four serial platform builds)
@@ -104,6 +111,25 @@ export interface ClientVersionPolicy {
   allowUnversioned: boolean;
   /** Until this epoch ms, only the hard floor is enforced (see the grace note). */
   graceUntil: number;
+  /**
+   * Hold a raised floor back until every platform's build at or above it is
+   * published ({@link setReleaseAvailability}). False where a caller wants the
+   * floor exactly as configured (the vault-keys conversion gate).
+   */
+  releaseAware: boolean;
+}
+
+/**
+ * Has every desktop platform published a build at or above this version?
+ * null = unknown (no release feed read yet, or the watch is off).
+ */
+export type ReleaseAvailability = (min: Version) => boolean | null;
+
+let releaseAvailability: ReleaseAvailability = () => null;
+
+/** Wired from `index.ts` to the release watch; tests set it by hand. */
+export function setReleaseAvailability(fn: ReleaseAvailability | null): void {
+  releaseAvailability = fn ?? (() => null);
 }
 
 /** When this process started; the floor grace counts from here. */
@@ -143,6 +169,7 @@ export function clientVersionPolicy(
     minRaw,
     allowUnversioned: unversioned !== "refuse",
     graceUntil: bootedAt + graceMinutes * 60_000,
+    releaseAware: true,
   };
 }
 
@@ -164,9 +191,14 @@ export function judgeClientVersion(
     return { ok: false, reason: "missing", minVersion: policy.minRaw };
   }
   if (policy.min && below(v, policy.min)) {
-    // Inside the post-deploy grace a raised floor waits for its release to
-    // publish; the hard safety floor never waits.
-    if (now < policy.graceUntil && !below(v, HARD_FLOOR)) return { ok: true };
+    // A raised floor waits for its release to publish on every platform; the
+    // hard safety floor never waits. Known release: it decides. Unknown: the
+    // post-deploy grace window stands in for it.
+    if (!below(v, HARD_FLOOR)) {
+      const out = policy.releaseAware ? releaseAvailability(policy.min) : null;
+      if (out === false) return { ok: true };
+      if (out === null && now < policy.graceUntil) return { ok: true };
+    }
     return { ok: false, reason: "below_minimum", minVersion: policy.minRaw };
   }
   return { ok: true };
