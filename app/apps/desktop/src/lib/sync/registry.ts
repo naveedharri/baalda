@@ -6113,8 +6113,14 @@ export class VaultRegistry {
     // D5: a path this device had MAPPED before the pass and no longer has on
     // disk was removed here without the delete reaching the team (app closed,
     // or a refused propagation). Re-creating it undoes that; say so.
+    // Never one this device removed itself (an access change, a teammate's
+    // delete): access given back while that removal was under way lists the
+    // note again before any pass has dropped its mapping, and "removed on this
+    // device without reaching the team" was then said for every such note.
     this.restoreCandidatesCi = new Set(
-      toMaterialize.filter((rp) => priorMappedCi.has(pathKey(rp))).map((rp) => pathKey(rp)),
+      toMaterialize
+        .filter((rp) => priorMappedCi.has(pathKey(rp)) && !this.isOwnRemoval(rp))
+        .map((rp) => pathKey(rp)),
     );
     // PR4: no placeholders for notes that are about to arrive WITH content —
     // a bootstrap download (a fresh device joining a 20,000-note vault used to

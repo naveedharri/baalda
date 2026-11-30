@@ -2208,6 +2208,19 @@ describe("whole-vault Private reaches the member's disk", () => {
     expect(vi.mocked(r.api.createNote)).not.toHaveBeenCalled();
   });
 
+  it("removes the kept ones when access goes again before any listing names them", async () => {
+    // Removed, given back mid-removal, removed again: the kept notes must not
+    // linger out of sight on a disk that may no longer read them.
+    const M = 200;
+    const r = await afterPrivate(true, { accessCheckSeq: ["confirm", "grant"], signalAfterDeletes: 1, count: M });
+    expect(r.disk.notes.size).toBe(M - 64);
+    r.serverNow.accessCheckSeq = [];
+    r.serverNow.accessCheck = "confirm";
+    await r.reg.pull();
+    expect(r.disk.notes.size).toBe(0);
+    expect(r.reg.failures()).toEqual([]);
+  });
+
   it("removes everything when the access change heard mid-removal was the same removal", async () => {
     const r = await afterPrivate(true, { accessCheckSeq: ["confirm", "confirm"], signalAfterDeletes: 1, count: 200 });
 
@@ -3676,6 +3689,28 @@ describe("offline reconciliation — closed-app rename and delete (row 4b, D5)",
     expect(vi.mocked(ipc.writeNoteIfMissing)).toHaveBeenCalledWith("a.md", "", null, expect.any(String));
     expect(vi.mocked(api.createNote)).toHaveBeenCalledWith(expect.objectContaining({ relPath: "b.md" }));
     expect(reconcileReport.items().map((i) => [i.kind, i.path])).toEqual([["restoredFromServer", "a.md"]]);
+  });
+
+  it("a note this device removed itself and the server lists again comes back without a notice", async () => {
+    // Access was removed, then given back while the removal was still under
+    // way: the next pass lists the notes again while they are still mapped
+    // here. Nobody deleted anything on this computer, so nothing is reported.
+    reconcileReport.clear();
+    const disk = new FakeDisk();
+    disk.notes.set("a.md", "d1");
+    disk.bodies.set("a.md", "hello there");
+    install(disk);
+    const listing = { notes: [{ id: "d1", rel_path: "a.md" }], tombstones: [] as string[] };
+    const reg = new VaultRegistry(fakeApi(listing));
+    reg.setInboundHost(recordingHost().host);
+    await reg.reconcile({ organizationId: ORG, vaultName: "v" });
+    reg.markOwnRemovals(["a.md"]);
+    disk.notes.delete("a.md");
+    disk.bodies.delete("a.md");
+    vi.mocked(ipc.writeNoteIfMissing).mockClear();
+    await reg.pull();
+    expect(vi.mocked(ipc.writeNoteIfMissing)).toHaveBeenCalledWith("a.md", "", null, expect.any(String));
+    expect(reconcileReport.items()).toEqual([]);
   });
 
   it("a delete made while the app was closed is undone, and reported (D5)", async () => {
