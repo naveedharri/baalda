@@ -199,6 +199,19 @@ describe("failed registry pulls", () => {
     expect(progress.phase).toHaveBeenLastCalledWith("done");
   });
 
+  it("keep a run on error after a pull while the vault channel is stalled", async () => {
+    // The channel watchdog's `error` is not a registry failure: a successful
+    // pull says nothing about the channel, so it must not clear it.
+    const { inner, progress } = manager();
+    fakeRegistry.hasFailures.mockReturnValue(true);
+    (inner as unknown as { completeRun(s: VaultScope): void }).completeRun(scope);
+    fakeRegistry.hasFailures.mockReturnValue(false);
+    (inner as unknown as { channelStalled: boolean }).channelStalled = true;
+    progress.phase.mockClear();
+    await inner.pullRegistry(scope);
+    expect(progress.phase).not.toHaveBeenCalled();
+  });
+
   it("keep a finished run on error while a pull still finds the item it could not place", async () => {
     const { inner, progress } = manager();
     fakeRegistry.hasFailures.mockReturnValue(true);

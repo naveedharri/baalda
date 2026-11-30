@@ -5637,7 +5637,10 @@ export class SyncManager implements InboundHost {
     // while access flapped) was re-judged by nothing, since the idle edge never
     // overwrites `error`; so the vault said "not synced" until the next upload.
     // `completeRun` reads every fact again, so a real failure stays `error`.
-    if (was || (this.progress?.snapshot().phase === "error" && !this.registry.hasFailures())) {
+    if (
+      was ||
+      (this.progress?.snapshot().phase === "error" && !this.channelStalled && !this.registry.hasFailures())
+    ) {
       this.rejudgeFinishedRun(scope);
     }
   }
