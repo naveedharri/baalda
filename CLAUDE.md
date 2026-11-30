@@ -2,7 +2,7 @@
 
 **Context** is the permanent internal codename; **Baalda** is the brand. A local-first desktop "second brain": notes are plain `.md` files on disk that an AI can edit directly **and** that teammates edit together in real time. The product is the *bridge* between the two.
 
-- All docs live under `docs/` (only this file stays at the root). Index `docs/Baalda.md` · status `docs/STATUS.md` · branding `docs/BRANDING.md` · specs `docs/specs/00`–`04` + `REQUIREMENTS.md` (the 12-requirement yardstick). Topic docs: `RELEASE.md`, `DEPLOY.md`, `VAULT_KEYS.md`, `SKILLS.md`, `DASHBOARDS.md`, `MESSAGES.md`.
+- All docs live under `docs/` (only this file stays at the root). Index `docs/Baalda.md` · status `docs/STATUS.md` · branding `docs/BRANDING.md` · specs `docs/specs/00`–`04` + `REQUIREMENTS.md` (the 12-requirement yardstick). Topic docs: `ARCHITECTURE.md`, `MCP.md`, `RELEASE.md`, `DEPLOY.md`, `VAULT_KEYS.md`, `SKILLS.md`, `DASHBOARDS.md`, `MESSAGES.md`.
 
 ## System landscape
 

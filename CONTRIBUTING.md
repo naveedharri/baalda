@@ -28,6 +28,7 @@ invariants are load-bearing. A quick discussion saves rework.
 Read these before diving in:
 
 - `CLAUDE.md`: the architectural overview and the invariants that matter.
+- `docs/ARCHITECTURE.md`: how it works, the tech stack and the project layout.
 - `docs/Baalda.md`: the docs index.
 - `docs/specs/`: the design specs (source of truth).
 - `docs/STATUS.md`: current build state.
@@ -41,27 +42,49 @@ Key invariants you must not break (details in `CLAUDE.md`):
 
 ## Development setup
 
-Prerequisites: Node ≥ 22, Rust/Cargo, Docker. From `app/`, run `npm install` once.
+Prerequisites:
+
+- **Node.js** ≥ 22 (with corepack: `corepack enable` activates the pinned pnpm)
+- **Rust** & Cargo ([rustup.rs](https://rustup.rs))
+- **Docker** (for the Postgres database)
+- **Linux only**: Tauri's system dependencies plus `libdbus-1-dev`, the build
+  header for the Secret Service keychain backend that stores the session token
+  (Debian/Ubuntu: `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+  libxdo-dev libssl-dev libdbus-1-dev build-essential patchelf`)
+
+Install dependencies once, from `app/`:
+
+```bash
+cd app
+pnpm install
+```
 
 **Server** (from `app/apps/server/`):
 
 ```bash
-cp .env.example .env      # change JWT_SECRET for anything real
-npm run db:up             # Postgres 16 in Docker (host port 5439)
-npm run migrate           # apply migrations
-npm run dev               # HTTP :3010, sync WS :3011
+cp .env.example .env      # adjust JWT_SECRET for anything real
+pnpm run db:up            # start Postgres in Docker (host port 5439)
+pnpm run migrate          # create the database schema
+pnpm run dev              # HTTP API :3010 · sync WS at :3010/sync (a legacy dedicated :3011 also listens)
 ```
 
-**Desktop** (from `app/`): `npm run dev:desktop`
+**Desktop** (from `app/`):
+
+```bash
+pnpm run dev:desktop      # launches the Tauri app (Vite on :1420)
+```
+
+Open a folder of Markdown files (or create a new one) and start writing. In the
+app, point the server URL at `http://localhost:3010` to sync with your local server.
 
 ## Tests must pass
 
 Run the relevant suites before opening a PR:
 
-- Everything: `npm test` from `app/`.
-- Server (`app/apps/server`): `npm test` (needs `db:up` + `migrate` first).
+- Everything: `pnpm test` from `app/`.
+- Server (`app/apps/server`): `pnpm test` (needs `db:up` + `migrate` first).
   ⚠️ This **wipes the dev DB**, so re-seed afterward.
-- Desktop TS (`app/apps/desktop`): `npm test`. The bridge suites (`echo`,
+- Desktop TS (`app/apps/desktop`): `pnpm test`. The bridge suites (`echo`,
   `concurrent`, `rewrite`, `roundtrip`) gate correctness of the whole product.
 - Desktop Rust: `cargo test` in `src-tauri/`.
 
