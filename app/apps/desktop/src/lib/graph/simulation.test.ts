@@ -8,6 +8,7 @@ import {
   markHubs,
   IDLE_ALPHA,
   DRAG_ALPHA,
+  COLLIDE_NODE_LIMIT,
   type FlowForce,
   type SimNode,
   type SimLink,
@@ -269,5 +270,23 @@ describe("ambient flow", () => {
     expect(mean(moved(unsized.nodes, unsizedBefore))).toBeLessThan(
       mean(moved(sized.nodes, sizedBefore)) * 0.25,
     );
+  });
+});
+
+describe("collision on very large graphs", () => {
+  it("is left out above COLLIDE_NODE_LIMIT and comes back below it", () => {
+    const { sim, nodes } = makeSim(40);
+    expect(sim.force("collide")).toBeTruthy();
+    const many: SimNode[] = Array.from({ length: COLLIDE_NODE_LIMIT + 1 }, (_, i) => ({
+      ...nodes[i % nodes.length],
+      id: `big${i}`,
+    }));
+    sim.nodes(many);
+    configureForces(sim, DEFAULT_SETTINGS);
+    expect(sim.force("collide")).toBeUndefined();
+    sim.tick(); // still ticks without it
+    sim.nodes(nodes);
+    configureForces(sim, DEFAULT_SETTINGS);
+    expect(sim.force("collide")).toBeTruthy();
   });
 });

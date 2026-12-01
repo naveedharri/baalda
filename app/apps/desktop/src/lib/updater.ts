@@ -13,9 +13,18 @@
 // where the bugs we just fixed live — one stale client can resurrect deleted
 // folders for a whole team.
 //
-// The full-screen wall (`UpdateGate` in App.tsx) is now the FALLBACK, not the
-// happy path: it appears only after the silent path has failed twice, when the
-// app is knowingly stale and cannot fix itself without help.
+// The full-screen wall (`UpdateGate` in App.tsx) is the last resort. A
+// download starts only when this computer's build is published (the feed
+// names this platform: the plugin's check), found at launch or reload, by the
+// 15-minute poll, or right after the server's release hint. The wall appears
+// after two failed installs only when the app MUST move: this server refuses
+// this build (`426 client_outdated`), or the server says the release is out on
+// every platform (`GET /health` `desktopRelease.complete`), so the failure is a
+// real problem that needs the person (Download manually), not a release still
+// being published. Before that a failed install never walls anyone out: the
+// app they have still works, the failure shows in Settings → About, and the
+// next check tries again. (It used to raise the wall at once, and during a
+// release that meant a wall that came back on every Reload.)
 //
 // This module is a tiny external store so the wall, the launch poll and the
 // Settings → Updates tab observe one shared check/install lifecycle instead of
@@ -47,8 +56,27 @@ export type UpdateState =
    * says "An update is on its way" and the check retries with backoff.
    */
   | { phase: "pending"; version: string }
-  /** The silent path gave up (install failed twice). This raises the wall. */
+  /** The app must move (server refusal, or a release out everywhere) and could not update. The wall. */
   | { phase: "failed"; version: string; message: string };
+
+/**
+ * Does the server say `version` is out on every platform? Wired in App.tsx to
+ * `GET /health` `desktopRelease`; until then (and for a server that predates
+ * the field) the answer is no, so only a server refusal raises the wall.
+ */
+let releaseCompleteProbe: (version: string) => Promise<boolean> = async () => false;
+
+export function setReleaseCompleteProbe(probe: ((version: string) => Promise<boolean>) | null): void {
+  releaseCompleteProbe = probe ?? (async () => false);
+}
+
+async function releaseComplete(version: string): Promise<boolean> {
+  try {
+    return await releaseCompleteProbe(version);
+  } catch {
+    return false;
+  }
+}
 
 /** How long after a failed silent install before the one silent retry. */
 export const AUTO_RETRY_DELAY_MS = 30_000;
@@ -121,9 +149,17 @@ function clearReleasePending(): void {
   releasePendingTimer = null;
 }
 
-function enterReleasePending(version: string): void {
+function enterReleasePending(version: string, options: { fresh?: boolean } = {}): void {
   if (!releasePending) releasePending = { version, since: Date.now(), attempt: 0 };
   else if (version && isNewerVersion(version, releasePending.version)) releasePending.version = version;
+  if (options.fresh) {
+    // The server just said the release moved on (a version, or another
+    // platform's build landed): start the wait over, so a platform built last,
+    // an hour or more after the first, is still waited for rather than handed
+    // to the 15-minute poll.
+    releasePending.since = Date.now();
+    releasePending.attempt = 0;
+  }
 }
 
 /** Park quietly and schedule the next retry, or give up past the window. */
@@ -357,10 +393,12 @@ export async function installUpdate(
 
 /**
  * The silent path: install what `checkForUpdate` found, and if that fails give
- * it exactly one more go ~30s later before admitting defeat. Only the second
- * failure lands in `failed`, which is the single state that raises the wall —
- * a flaky download or a network blip should cost the user nothing, not a
- * full-screen interruption.
+ * it exactly one more go ~30s later. A second failure lands in `failed` (the
+ * wall) only when the app must move: this server refuses this build
+ * (`serverRequiresUpdate`), or the server says the release is out on every
+ * platform. Before that the build they have still works, so the failure stays
+ * in `error` (shown in Settings → About) and the next launch, poll or release
+ * hint tries again: a release still publishing must never lock anyone out.
  */
 async function autoInstall(options: { waitForQuiet?: boolean } = {}): Promise<void> {
   autoAttempts += 1;
@@ -377,6 +415,12 @@ async function autoInstall(options: { waitForQuiet?: boolean } = {}): Promise<vo
   }
   if (autoAttempts >= 2) {
     autoInstalling = false;
+    if (!serverRequired && !(await releaseComplete(version))) {
+      // Not required yet: stay in `error`, no wall. The next launch, poll or
+      // hint starts a fresh pair of attempts.
+      autoAttempts = 0;
+      return;
+    }
     setState({
       phase: "failed",
       version,
@@ -615,7 +659,7 @@ export async function onServerReleaseHint(
   } catch {
     running = null;
   }
-  if (running && version && isNewerVersion(version, running)) enterReleasePending(version);
+  if (running && version && isNewerVersion(version, running)) enterReleasePending(version, { fresh: true });
   scheduleHintedUpdateCheck(random);
 }
 
@@ -625,13 +669,14 @@ export function currentVersion(): Promise<string> {
 }
 
 /**
- * Updates are REQUIRED: is the app currently blocked behind one?
+ * Is the app currently blocked behind a required update?
  *
  * Only `failed` — the silent path downloaded, installed and restarted without
  * ever asking, so discovery, download, install and the held restart are all
  * invisible and none of them block anything. The wall is what is left when the
- * app cannot update itself: two attempts spent, a version we know is stale, and
- * a user who has to point us at a working network.
+ * app must move and cannot update itself: the server refuses this build, or a
+ * release the server says is out on every platform failed twice, and a user
+ * who has to help.
  *
  * The `error` phase is deliberately NOT blocking: a failed background CHECK
  * (offline launch, dev build without the updater) must never wall off the app,

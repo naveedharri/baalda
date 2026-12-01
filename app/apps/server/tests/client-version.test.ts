@@ -7,6 +7,7 @@ import {
   clientVersionStats,
   judgeClientVersion,
   parseClientVersion,
+  setReleaseAvailability,
 } from "../src/http/client-version.js";
 import { testAppDeps } from "./helpers/app.js";
 import { pool } from "../src/db/pool.js";
@@ -74,6 +75,50 @@ describe("client version policy (pure)", () => {
     // A present-but-old header is still judged against the floor.
     expect(judgeClientVersion("0.1.10", allow)).toMatchObject({ ok: false });
     expect(() => clientVersionPolicy({ MIN_CLIENT_VERSION: "latest" })).toThrow();
+  });
+});
+
+describe("a raised floor waits for its build on every platform", () => {
+  const boot = 1_000_000;
+  const min = 60_000;
+  afterEach(() => setReleaseAvailability(null));
+
+  it("lets a build through, past the time grace, while a platform's build is not out", () => {
+    setReleaseAvailability(() => false);
+    const policy = clientVersionPolicy({ MIN_CLIENT_VERSION: "0.2.0" }, boot);
+    expect(judgeClientVersion("0.1.99", policy, boot + 600 * min)).toEqual({ ok: true });
+  });
+
+  it("enforces the floor as soon as every platform has it, even inside the time grace", () => {
+    setReleaseAvailability(() => true);
+    const policy = clientVersionPolicy({ MIN_CLIENT_VERSION: "0.2.0" }, boot);
+    expect(judgeClientVersion("0.1.99", policy, boot + 1)).toMatchObject({ ok: false, reason: "below_minimum" });
+    expect(judgeClientVersion("0.2.0", policy, boot + 1)).toEqual({ ok: true });
+  });
+
+  it("asks about the configured floor and never relaxes the hard safety floor", () => {
+    const asked: Array<readonly number[]> = [];
+    setReleaseAvailability((v) => {
+      asked.push(v);
+      return false;
+    });
+    const policy = clientVersionPolicy({ MIN_CLIENT_VERSION: "0.2.0" }, boot);
+    judgeClientVersion("0.1.99", policy, boot + 600 * min);
+    expect(asked).toEqual([[0, 2, 0]]);
+    expect(judgeClientVersion("0.1.48", policy, boot + 600 * min)).toMatchObject({ ok: false });
+  });
+
+  it("falls back to the time grace while the release feed is unknown", () => {
+    setReleaseAvailability(() => null);
+    const policy = clientVersionPolicy({ MIN_CLIENT_VERSION: "0.2.0" }, boot);
+    expect(judgeClientVersion("0.1.99", policy, boot + 59 * min)).toEqual({ ok: true });
+    expect(judgeClientVersion("0.1.99", policy, boot + 60 * min)).toMatchObject({ ok: false });
+  });
+
+  it("is ignored by a caller that wants the floor exactly as configured", () => {
+    setReleaseAvailability(() => false);
+    const policy = { ...clientVersionPolicy({ MIN_CLIENT_VERSION: "0.2.0" }, boot), graceUntil: 0, releaseAware: false };
+    expect(judgeClientVersion("0.1.99", policy, boot + 1)).toMatchObject({ ok: false });
   });
 });
 

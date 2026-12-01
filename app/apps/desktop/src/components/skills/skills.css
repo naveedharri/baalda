@@ -2574,10 +2574,13 @@ button.secondary.skills-hdr-btn.skills-shared-btn:hover:not(:disabled) {
 .skills-access-note {
   margin: 0;
 }
-.skills-access-skel {
-  height: 220px;
-  border-radius: var(--radius-lg);
-  background: var(--bg-subtle);
+.skills-access-skel-names {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 5px 0;
 }
 /* An owner/admin looking at a skill that isn't shared with them. */
 .skills-not-yours {

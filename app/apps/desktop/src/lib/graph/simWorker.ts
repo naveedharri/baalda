@@ -40,6 +40,9 @@ interface InitMsg {
   intro: boolean;
   /** A finished layout to hold at rest, instead of settling from a seed. */
   positions?: Float32Array;
+  /** With `positions`: run on from them at this alpha (a gentle nudge after a
+   *  data or filter change) instead of holding them at rest. */
+  warm?: number;
 }
 type InMsg =
   | InitMsg
@@ -50,6 +53,10 @@ type InMsg =
   | { type: "stop" };
 
 const INTRO_KICK = 6;
+/** Cooling for a big graph's restarts (settings, warm rebuilds): ~100 ticks from
+ *  REARRANGE_ALPHA instead of ~165, so a change settles in seconds. */
+const BIG_RESTART_DECAY = 0.05;
+const restartDecay = () => (nodes.length > 8000 ? BIG_RESTART_DECAY : 0.0103);
 const POST_INTERVAL_MS = 45; // throttle position posts to ~22 fps of streaming
 const post = postMessage as (msg: unknown, transfer?: Transferable[]) => void;
 const nowMs = () => globalThis.performance?.now?.() ?? 0;
@@ -163,6 +170,12 @@ onmessage = (e: MessageEvent<InMsg>) => {
           nodes[i].y = msg.positions[i * 2 + 1];
           nodes[i].vx = nodes[i].vy = 0;
         }
+        if (msg.warm && msg.warm > 0) {
+          sim.alphaDecay(restartDecay());
+          sim.alpha(msg.warm).alphaTarget(0);
+          start();
+          break;
+        }
         sim.alpha(IDLE_ALPHA).alphaTarget(0);
         running = false;
         break;
@@ -174,6 +187,7 @@ onmessage = (e: MessageEvent<InMsg>) => {
     case "settings":
       if (sim) {
         configureForces(sim, msg.settings);
+        sim.alphaDecay(restartDecay());
         sim.alpha(Math.max(sim.alpha(), REARRANGE_ALPHA));
         start();
       }

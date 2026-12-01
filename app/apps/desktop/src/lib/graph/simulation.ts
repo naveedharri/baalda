@@ -60,6 +60,15 @@ const SMALL_VAULT_FULL = 5000;
  * around hubs, so collision only has to stop neighbours overlapping.
  */
 const COLLIDE_MAX = 18;
+/**
+ * Above this many notes collision is left out. A note linked from hundreds of
+ * others gathers them all on short spokes in one spot, and collide then checks
+ * nearly every pair there: on a 10,000-note vault it was ~420 of ~495 ms a tick,
+ * so a settings change took 40 s and positions landed twice a second, in jumps.
+ * At that size the local repulsion alone keeps neighbours readable.
+ */
+export const COLLIDE_NODE_LIMIT = 8000;
+const parkedCollide = new WeakMap<object, ForceCollide<SimNode>>();
 function collideRadius(r: number): number {
   const c = Math.min(r, COLLIDE_MAX);
   return c + 4 + c * 0.35;
@@ -702,7 +711,17 @@ export function configureForces(
   // overlap in one hard step made settled neighbours trade tiny corrections
   // every tick, which is felt as vibration; easing them apart over several ticks
   // reads as weight instead.
-  (sim.force("collide") as ForceCollide<SimNode>)
-    .radius((d) => collideRadius(d.radius))
-    .strength(0.7);
+  let collide = sim.force("collide") as ForceCollide<SimNode> | undefined;
+  if (n > COLLIDE_NODE_LIMIT) {
+    if (collide) {
+      parkedCollide.set(sim, collide);
+      sim.force("collide", null);
+    }
+    return;
+  }
+  if (!collide) {
+    collide = parkedCollide.get(sim) ?? forceCollide<SimNode>();
+    sim.force("collide", collide);
+  }
+  collide.radius((d) => collideRadius(d.radius)).strength(0.7);
 }

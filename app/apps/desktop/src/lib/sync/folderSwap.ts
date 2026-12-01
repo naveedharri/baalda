@@ -24,6 +24,18 @@ export const SWAP_EVIDENCE = 0.8;
 /** The longest ring the server takes in one step (`FOLDER_CYCLE_MAX`). */
 export const SWAP_RING_MAX = 20;
 
+/** Visit each path once and keep its entry under every mapped ancestor. */
+function groupByFolder<T>(folders: readonly SwapFolder[], entries: Iterable<T>, keyOf: (entry: T) => string) {
+  const groups = new Map<string, T[]>(folders.map((folder) => [pathKey(folder.path), []]));
+  for (const entry of entries) {
+    const key = keyOf(entry);
+    for (let end = key.indexOf("/"); end >= 0; end = key.indexOf("/", end + 1)) {
+      groups.get(key.slice(0, end))?.push(entry);
+    }
+  }
+  return groups;
+}
+
 export function findFolderRings(input: {
   /** Mapped folders still present on disk, listed on the server at that path. */
   folders: readonly SwapFolder[];
@@ -31,20 +43,33 @@ export function findFolderRings(input: {
   notes: ReadonlyArray<{ relPath: string; docId: string }>;
   /** Where the local index says the note's file is now. */
   indexPathOf: (docId: string) => string | undefined;
-  /** The note's disk base, and the indexed hash of a path (content evidence). */
+  /** The note's disk base, and indexed file hashes keyed by pathKey. */
   baseOf?: (docId: string) => string | undefined;
-  shaAt?: (path: string) => string | undefined;
+  fileShas?: ReadonlyMap<string, string>;
 }): SwapFolder[][] {
   const under = (p: string, root: string) => pathKey(p).startsWith(pathKey(root) + "/");
   const byKey = new Map(input.folders.map((f) => [pathKey(f.path), f] as const));
+  const notesByFolder = groupByFolder(input.folders, input.notes, (note) => pathKey(note.relPath));
+  const filesByFolder = groupByFolder(input.folders, input.fileShas ?? [], ([key]) => key);
+  // A hash and a slash-prefixed sub-path identify the candidate folders.
+  // Folder order breaks tied votes, regardless of the order of the file rows.
+  const copies = new Map<string, SwapFolder[]>();
+  for (const f of input.folders) {
+    const root = pathKey(f.path);
+    for (const [file, sha] of filesByFolder.get(root) ?? []) {
+      const key = sha + file.slice(root.length);
+      const matches = copies.get(key);
+      if (matches) matches.push(f);
+      else copies.set(key, [f]);
+    }
+  }
   const tallies = new Map<string, Map<string, number>>();
   const locatedOf = new Map<string, number>();
   for (const f of input.folders) {
     const tally = new Map<string, number>();
     const vote = (q: string) => tally.set(q, (tally.get(q) ?? 0) + 1);
     let located = 0;
-    for (const n of input.notes) {
-      if (!under(n.relPath, f.path)) continue;
+    for (const n of notesByFolder.get(pathKey(f.path)) ?? []) {
       const rest = n.relPath.slice(f.path.length);
       const now = input.indexPathOf(n.docId);
       if (now !== undefined && !under(now, f.path) && pathKey(now) !== pathKey(n.relPath)) {
@@ -53,20 +78,23 @@ export function findFolderRings(input: {
         continue;
       }
       const base = input.baseOf?.(n.docId);
-      const home = input.shaAt?.(n.relPath);
-      const elsewhere =
-        base === undefined ? [] : input.folders.filter((g) => g.id !== f.id && input.shaAt?.(g.path + rest) === base);
-      if (base !== undefined && home !== undefined && home !== base && elsewhere.length > 0) {
-        // Its bytes sit under another folder at the same sub-path. Several
-        // folders may hold equal bytes (a template): each gets the vote, and
-        // only a pair that points at each other is ever swapped.
-        located++;
-        for (const g of elsewhere) vote(pathKey(g.path));
-        continue;
+      const home = input.fileShas?.get(pathKey(n.relPath));
+      if (base !== undefined && home !== undefined) {
+        // Equivalent Unicode spellings can have different raw lengths. Keep
+        // the existing lookup if slicing the original path split a segment.
+        const matches = rest.startsWith("/")
+          ? copies.get(base + pathKey(rest))
+          : input.folders.filter((g) => input.fileShas?.get(pathKey(g.path + rest)) === base);
+        if (matches?.some((g) => g.id !== f.id)) {
+          // Equal bytes at home and elsewhere are neutral. Changed bytes at
+          // home give each matching folder one vote, including template copies.
+          if (home !== base) {
+            located++;
+            for (const g of matches) if (g.id !== f.id) vote(pathKey(g.path));
+          }
+          continue;
+        }
       }
-      // Still its own bytes at home while a twin elsewhere holds the same
-      // ones: that says nothing either way.
-      if (base !== undefined && home === base && elsewhere.length > 0) continue;
       if (now !== undefined || home !== undefined) located++;
     }
     if (located === 0) continue;

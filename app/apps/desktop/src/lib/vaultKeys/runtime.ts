@@ -387,11 +387,8 @@ async function runOnce(): Promise<void> {
   if (state.state === "unkeyed" && state.conversionAllowed) {
     const conv = await c.session.convertVault(vaultId);
     if (conv === "converted") {
-      const ready: VaultKeyState = { state: "ready", generation: 1, created: true };
-      noteVaultKeyState(vaultId, ready);
-      emit({ kind: "vault", vaultId, state: ready });
+      announceConverted(vaultId);
       // Right after keys/init: seal to every current member now, not in 2 min.
-      rosterMemo.clear();
       await serviceVault(c, vaultId);
       await serviceOtherVaults(c, vaultId);
       return;
@@ -413,6 +410,14 @@ async function runOnce(): Promise<void> {
     await serviceVault(c, vaultId);
   }
   await serviceOtherVaults(c, vaultId);
+}
+
+/** This device just keyed the vault: unblock it and owe the save-your-key popup. */
+function announceConverted(vaultId: string): void {
+  const ready: VaultKeyState = { state: "ready", generation: 1, created: true };
+  noteVaultKeyState(vaultId, ready);
+  emit({ kind: "vault", vaultId, state: ready });
+  rosterMemo.clear();
 }
 
 async function serviceVault(c: NonNullable<typeof current>, vaultId: string): Promise<void> {
@@ -565,7 +570,24 @@ export async function vaultKeysGate(opts: {
     c.orgId = opts.orgId;
     rememberOrgVault(api.getBaseUrl(), opts.userId, opts.orgId, opts.vaultId);
     await consumeSecretFor(c.session, opts.userId, opts.orgId, opts.vaultId);
-    return c.session.gateVaultOpen(opts.vaultId);
+    const { verdict, state } = await c.session.openGate(opts.vaultId);
+    // An unkeyed vault this device may key is keyed HERE, before the first
+    // sync pass sends anything: otherwise the first notes of a new vault (or
+    // the first edits of a returning one) reach the server unencrypted in the
+    // seconds before the background run keys it. Anything short of
+    // "converted" proceeds unkeyed exactly as before; the background run
+    // keeps trying.
+    if (verdict === "proceed" && state?.state === "unkeyed" && state.conversionAllowed) {
+      const conv = await c.session.convertVault(opts.vaultId).catch((e) => {
+        console.warn("[vault-keys] keying before the first sync failed; the background run retries:", e);
+        return null;
+      });
+      if (conv === "converted") {
+        announceConverted(opts.vaultId);
+        void serviceVault(c, opts.vaultId).catch(() => undefined);
+      }
+    }
+    return verdict;
   };
   let timer: ReturnType<typeof setTimeout> | null = null;
   const timeout = new Promise<"paused">((resolve) => {

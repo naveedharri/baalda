@@ -36,6 +36,7 @@ import { MemberAccessBoard } from "./MemberAccessBoard";
 import { MenuSelect } from "./MenuSelect";
 import { RowActionsMenu, type RowAction } from "./RowActionsMenu";
 import { Switch } from "./Switch";
+import { AccessRowsSkeleton } from "./skills/parts";
 
 /**
  * Access groups (server migration 097) in Vault Settings → Members and access:
@@ -1087,7 +1088,7 @@ function GroupSkillsTab({ orgId, group, includesMe, onChanged }: {
   };
 
   if (failed && !skills) return <p className="member-activity-empty">Couldn't load skills. <button type="button" className="link-btn" onClick={() => void load()}>Try again</button></p>;
-  if (!skills) return <div className="skills-access-skel" aria-busy="true" aria-label="Loading skills" />;
+  if (!skills) return <AccessRowsSkeleton label="Loading skills" />;
   if (skills.length === 0) return <p className="member-activity-empty">This vault has no team skills yet.</p>;
   return (
     <div className="group-skills">

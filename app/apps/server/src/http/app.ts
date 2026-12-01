@@ -73,6 +73,7 @@ import type { DocWriter } from "../mcp/doc-writer.js";
 import { pool } from "../db/pool.js";
 import { handleMcpToken, isMcpGetSessionPath, isMcpTokenPath } from "../mcp/oauth-token-endpoint.js";
 import { rewrapOnIssue } from "../mcp/oauth-grant-keys.js";
+import { desktopReleaseStatus } from "../sync/release-watch.js";
 
 
 /**
@@ -339,11 +340,16 @@ export function createApp(deps: AppDeps): Hono {
   // `version` is this server's package version (read once at startup);
   // `minDesktopVersion` is the floor `client-version.ts` enforces on content
   // writes, read live like the gate itself (null when the floor is off).
+  // `desktopRelease` is the newest desktop release this server has seen and
+  // whether it is out on every platform (`sync/release-watch.ts`); null while
+  // unknown. Desktops raise "Update required" after failed installs only once
+  // it is `complete`.
   app.get("/health", (c) =>
     c.json({
       ok: true,
       version: SERVER_VERSION,
       minDesktopVersion: clientVersionPolicy().minRaw,
+      desktopRelease: desktopReleaseStatus(),
       features: [
         NOTES_WITH_STATE_FEATURE,
         BOOTSTRAP_ONLY_FEATURE,

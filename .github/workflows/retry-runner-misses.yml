@@ -1,0 +1,90 @@
+name: retry-runner-misses
+
+# GitHub's hosted macOS (Apple chip) machines have been short since November
+# 2026: a build job can sit in the queue and be cancelled with "The job was not
+# acquired by Runner of type hosted even after multiple attempts", having run
+# nothing. Such a run stays failed until someone presses "Re-run failed jobs".
+# This does that press for us, for those jobs only:
+#   - only when EVERY failed job of the attempt was never given a machine (a
+#     real build failure is left for a person to read; re-running it would only
+#     fail again);
+#   - for staging, only for the newest commit of the branch (a newer push has
+#     its own run, and an older build must not reset the rolling release); a
+#     production release is always retried, since a later commit on `main`
+#     without a version bump does not build that release again;
+#   - at most twice per run (attempts 1 and 2; attempt 3 is left as it ends).
+#     A re-run started with the workflow token may not fire this workflow again
+#     when it ends, so in practice it can be one automatic retry.
+# "Re-run failed jobs" also re-runs cancelled jobs and whatever needs them, and
+# never re-runs a job that succeeded (the build jobs re-check their own guards).
+# workflow_run is read from the default branch, so this starts working once it
+# is on `main`.
+on:
+  workflow_run:
+    workflows: [staging-release, release]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' ||
+      github.event.workflow_run.conclusion == 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-run jobs GitHub never gave a machine
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          NAME: ${{ github.event.workflow_run.name }}
+        run: |
+          set -euo pipefail
+          MAX_ATTEMPTS=3
+          if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
+            echo "$NAME run $RUN_ID is on attempt $ATTEMPT: already retried, leaving it."
+            exit 0
+          fi
+          if [ "$NAME" = "staging-release" ]; then
+            head=$(gh api "repos/$REPO/branches/$BRANCH" --jq .commit.sha 2>/dev/null || true)
+            if [ -n "$head" ] && [ "$head" != "$SHA" ]; then
+              echo "$BRANCH has moved on to $head; its own run covers it."
+              exit 0
+            fi
+          fi
+          missed=0
+          real=0
+          jobs=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | "\(.id)\t\(.conclusion)\t\(.name)"')
+          while IFS=$'\t' read -r id conclusion name; do
+            [ -n "$id" ] || continue
+            msgs=$(gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message' 2>/dev/null || true)
+            if grep -q "not acquired by Runner" <<< "$msgs"; then
+              echo "never given a machine: $name"
+              missed=$((missed + 1))
+            elif [ "$conclusion" = "failure" ]; then
+              echo "a real failure: $name"
+              real=$((real + 1))
+            else
+              echo "cancelled for another reason: $name"
+            fi
+          done <<< "$jobs"
+          if [ "$missed" -eq 0 ]; then
+            echo "No job was left without a machine; nothing to retry."
+            exit 0
+          fi
+          if [ "$real" -gt 0 ]; then
+            echo "::warning::$NAME run $RUN_ID also has $real real failure(s); not retrying, a person should look."
+            exit 0
+          fi
+          echo "Re-running the failed jobs of $NAME run $RUN_ID (attempt $ATTEMPT, $missed job(s) never started)."
+          gh run rerun "$RUN_ID" --repo "$REPO" --failed

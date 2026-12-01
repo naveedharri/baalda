@@ -7,7 +7,27 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+### Fixed
+- **New vaults never send plain text.** A vault this computer can encrypt is keyed before the first sync sends
+  anything, and a vault that "Turn on sync" creates is keyed before its first note goes up. Before, a new vault's
+  first notes reached the server unencrypted in the seconds before the key was set.
+- **Windows stall during sync with many folders (#428, PR #430).** The folder swap check indexes its evidence once
+  per check instead of scanning every folder for every note, so a vault with thousands of folders no longer blocks
+  the window for seconds.
+- **Big graphs move smoothly and settle.** On vaults over 8,000 notes the layout leaves out the overlap check (about
+  420 of every 495 ms per step on a 10,000-note vault), notes glide between layout updates, a setting change settles
+  in seconds instead of about 40, and a filter change keeps the current layout instead of starting over. Links fade
+  further as their number grows, so a big graph is no longer a white disc.
+- **The globe is solid.** Its surface is drawn (it was hidden under the graph's background), the far side is hidden,
+  and only links with both ends on the front are drawn.
+- **Loaders and graph panel.** The skills lists on a member, a group and a skill's Shared with tab load with a skeleton
+  like Activity's instead of a blue box, and the graph panel's filter box, Color by switch and shape tiles use the
+  panel's own greys instead of a blue tint.
+
 ### Changed
+- **0.1.117 (silent).** New vaults are encrypted before their first note, the Windows stall with many folders (#428),
+  smooth big graphs and a solid globe, skeleton loaders for skills lists, updates that wait for every platform's
+  build, and release builds that retry Mac jobs GitHub never gave a machine.
 - **0.1.116 (silent).** The Windows app builds again: its WebView2 bindings match the version Tauri 2.12 uses, so
   Windows gets the 0.1.115 changes.
 - **0.1.115 (silent).** Security updates (`hono` 4.13.23 and `@hono/node-server` 2.1.11 on the server; `zip` 9 and

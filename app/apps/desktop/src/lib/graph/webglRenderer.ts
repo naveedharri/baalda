@@ -55,6 +55,9 @@ out vec4 fragColor;
 uniform vec3 C_CORE;
 uniform vec3 C_MID;
 uniform vec3 C_RIM;
+// The globe's body: centre (device px, from the top), radius (device px) and
+// opacity. w = 0 draws no sphere.
+uniform vec4 uSphere;
 
 void main() {
   vec2 uv = gl_FragCoord.xy / uViewport;
@@ -64,6 +67,23 @@ void main() {
   float d = length(p);
   vec3 c = mix(C_CORE, C_MID, smoothstep(0.0, 0.52, d));
   c = mix(c, C_RIM, smoothstep(0.52, 1.0, d));
+  if (uSphere.w > 0.0 && uSphere.z > 1.0) {
+    vec2 q = vec2(gl_FragCoord.x - uSphere.x, (uViewport.y - gl_FragCoord.y) - uSphere.y) / uSphere.z;
+    float r = length(q);
+    float px = 1.0 / uSphere.z;
+    float inside = 1.0 - smoothstep(1.0 - 1.5 * px, 1.0, r);
+    if (inside > 0.0) {
+      // A lit ball: light from the upper left and in front, a soft limb.
+      vec3 nrm = vec3(q.x, -q.y, sqrt(max(0.0, 1.0 - r * r)));
+      float lambert = max(0.0, dot(nrm, normalize(vec3(-0.45, 0.5, 0.75))));
+      vec3 warm = vec3(1.0, 0.973, 0.925);
+      vec3 body = C_CORE + warm * (0.035 + 0.075 * lambert);
+      // Hairline rim, so the edge of the globe stays crisp against the void.
+      float rim = smoothstep(1.0 - 3.0 * px, 1.0 - px, r) * (1.0 - smoothstep(1.0 - px, 1.0, r));
+      body += warm * 0.09 * rim;
+      c = mix(c, body, inside * uSphere.w);
+    }
+  }
   // Ordered-ish dither at ±1/255. Without it a gradient this dark and this
   // gradual bands into visible rings on an 8-bit display — the single biggest
   // giveaway that a background is "cheap".
@@ -353,6 +373,8 @@ export class WebGLGraphRenderer {
   private bgProgram: WebGLProgram;
   private bgVao: WebGLVertexArrayObject;
   private uBgViewport: WebGLUniformLocation | null;
+  private uSphere: WebGLUniformLocation | null = null;
+  private sphere: [number, number, number, number] = [0, 0, 0, 0];
 
   private lineProgram: WebGLProgram;
   private lineVao: WebGLVertexArrayObject;
@@ -542,6 +564,11 @@ export class WebGLGraphRenderer {
     hl: [0.65, 0.59, 1, 0.9] as [number, number, number, number],
   };
 
+  /** The globe's body under the notes, in device px (y from the top); opacity 0 = none. */
+  setSphere(cx: number, cy: number, r: number, opacity: number): void {
+    this.sphere = [cx, cy, r, opacity];
+  }
+
   /** Redesign: backdrop stops and edge colours, read from the page theme. */
   setTheme(t: Partial<typeof this.theme>): void {
     this.theme = { ...this.theme, ...t };
@@ -569,6 +596,8 @@ export class WebGLGraphRenderer {
     gl.uniform3fv(this.uBgStops[0], this.theme.core);
     gl.uniform3fv(this.uBgStops[1], this.theme.mid);
     gl.uniform3fv(this.uBgStops[2], this.theme.rim);
+    this.uSphere ??= gl.getUniformLocation(this.bgProgram, "uSphere");
+    gl.uniform4f(this.uSphere, this.sphere[0], this.sphere[1], this.sphere[2], this.sphere[3]);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.bindVertexArray(null);
     gl.enable(gl.BLEND);

@@ -116,6 +116,16 @@ Jobs run one at a time (`max-parallel: 1`) because every job calls tauri-action,
 which creates the Release if it is missing — in parallel they race to create the
 same tag. Serial costs wall-clock: budget ~35-45 min for a four-platform release.
 
+**Mac jobs GitHub never gives a machine are retried automatically.** Since
+November 2026 hosted macOS machines are short, and a job can be cancelled with
+"The job was not acquired by Runner of type hosted" having run nothing.
+`retry-runner-misses.yml` (on `workflow_run` of `release` and
+`staging-release`) presses "Re-run failed jobs" when every failed job of the
+attempt has that note, at most twice per run (a re-run started by the workflow
+token may not fire it again, so possibly once); a run with a real failure is left
+for a person. A staging run is retried only while it is still the branch's
+newest commit. It reads from `main`, so it works once it is there.
+
 **Linux is pinned to `ubuntu-22.04`, not `ubuntu-latest`,** because a binary
 linked against a newer glibc will not start on older distros; 22.04 is the oldest
 image still shipping `libwebkit2gtk-4.1-dev`, which buys Ubuntu 22.04+/Debian 12+

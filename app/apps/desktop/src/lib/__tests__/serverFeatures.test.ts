@@ -11,6 +11,15 @@ const SELF = "https://baalda.example.org";
 const MANAGED = "https://api.baalda.com";
 
 describe("parseHealth", () => {
+  it("reads the desktop release status, and drops a malformed one", () => {
+    expect(parseHealth({ ok: true, desktopRelease: { version: "0.1.116", complete: true } })?.desktopRelease).toEqual({
+      version: "0.1.116",
+      complete: true,
+    });
+    expect(parseHealth({ ok: true, desktopRelease: null })?.desktopRelease).toBeUndefined();
+    expect(parseHealth({ ok: true, desktopRelease: { version: "0.1.116" } })?.desktopRelease).toBeUndefined();
+  });
+
   it("tolerates the old { ok: true } shape", () => {
     expect(parseHealth({ ok: true })).toEqual({ ok: true, features: [] });
   });

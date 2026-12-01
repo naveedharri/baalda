@@ -51,6 +51,7 @@ export class SimClient {
     height: number,
     intro: boolean,
     positions?: Float32Array,
+    warm?: number,
   ): number {
     this.generation += 1;
     this.worker.postMessage({
@@ -63,6 +64,7 @@ export class SimClient {
       height,
       intro,
       positions,
+      warm,
     });
     return this.generation;
   }

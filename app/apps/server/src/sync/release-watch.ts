@@ -23,6 +23,17 @@
  * The first successful fetch only RECORDS the version: announcing at startup
  * would make every app check at once after each server deploy for a release
  * they have most likely already installed. Only a change after that is sent.
+ *
+ * A release publishes ONE PLATFORM AT A TIME: each platform job rewrites
+ * `latest.json` with its own entry added, about 15 minutes apart. So the hint
+ * goes out again whenever the manifest names a platform it did not name before
+ * for the same version: a Windows app hinted when the first Mac build landed
+ * found nothing for itself and is waiting, and this tells it its build is out
+ * now. The client's own check decides whether the build is for it.
+ *
+ * The watch also remembers the newest version it has seen for each platform
+ * (`buildsAvailableAtLeast`), so the version floor (`http/client-version.ts`)
+ * never refuses a build whose platform has nothing newer to update to yet.
  */
 
 export const DEFAULT_RELEASE_MANIFEST_URL =
@@ -30,17 +41,35 @@ export const DEFAULT_RELEASE_MANIFEST_URL =
 
 const FETCH_TIMEOUT_MS = 15_000;
 
+/**
+ * The desktop platforms every release publishes, as updater manifest keys
+ * (`<os>-<arch>`; a bundle-specific key such as `darwin-aarch64-app` counts for
+ * its platform). Keep in step with the release matrix in
+ * `.github/workflows/release.yml`.
+ */
+export const RELEASE_PLATFORMS = ["darwin-aarch64", "darwin-x86_64", "linux-x86_64", "windows-x86_64"] as const;
+
 export interface ReleaseWatchOptions {
   manifestUrl: string;
   intervalMs: number;
-  /** Called once per newly observed version (never for the first one seen). */
-  onNewVersion: (version: string) => void;
+  /**
+   * Called once per newly observed version (never for the first one seen), and
+   * again for that version each time the manifest names a platform it did not
+   * name before, with the platforms it names now.
+   */
+  onNewVersion: (version: string, platforms: string[]) => void;
   fetchImpl?: typeof fetch;
 }
 
 export interface ReleaseWatch {
   /** The latest version seen, or null before the first successful fetch. */
   latest(): string | null;
+  /**
+   * Has every platform in {@link RELEASE_PLATFORMS} published a build at or
+   * above `min` (`x.y.z`)? null before the first successful fetch: nothing is
+   * known yet. A platform this watch has never seen listed counts as not out.
+   */
+  buildsAvailableAtLeast(min: readonly [number, number, number]): boolean | null;
   /** One poll now (exposed for tests); never throws. */
   poll(): Promise<void>;
   stop(): void;
@@ -55,9 +84,44 @@ export function manifestVersion(body: unknown): string | null {
   return /^\d{1,6}\.\d{1,6}\.\d{1,6}([-+][0-9A-Za-z.-]{1,64})?$/.test(trimmed) ? trimmed : null;
 }
 
+/**
+ * The platforms an updater manifest names, as `<os>-<arch>` (bundle suffixes
+ * such as `-app` or `-nsis` folded into their platform), sorted. Entries without
+ * a download url are not builds and are skipped.
+ */
+export function manifestPlatforms(body: unknown): string[] {
+  if (!body || typeof body !== "object") return [];
+  const platforms = (body as { platforms?: unknown }).platforms;
+  if (!platforms || typeof platforms !== "object") return [];
+  const out = new Set<string>();
+  for (const [key, entry] of Object.entries(platforms as Record<string, unknown>)) {
+    const m = /^([a-z0-9]{1,16})-([a-z0-9_]{1,16})(?:-[a-z0-9]{1,16})?$/.exec(key);
+    if (!m) continue;
+    const url = entry && typeof entry === "object" ? (entry as { url?: unknown }).url : undefined;
+    if (typeof url !== "string" || url === "") continue;
+    out.add(`${m[1]}-${m[2]}`);
+  }
+  return [...out].sort();
+}
+
+/** `x.y.z` core of a manifest version (a suffix is ignored, as the floor does). */
+function versionCore(v: string): [number, number, number] | null {
+  const m = /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})/.exec(v);
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+function compareCore(a: readonly [number, number, number], b: readonly [number, number, number]): number {
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] - b[i];
+  return 0;
+}
+
 export function createReleaseWatch(opts: ReleaseWatchOptions): ReleaseWatch {
   const doFetch = opts.fetchImpl ?? fetch;
   let latest: string | null = null;
+  /** Platforms the manifest named for `latest`. */
+  let latestPlatforms = new Set<string>();
+  /** Newest version seen per platform since this process started. */
+  const perPlatform = new Map<string, [number, number, number]>();
   let failing = false;
   let timer: ReturnType<typeof setInterval> | null = null;
 
@@ -70,16 +134,33 @@ export function createReleaseWatch(opts: ReleaseWatchOptions): ReleaseWatch {
         signal: controller.signal,
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const version = manifestVersion(await res.json());
+      const body: unknown = await res.json();
+      const version = manifestVersion(body);
       if (!version) throw new Error("manifest has no version");
       if (failing) console.info("[release-watch] release manifest reachable again");
       failing = false;
+      const platforms = manifestPlatforms(body);
+      const core = versionCore(version);
+      if (core) {
+        for (const p of platforms) {
+          const seen = perPlatform.get(p);
+          if (!seen || compareCore(core, seen) > 0) perPlatform.set(p, core);
+        }
+      }
       const previous = latest;
+      const previousPlatforms = latestPlatforms;
       latest = version;
+      latestPlatforms = new Set(platforms);
+      let announce: string | null = null;
       if (previous !== null && previous !== version) {
-        console.info(`[release-watch] new desktop release ${version}; hinting connected apps`);
+        announce = `new desktop release ${version}`;
+      } else if (previous === version && platforms.some((p) => !previousPlatforms.has(p))) {
+        announce = `desktop release ${version} now out for ${platforms.filter((p) => !previousPlatforms.has(p)).join(", ")}`;
+      }
+      if (announce) {
+        console.info(`[release-watch] ${announce}; hinting connected apps`);
         try {
-          opts.onNewVersion(version);
+          opts.onNewVersion(version, platforms);
         } catch (err) {
           console.error("[release-watch] broadcast failed:", err);
         }
@@ -106,12 +187,40 @@ export function createReleaseWatch(opts: ReleaseWatchOptions): ReleaseWatch {
 
   return {
     latest: () => latest,
+    buildsAvailableAtLeast: (min) => {
+      if (latest === null) return null;
+      return RELEASE_PLATFORMS.every((p) => {
+        const seen = perPlatform.get(p);
+        return seen !== undefined && compareCore(seen, min) >= 0;
+      });
+    },
     poll,
     stop: () => {
       if (timer) clearInterval(timer);
       timer = null;
     },
   };
+}
+
+let active: ReleaseWatch | null = null;
+
+/** The server's running watch (set from `index.ts`), read by `GET /health`. */
+export function setActiveReleaseWatch(watch: ReleaseWatch | null): void {
+  active = watch;
+}
+
+/**
+ * The newest desktop release and whether its build is out on EVERY platform,
+ * for `GET /health` `desktopRelease`. A desktop raises the "Update required"
+ * screen after failed installs only once this says `complete`: before that the
+ * release is still publishing and a failure is expected to clear. null while
+ * unknown (watch off, unreachable, not read yet).
+ */
+export function desktopReleaseStatus(): { version: string; complete: boolean } | null {
+  const version = active?.latest() ?? null;
+  if (!active || !version) return null;
+  const core = versionCore(version);
+  return { version, complete: core ? active.buildsAvailableAtLeast(core) === true : false };
 }
 
 /** The watcher's settings from the environment, or null when it is disabled. */

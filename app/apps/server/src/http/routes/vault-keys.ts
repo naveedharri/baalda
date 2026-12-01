@@ -127,7 +127,7 @@ export const MAX_PENDING_DEVICES = 5;
 export function conversionAllowed(versionHeader: string | null | undefined): boolean {
   if (!conversionFlagOn()) return false;
   const policy = clientVersionPolicy();
-  return judgeClientVersion(versionHeader, { ...policy, allowUnversioned: false, graceUntil: 0 }).ok;
+  return judgeClientVersion(versionHeader, { ...policy, allowUnversioned: false, graceUntil: 0, releaseAware: false }).ok;
 }
 
 export function createVaultKeyRoutes(): Hono {
