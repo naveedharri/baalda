@@ -33,6 +33,7 @@ import { WindowsControls } from "./components/WindowsControls";
 import { UpgradeDialogHost } from "./components/UpgradeDialog";
 import { OAuthConsentHost } from "./components/OAuthConsentHost";
 import { initPlatform } from "./lib/platform";
+import { initAppZoom } from "./lib/appZoom";
 import { initTheme } from "./lib/theme";
 import { mirrorConsoleToTerminal } from "./lib/devConsole";
 import * as perf from "./lib/perf";
@@ -44,6 +45,8 @@ initTheme();
 // Same deal for the platform flag: it sets the macOS traffic-light inset, and
 // applying it after the first paint would visibly shove the sidebar down.
 initPlatform();
+// Restore the remembered app zoom and own the zoom keys.
+initAppZoom(document.documentElement.dataset.platform === "macos");
 // Dev builds only: webview console → `tauri dev` terminal, for sync diagnostics.
 mirrorConsoleToTerminal();
 
