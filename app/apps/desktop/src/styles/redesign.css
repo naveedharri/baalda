@@ -2439,11 +2439,14 @@ html:not(.rd-off) .graph-control-group-title {
 }
 html:not(.rd-off) .graph-control-row { font-size: 13px; color: var(--text-secondary); }
 html:not(.rd-off) .graph-control-row input[type="range"] { accent-color: var(--accent); }
+/* The panel is always dark (#262421), so its fills are warm greys, never the
+   theme's violet-tinted --rd-fill, which read as blue boxes here. */
 html:not(.rd-off) .graph-control-search {
-  height: 32px; border-radius: 9px; border: 0; background: var(--rd-fill-soft);
-  box-shadow: inset 0 0 0 1px rgba(var(--rd-ink), 0.06); font-size: 13px;
+  height: 32px; border-radius: 9px; border: 0; background: rgba(255, 248, 236, 0.05);
+  box-shadow: inset 0 0 0 1px rgba(255, 248, 236, 0.08); font-size: 13px;
 }
-html:not(.rd-off) .graph-seg { background: var(--rd-fill); border: 0; padding: 3px; border-radius: 9px; }
+html:not(.rd-off) .graph-control-search:focus { outline: none; box-shadow: inset 0 0 0 1.5px var(--accent); }
+html:not(.rd-off) .graph-seg { background: rgba(255, 248, 236, 0.05); border: 0; padding: 3px; border-radius: 9px; }
 html:not(.rd-off) .graph-seg-btn { border-radius: 7px; font-size: 12px; color: var(--text-secondary); }
 html:not(.rd-off) .graph-seg-btn.is-active { background: var(--rd-surface); color: var(--text-primary); box-shadow: 0 1px 3px rgba(var(--rd-ink), 0.12); }
 html:not(.rd-off) .graph-seg-btn.is-active { background: #34312d; }
@@ -2459,13 +2462,13 @@ html:not(.rd-off) .graph-shape-grid { display: grid; grid-template-columns: repe
 html:not(.rd-off) .graph-shape-btn {
   display: flex; flex-direction: column; align-items: center; gap: 4px;
   padding: 8px 0 6px; border: 0; border-radius: 10px; cursor: pointer;
-  background: var(--rd-fill-soft); color: var(--text-tertiary);
+  background: rgba(255, 248, 236, 0.04); color: var(--text-tertiary);
   font: 500 11.5px var(--font-body);
-  box-shadow: inset 0 0 0 1px rgba(var(--rd-ink), 0.05);
+  box-shadow: inset 0 0 0 1px rgba(255, 248, 236, 0.07);
   transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
 }
 html:not(.rd-off) .graph-shape-btn svg { width: 26px; height: 26px; }
-html:not(.rd-off) .graph-shape-btn:hover { color: var(--text-primary); }
+html:not(.rd-off) .graph-shape-btn:hover { color: var(--text-primary); background: rgba(255, 248, 236, 0.07); }
 html:not(.rd-off) .graph-shape-btn.is-active {
   background: var(--accent-soft); color: var(--accent);
   box-shadow: inset 0 0 0 1.5px var(--accent);
