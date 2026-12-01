@@ -112,4 +112,68 @@ describe("vault key pause", () => {
     noteVaultKeyState("v1", { state: "ready", generation: 1 });
     expect(isVaultKeyBlocked("v1")).toBe(false);
   });
+
+  // A new vault is keyed before its first note goes up: no note of it ever
+  // reaches the server unencrypted (before, the background run keyed it a few
+  // seconds after the first notes were sent).
+  function newVaultApi(order: string[]) {
+    const api = fakeApi([]);
+    api.listVaults.mockResolvedValue([]);
+    api.listNotes.mockResolvedValue([]);
+    api.createVault.mockImplementation(async () => {
+      order.push("create");
+      return { id: "v2", name: "v", organization_id: ORG };
+    });
+    api.createNote.mockImplementation(async (input: { relPath: string; id?: string }) => {
+      order.push(`note:${input.relPath}`);
+      return { id: input.id ?? `note-${input.relPath}`, rel_path: input.relPath };
+    });
+    return api;
+  }
+
+  it("a collection this pass creates goes through the key gate before any note is sent", async () => {
+    const order: string[] = [];
+    const api = newVaultApi(order);
+    const reg = new VaultRegistry(api as unknown as ApiClient);
+    reg.setInboundHost(host());
+    const gate = vi.fn(async (vaultId: string) => {
+      order.push(`gate:${vaultId}`);
+      return "proceed" as const;
+    });
+    const out = await reconcileWithTree(
+      reg,
+      { organizationId: ORG, vaultName: "v", afterCollectionCreated: gate },
+      tree(["A.md"]),
+    );
+    expect(out.paused).toBeUndefined();
+    expect(gate).toHaveBeenCalledTimes(1);
+    expect(order.slice(0, 2)).toEqual(["create", "gate:v2"]);
+    expect(order).toContain("note:A.md");
+  });
+
+  it("a paused gate on a new collection sends nothing and reports the pause", async () => {
+    const order: string[] = [];
+    const api = newVaultApi(order);
+    const reg = new VaultRegistry(api as unknown as ApiClient);
+    reg.setInboundHost(host());
+    const out = await reconcileWithTree(
+      reg,
+      { organizationId: ORG, vaultName: "v", afterCollectionCreated: async () => "paused" },
+      tree(["A.md"]),
+    );
+    expect(out).toEqual({ seeded: false, paused: true });
+    expect(order).toEqual(["create"]);
+    expect(api.createNote).not.toHaveBeenCalled();
+    expect(api.createFolder).not.toHaveBeenCalled();
+  });
+
+  it("an existing collection never runs the new-collection gate", async () => {
+    const api = fakeApi([]);
+    const reg = new VaultRegistry(api as unknown as ApiClient);
+    reg.setInboundHost(host());
+    const gate = vi.fn(async () => "proceed" as const);
+    await reconcileWithTree(reg, { organizationId: ORG, vaultName: "v", afterCollectionCreated: gate }, tree(["A.md"]));
+    expect(api.createVault).not.toHaveBeenCalled();
+    expect(gate).not.toHaveBeenCalled();
+  });
 });

@@ -35,7 +35,7 @@ export function reconcileWithTree(
   reg: VaultRegistry,
   input: ReconcileInput,
   tree: TreeNode,
-): Promise<{ seeded: boolean }> {
+): Promise<{ seeded: boolean; paused?: true }> {
   vi.mocked(ipc.listTree).mockResolvedValue(fullTree(tree));
   return reg.reconcile(input);
 }

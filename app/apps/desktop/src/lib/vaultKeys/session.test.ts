@@ -600,6 +600,28 @@ describe("converting an existing vault", () => {
     expect(await s.ensureVaultKey("v1")).toEqual({ state: "ready", generation: 1 });
   });
 
+  it("two conversions asked at once share one run and one key", async () => {
+    const { srv, keys, s } = await ownerSetup();
+    srv.conv.allowed = true;
+    srv.conv.ready = true;
+    const [a, b] = await Promise.all([s.convertVault("v1"), s.convertVault("v1")]);
+    expect(a).toBe("converted");
+    expect(b).toBe("converted");
+    expect(keys.setVaultKey).toHaveBeenCalledTimes(1);
+    expect(srv.api.registerPendingVaultKey).toHaveBeenCalledTimes(1);
+    expect(srv.api.initVaultKeys).toHaveBeenCalledTimes(1);
+    // Once settled, a later ask runs again (and finds the vault keyed).
+    expect(await s.convertVault("v1")).toBe("already-keyed");
+  });
+
+  it("the open gate reports the state it decided on", async () => {
+    const { srv, s } = await ownerSetup();
+    srv.conv.allowed = true;
+    const out = await s.openGate("v1");
+    expect(out.verdict).toBe("proceed");
+    expect(out.state).toMatchObject({ state: "unkeyed", conversionAllowed: true });
+  });
+
   it("keeps every connection without a review; one excluded earlier stays excluded", async () => {
     const { srv, keys, s } = await ownerSetup();
     srv.conv.allowed = true;

@@ -646,6 +646,10 @@ export interface ReconcileInput {
    *  without it an empty vault stays empty — adopting an existing folder,
    *  joining a team vault, or reopening one must never invent content. */
   seedIfEmpty?: boolean;
+  /** Runs right after this pass CREATED the server collection, before any
+   *  folder or note is sent: the vault-key gate keys the new vault here, so
+   *  its first notes go up encrypted. "paused" ends the pass (`paused`). */
+  afterCollectionCreated?: (vaultId: string) => Promise<"proceed" | "paused">;
 }
 
 /** A folder/note that could NOT be registered, after retries. Surfaced so the
@@ -4873,11 +4877,11 @@ export class VaultRegistry {
     return true;
   }
 
-  reconcile(input: ReconcileInput): Promise<{ seeded: boolean }> {
+  reconcile(input: ReconcileInput): Promise<{ seeded: boolean; paused?: true }> {
     return this.trackRegistration(this.reconcileNow(input));
   }
 
-  private async reconcileNow(input: ReconcileInput): Promise<{ seeded: boolean }> {
+  private async reconcileNow(input: ReconcileInput): Promise<{ seeded: boolean; paused?: true }> {
     if (this.retired) return { seeded: false };
     // Bind this registry to the vault the reconcile is FOR — this is the one
     // operation allowed to (re)claim it. Every await below is a chance for the
@@ -4944,10 +4948,12 @@ export class VaultRegistry {
     const inOrg = vaults.filter((v) => vaultOrgId(v) === input.organizationId);
     let vaultId = cfg.serverVaultId ?? null;
     if (vaultId && !inOrg.some((v) => v.id === vaultId)) vaultId = null;
+    let createdCollection = false;
     if (!vaultId) {
       let vault = inOrg[0] ?? null;
       if (!vault) {
         try {
+          createdCollection = true;
           vault = await this.api.createVault({
             name: input.vaultName,
             organizationId: input.organizationId,
@@ -4969,6 +4975,12 @@ export class VaultRegistry {
       vaultId = vault.id;
     }
     if (this.stale()) return { seeded: false };
+    // A brand-new collection is keyed before anything is sent to it.
+    if (createdCollection && input.afterCollectionCreated) {
+      const verdict = await input.afterCollectionCreated(vaultId);
+      if (this.stale()) return { seeded: false };
+      if (verdict === "paused") return { seeded: false, paused: true };
+    }
     this.serverVaultId = vaultId;
     // Publish the resolved collection id on the scope for the layers above.
     if (this.bound) this.bound.serverVaultId = vaultId;

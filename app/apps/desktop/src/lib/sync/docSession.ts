@@ -6894,16 +6894,23 @@ export class SyncManager implements InboundHost {
       const primedStore = this.docStore;
       const parkMark = primedStore?.parkMark() ?? 0;
       this.enableReconciling = true;
-      let reconciled: { seeded: boolean };
+      let reconciled: { seeded: boolean; paused?: true };
       try {
         reconciled = await registry.reconcile({
           organizationId: session.activeOrganizationId,
           vaultName: vault.name,
           seedIfEmpty: vault.seedIfEmpty,
+          // A collection this pass creates goes through the key gate before
+          // its first note: a new vault is keyed, then filled.
+          afterCollectionCreated: (vaultId) => {
+            const gate = this.vaultKeyGateFn;
+            return gate ? gate({ userId: session.user.id, vaultId, orgId: vault.orgId }) : Promise.resolve("proceed");
+          },
         });
       } finally {
         if (scope.isCurrent()) this.enableReconciling = false;
       }
+      if (reconciled.paused) return { ok: false, reason: VAULT_KEY_PAUSE_REASON, scope };
       const { seeded } = reconciled;
       // The user may have switched vaults during the reconcile. Bringing sync up
       // now would start the engine for the OLD vault id while the NEW vault's

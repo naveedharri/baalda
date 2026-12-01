@@ -7,6 +7,14 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+### Fixed
+- **New vaults never send plain text.** A vault this computer can encrypt is keyed before the first sync sends
+  anything, and a vault that "Turn on sync" creates is keyed before its first note goes up. Before, a new vault's
+  first notes reached the server unencrypted in the seconds before the key was set.
+- **Windows stall during sync with many folders (#428, PR #430).** The folder swap check indexes its evidence once
+  per check instead of scanning every folder for every note, so a vault with thousands of folders no longer blocks
+  the window for seconds.
+
 ### Changed
 - **0.1.116 (silent).** The Windows app builds again: its WebView2 bindings match the version Tauri 2.12 uses, so
   Windows gets the 0.1.115 changes.

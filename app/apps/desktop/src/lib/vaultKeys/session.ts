@@ -230,6 +230,8 @@ export function createVaultKeySession(deps: VaultKeySessionDeps) {
   const { api, keys } = deps;
   /** vaultId → verified VK (+ generation). The only source for the header. */
   const verified = new Map<string, { vk: Uint8Array; b64: string; generation: number }>();
+  /** Conversions in flight, per vault (see `convertVault`). */
+  const converting = new Map<string, Promise<ConvertResult>>();
 
   /** Ids already offered / handled this session: listed after new ones. */
   const offeredDevices = new Set<string>();
@@ -510,6 +512,17 @@ export function createVaultKeySession(deps: VaultKeySessionDeps) {
    * holding the claim (409) means we adopt nothing and wait for `keys/mine`.
    */
   async function convertVault(vaultId: string): Promise<ConvertResult> {
+    // One conversion per vault at a time: the open-time gate and the
+    // background run can both ask, and two runs reading "no key yet" at once
+    // would each generate a different key.
+    const running = converting.get(vaultId);
+    if (running) return running;
+    const run = convertVaultOnce(vaultId).finally(() => converting.delete(vaultId));
+    converting.set(vaultId, run);
+    return run;
+  }
+
+  async function convertVaultOnce(vaultId: string): Promise<ConvertResult> {
     if (!(await enabled()) || accountMismatch) return "not-allowed";
     const mine = await api.getMyVaultKeys(vaultId);
     if (mine.keyed) return "already-keyed";
@@ -634,19 +647,24 @@ export function createVaultKeySession(deps: VaultKeySessionDeps) {
    * the server without vault keys). Anything else, including an error, pauses.
    */
   async function gateVaultOpen(vaultId: string): Promise<"proceed" | "paused"> {
+    return (await openGate(vaultId)).verdict;
+  }
+
+  /** {@link gateVaultOpen} plus the vault state it decided on (absent on error). */
+  async function openGate(vaultId: string): Promise<{ verdict: "proceed" | "paused"; state?: VaultKeyState }> {
     try {
-      if (!(await enabled())) return "proceed";
+      if (!(await enabled())) return { verdict: "proceed", state: { state: "disabled" } };
       try {
         await ensureAccountKeys();
       } catch {
         /* the account check never decides the gate on its own */
       }
       const state = await ensureVaultKey(vaultId);
-      return state.state === "ready" || state.state === "unkeyed" || state.state === "disabled"
-        ? "proceed"
-        : "paused";
+      const verdict =
+        state.state === "ready" || state.state === "unkeyed" || state.state === "disabled" ? "proceed" : "paused";
+      return { verdict, state };
     } catch {
-      return "paused";
+      return { verdict: "paused" };
     }
   }
 
@@ -989,6 +1007,7 @@ export function createVaultKeySession(deps: VaultKeySessionDeps) {
     revealVaultKey,
     convertVault,
     gateVaultOpen,
+    openGate,
     pendingDevices,
     approveDevice,
     denyDevice,
