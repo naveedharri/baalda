@@ -344,13 +344,10 @@ function PeerRoster({
  * doc is shared, a HocuspocusProvider syncs it to the server and supplies live
  * cursors + presence; a view-only grant makes the editor read-only.
  */
-/** Redesign preview: view-only as a floating dark chip with who can edit
- *  (no Ask button since 2026-11-30). */
+/** View only: one chip at the top of the note, in the page flow so the title
+ *  is always clear of it. It names no one (no "<owner> can edit" since
+ *  2026-12-01, no Ask button since 2026-11-30). */
 function ViewOnlyChip({ reason }: { reason: "view" | "removed" | "lapsed" }) {
-  const members = useStore((s) => s.members);
-  const myId = useStore((s) => s.session?.user.id);
-  const owner = members.find((m) => m.role === "owner" && m.userId !== myId);
-  const ownerName = owner?.user?.name || owner?.user?.email?.split("@")[0] || null;
   const label = reason === "removed" ? "Access removed" : reason === "lapsed" ? "Read only" : "View only";
   return (
     <div className="rd-viewonly" role="status">
@@ -366,12 +363,6 @@ function ViewOnlyChip({ reason }: { reason: "view" | "removed" | "lapsed" }) {
             ? "The Team subscription for this vault ended."
             : "You can read this note, but you can’t edit it."}
       </span>
-      {reason === "view" && ownerName && (
-        <span className="rd-viewonly-who">
-          <span className="rd-viewonly-dot">{ownerName.slice(0, 1).toUpperCase()}</span>
-          {ownerName} can edit
-        </span>
-      )}
     </div>
   );
 }

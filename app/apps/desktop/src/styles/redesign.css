@@ -3665,3 +3665,16 @@ html:not(.rd-off) .modal .members-access-search:focus-within {
 html:not(.rd-off) .modal .members-access-search input { -webkit-appearance: none; appearance: none; font-size: var(--fs-md); width: auto; }
 html:not(.rd-off) .modal .members-access-search input::-webkit-search-decoration { -webkit-appearance: none; }
 html:not(.rd-off) .group-picker-search { margin-bottom: var(--sp-2); }
+
+/* View only chip sits in the page flow at the top of the note, on the row with
+   the faces of who is here, never floating over the title: whatever the window
+   size, the title starts below it with a clear gap (2026-12-01). */
+.editor-topbar:has(> .rd-viewonly:not(.rd-localonly)) { padding-left: var(--sp-6); padding-bottom: 16px; }
+.editor-topbar > .rd-viewonly:not(.rd-localonly) {
+  position: relative !important; top: auto !important; bottom: auto !important;
+  left: auto !important; right: auto !important;
+  margin: 0 auto !important; /* centred on the faces' row: same height as them */
+  flex: 0 1 auto; min-width: 0; max-width: 100%;
+}
+.rd-viewonly > svg, .rd-viewonly-label { flex: none; }
+.rd-viewonly-msg { min-width: 0; }
