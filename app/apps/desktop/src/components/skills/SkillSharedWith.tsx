@@ -22,7 +22,7 @@ import { Avatar } from "../Avatar";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { MenuSelect } from "../MenuSelect";
 import { GroupDot } from "../GroupsPanel";
-import { LoadError } from "./parts";
+import { AccessRowsSkeleton, LoadError } from "./parts";
 
 const ROLE_LABEL: Record<string, string> = { owner: "Owner", admin: "Admin", member: "Member" };
 
@@ -120,7 +120,7 @@ export function SkillSharedWith({
   };
 
   if (error && !list) return <LoadError message={`Couldn't load who gets ${name}: ${error}`} onRetry={() => void load()} />;
-  if (!list) return <div className="skills-access-skel" aria-busy="true" aria-label="Loading who gets this skill" />;
+  if (!list) return <AccessRowsSkeleton label="Loading who gets this skill" />;
 
   const having = list.people.filter((p) => p.level !== "none").length;
   const people = [...list.people].sort((a, b) => Number(b.own) - Number(a.own));

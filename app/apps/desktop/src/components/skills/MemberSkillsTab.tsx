@@ -12,7 +12,7 @@ import type { MemberSkillAccess, SkillAccessLevel } from "../../lib/skills/types
 import { toast } from "../../lib/toast";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { MenuSelect } from "../MenuSelect";
-import { LoadError } from "./parts";
+import { AccessRowsSkeleton, LoadError } from "./parts";
 import "./skills.css";
 
 export function MemberSkillsTab({ orgId, userId, name }: { orgId: string; userId: string; name: string }) {
@@ -55,7 +55,7 @@ export function MemberSkillsTab({ orgId, userId, name }: { orgId: string; userId
   };
 
   if (error && !skills) return <LoadError message={`Couldn't load ${name}'s skills: ${error}`} onRetry={() => void load()} />;
-  if (!skills) return <div className="skills-access-skel" aria-busy="true" aria-label={`Loading ${name}'s skills`} />;
+  if (!skills) return <AccessRowsSkeleton note label={`Loading ${name}'s skills`} />;
   if (skills.length === 0) return <div className="muted skills-quiet">This vault has no team skills yet.</div>;
 
   return (

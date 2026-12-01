@@ -697,6 +697,26 @@ export function RowSkeletons({ count = 4, label = "Loading", square = true }: { 
   );
 }
 
+/** Who-gets-what rows (`.skills-access-people`): name + quiet line on the left, a level pill on the right. */
+export function AccessRowsSkeleton({ count = 3, label = "Loading", note = false }: { count?: number; label?: string; note?: boolean }) {
+  return (
+    <div className="skills-access" role="status" aria-busy="true" aria-label={label}>
+      {note && <Skeleton w="58%" h={10} style={{ display: "block" }} />}
+      <ul className="skills-access-people" aria-hidden="true">
+        {Array.from({ length: count }, (_, i) => (
+          <li key={i} className="skills-access-person">
+            <span className="skills-access-skel-names">
+              <Skeleton w={`${18 + (i % 3) * 7}%`} h={12} />
+              <Skeleton w={`${26 + (i % 2) * 10}%`} h={9} />
+            </span>
+            <Skeleton w={96} h={28} style={{ flex: "none" }} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 /** AI tools' folder rows: label + hint on the left, a switch on the right. */
 export function ToolRowSkeleton() {
   return (
