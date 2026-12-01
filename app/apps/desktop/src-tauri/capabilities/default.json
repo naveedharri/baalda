@@ -28,6 +28,10 @@
       "identifier": "core:window:allow-set-focus",
       "comment": "A `baalda://` note link has to bring the window forward — a link that navigates a window the user can't see is the same as a link that did nothing. `core:default` grants only read-only window commands, so the three commands the deep-link handler needs are listed explicitly rather than by widening it."
     },
+    {
+      "identifier": "core:webview:allow-set-webview-zoom",
+      "comment": "Whole-app zoom. `src/lib/appZoom.ts` handles Cmd/Ctrl + `=`/`+`/`-`/`0` (and Ctrl+wheel off macOS), remembers the level per device and calls `set_webview_zoom`; `core:default` does not grant it."
+    },
     "core:window:allow-show",
     "core:window:allow-unminimize",
     {
