@@ -149,12 +149,14 @@ const GRAPH_THEME: GraphTheme = {
 
 // Links thin out as their number grows. Every line at one fixed opacity piles
 // up: a few hundred read as crisp threads, ten thousand as a grey haze that
-// hides where one cluster ends and the next begins. √ falloff from
-// EDGE_DENSITY_REF links, floored so a huge vault keeps visible connections.
+// hides where one cluster ends and the next begins. Falloff as the 0.75 power
+// from EDGE_DENSITY_REF links, so a vault twice as linked keeps about the same
+// overall brightness. The floor stays low: at 0.5, 40,000 links (a 10,000-note
+// vault) still summed to a solid white disc that hid every node behind it.
 const EDGE_DENSITY_REF = 800;
-const EDGE_DENSITY_FLOOR = 0.5;
+const EDGE_DENSITY_FLOOR = 0.06;
 function edgeDensityScale(edges: number): number {
-  return Math.max(EDGE_DENSITY_FLOOR, Math.min(1, Math.sqrt(EDGE_DENSITY_REF / Math.max(1, edges))));
+  return Math.max(EDGE_DENSITY_FLOOR, Math.min(1, (EDGE_DENSITY_REF / Math.max(1, edges)) ** 0.75));
 }
 let densityThemeCache: { base: GraphTheme; edges: number; value: GraphTheme } | null = null;
 function themeForEdges(edges: number): GraphTheme {
@@ -322,6 +324,13 @@ const MORPH_MS = 850;
 
 /** A note this far round the edge is turned to face you before it opens. */
 const GLOBE_FACE_TO_OPEN = 0.55;
+/** Notes are hidden once they turn this far behind the rim (depth z, -1..1)… */
+const GLOBE_HIDE_Z = -0.02;
+/** …after fading out over this much depth as they reach it. */
+const GLOBE_RIM_FADE = 0.14;
+/** Roughly the globe body's colour (webglRenderer's sphere), so notes fading
+ *  round the rim fade into the surface instead of turning into dark dots. */
+const GLOBE_BODY: [number, number, number] = [0.176, 0.168, 0.159];
 /** Spin rests this long after the last touch before turning again. */
 const GLOBE_SPIN_REST_MS = 3500;
 /** Radians of turn per pixel dragged. */
@@ -572,6 +581,13 @@ export function GraphView({ onClose }: { onClose: () => void }) {
     // Opening from a background layout: notes grow from near the middle to
     // their finished spots (positions are final; only the view animates in).
     assemble: null as { t0: number; nodes: SimNode[]; to: Float32Array } | null,
+    // Big graphs: the latest positions from the layout worker. Notes glide
+    // toward them every frame instead of jumping when a batch lands (a batch
+    // can be a tenth of a second apart on a 10,000-note vault).
+    workerTarget: null as Float32Array | null,
+    // The first worker layout is hidden until it settles; its entrance plays then.
+    introPending: false,
+    easeLast: 0,
     cameraFitted: false,
     // Bumped whenever note positions change (a sim tick, a worker frame, the
     // assemble step). Per-frame caches compare against it, so a spinning globe
@@ -651,11 +667,8 @@ export function GraphView({ onClose }: { onClose: () => void }) {
           if (gen !== S.workerGen) return; // stale layout, ignore
           const vn = S.visNodes;
           if (buf.length !== vn.length * 2) return; // set changed under us
-          for (let i = 0; i < vn.length; i++) {
-            S.layoutRev++;
-            vn[i].x = buf[i * 2];
-            vn[i].y = buf[i * 2 + 1];
-          }
+          // Don't jump: the draw loop eases each note toward this (easeToTarget).
+          S.workerTarget = buf;
           S.workerActive = alpha > 0.005;
           S.needsDraw = true;
           requestDrawRef.current();
@@ -664,9 +677,15 @@ export function GraphView({ onClose }: { onClose: () => void }) {
           if (gen !== S.workerGen) return;
           S.workerActive = false;
           S.needsDraw = true;
-          // Settled: restart the entrance clock so the fade begins now rather
-          // than having elapsed invisibly while the worker was still working.
-          S.introStart = performance.now();
+          // The FIRST settle of a hidden layout: restart the entrance clock so
+          // the fade begins now rather than having elapsed invisibly while the
+          // worker was still working. Not on later settles: replaying the
+          // entrance dimmed every link to half and back after each setting
+          // change, which read as a flicker.
+          if (S.introPending) {
+            S.introPending = false;
+            S.introStart = performance.now();
+          }
           setSettling(false);
           requestDrawRef.current();
         },
@@ -823,6 +842,22 @@ export function GraphView({ onClose }: { onClose: () => void }) {
     S.useWorker = useWorker;
     if (useWorker && worker) {
       S.indexById = new Map(visNodes.map((n, i) => [n.id, i]));
+      // A later rebuild (a filter or data change) carries on from where the
+      // notes are, with a gentle nudge. Re-seeding made every Min links or
+      // Hide unlinked change throw the whole vault back into a spiral and lay
+      // it out from scratch, which on a big vault took a minute.
+      S.workerTarget = null;
+      let warmFrom: Float32Array | undefined;
+      if (!finished && !first && !reseeded) {
+        const cur = new Float32Array(visNodes.length * 2);
+        let ok = true;
+        visNodes.forEach((n, i) => {
+          if (!Number.isFinite(n.x) || !Number.isFinite(n.y)) ok = false;
+          cur[i * 2] = n.x;
+          cur[i * 2 + 1] = n.y;
+        });
+        if (ok) warmFrom = cur;
+      }
       const nodeSpec = visNodes.map((n) => ({
         id: n.id,
         radius: n.radius,
@@ -835,7 +870,16 @@ export function GraphView({ onClose }: { onClose: () => void }) {
           return { source: S.indexById.get(sid)!, target: S.indexById.get(tid)! };
         })
         .filter((l) => l.source !== undefined && l.target !== undefined);
-      S.workerGen = worker.init(nodeSpec, linkSpec, s, 1200, 800, first, finished);
+      S.workerGen = worker.init(
+        nodeSpec,
+        linkSpec,
+        s,
+        1200,
+        800,
+        first,
+        finished ?? warmFrom,
+        finished ? undefined : warmFrom ? REHEAT_REFRESH : undefined,
+      );
       S.workerActive = !finished;
       // A pre-settle is impossible here — blocking the thread for an 8k+ node
       // layout is exactly the freeze the worker exists to avoid. So the reveal
@@ -843,7 +887,10 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       // it in cool, rather than showing a huge field rearranging itself. Only
       // the first build; later refreshes are small warm nudges (REHEAT_REFRESH)
       // that must not blank a graph the user is already looking at.
-      if (first && !finished) setSettling(true);
+      if (first && !finished) {
+        S.introPending = true;
+        setSettling(true);
+      }
     } else if (worker) {
       // Switched to local or a small enough set: park the worker.
       worker.stop();
@@ -1580,51 +1627,27 @@ export function GraphView({ onClose }: { onClose: () => void }) {
     }
 
     /**
-     * The sphere itself, on the 2D canvas under the GPU one: a soft lit disc
-     * with a hairline rim, so the notes read as lying on a globe rather than
-     * as a round scatter.
+     * The sphere itself, painted by the GPU backdrop (setSphere): a lit body
+     * with a darker limb and a hairline rim, so the notes read as lying on a
+     * solid globe. (It used to be drawn on the 2D canvas underneath, where the
+     * GPU canvas's opaque backdrop hid it completely.)
      */
-    let sphereKey = "";
     function drawSphere(fr: GlobeFrame, cam: Camera) {
-      const c = ctx!;
       // Coming from Flat / Radial / Ring the sphere fades and swells in with the
       // notes' glide, so the switch reads as one motion instead of a pop.
       const t = S.morph && morphing() ? clamp((performance.now() - S.morph.t0) / MORPH_MS, 0, 1) : 1;
       const appear = 1 - Math.pow(1 - t, 3);
-      const R = fr.r * GLOBE_SCALE * cam.k * (0.88 + 0.12 * appear);
+      const R = fr.r * GLOBE_SCALE * cam.k * (0.88 + 0.12 * appear) * 1.02;
       const cx = width / 2 + cam.x + fr.cx * cam.k;
       const cy = height / 2 + cam.y + fr.cy * cam.k;
-      const bg = GRAPH_THEME.mid ?? [1, 1, 1];
-      const dark = bg[0] * 0.3 + bg[1] * 0.59 + bg[2] * 0.11 < 0.5;
-      // The sphere does not change as the globe turns: repaint only when the
-      // camera, the size, the canvas or the theme does.
-      const key = `${cx.toFixed(1)}|${cy.toFixed(1)}|${R.toFixed(1)}|${width}x${height}@${dpr}|${dark}|${appear.toFixed(2)}`;
-      if (key === sphereKey) return;
-      sphereKey = key;
-      c.setTransform(dpr, 0, 0, dpr, 0, 0);
-      c.clearRect(0, 0, width, height);
-      const g = c.createRadialGradient(cx - R * 0.35, cy - R * 0.4, R * 0.05, cx, cy, R * 1.02);
-      if (dark) {
-        g.addColorStop(0, "rgba(255,255,255,0.07)");
-        g.addColorStop(0.7, "rgba(255,255,255,0.025)");
-        g.addColorStop(1, "rgba(255,255,255,0.01)");
-      } else {
-        g.addColorStop(0, "rgba(255,255,255,0.75)");
-        g.addColorStop(0.7, "rgba(120,100,70,0.04)");
-        g.addColorStop(1, "rgba(90,70,40,0.1)");
-      }
-      c.globalAlpha = appear;
-      c.fillStyle = g;
-      c.beginPath();
-      c.arc(cx, cy, R * 1.02, 0, Math.PI * 2);
-      c.fill();
-      c.lineWidth = 1;
-      c.strokeStyle = dark ? "rgba(255,255,255,0.08)" : "rgba(40,34,28,0.08)";
-      c.stroke();
-      c.globalAlpha = 1;
+      webgl?.setSphere(cx * dpr, cy * dpr, R * dpr, appear);
     }
 
+
     const webglNodes: RenderNode[] = [];
+    // The objects behind webglNodes, kept across frames: on the globe the drawn
+    // count changes as it turns, and truncating the list would drop them.
+    const nodePool: RenderNode[] = [];
     let depthOrder = new Uint32Array(0);
     /** Note indices from the far side of the globe to the near side. */
     // A counting sort into depth buckets: linear, allocation-free, and fine
@@ -1671,7 +1694,6 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       if (!S.cleared2d && ctx) {
         ctx.clearRect(0, 0, canvas!.width, canvas!.height);
         S.cleared2d = true;
-        sphereKey = ""; // the sphere was wiped with it
       }
       const fallback = S.colors.nodeFallback;
       const nodeScale = settingsRef.current.nodeSize;
@@ -1716,23 +1738,30 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       applyMorph();
       // On the globe the far side paints first, so the near side covers it.
       const order = onGlobe ? globeOrder() : null;
-      webglNodes.length = S.visNodes.length;
+      // A solid globe: the far half is hidden behind the sphere, as on a real
+      // one. Notes fade out as they turn round the rim (GLOBE_RIM_FADE) and are
+      // not drawn past it. While the globe forms or unfolds, everything shows.
+      const solidGlobe = onGlobe && !morphing();
+      let j = 0;
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-      for (let j = 0; j < S.visNodes.length; j++) {
-        const i = order ? order[j] : j;
+      for (let k = 0; k < S.visNodes.length; k++) {
+        const i = order ? order[k] : k;
         const n = S.visNodes[i] as Placed;
+        const rim = solidGlobe ? clamp((n.gz! - GLOBE_HIDE_Z) / GLOBE_RIM_FADE, 0, 1) : 1;
+        if (rim <= 0) continue;
         const c = getRgb(S.colorById.get(n.id) ?? fallback);
         // Facing the viewer: 1 at the front of the globe, 0 at the back.
         const face = onGlobe ? facing(n.gz!) : 1;
-        const depthFade = onGlobe ? 0.12 + 0.88 * face * face : 1;
+        const depthFade = onGlobe ? (0.12 + 0.88 * face * face) * rim : 1;
         const dim = (hlSet && !hlSet.has(n.id) ? 0.16 : 1) * depthFade;
         const big =
           n.id === hoveredId ? 1.3 : hlSet && hlSet.has(n.id) ? 1.1 : 1;
-        let rn = webglNodes[j];
+        let rn = nodePool[j];
         if (!rn) {
           rn = { x: 0, y: 0, r: 0, color: [0, 0, 0] };
-          webglNodes[j] = rn;
+          nodePool[j] = rn;
         }
+        webglNodes[j] = rn;
         const px = n.gx!;
         const py = n.gy!;
         rn.x = px;
@@ -1742,14 +1771,17 @@ export function GraphView({ onClose }: { onClose: () => void }) {
         rn.r = drawRadius(n) * nodeScale * crowd * big * (onGlobe ? 0.5 + 0.65 * face : 1);
         // Dim toward the canvas, not toward black: on the cream light theme a
         // plain multiply turned every unrelated note into a black dot.
-        rn.color[0] = (c[0] / 255) * dim + bg[0] * (1 - dim);
-        rn.color[1] = (c[1] / 255) * dim + bg[1] * (1 - dim);
-        rn.color[2] = (c[2] / 255) * dim + bg[2] * (1 - dim);
+        const to = solidGlobe ? GLOBE_BODY : bg;
+        rn.color[0] = (c[0] / 255) * dim + to[0] * (1 - dim);
+        rn.color[1] = (c[1] / 255) * dim + to[1] * (1 - dim);
+        rn.color[2] = (c[2] / 255) * dim + to[2] * (1 - dim);
         if (px < minX) minX = px;
         if (py < minY) minY = py;
         if (px > maxX) maxX = px;
         if (py > maxY) maxY = py;
+        j++;
       }
+      webglNodes.length = j;
       webgl.setNodes(webglNodes);
       // Edges: two world-space vertices per link (source → target), read from
       // the sim nodes forceLink resolved in place.
@@ -1759,8 +1791,8 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       if (edgePositions.length < edges.length * per) {
         edgePositions = new Float32Array(edges.length * per);
       }
-      // On the globe only links on the visible side are drawn; the far side
-      // shows as faded notes alone, which is what reads as a sphere.
+      // On the globe only links with both ends on the front are drawn; the far
+      // side is hidden behind the sphere, which is what reads as a solid globe.
       // Radial and Ring bend each link toward the middle (Ring bundles the
       // links between folders across it).
       const moving = morphing() || S.assemble != null || globeEasing();
@@ -1774,7 +1806,7 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       for (let i = 0; edgesChanged && i < edges.length; i++) {
         const src = edges[i].source as Placed;
         const tgt = edges[i].target as Placed;
-        if (onGlobe && src.gz! + tgt.gz! < 0.1) continue;
+        if (solidGlobe ? src.gz! < GLOBE_HIDE_Z || tgt.gz! < GLOBE_HIDE_Z : onGlobe && src.gz! + tgt.gz! < 0.1) continue;
         if (curved && tpl) {
           const a = tpl.index.get(src);
           const b = tpl.index.get(tgt);
@@ -1866,7 +1898,8 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       // Same transform as the 2D path: screen_css = width/2 + cam.x + world·cam.k,
       // then scaled by dpr into the device-pixel drawing buffer.
       const cam = S.camera;
-      if (onGlobe && S.globe.frame && ctx) drawSphere(S.globe.frame, cam);
+      if (onGlobe && S.globe.frame) drawSphere(S.globe.frame, cam);
+      else webgl.setSphere(0, 0, 0, 0);
       // Hub tags, busiest first; one that would cover a tag already placed (or
       // a hover tag) is hidden this frame rather than drawn on top of it.
       const placed: Box[] = [];
@@ -1939,6 +1972,60 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       return t < 1;
     }
 
+    // Glide the notes toward the worker's latest positions: an exponential
+    // ease (time constant ~0.11 s, about one worker batch), so motion reads as
+    // continuous even when positions arrive a few times a second. A dragged
+    // note follows the pointer directly and is left alone.
+    const EASE_TAU_MS = 110;
+    function easeToTarget(): boolean {
+      const t = S.workerTarget;
+      const vn = S.visNodes;
+      if (!t || t.length !== vn.length * 2) {
+        S.workerTarget = null;
+        S.easeLast = 0;
+        return false;
+      }
+      if (S.view === "radial" || S.view === "ring") {
+        // Fixed spots: nothing on screen follows these positions, so take them
+        // as they are without redrawing the links every frame.
+        for (let i = 0; i < vn.length; i++) {
+          vn[i].x = t[i * 2];
+          vn[i].y = t[i * 2 + 1];
+        }
+        S.workerTarget = null;
+        S.easeLast = 0;
+        return false;
+      }
+      const now = performance.now();
+      const dt = S.easeLast ? Math.min(100, now - S.easeLast) : 16;
+      S.easeLast = now;
+      const k = 1 - Math.exp(-dt / EASE_TAU_MS);
+      const dragged = S.drag?.type === "node" ? S.drag.node : null;
+      let maxD = 0;
+      for (let i = 0; i < vn.length; i++) {
+        const n = vn[i];
+        if (n === dragged) continue;
+        const dx = t[i * 2] - n.x;
+        const dy = t[i * 2 + 1] - n.y;
+        n.x += dx * k;
+        n.y += dy * k;
+        const d = Math.max(Math.abs(dx), Math.abs(dy));
+        if (d > maxD) maxD = d;
+      }
+      S.layoutRev++;
+      if (maxD < 0.05 && !S.workerActive) {
+        for (let i = 0; i < vn.length; i++) {
+          if (vn[i] === dragged) continue;
+          vn[i].x = t[i * 2];
+          vn[i].y = t[i * 2 + 1];
+        }
+        S.workerTarget = null;
+        S.easeLast = 0;
+        return false;
+      }
+      return true;
+    }
+
     function loop() {
       S.rafId = null;
       const introActive =
@@ -1949,7 +2036,8 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       let active: boolean;
       if (S.useWorker) {
         const assembling = S.assemble != null && stepAssemble();
-        active = assembling || S.workerActive || introActive;
+        const easing = S.workerTarget != null && easeToTarget();
+        active = assembling || S.workerActive || easing || introActive;
       } else {
         // The inline sim is never idle. The flow force means there is always
         // new motion to integrate, so we tick (and therefore repaint) every
