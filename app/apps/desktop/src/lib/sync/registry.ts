@@ -7720,7 +7720,7 @@ export class VaultRegistry {
       notes,
       indexPathOf: (id) => at.get(id),
       baseOf: (id) => bases.get(id),
-      shaAt: (p) => shas.get(pathKey(p)),
+      fileShas: shas,
     }).filter((r) => r.length === 2 || features.has(FOLDER_CYCLE));
     console.info(`[registry] folder swap check: ${present.length} folders, ${rings.length} ring(s)`);
     let changed = false;

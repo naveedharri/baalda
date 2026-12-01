@@ -1,8 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { pathKey } from "../../pathIdentity";
 import { findFolderRings, findFolderSwaps } from "../folderSwap";
 
 const A = { id: "fa", path: "A" };
 const Bf = { id: "fb", path: "B" };
+const fileShas = (files: Record<string, string>) => new Map(Object.entries(files).map(([p, sha]) => [pathKey(p), sha]));
 const run = (notes: Array<[string, string]>, now: Record<string, string>, folders = [A, Bf]) =>
   findFolderSwaps({ folders, notes: notes.map(([docId, relPath]) => ({ docId, relPath })), indexPathOf: (id) => now[id] });
 
@@ -29,6 +31,36 @@ describe("findFolderSwaps", () => {
   it("no index answer (identity unsupported) is never a swap", () => {
     expect(run([["a1", "A/n.md"], ["b1", "B/m.md"]], {})).toEqual([]);
   });
+  it("reads only a bounded number of paths per note when many folders share a template", () => {
+    const folders = Array.from({ length: 128 }, (_, i) => ({ path: `F${i}`, id: `f${i}` }));
+    let pathReads = 0;
+    const notes = folders.map(({ path, id }) => ({
+      docId: id,
+      get relPath() {
+        pathReads++;
+        return path + "/template.md";
+      },
+    }));
+    const hashes = new Map(folders.map(({ path }) => [pathKey(path + "/template.md"), "same"]));
+    const lookups = vi.spyOn(hashes, "get");
+    expect(findFolderRings({ folders, notes, indexPathOf: () => undefined, baseOf: () => "same", fileShas: hashes })).toEqual([]);
+    // Count work, not milliseconds. The previous whole-vault scans grew
+    // with folders × notes even when every template was still at home.
+    expect(pathReads).toBeLessThan(notes.length * 8);
+    expect(lookups.mock.calls.length).toBeLessThan(notes.length * 8);
+  });
+  it("breaks tied content votes in folder order even when the evidence rows arrive in reverse", () => {
+    const C = { id: "fc", path: "C" };
+    const hashes = fileShas({ "C/deep/n.md": "a", "b/Deep/N.md": "a", "A/deep/n.md": "b" });
+    const rings = findFolderRings({
+      folders: [A, Bf, C],
+      notes: [{ docId: "a", relPath: "A/deep/n.md" }, { docId: "b", relPath: "B/deep/n.md" }],
+      indexPathOf: () => undefined,
+      baseOf: (id) => id,
+      fileShas: hashes,
+    });
+    expect(rings).toEqual([[A, Bf]]);
+  });
   it("a swapped parent's sub-folders are not swapped again", () => {
     const folders = [A, Bf, { id: "fas", path: "A/Sub" }, { id: "fbs", path: "B/Sub" }];
     const pairs = run(
@@ -52,7 +84,7 @@ describe("findFolderSwaps", () => {
       ],
       indexPathOf: (id) => index[id],
       baseOf: (id) => base[id],
-      shaAt: (p) => sha[p],
+      fileShas: fileShas(sha),
     });
     expect(pairs.map((p) => [p.a.id, p.b.id].sort())).toEqual([["fa", "fb"]]);
   });
@@ -68,7 +100,7 @@ describe("findFolderSwaps", () => {
       ],
       indexPathOf: (id) => ({ ra: "A/readme.md", rb: "B/readme.md", x: "A/x.md", y: "B/y.md" } as Record<string, string>)[id],
       baseOf: (id) => ({ ra: "same", rb: "same", x: "orig", y: "y" } as Record<string, string>)[id],
-      shaAt: (p) => sha[p],
+      fileShas: fileShas(sha),
     });
     expect(pairs).toEqual([]);
   });
@@ -85,7 +117,7 @@ describe("findFolderSwaps", () => {
       ],
       indexPathOf: (id) => ({ ra: "A/readme.md", rb: "B/readme.md", rc: "C/readme.md", oa: "B/onlya.md", ob: "A/onlyb.md" } as Record<string, string>)[id],
       baseOf: (id) => ({ ra: "alpha", rb: "beta", rc: "alpha", oa: "a2", ob: "b2" } as Record<string, string>)[id],
-      shaAt: (p) => sha[p],
+      fileShas: fileShas(sha),
     });
     expect(pairs.map((p) => [p.a.id, p.b.id].sort())).toEqual([["fa", "fb"]]);
   });
@@ -104,7 +136,7 @@ describe("findFolderSwaps", () => {
       ],
       indexPathOf: (id) => ({ ra: "A/readme.md", rb: "B/readme.md", rc: "C/readme.md", na: "B/na.md", nb: "C/nb.md", nc: "A/nc.md" } as Record<string, string>)[id],
       baseOf: (id) => ({ ra: "a", rb: "b", rc: "c" } as Record<string, string>)[id],
-      shaAt: (p) => sha[p],
+      fileShas: fileShas(sha),
     });
     expect(rings.map((r) => r.map((f) => f.id))).toEqual([["fa", "fb", "fc"]]);
   });
