@@ -25,6 +25,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   panel's own greys instead of a blue tint.
 
 ### Changed
+- **0.1.117 (silent).** New vaults are encrypted before their first note, the Windows stall with many folders (#428),
+  smooth big graphs and a solid globe, skeleton loaders for skills lists, updates that wait for every platform's
+  build, and release builds that retry Mac jobs GitHub never gave a machine.
 - **0.1.116 (silent).** The Windows app builds again: its WebView2 bindings match the version Tauri 2.12 uses, so
   Windows gets the 0.1.115 changes.
 - **0.1.115 (silent).** Security updates (`hono` 4.13.23 and `@hono/node-server` 2.1.11 on the server; `zip` 9 and
