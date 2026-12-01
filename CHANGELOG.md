@@ -8,6 +8,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Fixed
+- **View-only notes.** The status chip at the top no longer says "Read-only" (it only says how syncing is going), and
+  the view-only banner sits in line with the faces of who is here, above the title at any window size, without naming
+  who can edit.
 - **New vaults never send plain text.** A vault this computer can encrypt is keyed before the first sync sends
   anything, and a vault that "Turn on sync" creates is keyed before its first note goes up. Before, a new vault's
   first notes reached the server unencrypted in the seconds before the key was set.
@@ -25,6 +28,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   panel's own greys instead of a blue tint.
 
 ### Changed
+- **The graph opens on Ring.** Ring is the default shape; saved graph settings keep their tuned values and move to
+  Ring once.
 - **0.1.117 (silent).** New vaults are encrypted before their first note, the Windows stall with many folders (#428),
   smooth big graphs and a solid globe, skeleton loaders for skills lists, updates that wait for every platform's
   build, and release builds that retry Mac jobs GitHub never gave a machine.
