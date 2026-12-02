@@ -17,7 +17,7 @@ import type {
 } from "./skills/types";
 import { parseVaultAppearanceSettings, type VaultAppearanceSettings } from "./appearanceSettings";
 import type { SeedResultFields } from "./sync/seedRegister";
-import { rememberAvatarImage } from "./avatarIdentity";
+import { rememberAgent, rememberAvatarImage } from "./avatarIdentity";
 import { parseHealth, type ServerHealth } from "./serverFeatures";
 import { CLIENT_OUTDATED_CODE, CLIENT_VERSION, CLIENT_VERSION_PARAM } from "./clientVersion";
 import { APP_CHANNEL, APP_SCHEME } from "./deepLinkScheme";
@@ -1067,6 +1067,8 @@ export interface MyBillingAccount {
     /** Newer servers: the person's picture and last activity across the account's vaults. */
     image?: string | null;
     lastSeenAt?: string | null;
+    /** An agent account (#435): takes a seat on Team, has no email. */
+    agent?: boolean;
   }[];
   vaults: { orgId: string; name: string }[];
   /** Vaults with pending invitations that hold seats; counts sum to
@@ -2923,6 +2925,7 @@ export class ApiClient {
 
   async listAgents(orgId: string): Promise<AgentAccount[]> {
     const { data } = await this.request<{ agents: AgentAccount[] }>("GET", `/api/orgs/${encodeURIComponent(orgId)}/agents`);
+    for (const a of data.agents ?? []) rememberAgent(a.userId, true);
     return data.agents ?? [];
   }
 
@@ -2932,6 +2935,7 @@ export class ApiClient {
     body: { name: string; access?: "none" | "view" | "edit"; groupIds?: string[] },
   ): Promise<AgentAccount> {
     const { data } = await this.request<{ agent: AgentAccount }>("POST", `/api/orgs/${encodeURIComponent(orgId)}/agents`, { body });
+    rememberAgent(data.agent.userId, true);
     return data.agent;
   }
 
@@ -4289,7 +4293,10 @@ export class ApiClient {
     const members = data.members ?? [];
     // Teach the shared avatar directory each member's picture, so surfaces
     // that only carry an id (presence, version rows) draw the same face.
-    for (const m of members) rememberAvatarImage(m.userId, m.image ?? null);
+    for (const m of members) {
+      rememberAvatarImage(m.userId, m.image ?? null);
+      rememberAgent(m.userId, !!m.agent);
+    }
     return {
       members,
       invitations: data.invitations ?? [],

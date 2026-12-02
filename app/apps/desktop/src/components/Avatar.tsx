@@ -25,6 +25,27 @@ import { scopeSvgIds } from "../lib/svgIds";
 // deterministically picks one per seed, so each character gets its own colour.
 const AVATAR_BG = PRESENCE_PALETTE.map((c) => c.slice(1));
 
+// Agent accounts (#435): the same characters as people, one per agent, on the
+// agent colours (`--agent-*` in tokens.css, light sky and mint), always in
+// glasses and with two little antennae drawn in the same line style, so they
+// read as agents at a glance without leaving the family.
+const AGENT_BG = ["bae6fd", "a5f3fc", "c7d2fe", "bfdbfe", "99f6e4"];
+const ANTENNA = (d: string, cx: number) =>
+  `<path d="${d}" stroke="#000" stroke-width="30" stroke-linecap="round" fill="none"/>` +
+  `<circle cx="${cx}" cy="205" r="56" fill="#38bdf8" stroke="#000" stroke-width="30"/>`;
+const ANTENNAE = ANTENNA("M830 420 Q 790 300 720 230", 700) + ANTENNA("M1010 420 Q 1050 300 1120 230", 1140);
+
+/** Build an agent's face for a seed (its user id): one per agent. */
+export function agentSvg(seed: string): string {
+  return createAvatar(notionists, {
+    seed,
+    backgroundColor: AGENT_BG,
+    backgroundType: ["solid"],
+    radius: 50,
+    glassesProbability: 100,
+  }).toString().replace(/<\/svg>\s*$/, `${ANTENNAE}</svg>`);
+}
+
 /** Build the illustrated-character SVG for a seed. */
 export function characterSvg(seed: string): string {
   return createAvatar(notionists, {
@@ -44,9 +65,9 @@ export interface FaceProps extends AvatarIdentity {
 
 /** Photo-or-character markup for a resolved avatar, inside the caller's span. */
 function useAvatarMarkup(identity: AvatarIdentity) {
-  const { photo, seed } = useResolvedAvatar(identity);
+  const { photo, seed, agent } = useResolvedAvatar(identity);
   const instance = useId();
-  const svg = useMemo(() => scopeSvgIds(characterSvg(seed), instance), [seed, instance]);
+  const svg = useMemo(() => scopeSvgIds(agent ? agentSvg(seed) : characterSvg(seed), instance), [seed, instance, agent]);
   // Prefer the person's photo; fall back to the generated character if it
   // fails to load.
   const [imgFailed, setImgFailed] = useState(false);
@@ -86,12 +107,15 @@ export function Avatar({
   label,
   image,
   userId,
+  agent,
 }: {
   label: string;
   image?: string | null;
   userId?: string | null;
+  /** An agent account (#435): its robot. Absent: what the app has learned. */
+  agent?: boolean;
 }) {
-  const { photo, svg, onError } = useAvatarMarkup({ userId, name: label, image });
+  const { photo, svg, onError } = useAvatarMarkup({ userId, name: label, image, agent });
   if (photo) {
     return (
       <span className="avatar" aria-hidden="true">

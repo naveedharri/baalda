@@ -18,6 +18,8 @@ export interface AvatarIdentity {
   userId?: string | null;
   name?: string | null;
   image?: string | null;
+  /** An agent account (#435): a robot face. Absent: what the directory knows. */
+  agent?: boolean;
 }
 
 export interface ResolvedAvatar {
@@ -25,6 +27,8 @@ export interface ResolvedAvatar {
   photo: string | null;
   /** The generated character's seed (used when there is no photo, or it fails). */
   seed: string;
+  /** An agent account (#435): draw a robot, never a person. */
+  agent?: boolean;
 }
 
 /** Seed and photo for a person, applying the rule above. */
@@ -75,6 +79,7 @@ export function knownAvatarImage(userId: string | null | undefined): string | nu
 /** Test seam: forget every remembered picture. */
 export function resetAvatarImages(): void {
   images.clear();
+  agentIds.clear();
   version++;
   for (const l of listeners) l();
 }
@@ -90,8 +95,37 @@ function subscribe(l: () => void): () => void {
  *  re-rendering when the directory learns their picture. */
 export function useResolvedAvatar(identity: AvatarIdentity): ResolvedAvatar {
   useSyncExternalStore(subscribe, getVersion, getVersion);
+  const agent = identity.agent ?? isKnownAgent(identity.userId);
+  // An agent has no picture of its own: always its robot, seeded by its id.
+  if (agent) return { photo: null, seed: (identity.userId && identity.userId.trim()) || identity.name || "?", agent: true };
   const image = identity.image !== undefined ? identity.image : knownAvatarImage(identity.userId);
   return resolveAvatar({ ...identity, image });
+}
+
+// ---- who is an agent (#435) ---------------------------------------------------
+// Fed by the same responses (the members overview, the billing people list, an
+// agent just added), so every surface that draws a member by id (avatars, the
+// Agent tag) shows an agent as one, wherever its own payload is only an id.
+
+const agentIds = new Set<string>();
+
+/** Record whether a member is an agent account. No-op when unchanged. */
+export function rememberAgent(userId: string | null | undefined, agent: boolean): void {
+  if (!userId || agentIds.has(userId) === agent) return;
+  if (agent) agentIds.add(userId);
+  else agentIds.delete(userId);
+  version++;
+  for (const l of listeners) l();
+}
+
+export function isKnownAgent(userId: string | null | undefined): boolean {
+  return !!userId && agentIds.has(userId);
+}
+
+/** Is this member an agent account; re-renders when the directory learns it. */
+export function useKnownAgent(userId: string | null | undefined): boolean {
+  useSyncExternalStore(subscribe, getVersion, getVersion);
+  return isKnownAgent(userId);
 }
 
 // ---- what this device broadcasts about itself --------------------------------

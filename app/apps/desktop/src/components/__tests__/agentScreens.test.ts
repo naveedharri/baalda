@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
   listAccessTree: vi.fn(), resolveAccessSummary: vi.fn(), resolveAccessSummaries: vi.fn(), setBulkAccess: vi.fn(), getMemberActivity: vi.fn(),
   getAccessBoard: vi.fn(), getHealth: vi.fn(), getBaseUrl: vi.fn(() => "http://test.invalid"),
   listAgentKeys: vi.fn(), createAgentKey: vi.fn(), revokeAgentKey: vi.fn(), createAgent: vi.fn(),
+  removeAgent: vi.fn(), renameAgent: vi.fn(), addGroupMembers: vi.fn(), removeGroupMember: vi.fn(),
 }));
 vi.mock("../../lib/auth/authManager", () => ({
   authManager: { api, getServerUrl: () => "http://test.invalid" },
@@ -22,6 +23,10 @@ vi.mock("../../lib/sync/docSession", () => ({
   syncManager: { registry: { vaultId: "v1" }, retryHeldRegistrations: vi.fn() },
 }));
 vi.mock("../FileTree", () => ({ iconForPath: () => null }));
+vi.mock("../MemberAccessBoard", async (orig) => ({
+  ...(await orig<typeof import("../MemberAccessBoard")>()),
+  MemberAccessBoard: (p: { member: { name: string } }) => createElement("div", { className: "stub-board" }, `Board for ${p.member.name}`),
+}));
 vi.mock("../../lib/toast", () => ({ toast: vi.fn() }));
 vi.mock("../../store", async () => {
   const { create } = await import("zustand");
@@ -71,6 +76,10 @@ beforeEach(() => {
   patchStore({ locks: [], denies: [], tree: null, serverUrl: "http://test.invalid" });
   api.getHealth.mockResolvedValue({ ok: true, features: [] });
   api.listAgentKeys.mockResolvedValue([tokenRow]);
+  api.removeAgent.mockResolvedValue(undefined);
+  api.renameAgent.mockResolvedValue(undefined);
+  api.addGroupMembers.mockResolvedValue({ added: 1 });
+  api.removeGroupMember.mockResolvedValue({ removed: true });
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -149,34 +158,101 @@ describe("agent profile (#435)", () => {
   });
 });
 
-describe("Add an agent (#435)", () => {
-  function renderDialog(onAdded = vi.fn()) {
+describe("Add an agent (#435): two steps, like a new group", () => {
+  const made = { userId: "a2", name: "Writer", createdAt: "2026-12-03T00:00:00Z", createdBy: null, keys: 0, lastUsedAt: null };
+  function renderDialog(props: Record<string, unknown> = {}) {
     return act(async () => root.render(createElement(AddAgentDialog, {
-      orgId: "org-1", groups: [], canManageBilling: true, onClose: vi.fn(), onAdded,
-    })));
+      orgId: "org-1", groups: [], canManageBilling: true, onClose: vi.fn(), onAdded: vi.fn(), ...props,
+    } as never)));
   }
+  const nameInput = () => document.querySelector<HTMLInputElement>('input[aria-label="Agent name"]')!;
 
-  it("starts on No access, says so, and sends the name with it", async () => {
+  it("step 1 asks for a name; Next makes it with no access, step 2 shows its board, Add agent finishes", async () => {
     const onAdded = vi.fn();
-    api.createAgent.mockResolvedValue({ userId: "a2", name: "Writer", createdAt: "", createdBy: null, keys: 0, lastUsedAt: null });
-    await renderDialog(onAdded);
-    expect(document.body.textContent).toContain("empty vault");
-    await click(button("Add agent")!);
+    api.createAgent.mockResolvedValue(made);
+    await renderDialog({ onAdded });
+    expect(document.querySelector(".modal.is-wizard")).not.toBeNull();
+    await click(button("Next")!);
     expect(document.body.textContent).toContain("Give the agent a name.");
     expect(api.createAgent).not.toHaveBeenCalled();
-    await type(document.querySelector<HTMLInputElement>('input[aria-label="Agent name"]')!, "  Writer ");
-    await click(button("Add agent")!);
+    await type(nameInput(), "  Writer ");
+    await click(button("Next")!);
     await settle();
     expect(api.createAgent).toHaveBeenCalledWith("org-1", { name: "Writer", access: "none" });
-    expect(onAdded).toHaveBeenCalledWith(expect.objectContaining({ userId: "a2" }));
-  });
-
-  it("a Free account's second agent is refused in plain words", async () => {
-    api.createAgent.mockRejectedValue(new ApiError(402, "agent_limit_reached", { error: "agent_limit_reached", code: "agent_limit_reached" }));
-    await renderDialog();
-    await type(document.querySelector<HTMLInputElement>('input[aria-label="Agent name"]')!, "Second");
+    expect(document.body.textContent).toContain("Board for Writer");
+    expect(onAdded).not.toHaveBeenCalled();
     await click(button("Add agent")!);
     await settle();
+    expect(onAdded).toHaveBeenCalledWith(expect.objectContaining({ userId: "a2" }));
+    expect(api.removeAgent).not.toHaveBeenCalled();
+  });
+
+  it("groups picked at step 1 go with it; Back can change the name and groups", async () => {
+    api.createAgent.mockResolvedValue(made);
+    const groups = [
+      { id: "g1", name: "Content team", color: null, autoJoin: false, memberIds: [], grants: [] },
+      { id: "g2", name: "Research", color: null, autoJoin: false, memberIds: [], grants: [] },
+    ];
+    await renderDialog({ groups });
+    await type(nameInput(), "Writer");
+    const box = (label: string) => [...document.querySelectorAll("label.group-picker-row")].find((l) => l.textContent?.includes(label))!.querySelector("input")!;
+    await click(box("Content team"));
+    await click(button("Next")!);
+    await settle();
+    expect(api.createAgent).toHaveBeenCalledWith("org-1", { name: "Writer", groupIds: ["g1"] });
+    await click(button("← Back")!);
+    await type(nameInput(), "Writer 2");
+    await click(box("Content team"));
+    await click(box("Research"));
+    await click(button("Next")!);
+    await settle();
+    expect(api.createAgent).toHaveBeenCalledTimes(1);
+    expect(api.renameAgent).toHaveBeenCalledWith("org-1", "a2", "Writer 2");
+    expect(api.addGroupMembers).toHaveBeenCalledWith("org-1", "g2", ["a2"]);
+    expect(api.removeGroupMember).toHaveBeenCalledWith("org-1", "g1", "a2");
+  });
+
+  it("closing at step 2 removes the agent it made", async () => {
+    const onClose = vi.fn();
+    api.createAgent.mockResolvedValue(made);
+    api.removeAgent.mockResolvedValue(undefined);
+    await renderDialog({ onClose });
+    await type(nameInput(), "Writer");
+    await click(button("Next")!);
+    await settle();
+    await click(document.querySelector('[aria-label="Close"]')!);
+    expect(api.removeAgent).toHaveBeenCalledWith("org-1", "a2");
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("a Free account's second agent is refused in plain words at step 1", async () => {
+    api.createAgent.mockRejectedValue(new ApiError(402, "agent_limit_reached", { error: "agent_limit_reached", code: "agent_limit_reached" }));
+    await renderDialog();
+    await type(nameInput(), "Second");
+    await click(button("Next")!);
+    await settle();
     expect(document.body.textContent).toContain("Free includes one agent. Upgrade to Team to add more.");
+    expect(document.body.textContent).not.toContain("Board for");
+  });
+});
+
+describe("agents look like agents everywhere (#435)", () => {
+  it("the Agent tag and robot face follow what the members list taught", async () => {
+    const { rememberAgent, resetAvatarImages } = await import("../../lib/avatarIdentity");
+    const { AgentTag } = await import("../AgentTag");
+    const { Avatar } = await import("../Avatar");
+    resetAvatarImages();
+    await act(async () => root.render(createElement("div", null,
+      createElement(Avatar, { label: "Bot", userId: "a9" }), createElement(AgentTag, { userId: "a9" }))));
+    expect(host.querySelector(".member-agent-tag")).toBeNull();
+    const before = host.querySelector(".avatar")!.innerHTML;
+    await act(async () => rememberAgent("a9", true));
+    expect(host.querySelector(".member-agent-tag")?.textContent).toBe("Agent");
+    const robot = host.querySelector(".avatar")!.innerHTML;
+    expect(robot).not.toBe(before);
+    // Another agent gets another robot.
+    await act(async () => { rememberAgent("a8", true); root.render(createElement(Avatar, { label: "Bot 2", userId: "a8" })); });
+    expect(host.querySelector(".avatar")!.innerHTML).not.toBe(robot);
+    resetAvatarImages();
   });
 });

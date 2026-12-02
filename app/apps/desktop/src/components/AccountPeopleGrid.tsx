@@ -5,6 +5,7 @@ import { useState } from "react";
 import type { MyBillingAccount } from "../lib/api";
 import { lastActiveLabel } from "../lib/membersAccess";
 import { Avatar } from "./Avatar";
+import { AgentTag } from "./AgentTag";
 
 type Person = MyBillingAccount["people"][number];
 
@@ -23,9 +24,9 @@ export function AccountPeopleGrid({ people, seatTag = false }: { people: readonl
         const active = activeText(p, now);
         return (
           <li key={p.userId} className="account-person">
-            <Avatar label={p.name || p.email} image={p.image ?? null} userId={p.userId} />
+            <Avatar label={p.name || p.email} image={p.image ?? null} userId={p.userId} agent={p.agent} />
             <span className="account-person-text">
-              <span className="account-person-name">{p.name || p.email}</span>
+              <span className="account-person-name">{p.name || p.email}<AgentTag userId={p.userId} agent={p.agent} /></span>
               {p.name && <span className="account-person-email">{p.email}</span>}
               {active && <span className="account-person-active">{active}</span>}
             </span>

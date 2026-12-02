@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import type { HeldPerson } from "../lib/api";
 import { heldPersonLine } from "../lib/groups";
 import { Avatar } from "./Avatar";
+import { AgentTag } from "./AgentTag";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Switch } from "./Switch";
 
@@ -68,7 +69,7 @@ export function HeldChoices({ groupName, held, nameOf, imageOf, placeOf, chosen,
                   <svg className="held-chevron" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
                   <Avatar label={nameOf(userId)} image={imageOf?.(userId) ?? null} userId={userId} />
                   <span className="held-person-names">
-                    <span className="held-person-name">{nameOf(userId)}</span>
+                    <span className="held-person-name">{nameOf(userId)}<AgentTag userId={userId} /></span>
                     <small className="muted">
                       {use ? `Gets ${groupName}'s` : "Keeps their own"} on {n === 1 ? "1 place" : `${n} places`}
                     </small>

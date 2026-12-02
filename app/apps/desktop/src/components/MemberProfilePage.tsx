@@ -22,6 +22,7 @@ import { MenuSelect } from "./MenuSelect";
 import { RoleSelect } from "./RoleSelect";
 import { ActivitySkeleton } from "./MemberProfileSkeletons";
 import { AgentTokens } from "./AgentTokens";
+import { AgentTag } from "./AgentTag";
 import "./AgentAccounts.css";
 
 
@@ -130,7 +131,7 @@ export function MemberProfilePage({
           <span className="member-profile-names">
             <span className="member-profile-name">
               {name}
-              {agent && <span className="member-agent-tag">Agent</span>}
+              <AgentTag userId={member.userId} agent={agent} />
             </span>
             {member.email && <span className="muted">{member.email}</span>}
             {agent && <span className="muted">Works in this vault through the tokens you make for it</span>}

@@ -13,6 +13,7 @@ import {
   type PersonAccessChoice,
 } from "../../lib/skills/access";
 import { skillDisplayName } from "../../lib/skills/display";
+import { AgentTag } from "../AgentTag";
 import { loadErrorText, withTimeout } from "../../lib/skills/loading";
 import { checkSkillsNow } from "../../lib/skills/syncHost";
 import type { SkillAccessLevel, SkillAccessList } from "../../lib/skills/types";
@@ -196,6 +197,7 @@ export function SkillSharedWith({
                   <span className="members-table-name">
                     {label}
                     {p.userId === me && <span className="muted"> (you)</span>}
+                    <AgentTag userId={p.userId} />
                   </span>
                   <span className="muted">
                     {ROLE_LABEL[p.role] ?? p.role} · {p.own ? "Set for them" : "Same as everyone"}

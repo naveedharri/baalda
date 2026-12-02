@@ -30,6 +30,7 @@ import { markSelfAccessChange } from "../lib/sync/selfAccessChanges";
 import { toast } from "../lib/toast";
 import { AsyncButton } from "./AsyncButton";
 import { Avatar } from "./Avatar";
+import { AgentTag } from "./AgentTag";
 import { CheckIcon } from "./CheckIcon";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { MemberAccessBoard } from "./MemberAccessBoard";
@@ -241,7 +242,7 @@ export function GroupsList({ list, failed, members, manage, busy, query, onOpen,
 
 // ── Dialogs ────────────────────────────────────────────────────────────────
 
-function Modal({ label, onClose, children, className, closeOnBackdrop = true }: { label: string; onClose: () => void; children: React.ReactNode; className?: string; closeOnBackdrop?: boolean }) {
+export function Modal({ label, onClose, children, className, closeOnBackdrop = true }: { label: string; onClose: () => void; children: React.ReactNode; className?: string; closeOnBackdrop?: boolean }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKey);
@@ -340,7 +341,7 @@ function PeopleChecklist({ people, picked, onToggle, onToggleAll, myUserId, grid
               <input type="checkbox" checked={picked.has(m.userId)} onChange={() => onToggle(m.userId)} />
               <Avatar label={personName(m)} image={m.image} userId={m.userId} />
               <span className="members-table-names">
-                <span className="members-table-name">{personName(m)}{m.userId === myUserId && <span className="muted"> (you)</span>}</span>
+                <span className="members-table-name">{personName(m)}{m.userId === myUserId && <span className="muted"> (you)</span>}<AgentTag userId={m.userId} agent={m.agent} /></span>
                 {m.email && m.name && <span className="muted">{m.email}</span>}
               </span>
             </label>
@@ -899,7 +900,7 @@ export function GroupPage({
                       <span className="members-table-person">
                         <Avatar label={personName(m)} image={m.image} userId={m.userId} />
                         <span className="members-table-names">
-                          <span className="members-table-name">{personName(m)}{m.userId === myUserId && <span className="muted"> (you)</span>}</span>
+                          <span className="members-table-name">{personName(m)}{m.userId === myUserId && <span className="muted"> (you)</span>}<AgentTag userId={m.userId} agent={m.agent} /></span>
                           {m.email && m.name && <span className="muted">{m.email}</span>}
                         </span>
                       </span>

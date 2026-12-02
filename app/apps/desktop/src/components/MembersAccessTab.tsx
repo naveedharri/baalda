@@ -49,6 +49,7 @@ import { ConfirmDialog, type ConfirmChange } from "./ConfirmDialog";
 import { HeldBackDialog } from "./HeldBackDialog";
 import { InvitePeopleDialog, legacyNewMembersSetting } from "./InvitePeopleDialog";
 import { AddAgentDialog } from "./AddAgentDialog";
+import { AgentTag } from "./AgentTag";
 import { AGENT_ACCOUNTS_FEATURE } from "../lib/agents";
 import "./AgentAccounts.css";
 import { Switch } from "./Switch";
@@ -804,7 +805,7 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
         {manage && (
           <span className="members-access-header-actions">
             {agentsOn && (
-              <button className="ghost-pill members-add-agent-btn" onClick={() => setAddAgentOpen(true)}>Add agent</button>
+              <button className="secondary members-add-agent-btn" onClick={() => setAddAgentOpen(true)}>Add agent</button>
             )}
             <button className="primary members-invite-btn" onClick={() => setInviteOpen(true)}>Invite people</button>
           </span>
@@ -990,7 +991,7 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
                       <span className="members-table-names">
                         <span className="members-table-name">
                           {name}{isMe && <span className="muted"> (you)</span>}
-                          {m.agent && <span className="member-agent-tag">Agent</span>}
+                          <AgentTag userId={m.userId} agent={m.agent} />
                         </span>
                         {m.email && m.name && <span className="muted">{m.email}</span>}
                       </span>
