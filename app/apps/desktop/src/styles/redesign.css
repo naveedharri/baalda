@@ -3678,3 +3678,8 @@ html:not(.rd-off) .group-picker-search { margin-bottom: var(--sp-2); }
 }
 .rd-viewonly > svg, .rd-viewonly-label { flex: none; }
 .rd-viewonly-msg { min-width: 0; }
+
+/* Pinned rows: the card (hover, open note) spans the same 12px → right line as
+   the note rows below, so the star sits inside it, 8px in, like a note's icon.
+   It started 7px right of the star, which poked out of the card (2026-12-02). */
+html:not(.rd-off) .sidebar .pinned-section .pinned-row::after { left: -6px; right: -14px; }
