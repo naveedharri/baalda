@@ -17,6 +17,11 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   whose path ends part way into its own folder's name (`attachments/attach` beside `attachments/attachments/…`)
   is no longer refused. Who may open what is otherwise unchanged. The attachment shadow log says each disagreement
   once per vault every 10 minutes, with counts, instead of once per request.
+- **Public link pages show the note's files (#434).** Videos and audio now play on the page instead of showing as
+  broken pictures; PDFs and documents open or download from a link. A picture beside the note, a file renamed or
+  moved after it was added, a name with spaces and a picture size (`![x|300](…)`) all load. The heading is the
+  note's file name, as in the app (a note renamed from "Untitled" kept "Untitled"). The link now opens only the
+  files its page shows, not any path written somewhere in the note.
 - **A note with a very long unclosed link is indexed again.** A link like `![](attachments/…` that runs on for
   thousands of characters was read as one path too long to store, which failed the note's whole link update (its
   other attachments and note links stayed out of date) and stopped a vault-wide link rebuild at that note. Such

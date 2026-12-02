@@ -5,8 +5,8 @@ import { pool } from "../src/db/pool.js";
 import { resetDb } from "./helpers/db.js";
 import { testAppDeps, memoryDocWriter } from "./helpers/app.js";
 import { authHeaders, createOrg, signUp, type TestUser } from "./helpers/auth.js";
-import { seedMember, seedNote, seedVault, seedVaultGrant } from "./helpers/seed.js";
-import { bucketImageOrigins } from "../src/http/routes/public-links.js";
+import { seedFolder, seedMember, seedNote, seedVault, seedVaultGrant } from "./helpers/seed.js";
+import { bucketImageOrigins, noteTitle } from "../src/http/routes/public-links.js";
 import type { S3Config } from "../src/blobs/config.js";
 
 /**
@@ -305,5 +305,93 @@ describe("public note links", () => {
     const { token } = (await (await mint(owner, docId)).json()) as { token: string };
     const html = await (await app.request(`/p/${token}`)).text();
     expect(html).toContain(`src="/p/${token}/a/attachments/ok.png"`);
+  });
+
+  async function seedBlob(rel: string, mime: string, docId: string | null = null): Promise<void> {
+    const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01]);
+    await pool.query(
+      `INSERT INTO blobs (id, vault_id, org_id, sha256, size, mime, data, rel_path, filename, doc_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      [randomUUID(), vault, orgId, randomUUID(), bytes.length, mime, bytes, rel, rel.split("/").pop(), docId],
+    );
+  }
+
+  // #434: a shared page drew every video, audio and PDF as a broken image, and
+  // missed files beside the note, files moved after upload and names with spaces.
+  it("plays the note's video and audio, and every file it shows is served", async () => {
+    docWriter.store.set(
+      docId,
+      [
+        "![clip](/attachments/c.mp4)",
+        "![song](/attachments/s.mp3)",
+        "![paper](/attachments/p.pdf)",
+        "[report.docx](/attachments/r.docx)",
+        "![space](</attachments/a b.png>)",
+        "![enc](/attachments/a%20b.png)",
+      ].join("\n\n"),
+    );
+    await seedBlob("attachments/c.mp4", "video/mp4");
+    await seedBlob("attachments/s.mp3", "audio/mpeg");
+    await seedBlob("attachments/p.pdf", "application/pdf");
+    await seedBlob("attachments/r.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+    await seedBlob("attachments/a b.png", "image/png");
+    const { token } = (await (await mint(owner, docId)).json()) as { token: string };
+    const page = await app.request(`/p/${token}`);
+    const html = await page.text();
+    expect(html).toContain(`<video class="media" src="/p/${token}/a/attachments/c.mp4"`);
+    expect(html).toContain(`<audio class="media" src="/p/${token}/a/attachments/s.mp3"`);
+    expect(html).toContain(`href="/p/${token}/a/attachments/p.pdf"`);
+    expect(html).toContain(`href="/p/${token}/a/attachments/r.docx"`);
+    // The players fetch through the same route (and its bucket redirect).
+    expect(page.headers.get("content-security-policy")).toContain("media-src 'self'");
+    for (const rel of ["c.mp4", "s.mp3", "p.pdf", "r.docx", "a%20b.png"]) {
+      expect([rel, (await app.request(`/p/${token}/a/attachments/${rel}`)).status]).toEqual([rel, 200]);
+    }
+  });
+
+  it("finds a file beside the note, and a tree file at the path it has NOW", async () => {
+    const folder = await seedFolder(vault, null, "Trips", "Trips");
+    const note = await seedNote(vault, folder, "Trips/Day one.md");
+    docWriter.store.set(note, "![here](map.png)\n\n![moved](Photos/beach.png)");
+    await seedBlob("Trips/map.png", "image/png");
+    // Uploaded as Trips/old.png, then renamed and moved: only the files row moves.
+    const fileId = randomUUID();
+    await pool.query("INSERT INTO files (id, vault_id, folder_id, path) VALUES ($1, $2, NULL, $3)", [
+      fileId,
+      vault,
+      "Trips/Photos/beach.png",
+    ]);
+    await seedBlob("Trips/old.png", "image/png", fileId);
+    const { token } = (await (await mint(owner, note)).json()) as { token: string };
+    const html = await (await app.request(`/p/${token}`)).text();
+    expect(html).toContain(`src="/p/${token}/a/Trips/map.png"`);
+    expect(html).toContain(`src="/p/${token}/a/Trips/Photos/beach.png"`);
+    expect((await app.request(`/p/${token}/a/Trips/map.png`)).status).toBe(200);
+    const moved = await app.request(`/p/${token}/a/Trips/Photos/beach.png`);
+    expect(moved.status).toBe(200);
+    // The old upload path is not a second way in.
+    expect((await app.request(`/p/${token}/a/Trips/old.png`)).status).toBe(404);
+  });
+
+  it("serves only what the page shows, not every path the text happens to contain", async () => {
+    docWriter.store.set(docId, "![pic](/attachments/ok.png)\n\n`attachments/code.png` and attachments/prose.png");
+    await seedBlob("attachments/ok.png", "image/png");
+    await seedBlob("attachments/code.png", "image/png");
+    await seedBlob("attachments/prose.png", "image/png");
+    const { token } = (await (await mint(owner, docId)).json()) as { token: string };
+    expect((await app.request(`/p/${token}/a/attachments/ok.png`)).status).toBe(200);
+    expect((await app.request(`/p/${token}/a/attachments/code.png`)).status).toBe(404);
+    expect((await app.request(`/p/${token}/a/attachments/prose.png`)).status).toBe(404);
+  });
+
+  it("the heading is the note's file name, as the app shows it, after a rename too", async () => {
+    // Created as "Untitled", renamed in the app: the stored title stays.
+    await pool.query("UPDATE notes SET rel_path = 'Trip photos.md', title = 'Untitled' WHERE id = $1", [docId]);
+    const { token } = (await (await mint(owner, docId)).json()) as { token: string };
+    const html = await (await app.request(`/p/${token}`)).text();
+    expect(html).toContain('<h1 class="doc-title">Trip photos</h1>');
+    expect(html).toContain("<title>Trip photos · ");
+    expect(noteTitle({ rel_path: "A/b.c/Plan.v2.md", title: null })).toBe("Plan.v2");
+    expect(noteTitle({ rel_path: "A/.md", title: "Kept" })).toBe(".md");
   });
 });

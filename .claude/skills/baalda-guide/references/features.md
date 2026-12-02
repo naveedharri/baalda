@@ -230,7 +230,9 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
 - Not built (deferred): comments and @mentions, activity feed, audit log, sub-teams or custom
   roles, SSO/SAML, two-factor authentication, mandatory email verification.
 - **Public links**: turn a note into a read-only web page anyone with the link can read. Revoke
-  any time. **Private links** (`baalda://note/...`) open a note for teammates who already have
+  any time. The page shows the note's pictures, plays its videos and audio, and offers its PDFs and
+  other files as links; the page title is the note's file name. Only files the note shows are
+  reachable through the link. SVG and HTML files show by name only. **Private links** (`baalda://note/...`) open a note for teammates who already have
   access; they carry no access themselves.
 - **Push-to-talk voice**: hold a button to talk to everyone in the vault. Nothing is recorded.
 - **People and access** (Vault Settings): one page for people and permissions. Everyone sees the
