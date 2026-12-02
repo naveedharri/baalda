@@ -14,6 +14,7 @@ import {
   isLocked,
   memberAccessSnapshot,
   memberGroupIds,
+  createResolverCache,
   resolveAccessForUser,
   vaultBaseline,
   personalVaultLevel,
@@ -24,6 +25,7 @@ import { listReadableDocsInVault, readsWholeVault, vaultAccess } from "./vault-d
 import { isAccountReadOnly } from "../billing/lapse.js";
 import { REF_WINDOW_CHARS, scheduleRefWindowRefresh } from "../blobs/ref-windows.js";
 import { inc } from "../metrics/sync-metrics.js";
+import { KeyRequiredError } from "../crypto/transport.js";
 
 /** The refusal a billing-lapsed vault answers every write with (HTTP 402),
  *  ahead of `no_write_access` / `root_frozen`. */
@@ -245,15 +247,33 @@ async function fileDoc(
  *     PR3 exists for: before it, a member shared one folder could open its
  *     notes and not its files.
  *   · **an `attachments/` drop** (no `doc_id`: the hash-named blobs the editor
- *     writes, and everything that predates this) — unchanged. Those have no ACL
- *     row of their own, so access derives from the notes that embed them: a
- *     caller with vault-wide read (an Open/Read-only grant) sees every blob,
- *     including orphaned ones, while a scoped member may fetch one only if some
- *     note they can READ references it. That closes the IDOR where any member
- *     could download every attachment, and it stays best-effort by design — the
- *     reference check reads `note_index.content`, so a just-embedded attachment
- *     becomes fetchable to other readers once its note is indexed (attachment
- *     sync is already eventually-consistent).
+ *     writes, and everything that predates this) — those have no ACL row of
+ *     their own, so access derives from the notes that embed them: a caller
+ *     who reads every item sees every blob, including orphaned ones, while
+ *     anyone else may fetch one only if some note they can READ references it.
+ *     That closes the IDOR where any member could download every attachment,
+ *     and it stays best-effort by design — the reference check reads the
+ *     indexed note text, so a just-embedded attachment becomes fetchable to
+ *     other readers once its note is indexed (attachment sync is already
+ *     eventually-consistent).
+ *
+ * The reference rule has ONE implementation, {@link filterByNoteReference},
+ * shared with the list: this is a list of one. It used to be a second,
+ * unoptimised copy (`content LIKE '%path%'` over every readable note's full
+ * text), which the list's excerpt rewrite (#343) never reached. Since 0.1.113
+ * a vault with any Private item or per-person No access has nobody reading the
+ * whole vault ({@link readsWholeVault}), owners included, so every download of
+ * a drop paid a scan of the vault's text; a path nobody mentions scanned all
+ * of it and hit the statement timeout, and the desktops' retries kept it there.
+ *
+ * It is also asked from the ATTACHMENT's side first, so a download costs the
+ * notes that link the blob, not the vault: `blob_refs` (an index the indexer
+ * keeps) names the notes linking the path, the resolver says whether this
+ * person reads one, and the same text rule confirms it on just those notes.
+ * `blob_refs` only ever narrows where to look, never decides: when it names
+ * nobody readable, or nothing it names confirms, the full rule runs over the
+ * readable set, from reference excerpts. The answer is the text rule's, as
+ * before, in every mode.
  */
 export async function canReadAttachment(
   userId: string,
@@ -273,29 +293,86 @@ export async function canReadAttachment(
   if (await readsWholeVault(db, userId, vaultId, access)) return true;
   if (!relPath) return false; // legacy blob w/o a path — no readable note to tie it to
 
-  const readable = await listReadableDocsInVault(userId, vaultId, db);
-  if (readable.size === 0) return false;
   const mode = attachmentAclMode();
-  const byRefs = async () => (await referencedByRefs(vaultId, [relPath], readable, db)).size > 0;
-  if (mode === "refs") return byRefs();
-  // W3: a keyed vault's sealed rows are judged in memory (same predicate).
-  const keyed = await vaultIsKeyed(vaultId, db);
-  const { rows } = await db.query<{ ok: number }>(
-    `SELECT 1 AS ok FROM note_index
-      WHERE vault_id = $1 AND doc_id = ANY($2::text[])
-        AND content LIKE '%' || $3 || '%' ESCAPE '\\'${keyed ? " AND search_enc IS NULL" : ""}
-      LIMIT 1`,
-    [vaultId, [...readable], likeEscape(relPath)],
-  );
-  let old = rows.length > 0;
-  if (!old && keyed) {
-    old = (await sealedReferencedPaths(vaultId, [...readable], [relPath], crypto, db)).size > 0;
+  // The readable set is the expensive input (a vault-sized query), so it is
+  // asked at most once, and only when the notes that link the blob do not
+  // settle the answer.
+  let readableOnce: Promise<Set<string>> | null = null;
+  const readable = (): Promise<Set<string>> => (readableOnce ??= listReadableDocsInVault(userId, vaultId, db));
+  const linkers = await readableLinkers(userId, vaultId, relPath, readable, db);
+  // The refs rule's answer, exactly: some readable note links the path.
+  const viaRefs = linkers.length > 0;
+  if (mode === "refs") return viaRefs;
+
+  const blob = [{ rel_path: relPath }];
+  let viaText = false;
+  if (linkers.length > 0) {
+    try {
+      viaText = (await filterByNoteReference(vaultId, blob, new Set(linkers), db, crypto)).length > 0;
+    } catch (err) {
+      // A sealed linker with no key presented: the full pass below reads the
+      // plaintext rows first, exactly as before, and refuses the same way.
+      if (!(err instanceof KeyRequiredError)) throw err;
+    }
   }
+  if (!viaText) viaText = (await filterByNoteReference(vaultId, blob, await readable(), db, crypto)).length > 0;
   if (mode === "shadow") {
-    const viaRefs = await byRefs();
-    recordAclShadow("single", vaultId, userId, 1, old && !viaRefs ? 1 : 0, !old && viaRefs ? 1 : 0);
+    recordAclShadow("single", vaultId, userId, 1, viaText && !viaRefs ? 1 : 0, !viaText && viaRefs ? 1 : 0);
   }
-  return old;
+  return viaText;
+}
+
+/** Above this many linking notes, one readable-set intersection beats a
+ *  resolve per note (a logo embedded everywhere). */
+const LINKERS_RESOLVED_ONE_BY_ONE = 16;
+
+/**
+ * The live notes `blob_refs` says link `relPath` (stored lowercased, see
+ * `blobs/refs.ts`) that `userId` can read. A few notes are resolved one by one
+ * with the same resolver the readable set mirrors (no vault-sized query); a
+ * blob linked from many is intersected with the readable set instead.
+ */
+async function readableLinkers(
+  userId: string,
+  vaultId: string,
+  relPath: string,
+  readable: () => Promise<Set<string>>,
+  db: Queryable,
+): Promise<string[]> {
+  const { rows } = await db.query<{ doc_id: string }>(
+    `SELECT r.doc_id FROM blob_refs r
+       JOIN notes n ON n.id = r.doc_id AND n.vault_id = r.vault_id AND n.deleted_at IS NULL
+      WHERE r.vault_id = $1 AND r.rel_path = $2
+      LIMIT $3`,
+    [vaultId, relPath.toLowerCase(), LINKERS_RESOLVED_ONE_BY_ONE + 1],
+  );
+  if (rows.length === 0) return [];
+  if (rows.length > LINKERS_RESOLVED_ONE_BY_ONE) {
+    const ids = await readable();
+    return [...(await referencingDocs(vaultId, relPath, ids, db))];
+  }
+  const cache = createResolverCache();
+  const out: string[] = [];
+  for (const { doc_id } of rows) {
+    if ((await effectivePermission(userId, doc_id, db, cache)) !== "none") out.push(doc_id);
+  }
+  return out;
+}
+
+/** The readable docs `blob_refs` says link `relPath`. */
+async function referencingDocs(
+  vaultId: string,
+  relPath: string,
+  readable: Set<string>,
+  db: Queryable,
+): Promise<Set<string>> {
+  if (readable.size === 0) return new Set();
+  const { rows } = await db.query<{ doc_id: string }>(
+    `SELECT doc_id FROM blob_refs
+      WHERE vault_id = $1 AND rel_path = $2 AND doc_id = ANY($3::text[])`,
+    [vaultId, relPath.toLowerCase(), [...readable]],
+  );
+  return new Set(rows.map((r) => r.doc_id));
 }
 
 /**
@@ -347,9 +424,16 @@ async function referencedByRefs(
  * Shadow-mode bookkeeping: `attachment_acl.shadow.<kind>.checked` per blob
  * judged, `.disagree.text_only` (text grants, refs would refuse: the case that
  * would LOSE someone access on the flip) and `.disagree.refs_only` (refs would
- * grant what text refuses). One log line per disagreeing request, ids and
- * counts only, never paths.
+ * grant what text refuses). Ids and counts only, never paths.
+ *
+ * The log line is a summary, at most one per (kind, vault) per
+ * {@link SHADOW_LOG_EVERY_MS}: the first disagreement is said at once, later
+ * ones are added up and said with the next line. One line per disagreeing
+ * request (every attachment download, every list) filled a self-host's log
+ * fast enough to rotate away the hours anyone needed to look at.
  */
+const SHADOW_LOG_EVERY_MS = 10 * 60_000;
+const shadowLog = new Map<string, { at: number; requests: number; users: Set<string>; textOnly: number; refsOnly: number }>();
 function recordAclShadow(
   kind: "single" | "list",
   vaultId: string,
@@ -362,9 +446,23 @@ function recordAclShadow(
   if (textOnly === 0 && refsOnly === 0) return;
   inc(`attachment_acl.shadow.${kind}.disagree.text_only`, textOnly);
   inc(`attachment_acl.shadow.${kind}.disagree.refs_only`, refsOnly);
+  const key = `${kind}|${vaultId}`;
+  const now = Date.now();
+  let s = shadowLog.get(key);
+  if (!s) {
+    s = { at: 0, requests: 0, users: new Set(), textOnly: 0, refsOnly: 0 };
+    shadowLog.set(key, s);
+  }
+  s.requests += 1;
+  s.users.add(userId);
+  s.textOnly += textOnly;
+  s.refsOnly += refsOnly;
+  if (now - s.at < SHADOW_LOG_EVERY_MS) return;
   console.warn(
-    `[attachment-acl] shadow disagreement kind=${kind} vault=${vaultId} user=${userId} text_only=${textOnly} refs_only=${refsOnly}`,
+    `[attachment-acl] shadow disagreement kind=${kind} vault=${vaultId} requests=${s.requests} users=${s.users.size} ` +
+      `user=${userId} text_only=${s.textOnly} refs_only=${s.refsOnly}`,
   );
+  shadowLog.set(key, { at: now, requests: 0, users: new Set(), textOnly: 0, refsOnly: 0 });
 }
 
 /**

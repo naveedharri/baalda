@@ -8,6 +8,12 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Fixed
+- **Attachment downloads no longer overload the server (#343).** Opening an `attachments/` file uses the same
+  reference check as the attachment list, from each note's reference excerpt, and asks the notes that link the file
+  first (`blob_refs`), so a download costs those notes, not the vault's text. Before, every download read the full
+  text of every note the person could read; since 0.1.113 that is everyone's path in a vault with a Private item,
+  and a file no note mentions hit the statement timeout every time. Who may open what is unchanged. The attachment
+  shadow log says each disagreement once per vault every 10 minutes, with counts, instead of once per request.
 - **View-only notes.** The status chip at the top no longer says "Read-only" (it only says how syncing is going), and
   the view-only banner sits in line with the faces of who is here, above the title at any window size, without naming
   who can edit.
