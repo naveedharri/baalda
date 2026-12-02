@@ -272,6 +272,15 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   list/read/search/create/update/append/edit/move/delete notes, list files and read their
   extracted text, and move/rename/delete files. The AI is bound by the exact same
   permissions as the person who created the token. If a note is open, you watch the AI type.
+- **Agent accounts** (for AI agents that run on their own, for example on a server): an owner or
+  admin adds an agent in Vault Settings → People and access → Add agent. An agent is a member
+  that is not a person: no email, no password, it never signs in to the app. You give it access
+  like anyone (Can edit everything, Can view everything, No access plus shared folders, or access
+  groups), then make tokens for it on its page (Tokens tab). The AI using a token can open only
+  what the agent can. Removing the agent stops its tokens at once; what it wrote stays. Agents
+  can't be made admins. Free includes one agent on top of its 2 people; on Team each agent takes a
+  seat. Self-hosted servers have no limit. Not yet: setting up agents through MCP, and a
+  windowless sync program for servers (planned).
 - Bring your own model. Baalda ships no AI model, no API key requirement, and no chat panel.
 - **Planned**: in-app AI panel, AI as a live collaboration peer, richer vector search.
 
@@ -322,12 +331,13 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   self-hosted server. It is live and self-serve today: a team can sign up, sync and collaborate
   right away on Free, and upgrade to Team from inside the app when they need more people.
   - **Free**: $0, forever. Up to 2 people on the account (the owner counts) and 1 synced vault.
-    Notes and storage are unlimited for normal use. The AI connection point (MCP) is included.
+    Notes and storage are unlimited for normal use. The AI connection point (MCP) is included,
+    and so is one agent account (on top of the 2 people).
     Images and files embedded in notes (the `attachments/` folder) sync; standalone files in the
     sidebar need Team. Accounts that already had more vaults or members
     keep what they have; they just cannot add more without Team.
   - **Team**: $10 per seat per month, or $110 per seat per year, with a minimum of 3 seats.
-    Every person is a seat, the owner included. One Team account covers every vault the owner
+    Every person is a seat, the owner included, and so is every agent account. One Team account covers every vault the owner
     has, with unlimited vaults and unlimited people within the seats bought. Adds the Baalda
     Assistant and standalone file sync.
   - **How to buy**: Account Settings → Plan & Billing (the owner). Pick the number of seats and

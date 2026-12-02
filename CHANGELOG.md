@@ -7,6 +7,12 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+### Added
+- **Agent accounts (#435).** Owners and admins can add an agent: a vault member that is not a person, with no email
+  or password, for an AI tool that works on its own (on a server, say). It gets access like anyone (its own level,
+  access groups, shared folders), and its tokens, made on its page, reach only what it can. Removing it stops its
+  tokens at once; what it wrote stays. Free includes one agent on top of its 2 people; on Team each agent takes a seat.
+
 ### Fixed
 - **Attachment downloads no longer overload the server (#343).** Opening an `attachments/` file uses the same
   reference check as the attachment list and asks the notes that link the file first (`blob_refs`). Before, every
