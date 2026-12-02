@@ -9,11 +9,18 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ### Fixed
 - **Attachment downloads no longer overload the server (#343).** Opening an `attachments/` file uses the same
-  reference check as the attachment list, from each note's reference excerpt, and asks the notes that link the file
-  first (`blob_refs`), so a download costs those notes, not the vault's text. Before, every download read the full
-  text of every note the person could read; since 0.1.113 that is everyone's path in a vault with a Private item,
-  and a file no note mentions hit the statement timeout every time. Who may open what is unchanged. The attachment
-  shadow log says each disagreement once per vault every 10 minutes, with counts, instead of once per request.
+  reference check as the attachment list and asks the notes that link the file first (`blob_refs`). Before, every
+  download read the full text of every note the person could read; since 0.1.113 that is everyone's path in a vault
+  with a Private item, and a file no note mentions hit the statement timeout every time. A note that names thousands
+  of attachment paths (an HTML app, say) no longer makes the list or a download time out either: the check reads the
+  shorter of a note's reference excerpt and its text, and no longer costs the square of the paths a note names. A file
+  whose path ends part way into its own folder's name (`attachments/attach` beside `attachments/attachments/…`)
+  is no longer refused. Who may open what is otherwise unchanged. The attachment shadow log says each disagreement
+  once per vault every 10 minutes, with counts, instead of once per request.
+- **A note with a very long unclosed link is indexed again.** A link like `![](attachments/…` that runs on for
+  thousands of characters was read as one path too long to store, which failed the note's whole link update (its
+  other attachments and note links stayed out of date) and stopped a vault-wide link rebuild at that note. Such
+  runs are now skipped: no file path is that long.
 - **View-only notes.** The status chip at the top no longer says "Read-only" (it only says how syncing is going), and
   the view-only banner sits in line with the faces of who is here, above the title at any window size, without naming
   who can edit.

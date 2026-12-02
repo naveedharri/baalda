@@ -37,6 +37,18 @@ type Queryable = Pick<pg.Pool, "query">;
 const ATTACHMENT_DIR = "attachments";
 
 /**
+ * The longest reference recorded, in UTF-8 bytes. `blob_refs` keys on the
+ * path, and an index row holds about 2.7 KB; `blobs` keys on it the same way,
+ * so no blob has a path whose row would not fit. A link that never closes (a
+ * paste, a script) reads as one path tens of KB long: writing it failed the
+ * whole statement, so the note's other references and link edges never
+ * updated and a vault rebuild stopped at that note. Every path a computer can
+ * hold is far shorter (macOS: 1024 bytes for a whole path; Windows: 260
+ * characters), so skipping longer ones protects no real file less.
+ */
+const MAX_REF_BYTES = 2000;
+
+/**
  * A link destination as CommonMark reads it: `<…>` (the form a path with
  * spaces takes, title allowed after it), or a bare run holding at most one
  * level of balanced parentheses (`pic(1).png`). Group 1 or group 2.
@@ -88,6 +100,8 @@ export function assetRefsFromMarkdown(markdown: string): string[] {
     if (rel === null) return;
     const segments = rel.split("/");
     if (segments.length < 2 || segments[0].toLowerCase() !== ATTACHMENT_DIR) return;
+    // Decoding never makes a path longer, so this bounds both forms.
+    if (Buffer.byteLength(rel, "utf8") > MAX_REF_BYTES) return;
     out.add(rel.toLowerCase());
     try {
       const decoded = decodeURIComponent(rel);

@@ -543,6 +543,23 @@ function referenceAnchor(path: string): string | null {
   return slash >= 0 ? path.slice(0, slash + 1) : null;
 }
 
+/** Up to this many anchored paths are matched one LIKE each (see the first
+ *  branch of {@link filterByNoteReference}); more go through the windows pass. */
+const FEW_PATHS = 8;
+
+/**
+ * How many pieces after an occurrence of `anchor` the windows pass joins so
+ * the window holds `path` minus its anchor (L characters): with every piece
+ * empty, k pieces give (k - 1) anchors of text, so k = ceil(L / |anchor|) + 1.
+ * Rounding down missed a path that ends partway into a following anchor
+ * (`attachments/attach` in `attachments/attachments/x`). Counted in code
+ * points, as Postgres counts the `len` and `r` the windows are cut to.
+ */
+export function piecesNeeded(path: string, anchor: string): number {
+  const a = [...anchor].length;
+  return Math.ceil(([...path].length - a) / a) + 1;
+}
+
 /** The `attachments/` half of {@link filterReadableBlobs}: blobs a scoped
  *  member may see only because a note they can read points at them.
  *
@@ -647,25 +664,64 @@ async function filterByNoteReference<T extends BlobAclRow>(
     if (stale[0]?.stale) scheduleRefWindowRefresh(vaultId);
   }
 
-  if (anchored.length > 0) {
+  if (anchored.length > 0 && anchored.length <= FEW_PATHS) {
+    // A download asks about one path. One LIKE per path over each note's
+    // smaller exact text: its excerpt when that covers the anchor (it holds
+    // every occurrence with the window after it) and is shorter than the note,
+    // else the note. Linear in that text and done at the first note holding
+    // the path. The windows pass below costs the same whatever the number of
+    // paths, and on a note naming thousands of paths it is far slower than
+    // reading the note (its excerpt then outgrows the note too).
+    const { rows } = await db.query<{ rel_path: string }>(
+      `SELECT p.rel_path
+         FROM unnest($3::text[], $4::text[], $5::text[]) AS p(rel_path, needle, anchor)
+        WHERE EXISTS (
+          SELECT 1 FROM note_index ni
+           WHERE ni.vault_id = $1 AND ni.doc_id = ANY($2::text[])${plainOnly}
+             AND (CASE WHEN ni.ref_heads @> ARRAY[p.anchor]
+                        AND (ni.content IS NULL OR octet_length(ni.ref_text) <= octet_length(ni.content))
+                       THEN ni.ref_text ELSE ni.content END) LIKE '%' || p.needle || '%' ESCAPE '\\'
+        )`,
+      [vaultId, readableIds, anchored, anchored.map(likeEscape), anchored.map((p) => referenceAnchor(p) as string)],
+    );
+    for (const r of rows) referenced.add(r.rel_path);
+  } else if (anchored.length > 0) {
+    const ks = new Map<string, number>();
+    for (const p of anchored) {
+      const a = referenceAnchor(p) as string;
+      ks.set(a, Math.max(ks.get(a) ?? 0, piecesNeeded(p, a)));
+    }
+    const frames = [...new Set(ks.values())]
+      .map((k) => {
+        if (!Number.isSafeInteger(k) || k < 1) throw new Error(`bad window size ${k}`);
+        return `SELECT anchor, left(string_agg(part, anchor) OVER w, r) AS win
+                  FROM pieces WHERE k = ${k}
+                WINDOW w AS (PARTITION BY n, anchor ORDER BY o ROWS BETWEEN 1 FOLLOWING AND ${k} FOLLOWING)`;
+      })
+      .join(" UNION ALL ");
     const { rows } = await db.query<{ rel_path: string }>(
       `WITH needles AS (
           SELECT n.anchor, length(n.rel_path) - length(n.anchor) AS len
             FROM unnest($3::text[], $4::text[]) AS n(rel_path, anchor)
        ),
        -- Per anchor: r = the longest text a path needs AFTER its anchor, and
-       -- k = how many consecutive pieces are enough to supply it (every anchor
-       -- between two pieces adds length(anchor) characters).
+       -- k = how many consecutive pieces are enough to supply it ($6/$7, see
+       -- {@link piecesNeeded}).
        anchors AS (
-          SELECT anchor, max(len) AS r, max(len) / length(anchor) + 1 AS k
-            FROM needles GROUP BY anchor
+          SELECT n.anchor, max(n.len) AS r, ak.k
+            FROM needles n JOIN unnest($6::text[], $7::int[]) AS ak(anchor, k) ON ak.anchor = n.anchor
+           GROUP BY n.anchor, ak.k
        ),
        lens AS (SELECT DISTINCT anchor, len FROM needles),
-       -- The excerpt when it covers the anchors asked about, else the text.
-       -- The excerpt holds every occurrence of those anchors with the next
-       -- ${REF_WINDOW_CHARS} characters, so it gives the same answer.
+       -- The excerpt when it covers the anchors asked about and is the shorter
+       -- of the two, else the text. The excerpt holds every occurrence of those
+       -- anchors with the next ${REF_WINDOW_CHARS} characters, so it gives the
+       -- same answer; on a note naming paths thousands of times its windows
+       -- overlap and it outgrows the note, which is then read instead.
        docs AS MATERIALIZED (
-          SELECT CASE WHEN ni.ref_heads @> $5::text[] THEN ni.ref_text ELSE ni.content END AS content
+          SELECT CASE WHEN ni.ref_heads @> $5::text[]
+                        AND (ni.content IS NULL OR octet_length(ni.ref_text) <= octet_length(ni.content))
+                       THEN ni.ref_text ELSE ni.content END AS content
             FROM note_index ni
            WHERE ni.vault_id = $1 AND ni.doc_id = ANY($2::text[])${plainOnly}
        ),
@@ -675,18 +731,23 @@ async function filterByNoteReference<T extends BlobAclRow>(
        -- on its own) and the window is k cut pieces joined by the anchor.
        -- Nothing here is proportional to (occurrences × note length): no
        -- substr() at a deep character offset, no note text copied per row.
-       windows AS (
-          SELECT DISTINCT a.anchor, left(array_to_string(x.lp[i + 1 : i + a.k], a.anchor), a.r) AS win
-            FROM docs d
+       -- Every piece of a note between two occurrences of an anchor, cut to r,
+       -- numbered in order. A note's row number keeps two notes' pieces apart.
+       pieces AS (
+          SELECT d.n, a.anchor, a.r, a.k, s.o, left(s.part, a.r) AS part
+            FROM (SELECT row_number() OVER () AS n, content FROM docs) d
             JOIN anchors a ON strpos(d.content, a.anchor) > 0
-            CROSS JOIN LATERAL (
-              SELECT array_agg(left(s.part, a.r) ORDER BY s.o) AS lp
-                FROM unnest(string_to_array(d.content, a.anchor)) WITH ORDINALITY AS s(part, o)
-            ) x
-            -- unnest, not generate_series: its row estimate keeps the plan's
-            -- cost honest, and a generate_series guess (1000 rows per note)
-            -- priced this in the millions and bought ~300 ms of JIT compile.
-            CROSS JOIN LATERAL unnest(x.lp[2:]) WITH ORDINALITY AS o(_, i)
+            CROSS JOIN LATERAL unnest(string_to_array(d.content, a.anchor)) WITH ORDINALITY AS s(part, o)
+       ),
+       -- The window after the occurrence that ends piece o: the next k pieces
+       -- joined by the anchor, as a moving frame (one per distinct k, since a
+       -- frame's size is a constant). It used to be an array slice
+       -- lp[i+1 : i+k] per occurrence, and slicing an array of text walks it
+       -- from the start, so a note naming a path thousands of times cost the
+       -- square of that (a list hit the statement timeout). The last piece has
+       -- no occurrence after it: its frame is empty (NULL).
+       windows AS (
+          SELECT DISTINCT anchor, win FROM (${frames}) x WHERE win IS NOT NULL
        )
        -- Each window cut at every candidate path length, tested against the
        -- paths with "= ANY" on the bound array, which Postgres answers from a
@@ -696,7 +757,15 @@ async function filterByNoteReference<T extends BlobAclRow>(
          FROM (SELECT w.anchor || left(w.win, l.len) AS val
                  FROM windows w JOIN lens l ON l.anchor = w.anchor) c
         WHERE c.val = ANY($3::text[])`,
-      [vaultId, readableIds, anchored, anchored.map((p) => referenceAnchor(p) as string), needed],
+      [
+        vaultId,
+        readableIds,
+        anchored,
+        anchored.map((p) => referenceAnchor(p) as string),
+        needed,
+        [...ks.keys()],
+        [...ks.values()],
+      ],
     );
     for (const r of rows) referenced.add(r.rel_path);
   }
