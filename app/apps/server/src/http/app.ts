@@ -52,6 +52,7 @@ import { SITE_ICON_PNG_BASE64 } from "../site-icon.js";
 import { bugReportRoutes } from "./routes/bug-reports.js";
 import { createShareRoutes, type ShareDeps } from "./routes/shares.js";
 import { createOrgRoutes } from "./routes/orgs.js";
+import { AGENT_ACCOUNTS_FEATURE, createAgentRoutes } from "./routes/agents.js";
 import { createVaultKeyRoutes } from "./routes/vault-keys.js";
 import { createKeyRecoveryRoutes } from "./routes/key-recovery.js";
 import { createMessageRoutes, MESSAGES_FEATURE } from "./routes/messages.js";
@@ -359,6 +360,7 @@ export function createApp(deps: AppDeps): Hono {
         ACCESS_BOARD_FEATURE,
         // Access groups (migration 097, `routes/groups.ts`).
         ACCESS_GROUPS_FEATURE,
+        AGENT_ACCOUNTS_FEATURE,
         SKILLS_FEATURE,
         SKILL_ACCESS_FEATURE,
         // In-app messages (`/api/messages`, docs/MESSAGES.md).
@@ -614,6 +616,10 @@ export function createApp(deps: AppDeps): Hono {
       onAclChanged: deps.onAclChanged,
       billingProvider,
     }),
+  );
+  app.route(
+    "/api",
+    createAgentRoutes({ disconnectDoc: deps.disconnectDoc, onAclChanged: deps.onAclChanged, billingProvider }),
   );
   app.route("/api", createBillingRoutes({ provider: billingProvider }));
   app.route("/api", graphRoutes);

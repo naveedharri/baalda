@@ -31,6 +31,8 @@ import { memberLeftEmail, youLeftVaultEmail } from "../../email/templates.js";
 import type { BillingProvider } from "../../billing/provider.js";
 import { onMembershipTrimmed } from "../../billing/lapse.js";
 import { accountIdForOrg } from "../../billing/accounts.js";
+import { isAgent } from "../../agents/identity.js";
+import { retireAgent } from "../../agents/service.js";
 
 /**
  * Vault (org) routes (session-authenticated).
@@ -153,7 +155,7 @@ async function resolveActiveOrg(
  * Shares the user *created for others* (`created_by`) are untouched — only
  * grants TO this user (`principal_id`) go.
  */
-async function revokeMembership(
+export async function revokeMembership(
   deps: OrgDeps,
   orgId: string,
   userId: string,
@@ -480,6 +482,11 @@ async function deleteVaultEverywhere(
       `INSERT INTO access_audit (organization_id, actor_user_id, actor_name, entity_type, entity_id, action, before_state)
        VALUES ($1, $2, (SELECT name FROM "user" WHERE id = $2), 'organization', $1, 'delete', jsonb_build_object('name', $3::text))`,
       [orgId, actorUserId, orgName],
+    );
+    // Its agent accounts (#435) go with it (their keys cascade below).
+    await client.query(
+      "UPDATE agent_accounts SET removed_at = now() WHERE organization_id = $1 AND removed_at IS NULL",
+      [orgId],
     );
     // Cascades: member, invitation, vaults→(folders, notes, files), shares,
     // org_join_codes, mcp_tokens, public_links.
@@ -1006,6 +1013,9 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
     }
 
     await revokeMembership(deps, orgId, targetUserId, "removed", session.userId);
+    // An agent account (#435) removed this way (an older desktop) loses its
+    // keys too, not just its membership.
+    if (await isAgent(targetUserId)) await retireAgent(orgId, targetUserId);
     await onMembershipTrimmed(pool, orgId);
     return c.json({ removed: true });
   });
@@ -1108,6 +1118,11 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
     }
     if (targetRole === "admin" && callerRole !== "owner") {
       return c.json({ error: "Only the owner can change an admin's role" }, 403);
+    }
+
+    // An agent account (#435) is always a plain member: it manages nothing.
+    if (await isAgent(targetUserId)) {
+      return c.json({ error: "agent_role_fixed", message: "An agent can't be made an admin." }, 409);
     }
 
     const body = await c.req.json().catch(() => null);

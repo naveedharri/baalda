@@ -1,4 +1,5 @@
 import nodemailer from "nodemailer";
+import { isUndeliverableEmail } from "../agents/address.js";
 
 /**
  * Outbound email (issue #99). Opt-in via env, on the same pattern as Google
@@ -279,6 +280,12 @@ export function emailEnabled(): boolean {
 
 /** Send, or throw if email is off. Prefer {@link dispatchMail} from request paths. */
 export async function sendMail(msg: MailMessage): Promise<void> {
+  // An agent account's address (and any `.invalid` one) can never receive
+  // mail: drop it here, once, for every sender (#435).
+  if (isUndeliverableEmail(msg.to)) {
+    console.warn("[email] skipped a message to an undeliverable address");
+    return;
+  }
   const m = getMailer();
   if (!m) throw new Error("Outbound email is not configured on this server.");
   await m.send(msg);
