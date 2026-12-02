@@ -48,6 +48,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ### Changed
 - **The graph opens on Ring.** Ring is the default shape; saved graph settings keep their tuned values and move to
   Ring once.
+- **0.1.118 (silent).** Attachment downloads no longer overload the server (#343), public link pages show the
+  note's files (#434), pinned rows hold the star, the graph opens on Ring, and view-only notes get a cleaner status chip.
 - **0.1.117 (silent).** New vaults are encrypted before their first note, the Windows stall with many folders (#428),
   smooth big graphs and a solid globe, skeleton loaders for skills lists, updates that wait for every platform's
   build, and release builds that retry Mac jobs GitHub never gave a machine.

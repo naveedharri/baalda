@@ -927,7 +927,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "0.1.117"
+version = "0.1.118"
 dependencies = [
  "arboard",
  "base64 0.22.1",
