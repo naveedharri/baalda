@@ -108,7 +108,7 @@ export function AgentTokens({ orgId, agentId, agentName }: { orgId: string; agen
             title: `New token for ${agentName}`,
             done: `${agentName}'s new token`,
             intro: "Name it after where it will be used, so you can tell the tokens apart later.",
-            placeholder: "e.g. Server",
+            placeholder: "e.g. Claude Code",
             create: "Create token",
             fallbackName: "Agent token",
           }}

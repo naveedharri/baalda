@@ -151,4 +151,22 @@ describe("vault-scoped calls whose path does not name the vault", () => {
     expect(seen.slice(0, 3).map((s) => s.headers[VAULT_KEY_HEADER])).toEqual(["S0VZ", "S0VZ", "S0VZ"]);
     expect(seen[3].headers[VAULT_KEY_HEADER]).toBeUndefined();
   });
+
+  it("an agent's token (#435) carries the open vault's key, so it works on a keyed vault", async () => {
+    const seen: Array<{ url: string; headers: Record<string, string> }> = [];
+    const api = new ApiClient({
+      baseUrl: "http://s",
+      token: "t",
+      fetchImpl: async (url, init) => {
+        seen.push({ url: String(url), headers: (init?.headers ?? {}) as Record<string, string> });
+        return new Response(JSON.stringify({ id: "x", token: "mcp_1" }), { status: 201 });
+      },
+    });
+    api.setVaultKeyResolver((id) => (id === "v1" ? "S0VZ" : null));
+    await api.createAgentKey("o1", "a1", "Server", "v1");
+    await api.createAgentKey("o1", "a1", "Server"); // no vault: no key
+    expect(seen[0].url.startsWith("http://s/api/orgs/o1/agents/a1/keys")).toBe(true);
+    expect(seen[0].headers[VAULT_KEY_HEADER]).toBe("S0VZ");
+    expect(seen[1].headers[VAULT_KEY_HEADER]).toBeUndefined();
+  });
 });

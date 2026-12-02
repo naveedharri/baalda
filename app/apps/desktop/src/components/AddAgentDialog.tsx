@@ -97,7 +97,7 @@ export function AddAgentDialog({
           <button type="button" className="invite-close" aria-label="Close" onClick={onClose}>×</button>
         </div>
         <p className="skills-form-intro">
-          An agent lets an AI tool work in this vault on its own, for example on a server. It has no email or
+          An agent lets an AI tool work in this vault on its own, even when nobody is at their computer. It has no email or
           password. You choose what it can open, and you can remove it any time.
         </p>
         <div className="invite-people-fields">
