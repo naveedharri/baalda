@@ -453,6 +453,19 @@ export interface MemberOverview {
   access?: { level: MemberAccessLevel; own?: boolean; ownLevel?: "edit" | "view" | "none" | null; personal?: boolean };
   /** The access groups they are in (absent on servers without groups). */
   groupIds?: string[];
+  /** An agent account (#435): not a person, no email, always a plain member. */
+  agent?: boolean;
+}
+
+/** An agent account of a vault (`GET /api/orgs/:orgId/agents`, owners/admins). */
+export interface AgentAccount {
+  userId: string;
+  name: string;
+  createdAt: string;
+  createdBy: { userId: string; name: string | null } | null;
+  /** How many MCP keys it has. */
+  keys: number;
+  lastUsedAt: string | null;
 }
 
 /** A grant an access group holds (owners/admins only). */
@@ -2904,6 +2917,56 @@ export class ApiClient {
 
   async revokeMcpToken(id: string): Promise<void> {
     await this.request<unknown>("DELETE", `/api/mcp/tokens/${encodeURIComponent(id)}`);
+  }
+
+  // ---- Agent accounts (#435; server feature `agent-accounts`) ---------------
+
+  async listAgents(orgId: string): Promise<AgentAccount[]> {
+    const { data } = await this.request<{ agents: AgentAccount[] }>("GET", `/api/orgs/${encodeURIComponent(orgId)}/agents`);
+    return data.agents ?? [];
+  }
+
+  /** `access`: its own whole-vault level; `groupIds`: groups it joins (one or the other). */
+  async createAgent(
+    orgId: string,
+    body: { name: string; access?: "none" | "view" | "edit"; groupIds?: string[] },
+  ): Promise<AgentAccount> {
+    const { data } = await this.request<{ agent: AgentAccount }>("POST", `/api/orgs/${encodeURIComponent(orgId)}/agents`, { body });
+    return data.agent;
+  }
+
+  async renameAgent(orgId: string, agentId: string, name: string): Promise<void> {
+    await this.request("PATCH", `/api/orgs/${encodeURIComponent(orgId)}/agents/${encodeURIComponent(agentId)}`, { body: { name } });
+  }
+
+  async removeAgent(orgId: string, agentId: string): Promise<void> {
+    await this.request("DELETE", `/api/orgs/${encodeURIComponent(orgId)}/agents/${encodeURIComponent(agentId)}`);
+  }
+
+  async listAgentKeys(orgId: string, agentId: string): Promise<McpTokenRow[]> {
+    const { data } = await this.request<{ keys: McpTokenRow[] }>(
+      "GET",
+      `/api/orgs/${encodeURIComponent(orgId)}/agents/${encodeURIComponent(agentId)}/keys`,
+    );
+    return data.keys ?? [];
+  }
+
+  /** The plaintext `token` is shown once. `vaultId`: the open keyed vault, so
+   *  the key carries the vault key from birth (sent as `X-Baalda-VK`). */
+  async createAgentKey(orgId: string, agentId: string, name: string, vaultId?: string | null): Promise<McpTokenRow & { token: string }> {
+    const { data } = await this.request<McpTokenRow & { token: string }>(
+      "POST",
+      `/api/orgs/${encodeURIComponent(orgId)}/agents/${encodeURIComponent(agentId)}/keys`,
+      { body: { name }, vaultScope: vaultId },
+    );
+    return data;
+  }
+
+  async revokeAgentKey(orgId: string, agentId: string, keyId: string): Promise<void> {
+    await this.request(
+      "DELETE",
+      `/api/orgs/${encodeURIComponent(orgId)}/agents/${encodeURIComponent(agentId)}/keys/${encodeURIComponent(keyId)}`,
+    );
   }
 
   // ---- Public links ---------------------------------------------------------

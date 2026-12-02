@@ -21,6 +21,8 @@ import { useAccessMap, type AccessMap } from "./useAccessMap";
 import { MenuSelect } from "./MenuSelect";
 import { RoleSelect } from "./RoleSelect";
 import { ActivitySkeleton } from "./MemberProfileSkeletons";
+import { AgentTokens } from "./AgentTokens";
+import "./AgentAccounts.css";
 
 
 /**
@@ -31,7 +33,7 @@ import { ActivitySkeleton } from "./MemberProfileSkeletons";
  * created, edited and were given, newest first). Every change in the Access
  * tab is applied immediately through the bulk route scoped to this one user.
  */
-export type ProfileTab = "info" | "access" | "skills" | "activity";
+export type ProfileTab = "info" | "access" | "skills" | "tokens" | "activity";
 
 export function MemberProfilePage({
   orgId,
@@ -88,7 +90,8 @@ export function MemberProfilePage({
   const showActivityTab = showAccessTab || isSelf;
   const [tab, setTab] = useState<ProfileTab>(
     (initialTab === "access" && !(canSetAccess && showAccessTab)) ||
-      (initialTab === "activity" && !showActivityTab)
+      (initialTab === "activity" && !showActivityTab) ||
+      (initialTab === "tokens" && !(member.agent && canAct))
       ? "info"
       : initialTab,
   );
@@ -104,11 +107,14 @@ export function MemberProfilePage({
       live = false;
     };
   }, [serverUrl]);
+  const agent = !!member.agent;
   const tabs: readonly ProfileTab[] = [
     "info",
     ...(showAccessTab ? (["access"] as const) : []),
     // Which team skills reach them (owners/admins, like Access; needs migration 062).
-    ...(showAccessTab && skillAccess ? (["skills"] as const) : []),
+    ...(showAccessTab && skillAccess && !agent ? (["skills"] as const) : []),
+    // An agent's tokens (#435): owners and admins make and revoke them here.
+    ...(agent && canAct ? (["tokens"] as const) : []),
     ...(showActivityTab ? (["activity"] as const) : []),
   ];
   const level = member.access?.level ?? null;
@@ -122,8 +128,12 @@ export function MemberProfilePage({
         <header className="member-profile-head">
           <Avatar label={name} image={member.image} userId={member.userId} />
           <span className="member-profile-names">
-            <span className="member-profile-name">{name}</span>
+            <span className="member-profile-name">
+              {name}
+              {agent && <span className="member-agent-tag">Agent</span>}
+            </span>
             {member.email && <span className="muted">{member.email}</span>}
+            {agent && <span className="muted">Works in this vault through the tokens you make for it</span>}
           </span>
         </header>
         {/* One tab is no choice: a plain member on someone else's profile sees
@@ -151,11 +161,15 @@ export function MemberProfilePage({
             <dl className="member-profile-about">
               <dt>Name</dt>
               <dd>{member.name || "—"}</dd>
-              <dt>Email</dt>
-              <dd>{member.email || "—"}</dd>
+              {!agent && (
+                <>
+                  <dt>Email</dt>
+                  <dd>{member.email || "—"}</dd>
+                </>
+              )}
               <dt>Role</dt>
               <dd>
-                {canAct && (member.role === "member" || member.role === "admin") ? (
+                {agent ? "Agent" : canAct && (member.role === "member" || member.role === "admin") ? (
                   <RoleSelect variant="field" value={member.role} ariaLabel={`Role of ${name}`} onSelect={onRoleChange} />
                 ) : (
                   ROLE_LABEL[member.role] ?? member.role
@@ -175,12 +189,16 @@ export function MemberProfilePage({
                   </dd>
                 </>
               )}
-              <dt>Joined</dt>
-              <dd>{joinedLabel(member)}</dd>
+              <dt>{agent ? "Added" : "Joined"}</dt>
+              <dd>{agent ? dateWithAgo(member.joinedAt, Date.now()) || "—" : joinedLabel(member)}</dd>
               <dt>Last active</dt>
               <dd>{present ? "Now" : dateWithAgo(member.lastActiveAt, Date.now()) || "—"}</dd>
-              <dt>Status</dt>
-              <dd>{present ? "Online" : "Away"}</dd>
+              {!agent && (
+                <>
+                  <dt>Status</dt>
+                  <dd>{present ? "Online" : "Away"}</dd>
+                </>
+              )}
             </dl>
             {canAct && (
               <div className="vault-local-only-card member-profile-remove">
@@ -192,10 +210,12 @@ export function MemberProfilePage({
                   </svg>
                 </span>
                 <div className="vault-local-only-copy">
-                  <strong>Remove from {vaultName}</strong>
+                  <strong>{agent ? "Remove this agent" : <>Remove from {vaultName}</>}</strong>
                   <span className="field-hint">
-                    {name} loses access to {vaultName}, and its folder is removed from their computer. What they
-                    wrote stays with the team.
+                    {agent
+                      ? <>Its tokens stop working right away. What it wrote stays with the team.</>
+                      : <>{name} loses access to {vaultName}, and its folder is removed from their computer. What they
+                        wrote stays with the team.</>}
                   </span>
                 </div>
                 <button className="vault-local-only-action" onClick={onRemove}>
@@ -227,6 +247,8 @@ export function MemberProfilePage({
               />
             )}
           />
+        ) : tab === "tokens" ? (
+          <AgentTokens orgId={orgId} agentId={member.userId} agentName={name} />
         ) : tab === "skills" ? (
           <MemberSkillsTab orgId={orgId} userId={member.userId} name={member.name || member.email || "This person"} />
         ) : (
@@ -280,7 +302,7 @@ function ProfileGroups({ member, groups, onJoin, onLeave, onOpen }: {
   );
 }
 
-const TAB_LABEL: Record<ProfileTab, string> = { info: "Personal info", access: "Access", skills: "Skills", activity: "Activity" };
+const TAB_LABEL: Record<ProfileTab, string> = { info: "Personal info", access: "Access", skills: "Skills", tokens: "Tokens", activity: "Activity" };
 
 const personName = (p: { name: string | null; email: string | null; userId: string }) => p.name || p.email || p.userId;
 

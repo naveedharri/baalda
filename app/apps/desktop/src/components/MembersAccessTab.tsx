@@ -48,6 +48,9 @@ import { Avatar } from "./Avatar";
 import { ConfirmDialog, type ConfirmChange } from "./ConfirmDialog";
 import { HeldBackDialog } from "./HeldBackDialog";
 import { InvitePeopleDialog, legacyNewMembersSetting } from "./InvitePeopleDialog";
+import { AddAgentDialog } from "./AddAgentDialog";
+import { AGENT_ACCOUNTS_FEATURE } from "../lib/agents";
+import "./AgentAccounts.css";
 import { Switch } from "./Switch";
 import { PeopleLimitNotice, inviteLimitError, peopleLimitKind } from "./PeopleLimitNotice";
 import { MemberProfilePage, type ProfileTab } from "./MemberProfilePage";
@@ -153,6 +156,7 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
   // People ticked in the table for a bulk action (user ids; members only).
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [addAgentOpen, setAddAgentOpen] = useState(false);
   const [profile, setProfile] = useState<{ userId: string; tab: ProfileTab } | null>(null);
   const loadGen = useRef(0);
 
@@ -164,6 +168,8 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
     return () => { live = false; };
   }, [serverUrl]);
   const groupsOn = features.has(ACCESS_GROUPS_FEATURE);
+  // Agent accounts (#435): only on a server that has them.
+  const agentsOn = features.has(AGENT_ACCOUNTS_FEATURE);
   // Decided once per visit, once the tab is there, and only for the people
   // who set access up (the first showing starts its 21 days).
   const [groupsNew, setGroupsNew] = useState<boolean | null>(null);
@@ -482,14 +488,16 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
   };
 
   const askRemove = (m: MemberOverview) => setConfirm({
-    title: `Remove ${displayName(m)} from ${vaultName}?`,
+    title: m.agent ? `Remove the agent ${displayName(m)}?` : `Remove ${displayName(m)} from ${vaultName}?`,
     label: "Remove",
     tone: "danger",
     apply: () => run(async () => {
       await useStore.getState().removeMember(m.userId);
       await reload();
     }),
-    body: <p>They lose access right away, on every computer. You can invite them again later.</p>,
+    body: m.agent
+      ? <p>Its tokens stop working right away. What it wrote stays with the team. This can't be undone.</p>
+      : <p>They lose access right away, on every computer. You can invite them again later.</p>,
   });
 
   // ── Bulk actions on the ticked people ──────────────────────────────────
@@ -540,7 +548,8 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
   };
 
   const bulkRole = (role: "member" | "admin") => {
-    const split = splitBulkTargets(pickedMembers(), canAct, (m) => m.role === role);
+    // An agent is always a plain member: role changes skip it.
+    const split = splitBulkTargets(pickedMembers(), (m) => canAct(m) && !m.agent, (m) => m.role === role);
     if (split.apply.length === 0) { toast(bulkResultLine("Nothing to change.", split)); return; }
     const demoting = role === "member" && split.apply.some((m) => m.role === "admin");
     const apply = () => run(async () => {
@@ -793,7 +802,12 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
       <div className="members-access-header">
         <h2 className="settings-section-title">People and access</h2>
         {manage && (
-          <button className="primary members-invite-btn" onClick={() => setInviteOpen(true)}>Invite people</button>
+          <span className="members-access-header-actions">
+            {agentsOn && (
+              <button className="ghost-pill members-add-agent-btn" onClick={() => setAddAgentOpen(true)}>Add agent</button>
+            )}
+            <button className="primary members-invite-btn" onClick={() => setInviteOpen(true)}>Invite people</button>
+          </span>
         )}
       </div>
       <p className="members-access-intro">Choose what each person can open: give them a level, add them to a group, or share folders with them. New admins can edit everything.</p>
@@ -930,7 +944,10 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
               if (canSetAccess(m)) {
                 actions.push({ key: "access", label: "Manage access", onSelect: () => setProfile({ userId: m.userId, tab: "access" }) });
               }
-              if (canAct(m)) {
+              if (canAct(m) && m.agent) {
+                actions.push({ key: "tokens", label: "Tokens", onSelect: () => setProfile({ userId: m.userId, tab: "tokens" }) });
+                actions.push({ key: "remove", label: "Remove agent", danger: true, separated: true, onSelect: () => askRemove(m) });
+              } else if (canAct(m)) {
                 actions.push(m.role === "admin"
                   ? { key: "role", label: "Make member", onSelect: () => changeRole(m, "member") }
                   : { key: "role", label: "Make admin", onSelect: () => changeRole(m, "admin") });
@@ -971,12 +988,15 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
                     <span className="members-table-person">
                       <Avatar label={name} image={m.image} userId={m.userId} />
                       <span className="members-table-names">
-                        <span className="members-table-name">{name}{isMe && <span className="muted"> (you)</span>}</span>
+                        <span className="members-table-name">
+                          {name}{isMe && <span className="muted"> (you)</span>}
+                          {m.agent && <span className="member-agent-tag">Agent</span>}
+                        </span>
                         {m.email && m.name && <span className="muted">{m.email}</span>}
                       </span>
                     </span>
                   </td>
-                  <td>{ROLE_LABEL[m.role] ?? m.role}</td>
+                  <td>{m.agent ? "Agent" : ROLE_LABEL[m.role] ?? m.role}</td>
                   {groupsOn && (
                     <td>
                       <GroupChips ids={m.groupIds ?? []} groups={groups} onOpen={manage ? (id) => openGroup(id) : undefined} />
@@ -1147,6 +1167,19 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
               overview: r.overview ? withNewInvitations(r.overview, results, sent, new Date().toISOString()) : r.overview,
             }));
             void reload();
+          }}
+        />
+      )}
+      {addAgentOpen && orgId && (
+        <AddAgentDialog
+          orgId={orgId}
+          groups={groupsOn ? groups : []}
+          canManageBilling={myRole === "owner"}
+          onClose={() => setAddAgentOpen(false)}
+          onAdded={(agent) => {
+            setAddAgentOpen(false);
+            // Straight to its tokens: an agent is no use until it has one.
+            void reload().then(() => setProfile({ userId: agent.userId, tab: "tokens" }));
           }}
         />
       )}
