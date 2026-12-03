@@ -30,6 +30,8 @@ describe("agent accounts (#435)", () => {
 
   it("refusals read in plain words, and name who can fix a seat", () => {
     const err = (status: number, code: string) => new ApiError(status, code, { error: code, code });
+    expect(agentErrorMessage(err(409, "too_many_drafts"), true)).toBe("Too many agents are being added right now. Finish or close the others, then try again.");
+    expect(agentErrorMessage(err(409, "agent_not_finished"), true)).toBe("Finish adding this agent first.");
     expect(agentErrorMessage(err(402, "agent_limit_reached"), true)).toBe("Free includes one agent. Upgrade to Team to add more.");
     expect(agentErrorMessage(err(402, "agent_limit_reached"), false)).toMatch(/Ask the vault owner/);
     expect(agentErrorMessage(err(402, "seat_limit_reached"), true)).toMatch(/Each agent takes a seat/);

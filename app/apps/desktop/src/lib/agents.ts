@@ -68,6 +68,8 @@ export function agentErrorMessage(e: unknown, canManageBilling: boolean): string
     }
     if (code === "account_read_only") return "This vault is read-only until the subscription is renewed.";
     if (code === "too_many_agents") return "This vault has as many agents as it can hold.";
+    if (code === "too_many_drafts") return "Too many agents are being added right now. Finish or close the others, then try again.";
+    if (code === "agent_not_finished") return "Finish adding this agent first.";
     if (code === "agent_manager_required") return "Only the vault owner or an admin can add agents.";
     if (code === "key_required") return "Open this vault on this computer first, then try again.";
     if (e.status === 404) return "That agent is no longer in this vault.";

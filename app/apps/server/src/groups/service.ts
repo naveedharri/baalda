@@ -102,17 +102,14 @@ export async function listGroups(orgId: string, viewerId: string, db: Db = defau
   const role = await orgRole(orgId, viewerId, db);
   if (!role) throw new GroupError("You are not a member of this vault", 403, "not_member");
   const manager = role === "owner" || role === "admin";
-  const [groups, members, invited] = await Promise.all([
+  const [groups, membersAll, invited, drafts] = await Promise.all([
     db.query<{ id: string; name: string; color: string | null; auto_join: boolean; created_at: Date }>(
       `SELECT id, name, color, auto_join, created_at FROM access_groups
         WHERE organization_id = $1 ORDER BY lower(name), id`,
       [orgId],
     ),
     db.query<{ group_id: string; user_id: string }>(
-      `SELECT group_id, user_id FROM access_group_members gm
-        WHERE organization_id = $1
-          AND NOT EXISTS (SELECT 1 FROM agent_accounts d WHERE d.user_id = gm.user_id AND d.draft_since IS NOT NULL)
-        ORDER BY added_at`,
+      `SELECT group_id, user_id FROM access_group_members WHERE organization_id = $1 ORDER BY added_at`,
       [orgId],
     ),
     db.query<{ group_id: string; invitation_id: string; email: string }>(
@@ -121,7 +118,14 @@ export async function listGroups(orgId: string, viewerId: string, db: Db = defau
         WHERE i."organizationId" = $1 AND i.status = 'pending' AND i."expiresAt" > now()`,
       [orgId],
     ),
+    // Agents still being set up (Add agent window open) are nobody's business yet.
+    db.query<{ user_id: string }>(
+      "SELECT user_id FROM agent_accounts WHERE organization_id = $1 AND draft_since IS NOT NULL",
+      [orgId],
+    ),
   ]);
+  const hidden = new Set(drafts.rows.map((r) => r.user_id));
+  const members = hidden.size === 0 ? membersAll : { rows: membersAll.rows.filter((r) => !hidden.has(r.user_id)) };
   const grants = manager ? await grantsByGroup(db, orgId) : null;
   const skills = manager
     ? await db.query<{ group_id: string; n: string }>(

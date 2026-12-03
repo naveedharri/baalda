@@ -316,4 +316,11 @@ async function deleteAgentEntirely(orgId: string, agentId: string, db: Db): Prom
   await db.query(`DELETE FROM access_group_raises WHERE organization_id = $1 AND user_id = $2`, [orgId, agentId]);
   await db.query(`DELETE FROM member WHERE "organizationId" = $1 AND "userId" = $2`, [orgId, agentId]);
   await db.query(`DELETE FROM "user" WHERE id = $1`, [agentId]);
+  // Never added for anyone, so its access history goes too (the deletes above
+  // just wrote rows of their own): Activity never names an agent that wasn't.
+  await db.query(
+    `DELETE FROM access_audit WHERE organization_id = $1
+        AND $2 IN (before_state->>'userId', after_state->>'userId', before_state->>'principalId', after_state->>'principalId')`,
+    [orgId, agentId],
+  );
 }

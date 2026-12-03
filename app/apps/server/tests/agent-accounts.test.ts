@@ -426,6 +426,40 @@ describe("agent accounts: seats", () => {
     expect(eleventh.body.code).toBe("too_many_drafts");
   });
 
+  it("Free: two windows finishing at the same moment get exactly one agent", async () => {
+    for (let round = 0; round < 5; round++) {
+      const a = await makeAgent(owner, { name: `A${round}`, draft: true });
+      const b = await makeAgent(owner, { name: `B${round}`, draft: true });
+      const [ra, rb] = await Promise.all([
+        api(owner, "POST", `/orgs/${org}/agents/${a.body.agent.userId}/finish`, {}),
+        api(owner, "POST", `/orgs/${org}/agents/${b.body.agent.userId}/finish`, {}),
+      ]);
+      expect([ra.status, rb.status].sort()).toEqual([200, 402]);
+      expect((await resolveAccountPlan(pool, { orgId: org })).agentsUsed).toBe(1);
+      // Clean for the next round: remove both.
+      for (const id of [a.body.agent.userId, b.body.agent.userId]) await api(owner, "DELETE", `/orgs/${org}/agents/${id}`);
+    }
+  });
+
+  it("the members list older screens read leaves out an agent being set up, until it is finished", async () => {
+    const list = async () => {
+      const res = await app.request(`/api/auth/organization/list-members?organizationId=${org}`, { headers: authHeaders(owner) });
+      return { status: res.status, body: (await res.json()) as any };
+    };
+    const before = await list();
+    expect(before.status).toBe(200);
+    const d = await makeAgent(owner, { name: "Agent Brown", draft: true });
+    const id = d.body.agent.userId as string;
+    const during = await list();
+    expect(JSON.stringify(during.body)).not.toContain(id);
+    expect(during.body.members.length).toBe(before.body.members.length);
+    if (typeof before.body.total === "number") expect(during.body.total).toBe(before.body.total);
+    await api(owner, "POST", `/orgs/${org}/agents/${id}/finish`, {});
+    const after = await list();
+    expect(after.body.members.some((m: any) => m.userId === id)).toBe(true);
+    if (typeof before.body.total === "number") expect(after.body.total).toBe(before.body.total + 1);
+  });
+
   it("cancelling after its board, groups and group raise marks were set leaves nothing behind", async () => {
     const folder = await seedFolder(vault, null, "Plans", "Plans");
     const made = await api(owner, "POST", `/orgs/${org}/groups`, { name: "Writers" });
@@ -443,7 +477,10 @@ describe("agent accounts: seats", () => {
        VALUES ($1, $2, $3, 'vault', $3)`,
       [group, id, org],
     );
+    expect((await pool.query(`SELECT 1 FROM access_audit WHERE after_state->>'principalId' = $1 OR after_state->>'userId' = $1`, [id])).rowCount).toBeGreaterThan(0);
     expect((await api(owner, "DELETE", `/orgs/${org}/agents/${id}`)).status).toBe(200);
+    const activity = JSON.stringify(await (await api(owner, "GET", `/orgs/${org}/groups/${group}/activity`)).json());
+    expect(activity).not.toContain(id);
     for (const [sql, args] of [
       ['SELECT 1 FROM "user" WHERE id = $1', [id]],
       ['SELECT 1 FROM member WHERE "userId" = $1', [id]],
@@ -451,6 +488,7 @@ describe("agent accounts: seats", () => {
       ["SELECT 1 FROM shares WHERE principal_type = 'user' AND principal_id = $1", [id]],
       ["SELECT 1 FROM access_group_members WHERE user_id = $1", [id]],
       ["SELECT 1 FROM access_group_raises WHERE user_id = $1", [id]],
+      [`SELECT 1 FROM access_audit WHERE $1 IN (before_state->>'userId', after_state->>'userId', before_state->>'principalId', after_state->>'principalId')`, [id]],
     ] as const) {
       expect((await pool.query(sql, args as unknown as string[])).rowCount, sql).toBe(0);
     }
