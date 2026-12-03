@@ -8,7 +8,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
-- **Agent accounts (#435).** Owners and admins can add an agent: a vault member that is not a person, with no email
+- **Agent accounts (#435).** Owners and admins can add an agent (a name, then what it can open): a vault member that is not a person, with no email
   or password, for an AI tool that works on its own (on a server, say). It gets access like anyone (its own level,
   access groups, shared folders), and its tokens, made on its page, reach only what it can. Removing it stops its
   tokens at once; what it wrote stays. Free includes one agent on top of its 2 people; on Team each agent takes a seat.

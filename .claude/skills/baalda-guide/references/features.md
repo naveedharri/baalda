@@ -273,7 +273,10 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   extracted text, and move/rename/delete files. The AI is bound by the exact same
   permissions as the person who created the token. If a note is open, you watch the AI type.
 - **Agent accounts** (for AI agents that run on their own, for example on a server): an owner or
-  admin adds an agent in Vault Settings → People and access → Add agent. An agent is a member
+  admin adds an agent in Vault Settings → People and access → Add agent, in two steps: a name
+  (left empty, it gets one like "Agent Brown"), then what it can open, on its access board. It
+  appears for the team only when Add agent is clicked; closing the window first leaves nothing
+  behind, and on Free or Team it takes its place only then. An agent is a member
   that is not a person: no email, no password, it never signs in to the app. You give it access
   like anyone (Can edit everything, Can view everything, No access plus shared folders, or access
   groups), then make tokens for it on its page (Tokens tab). The AI using a token can open only
