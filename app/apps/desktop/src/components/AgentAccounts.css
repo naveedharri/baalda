@@ -42,5 +42,14 @@ html .members-access-header button.secondary.members-add-agent-btn:hover:not(:di
   border-color: var(--border-strong);
 }
 
+/* Add agent step 1 is short: the dialog fits what it holds (more groups, a
+   taller dialog) and only step 2's board gets the large size. */
+html .modal.group-dialog.is-wizard.agent-wizard.is-compact {
+  width: min(640px, calc(100vw - 48px));
+  height: auto;
+  max-height: min(760px, calc(100vh - 48px));
+}
+html .modal.group-dialog.is-wizard.agent-wizard.is-compact .group-wizard-body { flex: 0 1 auto; }
+html .modal.group-dialog.is-wizard.agent-wizard.is-compact .invite-foot { margin-top: var(--sp-4); }
 .agent-wizard-groups { display: flex; flex-direction: column; gap: var(--sp-2); }
 .agent-wizard-group-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }

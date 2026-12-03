@@ -121,6 +121,8 @@ export interface MemberAccessBoardProps {
   onChanged: () => Promise<void>;
   /** The host already shows a vault-wide control: skip "Set everything to". */
   hideSetEverything?: boolean;
+  /** No "Reset to groups only" in Set everything to (a new agent has nothing to reset). */
+  hideReset?: boolean;
   /** The dialog around it says how to use it (New access group). */
   hideIntro?: boolean;
   /** Extra controls at the end of the header (the profile's List/Board switch). */
@@ -207,6 +209,7 @@ export function MemberAccessBoard({
   onItemWritten,
   onChanged,
   hideSetEverything = false,
+  hideReset = false,
   hideIntro = false,
   headExtra,
   accessMap,
@@ -953,7 +956,7 @@ export function MemberAccessBoard({
               ? [{ value: "reset" as const, label: "No access", hint: `${who} gives nothing. People keep their own access.` }]
               : [
                   { value: "private" as const, label: "No access", hint: "Hide everything" },
-                  ...(showSource
+                  ...(showSource || hideReset
                     ? []
                     : legacyDefault
                       ? [{ value: "reset" as const, label: "Reset to vault default", hint: "Back to what every member gets" }]

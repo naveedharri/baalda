@@ -114,6 +114,8 @@ memberRoutes.get("/orgs/:orgId/members/overview", async (c) => {
          FROM member m JOIN "user" u ON u.id = m."userId"
          LEFT JOIN agent_accounts a ON a.user_id = m."userId"
         WHERE m."organizationId" = $1
+          -- An agent still being set up (Add agent window open) is nobody's business yet.
+          AND (a.draft_since IS NULL)
         ORDER BY (m.role = 'owner') DESC, (m.role = 'admin') DESC, lower(coalesce(u.name, u.email))`,
       [orgId],
     ),

@@ -1750,6 +1750,7 @@ async function readAccountBody(accountId: string, canManage: boolean) {
          JOIN "user" u ON u.id = m."userId"
          JOIN organization o ON o.id = bao.organization_id
         WHERE bao.billing_account_id = $1
+          AND NOT EXISTS (SELECT 1 FROM agent_accounts d WHERE d.user_id = u.id AND d.draft_since IS NOT NULL)
         GROUP BY u.id, u.name, u.email, u.image
         ORDER BY u.name, u.email`,
       [accountId],

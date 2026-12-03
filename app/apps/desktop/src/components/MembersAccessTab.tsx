@@ -1175,6 +1175,7 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
         <AddAgentDialog
           orgId={orgId}
           groups={groupsOn ? groups : []}
+          takenNames={members.map((m) => m.name ?? "")}
           canManageBilling={myRole === "owner"}
           onClose={() => setAddAgentOpen(false)}
           onAdded={(agent) => {

@@ -14,7 +14,7 @@ const api = vi.hoisted(() => ({
   listAccessTree: vi.fn(), resolveAccessSummary: vi.fn(), resolveAccessSummaries: vi.fn(), setBulkAccess: vi.fn(), getMemberActivity: vi.fn(),
   getAccessBoard: vi.fn(), getHealth: vi.fn(), getBaseUrl: vi.fn(() => "http://test.invalid"),
   listAgentKeys: vi.fn(), createAgentKey: vi.fn(), revokeAgentKey: vi.fn(), createAgent: vi.fn(),
-  removeAgent: vi.fn(), renameAgent: vi.fn(), addGroupMembers: vi.fn(), removeGroupMember: vi.fn(),
+  removeAgent: vi.fn(), finishAgent: vi.fn(), renameAgent: vi.fn(), addGroupMembers: vi.fn(), removeGroupMember: vi.fn(),
 }));
 vi.mock("../../lib/auth/authManager", () => ({
   authManager: { api, getServerUrl: () => "http://test.invalid" },
@@ -77,6 +77,7 @@ beforeEach(() => {
   api.getHealth.mockResolvedValue({ ok: true, features: [] });
   api.listAgentKeys.mockResolvedValue([tokenRow]);
   api.removeAgent.mockResolvedValue(undefined);
+  api.finishAgent.mockImplementation(async (_o: string, id: string) => ({ userId: id, name: "Writer", createdAt: "", createdBy: null, keys: 0, lastUsedAt: null }));
   api.renameAgent.mockResolvedValue(undefined);
   api.addGroupMembers.mockResolvedValue({ added: 1 });
   api.removeGroupMember.mockResolvedValue({ removed: true });
@@ -167,24 +168,80 @@ describe("Add an agent (#435): two steps, like a new group", () => {
   }
   const nameInput = () => document.querySelector<HTMLInputElement>('input[aria-label="Agent name"]')!;
 
-  it("step 1 asks for a name; Next makes it with no access, step 2 shows its board, Add agent finishes", async () => {
+  it("step 1 is a small window; Next makes an unfinished agent, step 2 its board, only Add agent finishes it", async () => {
     const onAdded = vi.fn();
     api.createAgent.mockResolvedValue(made);
     await renderDialog({ onAdded });
-    expect(document.querySelector(".modal.is-wizard")).not.toBeNull();
-    await click(button("Next")!);
-    expect(document.body.textContent).toContain("Give the agent a name.");
-    expect(api.createAgent).not.toHaveBeenCalled();
+    expect(document.querySelector(".modal.is-wizard.is-compact")).not.toBeNull();
     await type(nameInput(), "  Writer ");
     await click(button("Next")!);
     await settle();
-    expect(api.createAgent).toHaveBeenCalledWith("org-1", { name: "Writer", access: "none" });
+    expect(api.createAgent).toHaveBeenCalledWith("org-1", { name: "Writer", draft: true, access: "none" });
     expect(document.body.textContent).toContain("Board for Writer");
+    expect(document.querySelector(".modal.is-wizard.is-compact")).toBeNull();
+    expect(api.finishAgent).not.toHaveBeenCalled();
     expect(onAdded).not.toHaveBeenCalled();
     await click(button("Add agent")!);
     await settle();
+    expect(api.finishAgent).toHaveBeenCalledWith("org-1", "a2");
     expect(onAdded).toHaveBeenCalledWith(expect.objectContaining({ userId: "a2" }));
     expect(api.removeAgent).not.toHaveBeenCalled();
+  });
+
+  it("an empty name takes the suggested one, never a name the vault already has", async () => {
+    api.createAgent.mockResolvedValue(made);
+    await renderDialog({ takenNames: ["Agent Brown"] });
+    const suggested = nameInput().placeholder;
+    expect(suggested).toMatch(/^Agent \w+$/);
+    expect(suggested).not.toBe("Agent Brown");
+    await click(button("Next")!);
+    await settle();
+    expect(document.body.textContent).not.toContain("Give the agent a name");
+    expect(api.createAgent).toHaveBeenCalledWith("org-1", { name: suggested, draft: true, access: "none" });
+  });
+
+  it("Enter and a click on Next together make one agent", async () => {
+    let resolve!: (v: unknown) => void;
+    api.createAgent.mockReturnValue(new Promise((r) => { resolve = r; }));
+    await renderDialog();
+    await type(nameInput(), "Writer");
+    await act(async () => {
+      nameInput().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      button("Next")!.click();
+    });
+    resolve(made);
+    await settle();
+    expect(api.createAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it("a seat taken meanwhile is said at Add agent; closing then removes the unfinished agent", async () => {
+    const onClose = vi.fn();
+    api.createAgent.mockResolvedValue(made);
+    api.finishAgent.mockRejectedValue(new ApiError(402, "agent_limit_reached", { error: "agent_limit_reached", code: "agent_limit_reached" }));
+    await renderDialog({ onClose });
+    await type(nameInput(), "Writer");
+    await click(button("Next")!);
+    await settle();
+    await click(button("Add agent")!);
+    await settle();
+    expect(document.body.textContent).toContain("Free includes one agent. Upgrade to Team to add more.");
+    await click(document.querySelector('[aria-label="Close"]')!);
+    expect(api.removeAgent).toHaveBeenCalledWith("org-1", "a2");
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("if finishing fails the window stays open and says why", async () => {
+    const onAdded = vi.fn();
+    api.createAgent.mockResolvedValue(made);
+    api.finishAgent.mockRejectedValue(new ApiError(404, "agent_not_found", { error: "agent_not_found", code: "agent_not_found" }));
+    await renderDialog({ onAdded });
+    await type(nameInput(), "Writer");
+    await click(button("Next")!);
+    await settle();
+    await click(button("Add agent")!);
+    await settle();
+    expect(onAdded).not.toHaveBeenCalled();
+    expect(document.querySelector(".auth-error")).not.toBeNull();
   });
 
   it("groups picked at step 1 go with it; Back can change the name and groups", async () => {
@@ -199,7 +256,7 @@ describe("Add an agent (#435): two steps, like a new group", () => {
     await click(box("Content team"));
     await click(button("Next")!);
     await settle();
-    expect(api.createAgent).toHaveBeenCalledWith("org-1", { name: "Writer", groupIds: ["g1"] });
+    expect(api.createAgent).toHaveBeenCalledWith("org-1", { name: "Writer", draft: true, groupIds: ["g1"] });
     await click(button("← Back")!);
     await type(nameInput(), "Writer 2");
     await click(box("Content team"));

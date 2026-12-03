@@ -22,9 +22,26 @@ export const AGENT_ACCESS_OPTIONS: ReadonlyArray<{ value: AgentStartAccess; labe
 export const AGENT_NAME_MAX = 60;
 
 /** A name the server will take, or why not (plain words). */
+/** Names offered when the name box is left empty (2026-12-03). */
+export const AGENT_NAME_IDEAS = [
+  "Agent Brown", "Agent Juniper", "Agent Atlas", "Agent Maple", "Agent Comet", "Agent Indigo",
+  "Agent Fox", "Agent Sage", "Agent Willow", "Agent Echo", "Agent Nova", "Agent Pepper",
+  "Agent Clover", "Agent Ember", "Agent Harbor", "Agent Kiwi", "Agent Orbit", "Agent Pixel",
+  "Agent Rook", "Agent Saffron", "Agent Tango", "Agent Violet", "Agent Basil", "Agent Marlow",
+] as const;
+
+/** One name idea nobody in the vault has yet (names compared ignoring case). */
+export function pickAgentName(taken: readonly string[] = [], random: () => number = Math.random): string {
+  const used = new Set(taken.map((n) => n.trim().toLowerCase()));
+  const free = AGENT_NAME_IDEAS.filter((n) => !used.has(n.toLowerCase()));
+  if (free.length > 0) return free[Math.floor(random() * free.length)]!;
+  const base = AGENT_NAME_IDEAS[Math.floor(random() * AGENT_NAME_IDEAS.length)]!;
+  for (let i = 2; ; i++) if (!used.has((base + " " + i).toLowerCase())) return base + " " + i;
+}
+
+/** Empty is fine: the suggested name is used. */
 export function agentNameProblem(name: string): string | null {
   const t = name.trim();
-  if (!t) return "Give the agent a name.";
   if (t.length > AGENT_NAME_MAX) return `Use at most ${AGENT_NAME_MAX} characters.`;
   return null;
 }

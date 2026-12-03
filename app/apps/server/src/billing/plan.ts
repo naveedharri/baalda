@@ -152,6 +152,8 @@ async function loadAccount(db: Queryable, accountId: string): Promise<AccountRow
               EXISTS (SELECT 1 FROM agent_accounts a WHERE a.user_id = m."userId") AS agent
          FROM member m JOIN orgs o ON o.organization_id = m."organizationId"
          JOIN "user" u ON u.id = m."userId"
+        -- An agent still being set up holds no seat; finishing it checks one.
+        WHERE NOT EXISTS (SELECT 1 FROM agent_accounts d WHERE d.user_id = m."userId" AND d.draft_since IS NOT NULL)
      ), people AS (
        SELECT user_id, email FROM everyone WHERE NOT agent
      )
@@ -238,11 +240,12 @@ async function legacyPlan(db: Queryable, target: PlanTarget): Promise<AccountPla
   let agentsUsed = 0;
   if (orgId) {
     const { rows } = await db.query<{ m: number; p: number; a: number }>(
-      `SELECT (SELECT count(*)::int FROM member WHERE "organizationId" = $1) AS m,
+      `SELECT (SELECT count(*)::int FROM member m WHERE m."organizationId" = $1
+                  AND NOT EXISTS (SELECT 1 FROM agent_accounts d WHERE d.user_id = m."userId" AND d.draft_since IS NOT NULL)) AS m,
               (SELECT count(*)::int FROM invitation WHERE "organizationId" = $1
                   AND status = 'pending' AND "expiresAt" > now()) AS p,
               (SELECT count(*)::int FROM member m JOIN agent_accounts a ON a.user_id = m."userId"
-                WHERE m."organizationId" = $1) AS a`,
+                WHERE m."organizationId" = $1 AND a.draft_since IS NULL) AS a`,
       [orgId],
     );
     // Vault mode counts every member, agents included (per-vault Pro, legacy).
@@ -295,7 +298,7 @@ export async function resolveAccountPlan(
         `SELECT (SELECT count(*)::int FROM member m WHERE m."organizationId" = $1
                    AND NOT EXISTS (SELECT 1 FROM agent_accounts a WHERE a.user_id = m."userId")) AS people,
                 (SELECT count(*)::int FROM member m JOIN agent_accounts a ON a.user_id = m."userId"
-                  WHERE m."organizationId" = $1) AS agents,
+                  WHERE m."organizationId" = $1 AND a.draft_since IS NULL) AS agents,
                 (SELECT count(DISTINCT lower(email))::int FROM invitation WHERE "organizationId" = $1
                     AND status = 'pending' AND "expiresAt" > now()) AS reserved`,
         [target.orgId],

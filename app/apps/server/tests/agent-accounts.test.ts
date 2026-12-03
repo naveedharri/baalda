@@ -18,6 +18,7 @@ import { memoryOutbox, sendMail } from "../src/email/mailer.js";
 import { __clearResetThrottle } from "../src/http/routes/password-reset.js";
 import { ensureAccountForOrg } from "../src/billing/accounts.js";
 import { resolveAccountPlan } from "../src/billing/plan.js";
+import { seatCount } from "../src/billing/entitlements.js";
 import { agentEmail } from "../src/agents/address.js";
 import { makeVkCheck } from "../src/crypto/vk-check.js";
 import { vaultKeyCache } from "../src/crypto/key-cache.js";
@@ -214,6 +215,59 @@ describe("agent accounts: who, access, keys, removal", () => {
     expect(rows[0].role).toBe("member");
   });
 
+  it("an agent being set up (Add agent window open) is seen by nobody, gets no keys, and only finishing adds it", async () => {
+    const made = await api(owner, "POST", `/orgs/${org}/groups`, { name: "Writers" });
+    const group = ((await made.json()) as { id: string }).id;
+    const draft = await makeAgent(owner, { name: "Agent Brown", draft: true, groupIds: [group] });
+    expect(draft.status).toBe(201);
+    const id = draft.body.agent.userId as string;
+    const seenBy = async (who: TestUser) => {
+      const overview = JSON.stringify(await (await api(who, "GET", `/orgs/${org}/members/overview`)).json());
+      const groups = JSON.stringify(await (await api(who, "GET", `/orgs/${org}/groups`)).json());
+      return overview.includes(id) || groups.includes(id);
+    };
+    expect(await seenBy(admin)).toBe(false);
+    expect(await seenBy(member)).toBe(false);
+    const listed = (await (await api(admin, "GET", `/orgs/${org}/agents`)).json()) as any;
+    expect(listed.agents.some((a: any) => a.userId === id)).toBe(false);
+    const key = await makeKey(owner, id);
+    expect(key.status).toBe(409);
+    expect(key.body.code).toBe("agent_not_finished");
+    // Its board can still be written while it is being set up.
+    const bulk = await api(owner, "POST", `/orgs/${org}/access/bulk`, {
+      resources: [{ resourceType: "vault", resourceId: org }], audience: { type: "users", userIds: [id] }, mode: "readonly",
+    });
+    expect(bulk.status).toBeLessThan(300);
+
+    const done = await api(owner, "POST", `/orgs/${org}/agents/${id}/finish`, {});
+    expect(done.status).toBe(200);
+    expect(await seenBy(admin)).toBe(true);
+    expect((await makeKey(owner, id)).status).toBe(201);
+    const after = (await (await api(admin, "GET", `/orgs/${org}/agents`)).json()) as any;
+    expect(after.agents.some((a: any) => a.userId === id)).toBe(true);
+  });
+
+  it("cancelling an agent being set up leaves no trace; one left over an hour is cleared by the next add", async () => {
+    const a = await makeAgent(owner, { name: "Agent Echo", draft: true });
+    const idA = a.body.agent.userId as string;
+    expect((await api(owner, "DELETE", `/orgs/${org}/agents/${idA}`)).status).toBe(200);
+    expect((await pool.query('SELECT 1 FROM "user" WHERE id = $1', [idA])).rowCount).toBe(0);
+    expect((await pool.query("SELECT 1 FROM agent_accounts WHERE user_id = $1", [idA])).rowCount).toBe(0);
+
+    const b = await makeAgent(owner, { name: "Agent Nova", draft: true });
+    const idB = b.body.agent.userId as string;
+    await pool.query("UPDATE agent_accounts SET draft_since = now() - interval '2 hours' WHERE user_id = $1", [idB]);
+    const fresh = await makeAgent(owner, { name: "Agent Sage", draft: true });
+    expect(fresh.status).toBe(201);
+    expect((await pool.query('SELECT 1 FROM "user" WHERE id = $1', [idB])).rowCount).toBe(0);
+    expect((await pool.query('SELECT 1 FROM member WHERE "userId" = $1', [idB])).rowCount).toBe(0);
+    // A finished agent is never cleared that way.
+    const kept = await makeAgent(owner, { name: "Agent Fox" });
+    await pool.query("UPDATE agent_accounts SET created_at = now() - interval '2 hours' WHERE user_id = $1", [kept.body.agent.userId]);
+    await makeAgent(admin, { name: "Agent Kiwi", draft: true });
+    expect((await pool.query('SELECT 1 FROM member WHERE "userId" = $1', [kept.body.agent.userId])).rowCount).toBe(1);
+  });
+
   it("keys: listed, made, revoked; only owners/admins; another vault's agent is unknown", async () => {
     const agent = (await makeAgent(owner, { name: "K" })).body.agent.userId as string;
     const k1 = await makeKey(owner, agent);
@@ -329,6 +383,104 @@ describe("agent accounts: seats", () => {
     const id = (await (await api(owner, "GET", `/orgs/${org}/agents`)).json() as any).agents[0].userId;
     expect((await api(owner, "DELETE", `/orgs/${org}/agents/${id}`)).status).toBe(200);
     expect((await makeAgent(owner, { name: "Two" })).status).toBe(201);
+  });
+
+  it("Free: an agent being set up holds no seat; finishing checks it, so two windows can't both take it", async () => {
+    const a = await makeAgent(owner, { name: "Agent Brown", draft: true });
+    const b = await makeAgent(owner, { name: "Agent Juniper", draft: true });
+    expect(a.status).toBe(201);
+    expect(b.status).toBe(201);
+    const mid = await resolveAccountPlan(pool, { orgId: org });
+    expect(mid.agentsUsed).toBe(0);
+    expect(mid.seatsUsed).toBe(2);
+    expect((await api(owner, "POST", `/orgs/${org}/agents/${a.body.agent.userId}/finish`, {})).status).toBe(200);
+    const late = await api(owner, "POST", `/orgs/${org}/agents/${b.body.agent.userId}/finish`, {});
+    expect(late.status).toBe(402);
+    expect(((await late.json()) as any).code).toBe("agent_limit_reached");
+    // Still unfinished and out of sight, so closing the window removes it.
+    const ov = JSON.stringify(await (await api(owner, "GET", `/orgs/${org}/members/overview`)).json());
+    expect(ov).not.toContain(b.body.agent.userId);
+    expect((await api(owner, "DELETE", `/orgs/${org}/agents/${b.body.agent.userId}`)).status).toBe(200);
+    // And a new one is refused at the first step.
+    const third = await makeAgent(owner, { name: "Agent Nova", draft: true });
+    expect(third.status).toBe(402);
+    const after = await resolveAccountPlan(pool, { orgId: org });
+    expect(after.agentsUsed).toBe(1);
+    expect(after.seatsUsed).toBe(2);
+  });
+
+  it("finishing: twice is fine, only owners/admins, never a removed agent; at most 10 being set up at once", async () => {
+    const a = await makeAgent(owner, { name: "Agent Brown", draft: true });
+    const id = a.body.agent.userId as string;
+    expect((await api(member, "POST", `/orgs/${org}/agents/${id}/finish`, {})).status).toBe(403);
+    expect((await api(owner, "POST", `/orgs/${org}/agents/${id}/finish`, {})).status).toBe(200);
+    expect((await api(owner, "POST", `/orgs/${org}/agents/${id}/finish`, {})).status).toBe(200);
+    expect((await api(owner, "DELETE", `/orgs/${org}/agents/${id}`)).status).toBe(200);
+    expect((await api(owner, "POST", `/orgs/${org}/agents/${id}/finish`, {})).status).toBe(404);
+    // A finished agent removed keeps its user row (history names it).
+    expect((await pool.query('SELECT 1 FROM "user" WHERE id = $1', [id])).rowCount).toBe(1);
+
+    for (let i = 0; i < 10; i++) expect((await makeAgent(owner, { name: `Draft ${i}`, draft: true })).status).toBe(201);
+    const eleventh = await makeAgent(owner, { name: "Draft 10", draft: true });
+    expect(eleventh.status).toBe(409);
+    expect(eleventh.body.code).toBe("too_many_drafts");
+  });
+
+  it("cancelling after its board, groups and group raise marks were set leaves nothing behind", async () => {
+    const folder = await seedFolder(vault, null, "Plans", "Plans");
+    const made = await api(owner, "POST", `/orgs/${org}/groups`, { name: "Writers" });
+    const group = ((await made.json()) as { id: string }).id;
+    const d = await makeAgent(owner, { name: "Agent Echo", draft: true, groupIds: [group] });
+    const id = d.body.agent.userId as string;
+    const bulk = await api(owner, "POST", `/orgs/${org}/access/bulk`, {
+      resources: [{ resourceType: "folder", resourceId: folder }],
+      audience: { type: "users", userIds: [id] }, mode: "open",
+    });
+    expect(bulk.status).toBeLessThan(300);
+    expect((await pool.query("SELECT 1 FROM shares WHERE principal_id = $1 AND resource_id = $2", [id, folder])).rowCount).toBe(1);
+    await pool.query(
+      `INSERT INTO access_group_raises (group_id, user_id, organization_id, resource_type, resource_id)
+       VALUES ($1, $2, $3, 'vault', $3)`,
+      [group, id, org],
+    );
+    expect((await api(owner, "DELETE", `/orgs/${org}/agents/${id}`)).status).toBe(200);
+    for (const [sql, args] of [
+      ['SELECT 1 FROM "user" WHERE id = $1', [id]],
+      ['SELECT 1 FROM member WHERE "userId" = $1', [id]],
+      ["SELECT 1 FROM agent_accounts WHERE user_id = $1", [id]],
+      ["SELECT 1 FROM shares WHERE principal_type = 'user' AND principal_id = $1", [id]],
+      ["SELECT 1 FROM access_group_members WHERE user_id = $1", [id]],
+      ["SELECT 1 FROM access_group_raises WHERE user_id = $1", [id]],
+    ] as const) {
+      expect((await pool.query(sql, args as unknown as string[])).rowCount, sql).toBe(0);
+    }
+  });
+
+  it("Team and the older per-vault plan: an agent being set up takes no seat and blocks no invite", async () => {
+    const account = (await pool.query("SELECT billing_account_id FROM billing_account_orgs WHERE organization_id = $1", [org])).rows[0].billing_account_id;
+    await pool.query(
+      `INSERT INTO subscriptions (organization_id, billing_account_id, provider, provider_customer_id,
+         provider_subscription_id, plan, status, current_period_end, cancel_at_period_end,
+         interval, amount, currency, seats, list_amount)
+       VALUES ($1, $2, 'polar', 'cus_drafts', 'sub_drafts', 'team', 'active', now() + interval '30 days', false,
+         'month', 3000, 'usd', 3, 3000)`,
+      [org, account],
+    );
+    const before = await resolveAccountPlan(pool, { orgId: org });
+    const d = await makeAgent(owner, { name: "Agent Sage", draft: true });
+    expect(d.status).toBe(201);
+    const mid = await resolveAccountPlan(pool, { orgId: org });
+    expect(mid.seatsUsed).toBe(before.seatsUsed);
+    const usage = (await (await api(owner, "GET", "/billing/account/usage")).json()) as any;
+    expect(JSON.stringify(usage)).not.toContain(d.body.agent.userId);
+    // The last seat goes to an invite; the agent being set up can't then finish.
+    const invite = await api(owner, "POST", `/orgs/${org}/invitations`, { emails: ["third@agents.test"] });
+    expect(invite.status).toBeLessThan(300);
+    const late = await api(owner, "POST", `/orgs/${org}/agents/${d.body.agent.userId}/finish`, {});
+    expect(late.status).toBe(402);
+    expect(((await late.json()) as any).code).toBe("seat_limit_reached");
+    // The older per-vault plan counts members; one being set up is not one.
+    expect((await seatCount(org)).members).toBe(before.seatsUsed);
   });
 
   it("Team: an agent takes a seat, and a full account refuses both agents and invites", async () => {

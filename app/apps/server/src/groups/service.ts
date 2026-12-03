@@ -109,7 +109,10 @@ export async function listGroups(orgId: string, viewerId: string, db: Db = defau
       [orgId],
     ),
     db.query<{ group_id: string; user_id: string }>(
-      `SELECT group_id, user_id FROM access_group_members WHERE organization_id = $1 ORDER BY added_at`,
+      `SELECT group_id, user_id FROM access_group_members gm
+        WHERE organization_id = $1
+          AND NOT EXISTS (SELECT 1 FROM agent_accounts d WHERE d.user_id = gm.user_id AND d.draft_since IS NOT NULL)
+        ORDER BY added_at`,
       [orgId],
     ),
     db.query<{ group_id: string; invitation_id: string; email: string }>(

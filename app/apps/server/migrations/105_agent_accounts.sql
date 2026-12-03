@@ -16,7 +16,11 @@ CREATE TABLE agent_accounts (
   organization_id TEXT NOT NULL,
   created_by      TEXT,
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-  removed_at      TIMESTAMPTZ
+  removed_at      TIMESTAMPTZ,
+  -- Set while the Add agent window is still open: nobody else sees it, it
+  -- gets no keys, and finishing clears it. An unfinished one over an hour old
+  -- is deleted the next time someone adds an agent to the vault.
+  draft_since     TIMESTAMPTZ
 );
 CREATE INDEX agent_accounts_org ON agent_accounts (organization_id) WHERE removed_at IS NULL;
 

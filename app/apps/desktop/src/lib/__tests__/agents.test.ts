@@ -1,11 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../api";
-import { AGENT_ACCESS_OPTIONS, agentErrorMessage, agentNameProblem } from "../agents";
+import { AGENT_ACCESS_OPTIONS, AGENT_NAME_IDEAS, agentErrorMessage, agentNameProblem, pickAgentName } from "../agents";
 
 describe("agent accounts (#435)", () => {
-  it("names: required, at most 60 characters", () => {
-    expect(agentNameProblem("")).toBe("Give the agent a name.");
-    expect(agentNameProblem("   ")).toBe("Give the agent a name.");
+  it("suggested names: never one the vault has; numbered once every idea is used", () => {
+    for (let seed = 0; seed < 50; seed++) {
+      const taken = AGENT_NAME_IDEAS.filter((_, i) => (i * 7 + seed) % 3 === 0).map((n) => n.toUpperCase());
+      const picked = pickAgentName(taken, () => (seed * 0.137) % 1);
+      expect(AGENT_NAME_IDEAS).toContain(picked);
+      expect(taken.map((t) => t.toLowerCase())).not.toContain(picked.toLowerCase());
+    }
+    const all = [...AGENT_NAME_IDEAS, "Agent Brown 2"];
+    expect(pickAgentName(all, () => 0)).toBe("Agent Brown 3");
+    for (const n of AGENT_NAME_IDEAS) expect(agentNameProblem(n)).toBeNull();
+  });
+
+  it("names: empty means the suggestion, at most 60 characters", () => {
+    expect(agentNameProblem("")).toBeNull();
+    expect(agentNameProblem("   ")).toBeNull();
     expect(agentNameProblem("Research agent")).toBeNull();
     expect(agentNameProblem("x".repeat(60))).toBeNull();
     expect(agentNameProblem("x".repeat(61))).toMatch(/60/);

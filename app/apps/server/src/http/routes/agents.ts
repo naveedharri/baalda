@@ -9,6 +9,8 @@ import {
   requireAgent,
   requireAgentManager,
   retireAgent,
+  finishAgent,
+  discardDraftAgent,
 } from "../../agents/service.js";
 import { GroupError } from "../../groups/service.js";
 import { AccessManagementError } from "../../permissions/access-management.js";
@@ -75,12 +77,26 @@ export function createAgentRoutes(deps: OrgDeps): Hono {
       if ("res" in g) return g.res;
       const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
       const agent = await createAgent(
-        { orgId: g.orgId, actorId: g.session.userId, name: body.name, access: body.access, groupIds: body.groupIds },
+        { orgId: g.orgId, actorId: g.session.userId, name: body.name, access: body.access, groupIds: body.groupIds, draft: body.draft === true },
         accessDeps,
       );
-      // Teammates' rosters refresh, as when someone joins.
-      void announceMemberJoined(g.orgId, agent.name);
+      // Teammates' rosters refresh, as when someone joins (an unfinished one
+      // stays out of sight until it is finished).
+      if (body.draft !== true) void announceMemberJoined(g.orgId, agent.name);
       return c.json({ agent }, 201);
+    } catch (e) {
+      return fail(c, e);
+    }
+  });
+
+  // The Add agent window's last step: the agent appears for everyone.
+  app.post("/orgs/:orgId/agents/:agentId/finish", async (c) => {
+    try {
+      const g = await guard(c, { agent: true });
+      if ("res" in g) return g.res;
+      const agent = await finishAgent({ orgId: g.orgId, actorId: g.session.userId, agentId: g.agentId });
+      void announceMemberJoined(g.orgId, agent.name);
+      return c.json({ agent });
     } catch (e) {
       return fail(c, e);
     }
@@ -101,6 +117,11 @@ export function createAgentRoutes(deps: OrgDeps): Hono {
     try {
       const g = await guard(c, { agent: true });
       if ("res" in g) return g.res;
+      if ((await requireAgent(g.orgId, g.agentId)).draft) {
+        // Never finished: no keys, nobody saw it. Gone without a trace.
+        await discardDraftAgent(g.orgId, g.agentId);
+        return c.json({ removed: true });
+      }
       await revokeMembership(deps, g.orgId, g.agentId, "removed", g.session.userId);
       await retireAgent(g.orgId, g.agentId);
       await onMembershipTrimmed(pool, g.orgId);
@@ -126,6 +147,9 @@ export function createAgentRoutes(deps: OrgDeps): Hono {
     try {
       const g = await guard(c, { agent: true });
       if ("res" in g) return g.res;
+      if ((await requireAgent(g.orgId, g.agentId)).draft) {
+        return c.json({ error: "agent_not_finished", code: "agent_not_finished", message: "Finish adding the agent first" }, 409);
+      }
       const body = (await c.req.json().catch(() => ({}))) as { name?: unknown };
       const raw = typeof body.name === "string" ? body.name.trim() : "";
       const name = (raw || "Agent key").slice(0, KEY_NAME_MAX);

@@ -54,7 +54,7 @@ export async function accountUsage(db: Queryable, accountId: string): Promise<Ac
   // (the plan's `seatsUsed` says so); here they are listed separately.
   const { rows: people } = await db.query<{ n: number; a: number }>(
     `SELECT count(DISTINCT m."userId") FILTER (WHERE a.user_id IS NULL)::int AS n,
-            count(DISTINCT m."userId") FILTER (WHERE a.user_id IS NOT NULL)::int AS a
+            count(DISTINCT m."userId") FILTER (WHERE a.user_id IS NOT NULL AND a.draft_since IS NULL)::int AS a
        FROM billing_account_orgs bao
        JOIN member m ON m."organizationId" = bao.organization_id
        LEFT JOIN agent_accounts a ON a.user_id = m."userId"

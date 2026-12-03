@@ -153,7 +153,8 @@ export async function seatCount(
   db: Queryable = defaultPool,
 ): Promise<{ members: number; pendingInvitations: number }> {
   const { rows: memberRows } = await db.query<{ count: string }>(
-    `SELECT count(*)::int AS count FROM member WHERE "organizationId" = $1`,
+    `SELECT count(*)::int AS count FROM member m WHERE m."organizationId" = $1
+        AND NOT EXISTS (SELECT 1 FROM agent_accounts d WHERE d.user_id = m."userId" AND d.draft_since IS NOT NULL)`,
     [orgId],
   );
   const { rows: inviteRows } = await db.query<{ count: string }>(

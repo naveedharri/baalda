@@ -2932,10 +2932,20 @@ export class ApiClient {
   /** `access`: its own whole-vault level; `groupIds`: groups it joins (one or the other). */
   async createAgent(
     orgId: string,
-    body: { name: string; access?: "none" | "view" | "edit"; groupIds?: string[] },
+    body: { name: string; access?: "none" | "view" | "edit"; groupIds?: string[]; draft?: boolean },
   ): Promise<AgentAccount> {
     const { data } = await this.request<{ agent: AgentAccount }>("POST", `/api/orgs/${encodeURIComponent(orgId)}/agents`, { body });
     rememberAgent(data.agent.userId, true);
+    return data.agent;
+  }
+
+  /** Finish an agent made with `draft: true`: from now on everyone sees it. */
+  async finishAgent(orgId: string, agentId: string): Promise<AgentAccount> {
+    const { data } = await this.request<{ agent: AgentAccount }>(
+      "POST",
+      `/api/orgs/${encodeURIComponent(orgId)}/agents/${encodeURIComponent(agentId)}/finish`,
+      { body: {} },
+    );
     return data.agent;
   }
 

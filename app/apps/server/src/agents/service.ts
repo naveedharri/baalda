@@ -58,16 +58,23 @@ export async function requireAgentManager(orgId: string, actorId: string, db: Db
   }
 }
 
-/** A live agent of this vault, else 404. */
-export async function requireAgent(orgId: string, agentId: string, db: Db = defaultPool): Promise<void> {
-  const { rows } = await db.query(
-    `SELECT 1 FROM agent_accounts a
+/** A live agent of this vault (finished or still being set up), else 404. */
+export async function requireAgent(orgId: string, agentId: string, db: Db = defaultPool): Promise<{ draft: boolean }> {
+  const { rows } = await db.query<{ draft: boolean }>(
+    `SELECT (a.draft_since IS NOT NULL) AS draft FROM agent_accounts a
        JOIN member m ON m."userId" = a.user_id AND m."organizationId" = a.organization_id
       WHERE a.user_id = $1 AND a.organization_id = $2 AND a.removed_at IS NULL`,
     [agentId, orgId],
   );
   if (rows.length === 0) throw new AgentError("That agent doesn't exist", 404, "agent_not_found");
+  return { draft: !!rows[0]!.draft };
 }
+
+/** Unfinished agents (the Add agent window was left open or the app closed)
+ *  older than this are deleted the next time an agent is added there. */
+export const AGENT_DRAFT_TTL_MS = 60 * 60 * 1000;
+/** Agents being set up at once in one vault (each holds no seat until finished). */
+export const MAX_DRAFT_AGENTS_PER_VAULT = 10;
 
 export function cleanAgentName(raw: unknown): string {
   const name = typeof raw === "string" ? raw.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim() : "";
@@ -78,7 +85,7 @@ export function cleanAgentName(raw: unknown): string {
   return name;
 }
 
-export async function listAgents(orgId: string, db: Db = defaultPool): Promise<AgentRow[]> {
+export async function listAgents(orgId: string, db: Db = defaultPool, opts: { drafts?: boolean } = {}): Promise<AgentRow[]> {
   const { rows } = await db.query<{
     user_id: string;
     name: string;
@@ -95,9 +102,9 @@ export async function listAgents(orgId: string, db: Db = defaultPool): Promise<A
        JOIN "user" u ON u.id = a.user_id
        JOIN member m ON m."userId" = a.user_id AND m."organizationId" = a.organization_id
        LEFT JOIN "user" cb ON cb.id = a.created_by
-      WHERE a.organization_id = $1 AND a.removed_at IS NULL
+      WHERE a.organization_id = $1 AND a.removed_at IS NULL AND ($2::boolean OR a.draft_since IS NULL)
       ORDER BY lower(u.name), a.user_id`,
-    [orgId],
+    [orgId, !!opts.drafts],
   );
   return rows.map((r) => ({
     userId: r.user_id,
@@ -116,7 +123,7 @@ export async function listAgents(orgId: string, db: Db = defaultPool): Promise<A
  * advisory lock on the account so two at once can't both take the last seat.
  */
 export async function createAgent(
-  input: { orgId: string; actorId: string; name: unknown; access?: unknown; groupIds?: unknown },
+  input: { orgId: string; actorId: string; name: unknown; access?: unknown; groupIds?: unknown; draft?: boolean },
   deps: AccessChangeDeps = {},
   db: Db = defaultPool,
 ): Promise<AgentRow> {
@@ -135,6 +142,15 @@ export async function createAgent(
     throw new AgentError("Choose a level or groups, not both", 400, "access_or_groups");
   }
 
+  // Unfinished agents left behind (a window closed with the app) go first, so
+  // they never hold a seat for long.
+  const stale = await db.query<{ user_id: string }>(
+    `SELECT user_id FROM agent_accounts
+      WHERE organization_id = $1 AND removed_at IS NULL AND draft_since < now() - ($2 || ' milliseconds')::interval`,
+    [input.orgId, String(AGENT_DRAFT_TTL_MS)],
+  );
+  for (const r of stale.rows) await deleteAgentEntirely(input.orgId, r.user_id, db).catch(() => {});
+
   const accountId = await accountIdForOrg(db, input.orgId);
   const userId = randomUUID();
   const client = await db.connect();
@@ -142,12 +158,17 @@ export async function createAgent(
     await client.query("BEGIN");
     await setAuditActor(client, input.actorId);
     await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`agent-seat:${accountId ?? input.orgId}`]);
-    const count = await client.query<{ n: number }>(
-      "SELECT count(*)::int AS n FROM agent_accounts WHERE organization_id = $1 AND removed_at IS NULL",
+    const count = await client.query<{ n: number; drafts: number }>(
+      `SELECT count(*) FILTER (WHERE draft_since IS NULL)::int AS n,
+              count(*) FILTER (WHERE draft_since IS NOT NULL)::int AS drafts
+         FROM agent_accounts WHERE organization_id = $1 AND removed_at IS NULL`,
       [input.orgId],
     );
     if ((count.rows[0]?.n ?? 0) >= MAX_AGENTS_PER_VAULT) {
       throw new AgentError(`A vault can have at most ${MAX_AGENTS_PER_VAULT} agents`, 409, "too_many_agents");
+    }
+    if (input.draft && (count.rows[0]?.drafts ?? 0) >= MAX_DRAFT_AGENTS_PER_VAULT) {
+      throw new AgentError("Finish or close the other Add agent windows first", 409, "too_many_drafts");
     }
     const plan = await resolveAccountPlan(client, { orgId: input.orgId });
     const refused = await checkAgentSeat(client, input.orgId, plan);
@@ -161,8 +182,9 @@ export async function createAgent(
       [userId, name, agentEmail(userId)],
     );
     await client.query(
-      "INSERT INTO agent_accounts (user_id, organization_id, created_by) VALUES ($1, $2, $3)",
-      [userId, input.orgId, input.actorId],
+      `INSERT INTO agent_accounts (user_id, organization_id, created_by, draft_since)
+       VALUES ($1, $2, $3, CASE WHEN $4::boolean THEN now() END)`,
+      [userId, input.orgId, input.actorId, !!input.draft],
     );
     await client.query(
       `INSERT INTO member (id, "organizationId", "userId", role, "createdAt")
@@ -201,9 +223,57 @@ export async function createAgent(
     throw err;
   }
 
-  const [row] = (await listAgents(input.orgId, db)).filter((a) => a.userId === userId);
+  const [row] = (await listAgents(input.orgId, db, { drafts: true })).filter((a) => a.userId === userId);
   if (!row) throw new AgentError("That agent doesn't exist", 404, "agent_not_found");
   return row;
+}
+
+/**
+ * Finish an agent made unfinished (`draft`): from now on teammates see it and it
+ * can get keys. `groupIds`: the groups it joins now, chosen in the window.
+ */
+export async function finishAgent(
+  input: { orgId: string; actorId: string; agentId: string },
+  db: Db = defaultPool,
+): Promise<AgentRow> {
+  await requireAgentManager(input.orgId, input.actorId, db);
+  const { draft } = await requireAgent(input.orgId, input.agentId, db);
+  if (draft) {
+    // An unfinished agent holds no seat, so the seat is checked again here,
+    // under the same lock as creating one (two finishing at once can't both
+    // take the last seat).
+    const accountId = await accountIdForOrg(db, input.orgId);
+    const client = await db.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`agent-seat:${accountId ?? input.orgId}`]);
+      const plan = await resolveAccountPlan(client, { orgId: input.orgId });
+      const refused = await checkAgentSeat(client, input.orgId, plan);
+      if (refused) {
+        const body = agentRefusalBody(refused);
+        throw new AgentError(String(body.message ?? body.error), 402, String(body.code ?? body.error), body);
+      }
+      const done = await client.query(
+        "UPDATE agent_accounts SET draft_since = NULL WHERE user_id = $1 AND organization_id = $2 AND removed_at IS NULL",
+        [input.agentId, input.orgId],
+      );
+      if (done.rowCount === 0) throw new AgentError("That agent doesn't exist", 404, "agent_not_found");
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+  const [row] = (await listAgents(input.orgId, db)).filter((a) => a.userId === input.agentId);
+  if (!row) throw new AgentError("That agent doesn't exist", 404, "agent_not_found");
+  return row;
+}
+
+/** Cancel an unfinished agent: nothing of it stays (no history to keep). */
+export async function discardDraftAgent(orgId: string, agentId: string, db: Db = defaultPool): Promise<void> {
+  await deleteAgentEntirely(orgId, agentId, db);
 }
 
 export async function renameAgent(
@@ -243,6 +313,7 @@ export async function retireAgent(orgId: string, agentId: string, db: Db = defau
 async function deleteAgentEntirely(orgId: string, agentId: string, db: Db): Promise<void> {
   await db.query(`DELETE FROM shares WHERE org_id = $1 AND principal_type = 'user' AND principal_id = $2`, [orgId, agentId]);
   await db.query(`DELETE FROM access_group_members WHERE organization_id = $1 AND user_id = $2`, [orgId, agentId]);
+  await db.query(`DELETE FROM access_group_raises WHERE organization_id = $1 AND user_id = $2`, [orgId, agentId]);
   await db.query(`DELETE FROM member WHERE "organizationId" = $1 AND "userId" = $2`, [orgId, agentId]);
   await db.query(`DELETE FROM "user" WHERE id = $1`, [agentId]);
 }

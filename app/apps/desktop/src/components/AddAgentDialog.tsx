@@ -3,7 +3,7 @@ import type { AccessGroup, AgentAccount, MemberOverview } from "../lib/api";
 import { authManager } from "../lib/auth/authManager";
 import { syncManager } from "../lib/sync/docSession";
 import { groupAccessSummary } from "../lib/groups";
-import { AGENT_NAME_MAX, agentErrorMessage, agentNameProblem } from "../lib/agents";
+import { AGENT_NAME_MAX, agentErrorMessage, agentNameProblem, pickAgentName } from "../lib/agents";
 import { toast } from "../lib/toast";
 import { AsyncButton } from "./AsyncButton";
 import { CheckIcon } from "./CheckIcon";
@@ -14,26 +14,31 @@ import "./AgentAccounts.css";
 /**
  * Add an agent (#435) in two steps, like a new access group, in the same large
  * dialog: 1. its name and (optionally) access groups; 2. what it can open, on
- * its own access board. Next makes the agent with no access of its own and no
- * tokens, so nothing can use it yet; the board's moves change only its access.
- * Add agent finishes; Cancel, Escape or the close button at step 2 removes it
- * again. Its tokens are made next, on its page.
+ * its own access board. Next makes it UNFINISHED on the server (a draft:
+ * nobody else sees it, it can't get tokens), since the board writes access for
+ * a real member; Add agent finishes it. Cancel, Escape or the close button
+ * removes it without a trace. Left empty, the name is a suggested one
+ * ("Agent Brown"). Its tokens are made next, on its page.
  */
 export function AddAgentDialog({
   orgId,
   groups = [],
+  takenNames = [],
   canManageBilling,
   onClose,
   onAdded,
 }: {
   orgId: string;
   groups?: readonly AccessGroup[];
+  /** Names already in the vault, so the suggested name is a new one. */
+  takenNames?: readonly string[];
   canManageBilling: boolean;
   onClose: () => void;
   onAdded: (agent: AgentAccount) => void;
 }) {
   const [step, setStep] = useState<"name" | "access">("name");
   const [name, setName] = useState("");
+  const [suggested] = useState(() => pickAgentName(takenNames));
   const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
   const [touched, setTouched] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -48,19 +53,23 @@ export function AddAgentDialog({
     if (pending.current) void authManager.api.removeAgent(orgId, pending.current).catch(() => {});
   }, [orgId]);
 
-  const trimmed = name.trim();
+  const trimmed = name.trim() || suggested;
   const problem = agentNameProblem(name);
   const vaultId = syncManager.registry.vaultId;
 
+  // Enter and a click can both fire Next: one creation only.
+  const inFlight = useRef(false);
   const next = async () => {
     setTouched(true);
-    if (problem) return;
+    if (problem || inFlight.current) return;
+    inFlight.current = true;
     setError(null);
     try {
       let agent = draft;
       if (!agent) {
         agent = await authManager.api.createAgent(orgId, {
           name: trimmed,
+          draft: true,
           ...(picked.size ? { groupIds: [...picked] } : { access: "none" as const }),
         });
         pending.current = agent.userId;
@@ -80,6 +89,8 @@ export function AddAgentDialog({
       setStep("access");
     } catch (e) {
       setError(agentErrorMessage(e, canManageBilling));
+    } finally {
+      inFlight.current = false;
     }
   };
 
@@ -92,9 +103,15 @@ export function AddAgentDialog({
 
   const finish = async () => {
     if (!draft) return;
-    pending.current = null;
-    toast(`Added ${draft.name}. Make it a token to connect an AI tool.`);
-    onAdded(draft);
+    setError(null);
+    try {
+      const done = await authManager.api.finishAgent(orgId, draft.userId);
+      pending.current = null;
+      toast(`Added ${done.name}. Make it a token to connect an AI tool.`);
+      onAdded(done);
+    } catch (e) {
+      setError(agentErrorMessage(e, canManageBilling));
+    }
   };
 
   const member: MemberOverview | null = draft
@@ -108,7 +125,7 @@ export function AddAgentDialog({
   const close = step === "name" && !draft ? onClose : cancel;
 
   return (
-    <Modal label="Add an agent" onClose={close} className="is-wizard" closeOnBackdrop={step === "name" && !draft}>
+    <Modal label="Add an agent" onClose={close} className={`is-wizard agent-wizard${step === "name" ? " is-compact" : ""}`} closeOnBackdrop={step === "name" && !draft}>
       <div className="invite-head">
         <span className="group-wizard-title">
           <h2 className="confirm-title">Add an agent</h2>
@@ -142,7 +159,7 @@ export function AddAgentDialog({
                 className="group-name-input"
                 value={name}
                 maxLength={AGENT_NAME_MAX}
-                placeholder="e.g. Research agent"
+                placeholder={suggested}
                 aria-label="Agent name"
                 onChange={(e) => setName(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void next(); } }}
@@ -183,7 +200,7 @@ export function AddAgentDialog({
           <>
             <p className="field-hint group-wizard-note">
               Choose what {draft.name} can open. <span className="access-board-intro-drag">Drag</span> things between the
-              columns. It can't use anything until you make it a token, on the next page.
+              columns. Then add it, and make it a token so an AI tool can use it.
             </p>
             <MemberAccessBoard
               key={boardKey}
@@ -199,6 +216,7 @@ export function AddAgentDialog({
               hideIntro
               accessSource={null}
               hasPersonal={false}
+              hideReset
               inGroups={joined.current.size > 0}
             />
           </>
