@@ -183,6 +183,8 @@ interface Device {
   notices: string[];
   /** Serve this listing instead of the live one on the next pass (a stale read). */
   staleListing: ServerBlob[] | null;
+  /** Runs while the next server listing is being read (once). */
+  onList: (() => void) | null;
   failTrash: boolean;
   sync: AttachmentSync;
   /** A fresh AttachmentSync over the same persisted state — an app restart. */
@@ -198,6 +200,7 @@ function device(name: string, server: FakeServer, seed: Record<string, string>, 
     trash: [],
     notices: [],
     staleListing: null,
+    onList: null,
     failTrash: false,
   } as unknown as Device;
   const deps = (): AttachmentSyncDeps => ({
@@ -207,6 +210,9 @@ function device(name: string, server: FakeServer, seed: Record<string, string>, 
     writeLocal: async (p, b) => void d.files.set(p, b),
     writeTreeLocal: async (p, b) => void d.files.set(p, b),
     listServer: async () => {
+      const during = d.onList;
+      d.onList = null;
+      during?.();
       const stale = d.staleListing;
       d.staleListing = null;
       return stale ?? server.list();
@@ -279,6 +285,8 @@ function device(name: string, server: FakeServer, seed: Record<string, string>, 
       const id = d.ids.get(from);
       d.ids.delete(from);
       if (id) d.ids.set(to, id);
+      // As production: `registry.moveFileId` tells the mirror (`noteFileMoved`).
+      if (id) d.sync.noteFileMoved(from, to, id);
       return true;
     },
   });
@@ -311,6 +319,67 @@ describe("AttachmentSync three-way, two devices on one server", () => {
     expect(a.files.has("Old/r.docx")).toBe(false);
     expect(dec(a.files.get("New/r.docx")!)).toBe("V2");
     expect(a.ids.get("New/r.docx")).toBe("D");
+  });
+
+  it("never follows a listing read before this computer's own move back to the old place", async () => {
+    // The person moves a file into a new folder. The pass starts while the
+    // rename's server move is still in flight: its listing names the OLD path,
+    // and the move lands (the row moves, the mirror hears it) before the plan.
+    // Following that listing put the file back and re-created the folder the
+    // person had just emptied (five-app test, 2026-12-04).
+    const server = new FakeServer();
+    server.seed("D", "Old/r.docx", "V1");
+    const a = device("A", server, { "Old/r.docx": "V1" }, { "Old/r.docx": "D" });
+    await a.sync.reconcile();
+
+    a.files.set("New/r.docx", a.files.get("Old/r.docx")!);
+    a.files.delete("Old/r.docx");
+    a.onList = () => {
+      a.staleListing = server.list();
+      server.rows.get("D")!.relPath = "New/r.docx";
+      a.ids.delete("Old/r.docx");
+      a.ids.set("New/r.docx", "D");
+      a.sync.noteFileMoved("Old/r.docx", "New/r.docx", "D");
+    };
+    await a.sync.reconcile();
+    expect(a.files.has("Old/r.docx")).toBe(false);
+    expect(dec(a.files.get("New/r.docx")!)).toBe("V1");
+
+    // The next pass reads the moved row and simply agrees.
+    await a.sync.reconcile();
+    expect([...a.files.keys()]).toEqual(["New/r.docx"]);
+    expect(server.meta("D").relPath).toBe("New/r.docx");
+    expect(server.uploads).toEqual([]);
+  });
+
+  it("a teammate's swap of two same-named files finishes in one pass (two legs per id)", async () => {
+    const server = new FakeServer();
+    server.seed("FA", "A/pic.png", "VA");
+    server.seed("FB", "B/pic.png", "VB");
+    const a = device("A", server, { "A/pic.png": "VA", "B/pic.png": "VB" }, { "A/pic.png": "FA", "B/pic.png": "FB" });
+    await a.sync.reconcile();
+    server.rows.get("FA")!.relPath = "B/pic.png";
+    server.rows.get("FB")!.relPath = "A/pic.png";
+    await a.sync.reconcile();
+    expect(dec(a.files.get("B/pic.png")!)).toBe("VA");
+    expect(dec(a.files.get("A/pic.png")!)).toBe("VB");
+    expect([...a.files.keys()].sort()).toEqual(["A/pic.png", "B/pic.png"]);
+    expect(a.ids.get("B/pic.png")).toBe("FA");
+    expect(a.ids.get("A/pic.png")).toBe("FB");
+    expect(server.uploads).toEqual([]);
+  });
+
+  it("still follows a teammate's move read AFTER an earlier move made here", async () => {
+    const server = new FakeServer();
+    server.seed("D", "Old/r.docx", "V1");
+    const a = device("A", server, { "Old/r.docx": "V1" }, { "Old/r.docx": "D" });
+    await a.sync.reconcile();
+    // A move made here, long settled…
+    a.sync.noteFileMoved("Old/r.docx", "Old/r.docx", "D");
+    // …then a teammate moves it; this listing is fresh.
+    server.rows.get("D")!.relPath = "Elsewhere/r.docx";
+    await a.sync.reconcile();
+    expect([...a.files.keys()]).toEqual(["Elsewhere/r.docx"]);
   });
 
   it("the production flip converges: an upgraded pair with no bases settles on the server's version", async () => {

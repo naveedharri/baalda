@@ -717,7 +717,17 @@ export class BinaryDeleteQueue {
       // A REFUSAL (not the creator, view-only, …) will be refused again: put
       // the old name back, so the disk agrees with the server for everyone.
       const status = errStatus(e);
-      if (status !== null && [400, 402, 403, 409, 429].includes(status) && this.deps.revertMove) {
+      // Except `path_folder_mismatch`: the new place's folder is not on the
+      // server YET (a folder made a moment ago, registered by the next pull).
+      // That is "too early", not "no". Put back, it re-created a folder the
+      // person had just deleted, with the old file in it, and took the new copy
+      // away: deleting a folder and adding the same picture elsewhere within a
+      // second or two (a copy-then-delete move, as Finder does across disks)
+      // undid both (five-app test, 2026-12-04). The candidate waits instead; if
+      // its windows run out, the blob mirror's offline-rename pairing moves the
+      // row once the folder is there (nothing is deleted either way).
+      const tooEarly = status === 400 && errCode(e) === "path_folder_mismatch";
+      if (!tooEarly && status !== null && [400, 402, 403, 409, 429].includes(status) && this.deps.revertMove) {
         if (await this.deps.revertMove(from, to)) {
           const code = errCode(e);
           this.deps.notify?.(renameRefusedMessage(from, false, code, status), "error");

@@ -28,6 +28,19 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   in under a second.
 - **The backlinks card stays inside the window (#442)** and lists each linking note once.
 - **Keyboard shortcuts work as soon as the window is in front**, without a first click, after opening or reloading.
+- **MCP: Can edit everything reaches the top of the vault.** Someone on Can edit everything (a person or an agent)
+  can now create notes and folders at the top level over MCP, as in the app. Before, only owners and admins could.
+- **Moving a picture by copying it and deleting the old folder no longer undoes itself.** When a file's
+  folder was deleted and the same file appeared in a new folder within a few seconds (a copy-then-delete
+  move, as across disks), the deleted folder and file came back and the new copy disappeared. Files moved
+  into a brand-new folder now register that folder first, and a sync pass never moves a file back to
+  where it was just moved from.
+- **A deleted folder no longer comes back when a picture in it was still downloading.** A download
+  that failed (a slow connection, or the folder deleted meanwhile) left the folder it had made, empty; the
+  app then registered it as a new folder and it came back on everyone's computer. A failed download now
+  removes the empty folders it made.
+- **MCP names files where they are now.** `list_attachments`, `read_attachment_text` and file hits in `search_notes`
+  gave a renamed or moved file's old path, so reading it by its real path failed.
 - **Home and pinned rows line up with the notes below:** the same ⋯ in the same place, and the Home row has no grey
   background, with the same hover colour as the other rows.
 - **Attachment downloads no longer overload the server (#343).** Opening an `attachments/` file uses the same

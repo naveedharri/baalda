@@ -7581,6 +7581,17 @@ export class VaultRegistry {
     return this.trackRegistration(this.registerFolderNow(relPath, name));
   }
 
+  /**
+   * Registers the folders above `relPath` the server does not know yet, so a
+   * FILE can be registered or moved into a folder made a moment ago — the rule
+   * a note move already follows (#410). Without it the server answered
+   * `path_folder_mismatch` until the watcher's pull registered the folder,
+   * which a braked pull put off for up to a minute.
+   */
+  ensureParentFolders(relPath: string): Promise<void> {
+    return this.ensureFolderChain(parentDir(relPath));
+  }
+
   /** Registers every folder of `dir` the server does not know yet, top-down. */
   private async ensureFolderChain(dir: string): Promise<void> {
     if (!dir) return;
