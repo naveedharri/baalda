@@ -48,6 +48,7 @@ import {
   type Organization,
   type SessionInfo,
   type Share,
+  type SocialProvider,
   type CheckpointSchedule,
   type VaultCheckpoint,
   type UnsyncResult,
@@ -822,7 +823,9 @@ interface AppStore {
    *  it); omitted, the restore starts its own. */
   initAuth: (opts?: { session?: Promise<SessionInfo | null> }) => Promise<void>;
   signIn: (email: string, password: string) => Promise<void>;
-  signInWithGoogle: () => Promise<void>;
+  /** "Continue with Google / Microsoft": the browser flow, then the same
+   *  landing as an email sign-in. */
+  signInWithProvider: (provider: SocialProvider) => Promise<void>;
   signUp: (name: string, email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
   /**
@@ -3636,15 +3639,15 @@ export const useStore = create<AppStore>((set, get) => ({
     }
   },
 
-  signInWithGoogle: async () => {
+  signInWithProvider: async (provider) => {
     set({ authError: null });
     // This flow owns the session from here: a detached `initAuth` still
     // restoring the previous one must not land its state on top of ours.
     ++authInitGen;
     // Errors (incl. the loopback timeout on an abandoned flow) propagate to the
     // caller, which decides whether to surface them — a cancelled/superseded flow
-    // must NOT flash a late error. See AuthDialog.googleSignIn.
-    await authManager.signInWithGoogle();
+    // must NOT flash a late error. See AuthDialog.socialSignIn.
+    await authManager.signInWithProvider(provider);
     const session = await authManager.currentSession();
     set({ session, authStatus: session ? "signed-in" : "signed-out" });
     if (session) {

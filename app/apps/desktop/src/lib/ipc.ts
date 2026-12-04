@@ -1223,7 +1223,7 @@ export const saveTextFile = (path: string, contents: string) =>
 
 // ---- Google OAuth loopback (spec 04 §7) -----------------------------------
 // The Rust core runs a one-shot 127.0.0.1 listener that catches the browser
-// redirect at the end of Google sign-in. `listen` returns the ephemeral port
+// redirect at the end of Google / Microsoft sign-in. `listen` returns the ephemeral port
 // (so the caller can build the callback URL); `await` blocks until the redirect
 // lands and resolves with the one-time handoff code.
 

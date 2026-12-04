@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
-import { DEFAULT_SERVER_URL } from "../lib/api";
+import { DEFAULT_SERVER_URL, type SocialProvider } from "../lib/api";
 import { authManager } from "../lib/auth/authManager";
 import {
   type AuthStep,
@@ -9,7 +9,12 @@ import {
   normalizeServerUrl,
   serverHost,
 } from "../lib/auth/serverChoice";
-import { isInvalidCredentials, signInErrorCopy } from "../lib/auth/signInErrorCopy";
+import {
+  isInvalidCredentials,
+  signInErrorCopy,
+  socialSignInErrorMessage,
+  type SocialLabel,
+} from "../lib/auth/signInErrorCopy";
 import { readServerChoice, writeServerChoice } from "../lib/prefs";
 import {
   initialEmail,
@@ -50,6 +55,24 @@ function GoogleGlyph() {
     </svg>
   );
 }
+
+/** Microsoft's four-square mark for the OAuth button. */
+function MicrosoftGlyph() {
+  return (
+    <svg viewBox="0 0 21 21" width="18" height="18" aria-hidden="true">
+      <path fill="#F25022" d="M1 1h9v9H1z" />
+      <path fill="#7FBA00" d="M11 1h9v9h-9z" />
+      <path fill="#00A4EF" d="M1 11h9v9H1z" />
+      <path fill="#FFB900" d="M11 11h9v9h-9z" />
+    </svg>
+  );
+}
+
+/** The "Continue with …" buttons, in the order the card shows them. */
+const SOCIAL_SIGN_INS: { id: SocialProvider; label: SocialLabel; Glyph: typeof GoogleGlyph }[] = [
+  { id: "google", label: "Google", Glyph: GoogleGlyph },
+  { id: "microsoft", label: "Microsoft", Glyph: MicrosoftGlyph },
+];
 
 /** Cloud mark for the managed-service card. */
 function CloudGlyph() {
@@ -151,13 +174,19 @@ export function AuthDialog({
   // their inbox.
   const [resetSent, setResetSent] = useState<string | null>(null);
   const [resetError, setResetError] = useState<string | null>(null);
-  // Google sign-in runs in the system browser and the app just waits for the
-  // loopback handoff (up to a 3-min timeout). Its own busy flag lets us show a
-  // "waiting for your browser" state instead of a silently disabled button.
-  const [googleBusy, setGoogleBusy] = useState(false);
-  // Google is only offered when the server is configured for it; ask on open
+  // Google/Microsoft sign-in runs in the system browser and the app just waits
+  // for the loopback handoff (up to a 3-min timeout). Which one is running lets
+  // us show "waiting for your browser" on that button instead of a silently
+  // disabled card.
+  const [socialBusy, setSocialBusy] = useState<SocialProvider | null>(null);
+  // Each is offered only when the server is configured for it; ask on open
   // (and whenever the server changes) so a self-host without creds hides it.
-  const [googleAvailable, setGoogleAvailable] = useState(false);
+  const [socialOffered, setSocialOffered] = useState<SocialProvider[]>([]);
+  // DISABLE_PASSWORD_SIGNUP on the server: no Sign up tab, new people use the
+  // buttons. Assumed on until the server says otherwise (older servers never do).
+  const [passwordSignUp, setPasswordSignUp] = useState(true);
+  const socialButtons = SOCIAL_SIGN_INS.filter((s) => socialOffered.includes(s.id));
+  const socialLabels = socialButtons.map((s) => s.label);
   // Same probe, same fail-closed rule: a server that cannot send email must not
   // offer "Forgot password?", or the link is a promise nothing keeps.
   const [resetAvailable, setResetAvailable] = useState(false);
@@ -234,6 +263,12 @@ export function AuthDialog({
     setEmail(invitePrompt.email);
   }, [invitePrompt?.id]);
 
+  // A server that takes no new password accounts has no sign-up form to show,
+  // whatever opened the card on it (an invitation, the welcome screen's Join).
+  useEffect(() => {
+    if (!passwordSignUp && mode === "sign-up") setMode("sign-in");
+  }, [passwordSignUp, mode]);
+
   const chooseManaged = async () => {
     setServerError(null);
     writeServerChoice("managed");
@@ -289,7 +324,11 @@ export function AuthDialog({
       .getAuthMethods()
       .then((m) => {
         if (cancelled) return;
-        setGoogleAvailable(m.google);
+        setSocialOffered([
+          ...(m.google ? (["google"] as const) : []),
+          ...(m.microsoft ? (["microsoft"] as const) : []),
+        ]);
+        setPasswordSignUp(m.passwordSignUp !== false);
         setResetAvailable(m.passwordReset);
       })
       .catch(() => {});
@@ -393,34 +432,36 @@ export function AuthDialog({
     setMode("sign-in");
   };
 
-  // Each Google attempt gets a generation number. Cancelling (or starting a new
-  // attempt) bumps it, so when an abandoned flow finally rejects — the loopback
-  // listener waits out its ~3-min timeout — we can drop that stale result instead
-  // of flashing a "timed out" error at someone who already moved on.
-  const googleFlow = useRef(0);
+  // Each Google/Microsoft attempt gets a generation number. Cancelling (or
+  // starting a new attempt) bumps it, so when an abandoned flow finally rejects
+  // — the loopback listener waits out its ~3-min timeout — we can drop that
+  // stale result instead of flashing a "timed out" error at someone who already
+  // moved on.
+  const socialFlow = useRef(0);
 
-  const googleSignIn = async () => {
-    const flow = ++googleFlow.current;
+  const socialSignIn = async (provider: SocialProvider, label: SocialLabel) => {
+    const flow = ++socialFlow.current;
     useStore.setState({ authError: null });
-    setGoogleBusy(true);
+    setSocialBusy(provider);
     try {
-      await useStore.getState().signInWithGoogle();
+      await useStore.getState().signInWithProvider(provider);
     } catch (e) {
-      if (flow === googleFlow.current) {
-        useStore.setState({ authError: e instanceof Error ? e.message : String(e) });
+      if (flow === socialFlow.current) {
+        const raw = e instanceof Error ? e.message : String(e);
+        useStore.setState({ authError: socialSignInErrorMessage(raw, label) });
       }
       // else: cancelled or superseded — the user isn't waiting on this anymore.
     } finally {
-      if (flow === googleFlow.current) setGoogleBusy(false);
+      if (flow === socialFlow.current) setSocialBusy(null);
     }
   };
 
   // Stop waiting on the browser and return to the form so the user can retry or
   // sign in with email instead. The abandoned loopback listener harmlessly times
   // out on its own; its late result is ignored via the generation check above.
-  const cancelGoogleSignIn = () => {
-    googleFlow.current++;
-    setGoogleBusy(false);
+  const cancelSocialSignIn = () => {
+    socialFlow.current++;
+    setSocialBusy(null);
     useStore.setState({ authError: null });
   };
 
@@ -567,11 +608,14 @@ export function AuthDialog({
             {invitePrompt && (
               <p className="auth-invite-lede">
                 <strong>{invitePrompt.inviterName ?? "A teammate"}</strong> invited you to
-                join <strong>{invitePrompt.organizationName}</strong>. Sign in (or create an
-                account) with <strong>{invitePrompt.email}</strong> to accept.
+                join <strong>{invitePrompt.organizationName}</strong>.{" "}
+                {passwordSignUp ? "Sign in (or create an account)" : "Sign in"} with{" "}
+                <strong>{invitePrompt.email}</strong> to accept.
               </p>
             )}
-            {mode !== "reset" && (
+            {/* No Sign up tab when the server takes no new password accounts:
+                one tab alone is no choice, so the control goes entirely. */}
+            {mode !== "reset" && passwordSignUp && (
               <div className="segmented">
                 <button
                   className={mode === "sign-in" ? "active" : ""}
@@ -590,26 +634,38 @@ export function AuthDialog({
               </div>
             )}
 
-            {mode !== "reset" && googleAvailable && (
+            {mode !== "reset" && socialButtons.length > 0 && (
               <>
-                <button
-                  type="button"
-                  className="oauth-btn google"
-                  onClick={() => void googleSignIn()}
-                  disabled={busy || googleBusy}
-                  aria-busy={googleBusy}
-                >
-                  <GoogleGlyph />
-                  <span>
-                    {googleBusy ? "Waiting for your browser…" : "Continue with Google"}
-                  </span>
-                  {googleBusy && <Spinner size="xs" tone="neutral" />}
-                </button>
-                {googleBusy && (
+                {socialButtons.map(({ id, label, Glyph }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={`oauth-btn ${id}`}
+                    onClick={() => void socialSignIn(id, label)}
+                    disabled={busy || socialBusy != null}
+                    aria-busy={socialBusy === id}
+                  >
+                    <Glyph />
+                    <span>
+                      {socialBusy === id ? "Waiting for your browser…" : `Continue with ${label}`}
+                    </span>
+                    {socialBusy === id && <Spinner size="xs" tone="neutral" />}
+                  </button>
+                ))}
+                {socialBusy != null && (
                   <p className="auth-hint">
-                    <button type="button" className="link-btn" onClick={cancelGoogleSignIn}>
+                    <button type="button" className="link-btn" onClick={cancelSocialSignIn}>
                       Cancel
                     </button>
+                  </p>
+                )}
+                {!passwordSignUp && socialBusy == null && (
+                  <p className="auth-hint auth-social-note">
+                    New here? Use{" "}
+                    {socialButtons.length === 1
+                      ? `Continue with ${socialButtons[0].label}`
+                      : "one of the buttons above"}
+                    .
                   </p>
                 )}
                 <div className="auth-divider">
@@ -733,7 +789,7 @@ export function AuthDialog({
                 <button
                   className={`primary${busy ? " is-busy" : ""}`}
                   type="submit"
-                  disabled={busy || googleBusy || signInLocked}
+                  disabled={busy || socialBusy != null || signInLocked}
                   aria-busy={busy || undefined}
                 >
                   <span className="async-btn-label">
@@ -774,7 +830,7 @@ export function AuthDialog({
             {mode !== "reset" && authError && !signInLocked && (() => {
               const copy = mode === "sign-in"
                 ? signInErrorCopy(authError, {
-                    googleEnabled: googleAvailable,
+                    socialLabels,
                     attempts: failedSignIns[email.trim().toLowerCase()] ?? 0,
                   })
                 : { message: authError, hint: null };

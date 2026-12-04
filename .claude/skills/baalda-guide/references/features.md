@@ -293,11 +293,18 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
 
 ## Accounts and security
 
-- Email + password accounts (argon2id hashing). Google sign-in is available when the server has
-  it configured (the managed service does). **Forgot password?** on the sign-in screen emails a
+- Email + password accounts (argon2id hashing). **Continue with Google** and **Continue with
+  Microsoft** (work, school or personal Microsoft accounts) are available when the server has them
+  configured. A self-hosted server can limit Microsoft sign-in to its own company, and can turn off
+  new password accounts so new people join only with Google or Microsoft (existing passwords keep
+  working). A Microsoft sign-in joins an existing account with the same email only when Microsoft
+  vouches for the address (always for a personal Microsoft account; for a work account when its
+  company owns the email's domain); otherwise it asks the person to sign in the way they did before.
+  One email is one account: Password, Google and Microsoft are different ways into it, and Account
+  Settings → Profile → Sign-in lists the ways that work for that account. **Forgot password?** on the sign-in screen emails a
   one-hour reset link when the server has email configured (the managed service does; a
-  self-hosted server needs `EMAIL_FROM` + SMTP or Resend). An account created with Google can use
-  the same link to set a password. Sign-up sends a confirmation email but it isn't required to
+  self-hosted server needs `EMAIL_FROM` + SMTP or Resend). An account created with Google or Microsoft
+  can use the same link to set a password. Sign-up sends a confirmation email but it isn't required to
   sign in yet. No two-factor authentication.
 - Session token lives in the operating system keychain, never in a file.
 - Server stores binary sync records, not `.md` files, and synced notes are **encrypted at rest**: each synced vault has its own AES-256 key held only on
@@ -333,7 +340,7 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   later in Account settings → Connection. An account belongs to one server, so the sign-in form
   always names the server it is signing you in to. Admins can send teammates one link,
   `https://<your-server>/open/connect`, which opens the app and asks them to confirm.
-  No plan limits, and Google sign-in / billing are optional switches.
+  No plan limits, and Google / Microsoft sign-in and billing are optional switches.
 - **Managed server** at `https://api.baalda.com` (the default in the app). Same code as the
   self-hosted server. It is live and self-serve today: a team can sign up, sync and collaborate
   right away on Free, and upgrade to Team from inside the app when they need more people.
@@ -370,5 +377,6 @@ use their own name.
 ## Roadmap (Planned, not shipped)
 
 From `docs/STATUS.md` Phase 4: rich WYSIWYG editing, vector/hybrid search, AI as a live CRDT
-peer, end-to-end encryption, OAuth beyond Google, iOS. Also not built: comments and mentions,
+peer, end-to-end encryption, single sign-on beyond Google and Microsoft (Okta, Keycloak and other
+OIDC providers), Microsoft group-based access and automatic removal of people a company disables, iOS. Also not built: comments and mentions,
 plugins, Office file import.

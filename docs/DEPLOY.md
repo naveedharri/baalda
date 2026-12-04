@@ -207,8 +207,8 @@ check it shows five lines — pasting twice silently leaves duplicates.
 `${{secret(32)}}` is what makes the template safe to publish at all — a literal
 secret baked into a public template would let anyone mint a sync token for any
 note on every instance deployed from it. Billing stays off
-(so there are **no** vault or member limits), Google sign-in stays hidden until
-you add OAuth credentials, and Redis is only needed to run several instances.
+(so there are **no** vault or member limits), Google and Microsoft sign-in stay
+hidden until you add their credentials ([Sign in with Google or Microsoft](#sign-in-with-google-or-microsoft)), and Redis is only needed to run several instances.
 
 Once it's up, open the desktop app: its first-run step asks whether your notes
 live on the managed service or **your own server**, and the generated
@@ -375,6 +375,10 @@ confirm `/health` and a real sync round-trip, then promote.
 | `HOCUSPOCUS_PORT` | no | `3011` | Legacy dedicated Hocuspocus port, used in local dev and by older clients. Not required in production. |
 | `SYNC_TOKEN_TTL_SECONDS` | no | `600` | Per-doc sync JWT lifetime. |
 | `COMPACTION_THRESHOLD` | no | `50` | Number of pending CRDT updates before the server compacts into a snapshot. |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | no | unset | Turns on **Continue with Google** ([Sign in with Google or Microsoft](#sign-in-with-google-or-microsoft)). |
+| `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` | no | unset | Turns on **Continue with Microsoft** (same section). |
+| `MICROSOFT_TENANT_ID` | no | `common` | Which Microsoft accounts may sign in: `common` (work and personal), `organizations` (work only), `consumers` (personal only), or your company's tenant id to let only your own staff in. |
+| `DISABLE_PASSWORD_SIGNUP` | no | `false` | `true`: no new email+password accounts; new people use Google or Microsoft. Existing passwords keep working. |
 | `CORS_ORIGINS` | no | unset | Comma-separated list of allowed origins, if you serve a web client from a different origin. |
 | `OPENAI_API_KEY` | no | unset | Optional upgrade path for semantic search embeddings; the server works fully offline without it. |
 | `REDIS_URL` | no | unset | **Multi-instance only.** Unset ⇒ single-instance (in-memory fanout), which is the default and covers hundreds of concurrent users. Set ⇒ the vault replication channel and the Hocuspocus editing path both fan out via Redis so N instances stay consistent (spec 05 §5). |
@@ -657,6 +661,65 @@ video larger than `MAX_BLOB_BYTES` (so it can only have gone direct to the
 bucket) from a packaged app, confirm a second device downloads it, and watch the
 server's RSS stay flat while it transfers.
 
+## Sign in with Google or Microsoft
+
+Both are optional and work the same way: set a provider's client id and secret
+and the desktop shows **Continue with Google** / **Continue with Microsoft**
+(on the sign-in card and on the `/oauth/login` page that AI tools use to
+connect). Leave them unset and the buttons stay hidden. Email and password always
+work.
+
+**Google:** create an OAuth "Web application" client in the Google Cloud console
+with the redirect URI `https://<your-server>/api/auth/callback/google`, then set
+`GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
+
+**Microsoft (work or school, and personal accounts):**
+
+1. In the Microsoft Entra admin center, go to **App registrations → New
+   registration**. For "Supported account types", choose:
+   - **This organizational directory only** to let only your own company's staff
+     in. Then set `MICROSOFT_TENANT_ID` to your tenant id (the GUID on the app's
+     Overview page).
+   - **Any organizational directory and personal Microsoft accounts** to let
+     anyone in. Leave `MICROSOFT_TENANT_ID` unset (`common`), or use
+     `organizations` for work accounts only.
+2. Add a **Web** platform with the redirect URI
+   `https://<your-server>/api/auth/callback/microsoft` (and
+   `http://localhost:3010/api/auth/callback/microsoft` for local development).
+3. Under **Certificates & secrets**, create a client secret. Microsoft secrets
+   expire (at most 24 months): put the date in your calendar, because sign-in
+   stops working the day it lapses.
+4. Under **Token configuration → Add optional claim → ID**, add `email`,
+   `xms_edov` and `acct`.
+5. Set `MICROSOFT_CLIENT_ID` (the "Application (client) ID") and
+   `MICROSOFT_CLIENT_SECRET`, then restart the server.
+
+Baalda asks Microsoft only for the person's name, email and profile photo
+(`openid profile email User.Read`), which users can normally approve themselves.
+If your company only lets admins approve apps, an admin grants it once for
+everyone. An app open to other companies should complete Microsoft's
+**publisher verification**: without it, many companies' users see "unverified"
+or can't approve it at all.
+
+**Joining an existing account.** Someone who already has a Baalda account (a
+password or Google) and signs in with Microsoft under the same email lands in
+that same account only when Microsoft vouches for the address: the `xms_edov`
+claim from step 4, or, on a server limited to your company, any member of that
+company. Otherwise sign-in is refused with "This email already has a Baalda
+account". A Microsoft account in someone else's organization could carry any
+address, so it must never be allowed to take over an account. New people simply
+get an account.
+
+**Only Google or Microsoft for new people:** set `DISABLE_PASSWORD_SIGNUP=true`.
+The app then hides **Sign up**, and invitations are accepted through the
+buttons. Existing passwords keep working (sign-in, **Forgot password?**, and the
+Baalda password that unlocks vaults on a new computer), and
+`pnpm run set-password` still works for an administrator.
+If the point is "only my company's people", also set `MICROSOFT_TENANT_ID` to
+your tenant id. Left on `common`, a Microsoft account from any organization
+can still create a NEW account (with an address Microsoft didn't vouch for), and
+an invitation is accepted by whoever signs in with the invited address.
+
 ## Outbound email (password reset, invitations)
 
 Email is opt-in, on the same pattern as Google sign-in: leave it unconfigured
@@ -674,7 +737,7 @@ things switch on together:
   address on this server, or the provider's error — rather than a neutral
   "check your inbox" (sign-up already reveals whether an address is taken, so
   the neutral answer protected nothing and hid wrong-server mistakes).
-  An account created through Google has no password; the same flow lets it set one.
+  An account created through Google or Microsoft has no password; the same flow lets it set one.
 - **Sign-up verification** — a confirmation email on sign-up, recorded when the
   link is clicked; the confirmation page bounces back into the app, which shows
   the verified state under Account settings → Email without a reload (and offers

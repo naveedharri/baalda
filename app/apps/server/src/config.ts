@@ -151,6 +151,20 @@ export const config = {
    *  on email+password alone. Set only via env (never committed). */
   googleClientId: optional("GOOGLE_CLIENT_ID"),
   googleClientSecret: optional("GOOGLE_CLIENT_SECRET"),
+  // ---- Microsoft sign-in (#404) ----
+  /** Microsoft (Entra ID) app registration. Both unset ⇒ Microsoft sign-in is
+   *  off and the desktop hides the button, like Google. */
+  microsoftClientId: optional("MICROSOFT_CLIENT_ID"),
+  microsoftClientSecret: optional("MICROSOFT_CLIENT_SECRET"),
+  /** Which Microsoft accounts may sign in: `common` (work and personal, the
+   *  default), `organizations` (work only), `consumers` (personal only), or
+   *  one company's tenant id (a GUID), which also lets that company's members
+   *  link onto existing accounts with the same address (auth/microsoft-profile.ts). */
+  microsoftTenantId: optional("MICROSOFT_TENANT_ID") ?? "common",
+  /** `DISABLE_PASSWORD_SIGNUP=true` ⇒ no new email+password accounts: new
+   *  people join with Google or Microsoft. Existing passwords keep working
+   *  (sign-in, reset, the Baalda password that unlocks vaults). */
+  disablePasswordSignup: /^(1|true|yes|on)$/i.test(optional("DISABLE_PASSWORD_SIGNUP") ?? ""),
   /**
    * URL scheme of the desktop app this server's pages bounce into (`/open/*`,
    * `/invite/:id`, `/email-verified`, `/reset-password`). The released app

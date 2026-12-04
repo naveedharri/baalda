@@ -202,7 +202,11 @@ export interface InvitationPreview {
  */
 export interface AuthMethods {
   emailPassword: boolean;
+  /** New email+password accounts may be created. Off under the server's
+   *  DISABLE_PASSWORD_SIGNUP; an older server never says, and allows them. */
+  passwordSignUp: boolean;
   google: boolean;
+  microsoft: boolean;
   /** Server can send a "choose a new password" email. */
   passwordReset: boolean;
   /** Server delivers invitations by email (otherwise the admin shares a link). */
@@ -210,6 +214,9 @@ export interface AuthMethods {
   /** Server takes "Report a bug" reports (its operator set BUG_REPORT_EMAIL). */
   bugReport: boolean;
 }
+
+/** The "Continue with …" sign-ins the desktop knows how to run. */
+export type SocialProvider = "google" | "microsoft";
 
 /** Optional app details attached to a bug report; the server keeps only these keys. */
 export interface BugReportDetails {
@@ -1916,7 +1923,7 @@ export class ApiClient {
     await this.request("POST", `/api/messages/${encodeURIComponent(id)}/receipt`, { body });
   }
 
-  /** A Google-only account adds a Baalda password (`POST /api/me/password`). */
+  /** A Google- or Microsoft-only account adds a Baalda password (`POST /api/me/password`). */
   async setAccountPassword(password: string): Promise<"set" | "has-password"> {
     try {
       await this.request("POST", "/api/me/password", { body: { password } });
@@ -1927,17 +1934,28 @@ export class ApiClient {
     }
   }
 
-  /** Whether this account can sign in with a password (Better Auth's linked accounts). */
-  async hasPasswordLogin(): Promise<boolean | null> {
+  /** The ways this account can sign in: Better Auth's linked accounts, as
+   *  provider ids (`credential` = a password, `google`, `microsoft`). Null
+   *  when the server couldn't say. */
+  async signInMethods(): Promise<string[] | null> {
     try {
       const { data } = await this.request<Array<{ providerId?: string; provider?: string }>>(
         "GET",
         "/api/auth/list-accounts",
       );
-      return Array.isArray(data) ? data.some((a) => (a.providerId ?? a.provider) === "credential") : null;
+      if (!Array.isArray(data)) return null;
+      return data
+        .map((a) => a.providerId ?? a.provider)
+        .filter((p): p is string => typeof p === "string");
     } catch {
       return null;
     }
+  }
+
+  /** Whether this account can sign in with a password (Better Auth's linked accounts). */
+  async hasPasswordLogin(): Promise<boolean | null> {
+    const methods = await this.signInMethods();
+    return methods === null ? null : methods.includes("credential");
   }
 
   async listVaultKeyRequests(vaultId: string): Promise<VaultKeyRequest[]> {
@@ -2398,11 +2416,11 @@ export class ApiClient {
     await this.request<unknown>("POST", "/api/auth/update-user", { body: input });
   }
 
-  // ---- Google sign-in (social, via desktop loopback) ----------------------
+  // ---- Google / Microsoft sign-in (social, via desktop loopback) ----------
 
   /**
-   * Which sign-in methods the server offers (Google, password reset and invite
-   * email are all config-gated).
+   * Which sign-in methods the server offers (Google, Microsoft, password
+   * sign-up, password reset and invite email are all config-gated).
    *
    * Every field beyond `emailPassword` is read with `!!`, so an OLDER server
    * that answers only `{ emailPassword, google }` reports the new capabilities
@@ -2414,7 +2432,9 @@ export class ApiClient {
       const { data } = await this.request<Partial<AuthMethods>>("GET", "/api/auth-methods");
       return {
         emailPassword: data.emailPassword !== false,
+        passwordSignUp: data.passwordSignUp !== false,
         google: !!data.google,
+        microsoft: !!data.microsoft,
         passwordReset: !!data.passwordReset,
         invitationEmail: !!data.invitationEmail,
         bugReport: !!data.bugReport,
@@ -2428,7 +2448,9 @@ export class ApiClient {
       // server lacks it. Check /api/auth-methods with curl before believing it.
       return {
         emailPassword: true,
+        passwordSignUp: true,
         google: false,
+        microsoft: false,
         passwordReset: false,
         invitationEmail: false,
         bugReport: false,
@@ -2478,13 +2500,19 @@ export class ApiClient {
   /**
    * Kick off a social sign-in and get the provider's authorization URL to open
    * in the system browser. `callbackURL` is where the server bounces the browser
-   * after the OAuth callback (our /api/desktop-auth/finish handoff).
+   * after the OAuth callback (our /api/desktop-auth/finish handoff);
+   * `errorCallbackURL` is where a refused sign-in goes (the same handoff, which
+   * forwards the reason to the app).
    */
-  async socialSignInUrl(provider: "google", callbackURL: string): Promise<string> {
+  async socialSignInUrl(
+    provider: SocialProvider,
+    callbackURL: string,
+    errorCallbackURL?: string,
+  ): Promise<string> {
     const { data } = await this.request<{ url?: string; redirect?: boolean }>(
       "POST",
       "/api/auth/sign-in/social",
-      { body: { provider, callbackURL } },
+      { body: { provider, callbackURL, ...(errorCallbackURL ? { errorCallbackURL } : {}) } },
     );
     if (!data?.url) {
       throw new ApiError(500, "Server did not return an authorization URL");

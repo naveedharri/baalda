@@ -49,6 +49,7 @@ import {
 } from "../lib/appearanceSettings";
 import type { EditorMeasure } from "../lib/prefs";
 import { CheckIcon } from "./CheckIcon";
+import { signInMethodLabels } from "../lib/auth/signInMethods";
 
 /**
  * Account settings — a centered modal over the app (sibling to Vault settings,
@@ -234,7 +235,7 @@ export function AccountSettings({
   );
 }
 
-function ProfileTab() {
+export function ProfileTab() {
   const session = useStore((s) => s.session);
   const [name, setName] = useState(session?.user.name ?? "");
   const [image, setImage] = useState(session?.user.image ?? "");
@@ -251,6 +252,22 @@ function ProfileTab() {
   useEffect(() => {
     setImage(session?.user.image ?? "");
   }, [session?.user.image]);
+
+  // The ways this account can sign in (Password, Google, Microsoft). Nothing
+  // shows when the server can't say. Re-read when the account changes.
+  const [signInWays, setSignInWays] = useState<string[] | null>(null);
+  const userId = session?.user.id;
+  useEffect(() => {
+    if (!userId) return;
+    let live = true;
+    setSignInWays(null);
+    void authManager.api.signInMethods().then((ids) => {
+      if (live) setSignInWays(ids === null ? null : signInMethodLabels(ids));
+    });
+    return () => {
+      live = false;
+    };
+  }, [userId]);
 
   // Everything saves as you go — no Save button. Only the changed field is
   // sent; Better Auth's update-user takes a partial.
@@ -297,14 +314,16 @@ function ProfileTab() {
     void persist({ image: next.trim() || null });
   };
 
+  // Re-sending the confirmation email: its own tiny state so a failure (this
+  // server has no email; the provider refused) is said next to the button.
+  // Above the early return below: hooks must run in the same order on every
+  // render, or signing out with this tab open breaks it.
+  const [resendBusy, setResendBusy] = useState(false);
+  const [resendState, setResendState] = useState<string | null>(null);
+
   if (!session) return null;
   const trimmedName = name.trim();
   const trimmedImage = image.trim();
-
-  // Re-sending the confirmation email: its own tiny state so a failure (this
-  // server has no email; the provider refused) is said next to the button.
-  const [resendBusy, setResendBusy] = useState(false);
-  const [resendState, setResendState] = useState<string | null>(null);
   const resendConfirmation = async () => {
     setResendBusy(true);
     setResendState(null);
@@ -416,6 +435,19 @@ function ProfileTab() {
             )}
           </div>
         </div>
+        {signInWays && signInWays.length > 0 && (
+          <div className="profile-row">
+            <div className="profile-row-label">
+              <span className="profile-row-title">Sign-in</span>
+              <span className="profile-row-hint">The ways you can sign in to this account.</span>
+            </div>
+            <div className="profile-row-control">
+              <div className="profile-email">
+                <span className="profile-email-value">{signInWays.join(", ")}</span>
+              </div>
+            </div>
+          </div>
+        )}
         <SecurityCodeField />
       </div>
 
