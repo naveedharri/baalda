@@ -15,19 +15,21 @@ const KEY = "context.appZoom";
 // app is never drawn smaller than designed, and never so large it stops fitting.
 export const APP_ZOOM_MIN = 1;
 export const APP_ZOOM_MAX = 1.5;
+/** Where a computer starts, and where ⌘0 / Reset go: the normal size (110% was tried and dropped, 2026-12-04). */
+export const APP_ZOOM_DEFAULT = 1;
 const STEP = 0.1;
 
 export function clampAppZoom(level: number): number {
-  if (!Number.isFinite(level)) return 1;
+  if (!Number.isFinite(level)) return APP_ZOOM_DEFAULT;
   return Math.round(Math.min(APP_ZOOM_MAX, Math.max(APP_ZOOM_MIN, level)) * 10) / 10;
 }
 
 export function readAppZoom(): number {
   try {
     const raw = localStorage.getItem(KEY);
-    return raw === null ? 1 : clampAppZoom(Number(raw));
+    return raw === null ? APP_ZOOM_DEFAULT : clampAppZoom(Number(raw));
   } catch {
-    return 1;
+    return APP_ZOOM_DEFAULT;
   }
 }
 
@@ -48,11 +50,30 @@ export function nextAppZoom(
   if (!(isMac ? e.metaKey : e.ctrlKey) || e.altKey) return null;
   if (e.key === "=" || e.key === "+") return clampAppZoom(current + STEP);
   if (e.key === "-" || e.key === "_") return clampAppZoom(current - STEP);
-  if (e.key === "0") return 1;
+  if (e.key === "0") return APP_ZOOM_DEFAULT;
   return null;
 }
 
 let level = 1;
+let platformMac = false;
+const listeners = new Set<() => void>();
+
+/** Called whenever the level changes (keys, wheel, Reset or the setting). */
+export function subscribeAppZoom(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => {
+    listeners.delete(fn);
+  };
+}
+
+/** The levels a person can pick, 100% to 150%. */
+export const APP_ZOOM_LEVELS: readonly number[] = [1, 1.1, 1.2, 1.3, 1.4, 1.5];
+
+/** Account Settings → Appearance: set the level outright. No message: the setting shows it. */
+export function setAppZoom(next: number): void {
+  const n = clampAppZoom(next);
+  if (n !== level) apply(n, false, platformMac);
+}
 
 /** The level the whole app is drawn at now (1 = 100%). */
 export function getAppZoom(): number {
@@ -120,6 +141,7 @@ let shownToast: number | null = null;
 function apply(next: number, announce: boolean, isMac: boolean): void {
   level = next;
   writeAppZoom(next);
+  for (const fn of listeners) fn();
   setWebviewZoom(next).catch(() => {
     /* not in Tauri (web preview) — nothing to zoom */
   });
@@ -129,17 +151,25 @@ function apply(next: number, announce: boolean, isMac: boolean): void {
   // remembered, so it must never be a mystery.
   if (shownToast !== null) dismissToast(shownToast);
   const pct = `${Math.round(next * 100)}%`;
-  shownToast = next === 1
-    ? toast("Zoom 100%", "neutral")
-    : toast(`Zoom ${pct}. Press ${isMac ? "⌘0" : "Ctrl+0"} to go back to 100%.`, "neutral", {
-        action: { label: "Reset", run: () => apply(1, true, isMac) },
+  const normal = `${Math.round(APP_ZOOM_DEFAULT * 100)}%`;
+  shownToast = next === APP_ZOOM_DEFAULT
+    ? toast(`Zoom ${pct}`, "neutral")
+    : toast(`Zoom ${pct}. Press ${isMac ? "⌘0" : "Ctrl+0"} to go back to ${normal}.`, "neutral", {
+        action: { label: "Reset", run: () => apply(APP_ZOOM_DEFAULT, true, isMac) },
       });
 }
 
 /** Restore the saved level and start listening. Call once, before first paint. Returns a stop. */
 export function initAppZoom(isMac: boolean): () => void {
+  platformMac = isMac;
   level = readAppZoom();
-  if (level !== 1) apply(level, false, isMac);
+  // The webview starts at 100%. Nothing is written here: a computer that never
+  // picked a level follows the default, even if the default changes later.
+  if (level !== 1) {
+    setWebviewZoom(level).catch(() => {
+      /* not in Tauri (web preview) — nothing to zoom */
+    });
+  }
   const onKey = (e: KeyboardEvent) => {
     // Something that already used the key (an image preview's own zoom) wins.
     if (e.defaultPrevented) return;

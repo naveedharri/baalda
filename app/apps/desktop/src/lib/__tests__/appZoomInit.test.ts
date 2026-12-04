@@ -31,6 +31,15 @@ describe("app zoom in the window", () => {
     expect(toast).not.toHaveBeenCalled();
   });
 
+  it("a computer that never picked a level starts at 100%: nothing applied, nothing stored", async () => {
+    const z = await import("../appZoom");
+    stop = z.initAppZoom(true);
+    expect(setWebviewZoom).not.toHaveBeenCalled();
+    expect(z.getAppZoom()).toBe(1);
+    expect(localStorage.getItem("context.appZoom")).toBeNull();
+    expect(toast).not.toHaveBeenCalled();
+  });
+
   it("Cmd+= zooms in, says so with a way back, and is remembered", async () => {
     const z = await import("../appZoom");
     stop = z.initAppZoom(true);
@@ -39,14 +48,17 @@ describe("app zoom in the window", () => {
     expect(e.defaultPrevented).toBe(true);
     expect(setWebviewZoom).toHaveBeenLastCalledWith(1.1);
     expect(localStorage.getItem("context.appZoom")).toBe("1.1");
-    expect(toast).toHaveBeenLastCalledWith(expect.stringContaining("Zoom 110%. Press ⌘0"), "neutral", expect.objectContaining({ action: expect.objectContaining({ label: "Reset" }) }));
+    expect(toast).toHaveBeenLastCalledWith("Zoom 110%. Press ⌘0 to go back to 100%.", "neutral", expect.objectContaining({ action: expect.objectContaining({ label: "Reset" }) }));
     window.dispatchEvent(key("0", { metaKey: true }));
     expect(setWebviewZoom).toHaveBeenLastCalledWith(1);
+    expect(toast).toHaveBeenLastCalledWith("Zoom 100%", "neutral");
+    expect(z.getAppZoom()).toBe(1);
   });
 
   it("a key something else already used (an image preview's zoom) is left alone", async () => {
     const z = await import("../appZoom");
     stop = z.initAppZoom(true);
+    setWebviewZoom.mockClear();
     const e = key("=", { metaKey: true });
     e.preventDefault();
     window.dispatchEvent(e);

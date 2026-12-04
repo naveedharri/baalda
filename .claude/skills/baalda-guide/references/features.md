@@ -74,9 +74,10 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   slider between a narrow column and a comfortable one, or all the way to the end for the full
   window. A live preview shows the shape as you drag, and the setting is per-device. **Line
   numbers** live in the same place, off by default. Faint guides mark each level of a nested list.
-- **Zoom** makes the whole app bigger: ⌘ + / ⌘ − (Ctrl on Windows and Linux) in 10% steps from the
-  normal size up to 150%, ⌘0 back to 100%. Ctrl + mouse wheel also works on Windows and Linux. Each computer
-  remembers its own level; nothing is shared with the team.
+- **Zoom** makes the whole app bigger: ⌘ + / ⌘ − (Ctrl on Windows and Linux) in 10% steps from the normal
+  size (100%) up to 150%; ⌘0 goes back to 100%. Ctrl + mouse wheel also works on Windows and Linux.
+  The same choice is in Account Settings → Appearance → Zoom. Each computer remembers its own level; nothing is
+  shared with the team.
 - Tabs for open notes, with a right-click menu (close, close others, close to the right, close
   all).
 - Autosave. Undo/redo is shared correctly even during live collaboration.
