@@ -34,6 +34,7 @@ import { UpgradeDialogHost } from "./components/UpgradeDialog";
 import { OAuthConsentHost } from "./components/OAuthConsentHost";
 import { initPlatform } from "./lib/platform";
 import { initAppZoom } from "./lib/appZoom";
+import { initPageFocus } from "./lib/pageFocus";
 import { initTheme } from "./lib/theme";
 import { mirrorConsoleToTerminal } from "./lib/devConsole";
 import * as perf from "./lib/perf";
@@ -47,6 +48,8 @@ initTheme();
 initPlatform();
 // Restore the remembered app zoom and own the zoom keys.
 initAppZoom(document.documentElement.dataset.platform === "macos");
+// Shortcuts work as soon as the window is in front, without a first click.
+initPageFocus();
 // Dev builds only: webview console → `tauri dev` terminal, for sync diagnostics.
 mirrorConsoleToTerminal();
 

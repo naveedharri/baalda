@@ -29,6 +29,10 @@
       "comment": "A `baalda://` note link has to bring the window forward — a link that navigates a window the user can't see is the same as a link that did nothing. `core:default` grants only read-only window commands, so the three commands the deep-link handler needs are listed explicitly rather than by widening it."
     },
     {
+      "identifier": "core:webview:allow-set-webview-focus",
+      "comment": "Gives the page the keyboard when the window is already in front but the page inside it is not (after the window appears, a reload, or coming back from another app): without it Cmd/Ctrl shortcuts did nothing until a click. `src/lib/pageFocus.ts` asks only while this window is the focused one, so it never takes focus from another app."
+    },
+    {
       "identifier": "core:webview:allow-set-webview-zoom",
       "comment": "Whole-app zoom. `src/lib/appZoom.ts` handles Cmd/Ctrl + `=`/`+`/`-`/`0` (and Ctrl+wheel off macOS), remembers the level per device and calls `set_webview_zoom`; `core:default` does not grant it."
     },

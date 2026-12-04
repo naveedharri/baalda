@@ -1,6 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { launchedInBackground } from "./backgroundRelaunch";
 import * as perf from "./perf";
+import { claimPageFocus } from "./pageFocus";
 
 /** The window starts hidden (`visible: false` in `tauri.conf.json`) so nobody
  *  watches an empty frame while the bundle parses. React reveals it on its
@@ -30,7 +31,10 @@ export function revealWindowOnce(): void {
         // After a background relaunch the app hid itself so the user's other
         // app keeps focus; taking focus here would undo exactly that.
         if (await launchedInBackground()) return;
-        return win.setFocus();
+        await win.setFocus();
+        // The window is in front; the page inside it needs the keyboard too,
+        // or shortcuts do nothing until the first click (lib/pageFocus.ts).
+        await claimPageFocus();
       })
       .catch((e) => console.warn("[window] show from the frontend failed", e));
   }, 0);

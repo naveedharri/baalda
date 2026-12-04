@@ -5,6 +5,7 @@
 
 import { invoke, Channel } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { openPath, openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { decodeStateVectors, decodeYjsState, frame, type YjsState } from "./ipcCodec";
@@ -19,6 +20,14 @@ export const openExternal = (url: string) => openUrl(url);
 
 /** Whole-app zoom level of this webview (lib/appZoom.ts). */
 export const setWebviewZoom = async (scale: number): Promise<void> => getCurrentWebview().setZoom(scale);
+
+/** Give this page the keyboard (lib/pageFocus.ts). */
+export const focusPageWebview = async (): Promise<void> => getCurrentWebview().setFocus();
+/** Whether this window is the one the keyboard goes to. */
+export const windowIsFocused = async (): Promise<boolean> => getCurrentWindow().isFocused();
+/** Called with true/false as this window gains or loses the keyboard. */
+export const onWindowFocusChanged = (cb: (focused: boolean) => void): Promise<UnlistenFn> =>
+  getCurrentWindow().onFocusChanged(({ payload }) => cb(payload));
 
 /** This webview's width in physical px (to turn an OS drop position into page px). */
 export const webviewWidthPx = async (): Promise<number> => (await getCurrentWebview().size()).width;

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { DashboardLinkLoader } from "./DashboardLinkLoader";
 import * as ipc from "../lib/ipc";
 import { toLogicalBounds } from "../lib/appZoom";
+import { linkedViewShown } from "../lib/pageFocus";
 
 /** An unprivileged native webview occupying this tab's content rectangle. */
 export function NativeDashboardLink({ url }: { url: string }) {
@@ -12,6 +13,9 @@ export function NativeDashboardLink({ url }: { url: string }) {
   useEffect(() => {
     let disposed = false, busy = false, failed = false, loaded = false;
     let label: string | undefined, previous = "", frame = 0;
+    // While this tab's own view is up, coming back to the window leaves the
+    // keyboard with it (lib/pageFocus.ts).
+    const releaseFocusHold = linkedViewShown();
     setError(null); setLoading(true);
     const tick = () => {
       if (disposed) return;
@@ -44,6 +48,7 @@ export function NativeDashboardLink({ url }: { url: string }) {
     frame = requestAnimationFrame(tick);
     return () => {
       disposed = true;
+      releaseFocusHold();
       cancelAnimationFrame(frame);
       if (label) void ipc.unmountDashboardLink(label).catch(console.error);
     };
