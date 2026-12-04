@@ -320,6 +320,48 @@ describe("Microsoft sign-in, end to end", () => {
     expect(html).toContain("That sign-in didn&#39;t work. Try again, or sign in another way.");
   });
 
+  it("someone invited by email can sign up with Microsoft and accept; another address can't", async () => {
+    const helpers = await import("./helpers/auth.js");
+    const owner = await helpers.signUp(`inv-owner-${run}@example.com`, "password12345", "Olive Owner");
+    const org = await helpers.createOrg(owner, "Invite Vault", `inv-ms-${run}`);
+    const invitee = `Invitee-${run}@Outlook.com`;
+    const inv = (await authMod.auth.api.createInvitation({
+      headers: helpers.bearerHeaders(owner),
+      body: { email: invitee, role: "member", organizationId: org.id },
+    })) as { id: string };
+
+    // Someone else, signed in with Microsoft, can't take it.
+    microsoftAnswers(personal(`not-invited-${run}@outlook.com`));
+    await signInWithMicrosoft();
+    const wrong = await authMod.auth.handler(
+      new Request(`${base}/api/auth/organization/accept-invitation`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: base, cookie: lastCookies },
+        body: JSON.stringify({ invitationId: inv.id }),
+      }),
+    );
+    expect(wrong.status).toBeGreaterThanOrEqual(400);
+    vi.restoreAllMocks();
+
+    // The invited address, new to Baalda, comes in with Microsoft and accepts.
+    microsoftAnswers(personal(invitee));
+    const loc = await signInWithMicrosoft();
+    expect(errorOf(loc)).toBeNull();
+    const ok = await authMod.auth.handler(
+      new Request(`${base}/api/auth/organization/accept-invitation`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: base, cookie: lastCookies },
+        body: JSON.stringify({ invitationId: inv.id }),
+      }),
+    );
+    expect(ok.status).toBe(200);
+    const { rows } = await db.pool.query(
+      `SELECT m.role FROM member m JOIN "user" u ON u.id = m."userId" WHERE m."organizationId" = $1 AND lower(u.email) = lower($2)`,
+      [org.id, invitee],
+    );
+    expect(rows).toEqual([{ role: "member" }]);
+  });
+
   it("a Google account joins too: Microsoft links onto a Google-made account when checked", async () => {
     const email = `googler-${run}@gmail.com`;
     const userId = `u-${run}-g`;
