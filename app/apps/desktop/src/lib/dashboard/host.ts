@@ -29,6 +29,31 @@ function propertyObject(note: DashboardNote): Record<string, unknown> {
 // promise pending, so every later read hung and filled the bridge's 20 slots.
 // The server answers in well under a second; 10 s stays below sdk.js's 15 s.
 export const DASHBOARD_LISTING_TIMEOUT_MS = 10_000;
+// How long one answer from that listing is reused. It is the whole vault's
+// listing (3.4 MB for 6,000 notes), so asking again for each read cost a full
+// download and a full access walk on the server per read: 100 reads one after
+// another took 35 s. While the vault channel is live, any access change
+// reaches this computer at once as an `acl-changed`/`revoked` frame, which
+// drops the answer, so it is kept up to DASHBOARD_READABLE_REUSE_LIVE_MS.
+// With the channel down nothing would tell us, so it is kept only
+// DASHBOARD_READABLE_REUSE_MS. A failure is never reused.
+export const DASHBOARD_READABLE_REUSE_MS = 2_000;
+export const DASHBOARD_READABLE_REUSE_LIVE_MS = 15_000;
+/** How long one read of every note's metadata serves tags/properties/stats. */
+export const DASHBOARD_METADATA_REUSE_MS = 2_000;
+/** Metadata batches (200 notes each, the index's cap) read at once. */
+const METADATA_PARALLEL = 4;
+
+// One lookup set per title list, so checking that a note is listed is
+// instant: a scan of the list per note made filtering 6,000 notes take 36
+// million comparisons, several times per aggregate call.
+const titleKey = (id: string, path: string) => id + "\u0000" + path;
+const titleKeyCache = new WeakMap<readonly { id: string; path: string }[], Set<string>>();
+function titleKeys(titles: readonly { id: string; path: string }[]): Set<string> {
+  let keys = titleKeyCache.get(titles);
+  if (!keys) { keys = new Set(titles.map((note) => titleKey(note.id, note.path))); titleKeyCache.set(titles, keys); }
+  return keys;
+}
 // A watcher reload creates a new host, but its scroll restore must wait for the
 // old frame's already-accepted state write. Entries disappear when work settles.
 const stateQueues = new Map<string, Promise<unknown>>();
@@ -47,6 +72,7 @@ export function dashboardHost(epoch: number, docId: string, focusHost: () => voi
   const userId = initial.session?.user.id;
   const vaultId = synced ? syncManager.registry.vaultId : null;
   let readableInFlight: Promise<Set<string> | null> | undefined;
+  let readableAnswer: { askedAt: number; ids: Set<string> } | undefined;
   function current() {
     const store = useStore.getState();
     if (store.vault?.epoch !== epoch || store.syncEnabled !== synced || store.session?.user.id !== userId) throw new Error("Vault changed");
@@ -57,7 +83,7 @@ export function dashboardHost(epoch: number, docId: string, focusHost: () => voi
     try { dashboardPath(path); } catch { return false; }
     return !["no-access", "deleted"].includes(String(store.docSyncState[id] ?? ""))
       && (!synced || store.docIdByPath[path] === id)
-      && store.titles.some((note) => note.id === id && note.path === path);
+      && titleKeys(store.titles).has(titleKey(id, path));
   }
   function permitted(note: { id: string; path: string }, readable: Set<string> | null) {
     return visible(note.id, note.path) && (readable === null || readable.has(note.id));
@@ -66,14 +92,26 @@ export function dashboardHost(epoch: number, docId: string, focusHost: () => voi
     current();
     if (!synced) return null;
     if (!vaultId || !userId || syncManager.registry.vaultId !== vaultId) throw new Error("Vault access unavailable");
-    // Share only concurrent requests. Keeping a settled cache would let a
-    // revoked note leak until a timer or UI title refresh caught up.
-    if (!readableInFlight) readableInFlight = authManager.api.listNotes(vaultId, { timeoutMs: DASHBOARD_LISTING_TIMEOUT_MS }).then((notes) => {
-      current();
-      const ids = new Set(notes.map((note) => note.docId ?? note.doc_id ?? note.id));
-      if (!ids.has(docId)) throw new Error("Dashboard unavailable");
-      return ids;
-    });
+    // Concurrent reads share one request, and a settled answer is reused,
+    // aged from when it was ASKED, until an access change is heard after that.
+    if (readableAnswer) {
+      const window = syncManager.hearsAccessChanges() ? DASHBOARD_READABLE_REUSE_LIVE_MS : DASHBOARD_READABLE_REUSE_MS;
+      const fresh = Date.now() - readableAnswer.askedAt < window && syncManager.accessSignalAt() <= readableAnswer.askedAt;
+      if (fresh) return readableAnswer.ids;
+      readableAnswer = undefined;
+    }
+    if (!readableInFlight) {
+      const askedAt = Date.now();
+      readableInFlight = authManager.api.listNotes(vaultId, { timeoutMs: DASHBOARD_LISTING_TIMEOUT_MS }).then((notes) => {
+        current();
+        const ids = new Set(notes.map((note) => note.docId ?? note.doc_id ?? note.id));
+        if (!ids.has(docId)) throw new Error("Dashboard unavailable");
+        // Only a success is kept: a failure leaves nothing to reuse, and the
+        // old answer had already expired, or this request wouldn't exist.
+        readableAnswer = { askedAt, ids };
+        return ids;
+      });
+    }
     const pending = readableInFlight;
     try { return await pending; } finally { if (readableInFlight === pending) readableInFlight = undefined; }
   }
@@ -93,23 +131,50 @@ export function dashboardHost(epoch: number, docId: string, focusHost: () => voi
     current();
     return result.filter((row) => permitted(row, allowed));
   }
-  async function metadata(): Promise<DashboardNote[]> {
+  // Tags, properties and stats each read every readable note's metadata. A
+  // page asking for all of them at once shares one read, and a finished read
+  // is reused for DASHBOARD_METADATA_REUSE_MS while the note list is the same;
+  // whatever is returned is filtered again by the current permission answer.
+  let metadataInFlight: Promise<DashboardNote[]> | undefined;
+  let metadataAnswer: { at: number; titles: unknown; notes: DashboardNote[] } | undefined;
+  async function readMetadata(): Promise<DashboardNote[]> {
     const allowed = await readable();
     current();
     const ids = useStore.getState().titles.filter((note) => permitted(note, allowed)).map((note) => note.id);
     if (ids.length > 10000) throw new Error("Aggregate is too large; use a filtered notes.list query");
-    const result: DashboardNote[] = [];
-    for (let start = 0; start < ids.length; start += 200) {
-      current();
-      const query = { docIds: ids.slice(start, start + 200), limit: 200 };
-      const notes = await queryNotes(query, epoch);
-      current();
-      result.push(...notes.filter((note) => permitted(note, allowed)));
+    const batches: string[][] = [];
+    for (let start = 0; start < ids.length; start += 200) batches.push(ids.slice(start, start + 200));
+    const result: DashboardNote[][] = new Array(batches.length);
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(METADATA_PARALLEL, batches.length) }, async () => {
+      while (next < batches.length) {
+        const at = next++;
+        current();
+        const query = { docIds: batches[at], limit: 200 };
+        result[at] = await queryNotes(query, epoch);
+      }
+    }));
+    current();
+    return result.flat();
+  }
+  async function metadata(): Promise<DashboardNote[]> {
+    current();
+    const titles = useStore.getState().titles;
+    let notes: DashboardNote[];
+    if (metadataAnswer && metadataAnswer.titles === titles && Date.now() - metadataAnswer.at < DASHBOARD_METADATA_REUSE_MS) notes = metadataAnswer.notes;
+    else {
+      if (!metadataInFlight) {
+        const at = Date.now();
+        metadataInFlight = readMetadata().then((read) => { metadataAnswer = { at, titles, notes: read }; return read; });
+      }
+      const pending = metadataInFlight;
+      try { notes = await pending; } finally { if (metadataInFlight === pending) metadataInFlight = undefined; }
     }
     // Re-check after a potentially long aggregate instead of returning data
     // authorized before a revocation that arrived during the batches.
     const latest = await readable();
-    return result.filter((note) => permitted(note, latest));
+    current();
+    return notes.filter((note) => permitted(note, latest));
   }
   function stateKey(value: unknown) {
     const key = text(object(value).key, 100);
@@ -119,8 +184,12 @@ export function dashboardHost(epoch: number, docId: string, focusHost: () => voi
   function uiState(value: unknown, write: boolean) {
     const key = stateKey(value), params = object(value), queueKey = `${epoch}:${docId}`;
     const work = (stateQueues.get(queueKey) ?? Promise.resolve()).catch(() => {}).then(async () => {
+      // No server listing here: this is the page's own saved state (its scroll
+      // position, its widgets' choices), on this computer, and holds nothing
+      // from any other note. Asking the server for the whole vault's listing
+      // on every scroll stop was the dashboard's heaviest traffic. current()
+      // still refuses once the vault changes or this note is gone or revoked.
       current();
-      await readable();
       const raw = await ipc.getNoteUiState(docId, epoch);
       current();
       let state: Record<string, unknown> = {};

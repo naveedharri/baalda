@@ -18,6 +18,18 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   level, also set in Account Settings → Appearance → Zoom.
 
 ### Fixed
+- **Dashboards keep answering on big vaults (#437).** A dashboard that asked many things at once was refused
+  ("Too many pending requests"), and one stuck answer could block every later one. Now every question is answered,
+  requests past 20 wait their turn instead of being refused, and a stuck one is answered with an error before the page
+  gives up. Checking what you may read no longer downloads the vault's whole list for each question: the answer is
+  reused for up to 15 seconds while Baalda is connected (dropped at once when your access changes) and 2 seconds
+  otherwise, and saving the page's scroll position or widget state doesn't ask at all. On a 6,000-note vault, 100
+  reads one after another took 35 seconds and now take under half a second; 800 questions at once are all answered
+  in under a second.
+- **The backlinks card stays inside the window (#442)** and lists each linking note once.
+- **Keyboard shortcuts work as soon as the window is in front**, without a first click, after opening or reloading.
+- **Home and pinned rows line up with the notes below:** the same ⋯ in the same place, and the Home row has no grey
+  background, with the same hover colour as the other rows.
 - **Attachment downloads no longer overload the server (#343).** Opening an `attachments/` file uses the same
   reference check as the attachment list and asks the notes that link the file first (`blob_refs`). Before, every
   download read the full text of every note the person could read; since 0.1.113 that is everyone's path in a vault

@@ -223,8 +223,19 @@ for scroll restoration. Widget state is separate from editor UI state and never
 changes note content or syncs to teammates.
 
 Local-only bridge reads work offline. In a synced vault the bridge requires a
-fresh server-readable listing and fails closed when that listing is unavailable.
+server-readable listing and fails closed when that listing is unavailable. One
+listing answers every request made while it is on its way, and is reused for up
+to 15 s while the vault channel is live (any `acl-changed`/`revoked` frame
+drops it at once) or 2 s when it is not; a failure is never reused. Widget state
+(`state.get`/`state.set`) is this computer's own and asks for no listing.
 The saved HTML itself can still render offline. UI title caches are not authority.
+
+Requests: 20 work at once, up to 2,000 more wait their turn (oldest first), and
+every request is answered (result or error) within 14 s, before the SDK's 15 s
+give-up. Work that never ends is counted until it does; past 40 such, new
+requests are told Baalda is busy. Tags, properties and stats share one read of
+the notes' metadata (reused 2 s while the note list is unchanged), filtered
+again by the current permission answer on every call.
 
 ## Runtime boundaries
 

@@ -2275,6 +2275,14 @@ export class SyncManager implements InboundHost {
     return this.aclChangedAt;
   }
 
+  /** Would an access change reach this computer right now? True while the
+   *  vault channel is up and synced once: the server's `acl-changed` /
+   *  `revoked` frames then stamp {@link accessSignalAt} within moments.
+   *  Dashboards reuse a readable listing longer only while this holds. */
+  hearsAccessChanges(): boolean {
+    return this.liveSince != null && !this.channelDown;
+  }
+
   /**
    * The inbound plan is about to remove a revoked TREE BINARY from disk.
    *
