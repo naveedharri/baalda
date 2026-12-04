@@ -915,7 +915,7 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
       {!overview && <TableSkeleton manage={manage} groups={groupsOn} />}
 
       {overview && (
-        <table className={`members-table${manage ? " has-select" : ""}`}>
+        <table className={`members-table members-people-table${manage ? " has-select" : ""}`}>
           <thead>
             <tr>
               {manage && (

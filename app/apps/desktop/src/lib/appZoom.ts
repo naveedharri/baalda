@@ -7,7 +7,7 @@
 // to 100%); the range is narrower (below). Image previews keep their own
 // Cmd/Ctrl +/-/0 because they stop the event before it reaches window.
 
-import { setWebviewZoom } from "./ipc";
+import { setWebviewZoom, webviewWidthPx } from "./ipc";
 import { dismissToast, toast } from "./toast";
 
 const KEY = "context.appZoom";
@@ -91,6 +91,30 @@ export function wheelZoomStep(
   return { acc: 0, step: total < 0 ? 1 : -1 };
 }
 
+/**
+ * Physical px per page (CSS) px, measured. The OS reports a file drop in
+ * physical px. macOS (WebKit) leaves devicePixelRatio alone when the app is
+ * zoomed (2 at 150% on a Retina screen, seen in the log), while WebView2 folds
+ * the zoom into it, so dividing by devicePixelRatio alone put a drop on the
+ * wrong row at any zoom but 100% on a Mac. Measuring the webview against the
+ * page width is right everywhere.
+ */
+let physicalPerCss: number | null = null;
+
+export async function measurePhysicalPerCss(): Promise<void> {
+  try {
+    const width = await webviewWidthPx();
+    physicalPerCss = width > 0 && window.innerWidth > 0 ? width / window.innerWidth : null;
+  } catch {
+    physicalPerCss = null; // not in Tauri
+  }
+}
+
+/** A physical-px position (an OS file drop) in page px. */
+export function physicalToCss(px: number): number {
+  return px / (physicalPerCss ?? (window.devicePixelRatio || 1));
+}
+
 let shownToast: number | null = null;
 
 function apply(next: number, announce: boolean, isMac: boolean): void {
@@ -99,7 +123,7 @@ function apply(next: number, announce: boolean, isMac: boolean): void {
   setWebviewZoom(next).catch(() => {
     /* not in Tauri (web preview) — nothing to zoom */
   });
-  console.info(`[zoom] level=${next} dpr=${window.devicePixelRatio}`);
+  console.info(`[zoom] level=${next}`);
   if (!announce) return;
   // Say what happened and how to undo it: a zoom pressed by accident is
   // remembered, so it must never be a mystery.

@@ -20,6 +20,9 @@ export const openExternal = (url: string) => openUrl(url);
 /** Whole-app zoom level of this webview (lib/appZoom.ts). */
 export const setWebviewZoom = async (scale: number): Promise<void> => getCurrentWebview().setZoom(scale);
 
+/** This webview's width in physical px (to turn an OS drop position into page px). */
+export const webviewWidthPx = async (): Promise<number> => (await getCurrentWebview().size()).width;
+
 /** Native, unprivileged viewer positioned inside the current dashboard tab. */
 export interface DashboardLinkBounds { x: number; y: number; width: number; height: number }
 export const mountDashboardLink = (url: string, bounds: DashboardLinkBounds, onLoaded: () => void): Promise<string> => {

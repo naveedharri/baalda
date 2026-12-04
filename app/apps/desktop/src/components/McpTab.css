@@ -340,3 +340,25 @@ button.secondary.mcp-directory-btn:hover:not(:disabled) {
   font-size: var(--fs-xs);
   color: var(--text-secondary);
 }
+
+/* A narrow column (a small window, or the app zoomed in): the status chip
+   drops under the name and Tools / Revoke under both, instead of the chip
+   running over the buttons and the name shrinking to "mcp…". With room,
+   nothing wraps and the row is one line as before. */
+.mcp-conn-head {
+  flex-wrap: wrap;
+  row-gap: var(--sp-2);
+}
+.mcp-conn-main {
+  flex: 1 1 14rem;
+}
+.mcp-conn-title {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.mcp-conn-name {
+  max-width: 100%;
+}
+.mcp-conn-actions {
+  margin-left: auto;
+}

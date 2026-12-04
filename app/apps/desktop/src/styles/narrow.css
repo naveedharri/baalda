@@ -1,0 +1,40 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Narrow windows, and every window once the app is zoomed in: at 150% a
+   1200px window holds 800px of page. Each rule here only caps, wraps or
+   hides what no longer fits, so a normal window at 100% looks as before. */
+
+/* Settings never runs past the window (its card has a 720 x 560 floor). */
+html .settings-page.settings-modal {
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
+}
+
+/* A settings row is a label column and a control column. When the control
+   would get under 280px, it moves below the label instead of being squeezed
+   (the MCP tokens list overlapped itself there). */
+.profile-row {
+  flex-wrap: wrap;
+  row-gap: var(--sp-3);
+}
+.profile-row-control {
+  flex: 1 1 280px;
+}
+
+@media (max-width: 1066px) {
+  /* Below this the settings card is under ~900px: a little less padding and
+     a slightly narrower menu give the page the room. */
+  html:not(.rd-off) .settings-body {
+    padding: var(--sp-4) var(--sp-4) var(--sp-4) var(--sp-3);
+    gap: var(--sp-4);
+  }
+  html:not(.rd-off) .settings-nav {
+    width: 196px;
+  }
+  /* People: "Last active" is on each profile; the row keeps name, role,
+     groups, access and the menu. It is the column before the menu when there
+     is one (owners and admins), else the last. */
+  .members-people-table.has-select tr > :nth-last-child(2),
+  .members-people-table:not(.has-select) tr > :last-child {
+    display: none;
+  }
+}

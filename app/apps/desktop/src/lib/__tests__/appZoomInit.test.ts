@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const setWebviewZoom = vi.hoisted(() => vi.fn(async () => {}));
 const toast = vi.hoisted(() => vi.fn(() => 1));
-vi.mock("../ipc", () => ({ setWebviewZoom }));
+const webviewWidthPx = vi.hoisted(() => vi.fn(async () => 0));
+vi.mock("../ipc", () => ({ setWebviewZoom, webviewWidthPx }));
 vi.mock("../toast", () => ({ toast, dismissToast: vi.fn() }));
 
 const key = (k: string, init: KeyboardEventInit = {}) =>
@@ -105,6 +106,25 @@ describe("zoom helpers", () => {
     const { toLogicalBounds } = await import("../appZoom");
     expect(toLogicalBounds({ x: 10, y: 20, width: 300, height: 200 }, 1.5)).toEqual({ x: 15, y: 30, width: 450, height: 300 });
     expect(toLogicalBounds({ x: 10, y: 20, width: 300, height: 200 }, 1)).toEqual({ x: 10, y: 20, width: 300, height: 200 });
+  });
+
+  it("a file drop's physical position becomes page px with the zoom included", async () => {
+    vi.resetModules();
+    const { measurePhysicalPerCss, physicalToCss } = await import("../appZoom");
+    // Not measured yet: devicePixelRatio, as before.
+    vi.stubGlobal("devicePixelRatio", 2);
+    expect(physicalToCss(300)).toBe(150);
+    // A Retina Mac at 150%: devicePixelRatio stays 2, but the page is 1/3 of the
+    // webview's physical width (1200 css px in a 3600 px webview).
+    vi.stubGlobal("innerWidth", 1200);
+    webviewWidthPx.mockResolvedValueOnce(3600);
+    await measurePhysicalPerCss();
+    expect(physicalToCss(300)).toBe(100);
+    // Outside Tauri the measure fails and the fallback holds.
+    webviewWidthPx.mockRejectedValueOnce(new Error("no tauri"));
+    await measurePhysicalPerCss();
+    expect(physicalToCss(300)).toBe(150);
+    vi.unstubAllGlobals();
   });
 
   it("Shift+Cmd+- (an underscore) zooms out too", async () => {
