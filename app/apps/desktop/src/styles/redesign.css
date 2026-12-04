@@ -3722,3 +3722,15 @@ html:not(.rd-off) .row-more-btn.pinned-more:hover { opacity: 1; }
    ⋯ sits inside it, 8px from its right edge (230→252), not on the border. */
 html:not(.rd-off) .home-sidebar-entry:has(.home-sidebar-row.is-unset) .home-sidebar-menu { right: 1px; }
 html:not(.rd-off) .home-sidebar-entry:has(.home-sidebar-menu) .home-sidebar-row.is-unset { padding-right: 38px; }
+
+/* People and access: switching between People and Access groups swaps the
+   page's buttons in the same place and fades the new buttons and list in. */
+.members-access-header-actions { animation: members-tab-swap 200ms ease both; }
+.members-access-view { animation: members-tab-swap 200ms ease both; }
+@keyframes members-tab-swap {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .members-access-header-actions, .members-access-view { animation: none; }
+}

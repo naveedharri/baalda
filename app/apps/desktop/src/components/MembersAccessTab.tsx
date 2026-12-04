@@ -802,14 +802,21 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
     <div className="members-access">
       <div className="members-access-header">
         <h2 className="settings-section-title">People and access</h2>
-        {manage && (
-          <span className="members-access-header-actions">
+        {/* The buttons follow the tab: People has Add agent and Invite people,
+            Access groups has New access group, in the same place. Keyed on
+            the tab, so the swap fades in. */}
+        {manage && (groupsOn && listView === "groups" ? (
+          <span key="groups" className="members-access-header-actions">
+            <button className="primary members-invite-btn members-new-group-btn" disabled={busy} onClick={() => setGroupDialog({})}>New access group</button>
+          </span>
+        ) : (
+          <span key="people" className="members-access-header-actions">
             {agentsOn && (
               <button className="secondary members-add-agent-btn" onClick={() => setAddAgentOpen(true)}>Add agent</button>
             )}
             <button className="primary members-invite-btn" onClick={() => setInviteOpen(true)}>Invite people</button>
           </span>
-        )}
+        ))}
       </div>
       <p className="members-access-intro">Choose what each person can open: give them a level, add them to a group, or share folders with them. New admins can edit everything.</p>
       {error && <div className="auth-error">{error}</div>}
@@ -852,11 +859,6 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
               onChange={(e) => setQuery(e.target.value)}
             />
           </span>
-          {listView === "groups" && manage && (
-            <button type="button" className="ghost-pill members-access-toolbar-btn" disabled={busy} onClick={() => setGroupDialog({})}>
-              + New access group
-            </button>
-          )}
         </div>
       ) : (
         <div className="members-access-legacy-head">
@@ -897,6 +899,8 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
       )}
       </div>
 
+      {/* Keyed on the tab, so switching fades the new list in. */}
+      <div key={groupsOn ? listView : "people"} className="members-access-view">
       {groupsOn && listView === "groups" ? (
         <GroupsList
           list={groupsState.list}
@@ -1083,6 +1087,7 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
         </table>
       )}
       </>)}
+      </div>
 
       {groupDialog && orgId && (
         <GroupDialog
