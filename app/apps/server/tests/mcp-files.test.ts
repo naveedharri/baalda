@@ -263,5 +263,29 @@ describe("MCP file tools", () => {
       const { rows } = await pool.query<{ path: string }>("SELECT path FROM files WHERE id = $1", [fileDoc]);
       expect(rows[0].path).toBe("Team/q3.xlsx");
     });
+
+    it("after a move, list / read / search name the file where it is now", async () => {
+      await seedVaultGrant(org, "edit");
+      const archive = await seedFolder(vault, null, "Archive", "Archive", owner);
+      const moved = await call(ownerToken, "move_file", { fileId: fileDoc, path: "Archive/q3-final.xlsx" });
+      expect(moved.isError).toBe(false);
+      expect(moved.data).toMatchObject({ folderId: archive });
+
+      const all = await call(memberToken, "list_attachments", { vaultId: vault });
+      expect(all.data.results).toHaveLength(1);
+      expect(all.data.results[0]).toMatchObject({ blobId: fileBlob, relPath: "Archive/q3-final.xlsx", filename: "q3-final.xlsx" });
+      const inArchive = await call(memberToken, "list_attachments", { vaultId: vault, folder: "Archive" });
+      expect(inArchive.data.results.map((r: { relPath: string }) => r.relPath)).toEqual(["Archive/q3-final.xlsx"]);
+      expect((await call(memberToken, "list_attachments", { vaultId: vault, folder: "Team" })).data.results).toEqual([]);
+
+      const byNewPath = await call(memberToken, "read_attachment_text", { vaultId: vault, relPath: "Archive/q3-final.xlsx" });
+      expect(byNewPath.isError).toBe(false);
+      expect(JSON.stringify(byNewPath.data)).toContain("quarterly pipeline forecast");
+      expect((await call(memberToken, "read_attachment_text", { vaultId: vault, relPath: "Team/q3.xlsx" })).isError).toBe(true);
+
+      const hits = await call(memberToken, "search_notes", { vaultId: vault, query: "quarterly pipeline forecast" });
+      expect(hits.data.results).toHaveLength(1);
+      expect(hits.data.results[0]).toMatchObject({ kind: "file", blobId: fileBlob, relPath: "Archive/q3-final.xlsx", title: "q3-final.xlsx" });
+    });
   });
 });

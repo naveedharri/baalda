@@ -694,8 +694,8 @@ describe("MCP write tools refuse a read-only caller", () => {
     for (const r of await mcpWriteAttempts(token, f)) {
       expect(r.isError, `${r.tool} should be refused: ${r.text}`).toBe(true);
     }
-    // The root is admin-only for MCP regardless of posture, so a root create is
-    // refused here for two reasons at once; assert it explicitly anyway.
+    // A Read-only vault closes the root for everyone, owner included (the
+    // same root gate as HTTP); assert it explicitly.
     const rootCreate = await mcpCall(token, "create_note", {
       vaultId: f.vault,
       relPath: "Injected.md",

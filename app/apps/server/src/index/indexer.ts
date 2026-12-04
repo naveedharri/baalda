@@ -1042,6 +1042,7 @@ async function searchBlobText(
     vector: number[] | null;
     search_tokens: string | null;
     matched_legacy: number[] | null;
+    current_path: string | null;
   }>(
     // A sealed row with a score blob sends only that, never the text.
     `SELECT bt.blob_id,
@@ -1050,6 +1051,7 @@ async function searchBlobText(
             b.doc_id,
             b.rel_path,
             b.filename,
+            f.path AS current_path,
             -- Plaintext columns only for a plaintext row (see the note query).
             CASE WHEN bt.search_enc IS NULL AND bt.search_score_enc IS NULL THEN bt.vector END AS vector,
             CASE WHEN $6::boolean OR bt.search_enc IS NOT NULL OR bt.search_score_enc IS NOT NULL THEN NULL
@@ -1069,6 +1071,7 @@ async function searchBlobText(
             ) END AS matched_legacy
        FROM blob_text bt
        JOIN blobs b ON b.id = bt.blob_id AND b.status = 'ready'
+       LEFT JOIN files f ON f.id = b.doc_id AND f.vault_id = b.vault_id
       WHERE bt.vault_id = $1
         AND (
           (b.doc_id IS NOT NULL AND b.doc_id = ANY($2::text[]))
@@ -1081,13 +1084,16 @@ async function searchBlobText(
   );
   type FileRow = Awaited<ReturnType<typeof fullRows>>["rows"][number];
 
-  const hitOf = (r: { blob_id: string; doc_id: string | null; rel_path: string | null; filename: string | null }, score: number) => {
-    const relPath = r.rel_path ?? "";
+  // Scoring reads the upload path (`b.rel_path`, what the search pages were
+  // built from); the hit names the file where it is NOW (its `files` row), or
+  // a renamed or moved file was reported under its old name.
+  const hitOf = (r: { blob_id: string; doc_id: string | null; rel_path: string | null; filename: string | null; current_path?: string | null }, score: number) => {
+    const relPath = r.current_path ?? r.rel_path ?? "";
     return {
       docId: r.doc_id,
       blobId: r.blob_id,
       relPath,
-      title: r.filename ?? (relPath ? (relPath.split("/").pop() ?? relPath) : r.blob_id),
+      title: r.current_path ? (r.current_path.split("/").pop() ?? r.current_path) : (r.filename ?? (relPath ? (relPath.split("/").pop() ?? relPath) : r.blob_id)),
       ext: extOf(relPath),
       score,
       kind: "file" as const,
@@ -1165,10 +1171,11 @@ async function searchBlobText(
     }
   } else {
     // The same candidates in the same order and window as the row query.
-    const { rows: live } = await db.query<{ blob_id: string; doc_id: string | null; rel_path: string | null; filename: string | null; stamp: string }>(
-      `SELECT bt.blob_id, b.doc_id, b.rel_path, b.filename, bt.updated_at::text AS stamp
+    const { rows: live } = await db.query<{ blob_id: string; doc_id: string | null; rel_path: string | null; filename: string | null; current_path: string | null; stamp: string }>(
+      `SELECT bt.blob_id, b.doc_id, b.rel_path, b.filename, f.path AS current_path, bt.updated_at::text AS stamp
          FROM blob_text bt
          JOIN blobs b ON b.id = bt.blob_id AND b.status = 'ready'
+         LEFT JOIN files f ON f.id = b.doc_id AND f.vault_id = b.vault_id
         WHERE bt.vault_id = $1
           AND (
             (b.doc_id IS NOT NULL AND b.doc_id = ANY($2::text[]))

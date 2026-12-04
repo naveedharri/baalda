@@ -16,7 +16,10 @@ import {
   seedUser,
   seedVault,
   seedVaultGrant,
+  seedUserVaultGrant,
+  sealVault,
 } from "./helpers/seed.js";
+import { canCreateIn } from "../src/permissions/http-gates.js";
 import { createMcpToken, listMcpTokens } from "../src/mcp/tokens.js";
 import { listVisibleFolders } from "../src/permissions/vault-docs.js";
 import { effectivePermission } from "../src/permissions/resolver.js";
@@ -553,13 +556,46 @@ describe("MCP server", () => {
     expect(remade.data.docId).not.toBe(docId);
   });
 
-  it("member: only sees/edits shared content; no root create", async () => {
+  // The root over MCP is the root over HTTP (`canCreateIn(…, null)`): a person
+  // (or an agent) on Can edit everything may create there, nobody else in a
+  // sealed vault may, and a never-shared vault stays open to its members.
+  // It used to be admin-only over MCP alone, while a move OUT to the root
+  // already used the HTTP gate.
+  it("root create and root folder over MCP follow the HTTP root gate", async () => {
+    const cases: Array<{ label: string; sealed: boolean; level: "edit" | "view" | null; role: "member" | "admin"; want: boolean }> = [
+      { label: "sealed, no level", sealed: true, level: null, role: "member", want: false },
+      { label: "sealed, Can view everything", sealed: true, level: "view", role: "member", want: false },
+      { label: "sealed, Can edit everything", sealed: true, level: "edit", role: "member", want: true },
+      { label: "sealed, admin with no level", sealed: true, level: null, role: "admin", want: false },
+      { label: "sealed, admin on Can edit everything", sealed: true, level: "edit", role: "admin", want: true },
+      { label: "never shared, member", sealed: false, level: null, role: "member", want: true },
+    ];
+    for (const [i, c] of cases.entries()) {
+      const owner = await seedUser(`root-owner-${i}@mcp-root.test`);
+      const who = await seedUser(`root-who-${i}@mcp-root.test`);
+      const org = await seedOrg(`Root ${i}`, `mcp-root-${i}`);
+      await seedMember(org, owner, "owner");
+      await seedMember(org, who, c.role);
+      const vault = await seedVault(org);
+      if (c.sealed) await sealVault(org);
+      if (c.level) await seedUserVaultGrant(org, who, c.level);
+      const token = await tokenFor(who, org);
+      const note = await call(token, "create_note", { vaultId: vault, relPath: `root-${i}.md`, content: "x" });
+      const folder = await call(token, "create_folder", { vaultId: vault, name: `Top ${i}`, path: `Top ${i}` });
+      expect(note.isError, `${c.label}: note`).toBe(!c.want);
+      expect(folder.isError, `${c.label}: folder`).toBe(!c.want);
+      expect(await canCreateIn(who, vault, null), `${c.label}: HTTP gate`).toBe(c.want);
+    }
+  });
+
+  it("member: only sees/edits shared content; no root create in a sealed vault", async () => {
     const owner = await seedUser("owner@mcp3.com");
     const member = await seedUser("member@mcp3.com");
     const org = await seedOrg("Acme", "acme-mcp3");
     await seedMember(org, owner, "owner");
     await seedMember(org, member, "member");
     const vault = await seedVault(org);
+    await sealVault(org);
     const sharedFolder = await seedFolder(vault, null, "Shared", "Shared");
     const ownerToken = await tokenFor(owner, org);
     const memberToken = await tokenFor(member, org);

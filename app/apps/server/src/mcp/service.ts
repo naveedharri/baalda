@@ -1,7 +1,7 @@
 import { withNoteQuota, NoteQuotaError } from "../billing/note-quota.js";
 import { randomUUID } from "node:crypto";
 import { pool } from "../db/pool.js";
-import { orgRole, resolveResource } from "../permissions/lookup.js";
+import { resolveResource } from "../permissions/lookup.js";
 import { createResolverCache, effectivePermission, type Permission } from "../permissions/resolver.js";
 import { listReadableDocsInVault, listVisibleFolders, readsWholeVault } from "../permissions/vault-docs.js";
 import {
@@ -375,15 +375,10 @@ async function noteAlreadyDeleted(auth: McpAuth, docId: string): Promise<boolean
   return perm !== "none";
 }
 
-async function isAdmin(auth: McpAuth): Promise<boolean> {
-  const role = await orgRole(auth.organizationId, auth.userId);
-  return role === "owner" || role === "admin";
-}
-
 /**
  * Highest permission the caller has to CREATE/DELETE inside a folder: admins
  * get `edit`; otherwise the max `edit` share on the folder or any ancestor.
- * A null folder is the vault root — only admins may write there.
+ * A null folder is the vault root, judged like HTTP (`vaultRootWritable`).
  *
  * A lock on the folder (or any ancestor) makes it read-only for EVERYONE,
  * owners/admins included — the same deny-overlay `effectivePermission` applies
@@ -396,17 +391,15 @@ async function folderWritePermission(
   folderId: string | null,
 ): Promise<Permission> {
   // The vault root has no folder row to resolve against, so it can't go through
-  // `canEditFolder` — and root writes stay admin-only. This is the one place the
-  // two gates legitimately differ, and callers that MOVE things to the root have
-  // to skip this check rather than inherit the admin-only rule (HTTP doesn't
-  // apply it either).
-  //
-  // The Read-only posture cuts across even that: `vaultBaseline` caps every
-  // shortcut for everyone, so an admin must not be able to keep creating notes
-  // at the root of a vault whose existing notes they cannot touch. That was the
-  // one hole this gate had — admin-only is not the same as "always allowed".
+  // `canEditFolder`. It goes through the same root gate as HTTP
+  // (`canCreateIn(…, null)` → `vaultRootWritable`): Can edit everything opens
+  // it (a person's own level or a group's whole-vault edit), a Read-only or
+  // sealed vault closes it for everyone else, billing lapse closes it for all.
+  // It used to be admin-only here, so someone the board shows on Can edit
+  // everything (a person or an agent) was refused a root note over MCP while
+  // the app made it, and could still create one in a folder and move it out
+  // (moves already used this gate): two doors with different locks.
   if (!folderId) {
-    if (!(await isAdmin(auth))) return "none";
     return (await vaultRootWritable(auth.userId, auth.organizationId)) ? "edit" : "none";
   }
   // Otherwise defer to the HTTP gate rather than keeping a second implementation.
@@ -1572,13 +1565,18 @@ export async function listAttachments(
     size: string | number;
     has_text: boolean;
   }>(
-    `SELECT b.id, b.doc_id, b.rel_path, b.filename, b.mime, b.size,
-            (bt.blob_id IS NOT NULL) AS has_text
+    // A file's CURRENT path (its `files` row), like `GET /vaults/:id/blobs`:
+    // the blob's own `rel_path` is where it was uploaded, and a rename or a
+    // folder move only moves the `files` row.
+    `SELECT b.id, b.doc_id, COALESCE(f.path, b.rel_path) AS rel_path,
+            COALESCE(regexp_replace(f.path, '^.*/', ''), b.filename) AS filename,
+            b.mime, b.size, (bt.blob_id IS NOT NULL) AS has_text
        FROM blobs b
+       LEFT JOIN files f ON f.id = b.doc_id AND f.vault_id = b.vault_id
        LEFT JOIN blob_text bt ON bt.blob_id = b.id
       WHERE b.vault_id = $1 AND b.status = 'ready'
-        AND ($2::text IS NULL OR lower(b.rel_path) LIKE $2 ESCAPE '\\')
-      ORDER BY b.rel_path
+        AND ($2::text IS NULL OR lower(COALESCE(f.path, b.rel_path)) LIKE $2 ESCAPE '\\')
+      ORDER BY 3
       LIMIT $3`,
     [vaultId, prefix, ATTACHMENT_LIST_SCAN],
   );
@@ -1635,12 +1633,14 @@ export async function readAttachmentText(
     content: string | null;
     search_enc: Buffer | null;
   }>(
-    `SELECT b.id, b.doc_id, b.rel_path, b.sha256, bt.chars, bt.content, bt.search_enc
+    // By the file's CURRENT path (see `listAttachments`).
+    `SELECT b.id, b.doc_id, COALESCE(f.path, b.rel_path) AS rel_path, b.sha256, bt.chars, bt.content, bt.search_enc
        FROM blobs b
+       LEFT JOIN files f ON f.id = b.doc_id AND f.vault_id = b.vault_id
        LEFT JOIN blob_text bt ON bt.blob_id = b.id
       WHERE b.vault_id = $1 AND b.status = 'ready'
         AND ($2::text IS NULL OR b.id = $2)
-        AND ($3::text IS NULL OR lower(b.rel_path) = lower($3))
+        AND ($3::text IS NULL OR lower(COALESCE(f.path, b.rel_path)) = lower($3))
       LIMIT 1`,
     [vaultId, ref.blobId ?? null, ref.relPath ?? null],
   );
