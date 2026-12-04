@@ -215,6 +215,26 @@ describe("VaultRegistry.renamePath — a move into a brand-new folder (#410)", (
   });
 });
 
+describe("VaultRegistry.ensureParentFolders — a FILE into a brand-new folder", () => {
+  it("registers only the missing folders above the file, top-down, and nothing when they exist", async () => {
+    const { reg, api } = await registered(rootFrozen);
+    const createFolder = vi.mocked(api.createFolder);
+    createFolder.mockClear();
+
+    await reg.ensureParentFolders("Docs/New/Pics/copy.png");
+    expect(createFolder.mock.calls.map(([f]) => (f as { path: string }).path)).toEqual([
+      "Docs/New",
+      "Docs/New/Pics",
+    ]);
+
+    createFolder.mockClear();
+    await reg.ensureParentFolders("Docs/New/Pics/other.png");
+    await reg.ensureParentFolders("Docs/Specs/x.pdf");
+    await reg.ensureParentFolders("top.png");
+    expect(createFolder).not.toHaveBeenCalled();
+  });
+});
+
 describe("VaultRegistry.renamePath — a folder rename racing a teammate's move of its parent", () => {
   it("renames under the parent's CURRENT server path", async () => {
     const mismatch = () =>

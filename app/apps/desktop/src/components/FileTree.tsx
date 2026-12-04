@@ -23,6 +23,7 @@ import {
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { TreeNode } from "../lib/ipc";
 import * as ipc from "../lib/ipc";
+import { measurePhysicalPerCss, physicalToCss } from "../lib/appZoom";
 import {
   automaticTreeColors,
   ITEM_COLORS,
@@ -933,9 +934,9 @@ export function FileTree() {
       px: number,
       py: number,
     ): { x: number; y: number } | null => {
-      const scale = window.devicePixelRatio || 1;
-      const x = px / scale;
-      const y = py / scale;
+      // Physical px to page px, the app zoom included (lib/appZoom.ts).
+      const x = physicalToCss(px);
+      const y = physicalToCss(py);
       const rect = containerRef.current?.getBoundingClientRect();
       if (!rect) return null;
       if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom)
@@ -954,6 +955,9 @@ export function FileTree() {
           return;
         }
         const p = event.payload;
+        // Measured once per drag: the window may have moved to another screen
+        // or been zoomed since the last one.
+        if (p.type === "enter") await measurePhysicalPerCss();
         if (p.type === "enter" || p.type === "over") {
           setDropActive(insideTree(p.position.x, p.position.y) !== null);
         } else if (p.type === "leave") {

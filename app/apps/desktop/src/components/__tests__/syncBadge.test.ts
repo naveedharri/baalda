@@ -82,7 +82,8 @@ describe("syncBadgeLabel", () => {
   });
 
   it("maps the non-synced statuses to fixed labels", () => {
-    expect(syncBadgeLabel({ status: "read-only", now })).toBe("Read-only");
+    expect(syncBadgeLabel({ status: "read-only", now })).toBe("Synced");
+    expect(syncBadgeLabel({ status: "read-only", lastSyncedAt: now - 300_000, now })).toBe("Synced · 5m ago");
     expect(syncBadgeLabel({ status: "connecting", now })).toBe("Syncing…");
     expect(syncBadgeLabel({ status: "no-access", now })).toBe("No access");
     expect(syncBadgeLabel({ status: "error", now })).toBe("Retrying…");
@@ -209,7 +210,12 @@ describe("syncBadgeLabel with a bulk sync run", () => {
   it("lets a grant fact about the open note outrank the run", () => {
     const progress = run({ done: 1, total: 9 });
     expect(syncBadgeLabel({ status: "no-access", now, progress })).toBe("No access");
-    expect(syncBadgeLabel({ status: "read-only", now, progress })).toBe("Read-only");
+  });
+
+  it("never says Read-only: a view-only note syncs like any other", () => {
+    const progress = run({ done: 1, total: 9 });
+    expect(syncBadgeLabel({ status: "read-only", now, progress })).toBe("Syncing 1/9 updates");
+    expect(syncBadgeTone({ status: "read-only", progress: null })).toBe("synced");
   });
 
   it("keeps the tone consistent with the words", () => {
@@ -224,7 +230,7 @@ describe("syncBadgeLabel with a bulk sync run", () => {
     );
     expect(
       syncBadgeTone({ status: "read-only", progress: run({ done: 1, total: 9 }) }),
-    ).toBe("read-only");
+    ).toBe("connecting");
     expect(syncBadgeTone({ status: "offline" })).toBe("offline");
   });
 
@@ -429,8 +435,8 @@ describe("a stopped run with refusals or a failing pull", () => {
 
   it("still lets a grant fact about the open note win", () => {
     for (const progress of runs) {
-      expect(syncBadgeLabel({ status: "read-only", now, progress })).toBe("Read-only");
-      expect(syncBadgeTone({ status: "read-only", progress })).toBe("read-only");
+      expect(syncBadgeLabel({ status: "no-access", now, progress })).toBe("No access");
+      expect(syncBadgeTone({ status: "no-access", progress })).toBe("no-access");
     }
   });
 });

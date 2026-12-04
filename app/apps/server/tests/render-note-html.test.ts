@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { relAssetPath, renderNoteHtml, stripFrontmatter } from "../src/render/note-html.js";
+import { relAssetPath, renderNoteHtml, stripFrontmatter, assetCandidates } from "../src/render/note-html.js";
 
 /**
  * The public page's renderer is escape-FIRST: every entity is escaped before
@@ -127,6 +127,95 @@ describe("renderNoteHtml — markdown subset", () => {
     );
     expect(bodyHtml).not.toContain("<img");
     expect(bodyHtml).toContain('<a href="https://evil.com/x.png"');
+  });
+});
+
+describe("files a note shows (#434)", () => {
+  const assets = { assetUrl: (rel: string) => `/p/tok/a/${rel.split("/").map(encodeURIComponent).join("/")}` };
+
+  it("plays video and audio, links a PDF and a document, never draws them as broken images", () => {
+    const { bodyHtml, assets: used } = renderNoteHtml(
+      [
+        "![clip](/attachments/c.mp4)",
+        "![song](/attachments/s.mp3)",
+        "![paper](/attachments/p.pdf)",
+        "[report.docx](/attachments/r.docx)",
+        "![pic](/attachments/i.png)",
+      ].join("\n\n"),
+      assets,
+    );
+    expect(bodyHtml).toContain('<video class="media" src="/p/tok/a/attachments/c.mp4" controls preload="metadata"');
+    expect(bodyHtml).toContain('<audio class="media" src="/p/tok/a/attachments/s.mp3" controls preload="metadata"');
+    expect(bodyHtml).toContain('<a class="file-link" href="/p/tok/a/attachments/p.pdf"');
+    expect(bodyHtml).toContain('<a class="file-link" href="/p/tok/a/attachments/r.docx" target="_blank" rel="noopener noreferrer">report.docx</a>');
+    expect(bodyHtml).toContain('<img src="/p/tok/a/attachments/i.png" alt="pic"');
+    expect(bodyHtml.match(/<img /g)).toHaveLength(1);
+    expect(used.sort()).toEqual([
+      "attachments/c.mp4",
+      "attachments/i.png",
+      "attachments/p.pdf",
+      "attachments/r.docx",
+      "attachments/s.mp3",
+    ]);
+  });
+
+  it("shows a file it may never serve (svg, html, a note) by name only, and asks for nothing", () => {
+    const { bodyHtml, assets: used } = renderNoteHtml(
+      "![d](/attachments/d.svg) ![p](/attachments/page.html) ![n](Other.md) [plan](Plan.md)",
+      assets,
+    );
+    expect(bodyHtml).toContain('<span class="file-chip">d.svg</span>');
+    expect(bodyHtml).toContain('<span class="file-chip">page.html</span>');
+    expect(bodyHtml).toContain("[plan](Plan.md)");
+    expect(bodyHtml).not.toContain("<img");
+    expect(bodyHtml).not.toContain("/p/tok/");
+    expect(used).toEqual([]);
+  });
+
+  it("reads the app's image width and keeps it out of the alt text", () => {
+    const { bodyHtml } = renderNoteHtml("![wide|300](/attachments/i.png) ![tall | 120x80](/attachments/j.png)", assets);
+    expect(bodyHtml).toContain('alt="wide" width="300"');
+    expect(bodyHtml).toContain('alt="tall" width="120"');
+  });
+
+  it("reads a bare path from the note's folder first, then the vault root", () => {
+    expect(assetCandidates("side.png", "Trips/Day 1/Note.md")).toEqual(["Trips/Day 1/side.png", "side.png"]);
+    expect(assetCandidates("/attachments/a.png", "Trips/Note.md")).toEqual(["attachments/a.png"]);
+    expect(assetCandidates("../shared/a.png", "Trips/Day 1/Note.md")).toEqual(["Trips/shared/a.png"]);
+    expect(assetCandidates("./a.png", "Note.md")).toEqual(["a.png"]);
+    // The page picks the one that holds a file.
+    const { bodyHtml, assets: used } = renderNoteHtml("![x](attachments/a.png)", {
+      ...assets,
+      notePath: "Trips/Note.md",
+      pickAsset: (c) => c.find((p) => p === "attachments/a.png") ?? null,
+    });
+    expect(bodyHtml).toContain('src="/p/tok/a/attachments/a.png"');
+    expect(used).toEqual(["attachments/a.png"]);
+  });
+
+  it("reads names with spaces written either way the editors write them", () => {
+    expect(assetCandidates("<attachments/a b.png>")).toEqual(["attachments/a b.png"]);
+    expect(assetCandidates("attachments/a%20b.png")).toEqual(["attachments/a%20b.png", "attachments/a b.png"]);
+    expect(assetCandidates("attachments/100%.png")).toEqual(["attachments/100%.png"]);
+    const { bodyHtml } = renderNoteHtml("![s](</attachments/a b.png>)", assets);
+    expect(bodyHtml).toContain('src="/p/tok/a/attachments/a%20b.png"');
+  });
+
+  it("names nothing outside the vault or on another host", () => {
+    for (const src of ["../x.png", "a/../../x.png", "//host/x.png", "https://e.com/x.png", "a\\b.png", "javascript:alert(1)", "<>"]) {
+      expect([src, assetCandidates(src, "Note.md")]).toEqual([src, []]);
+    }
+    expect(assetCandidates("../../x.png", "A/Note.md")).toEqual([]);
+  });
+
+  it("a quote or angle bracket in a src can never leave its attribute", () => {
+    const { bodyHtml } = renderNoteHtml(
+      '![a](https://e.com/x".png) ![b](</attachments/"onerror=alert(1) x.png>) [c](</attachments/<b>.pdf>)',
+      assets,
+    );
+    expect(bodyHtml).not.toMatch(/<[a-z]+[^>]*\sonerror=/i);
+    expect(bodyHtml).not.toContain("<b>");
+    expect(bodyHtml).toContain('href="https://e.com/x&#34;.png"');
   });
 });
 

@@ -14,6 +14,8 @@
  * plain text, never to markup.
  */
 
+import { EXT_MIME, NEVER_INLINE_MIME, SAFE_INLINE_MIME, isAllowedMime } from "../blobs/formats.js";
+
 export interface RenderOptions {
   /**
    * Map an image src from the note to a servable URL, or null to refuse it.
@@ -22,10 +24,28 @@ export interface RenderOptions {
    * schemeful/absolute/`..` sources are never offered.
    */
   assetUrl: (relPath: string) => string | null;
+  /**
+   * The note's own vault path. A src without a leading `/` is read from the
+   * note's folder first, the way the app shows it (`Editor.tsx
+   * makeResolveAsset`), then from the vault root.
+   */
+  notePath?: string;
+  /**
+   * Which of a src's possible vault paths it names (in order of preference):
+   * the page passes the first one that holds a file. Default: the first.
+   */
+  pickAsset?: (candidates: string[]) => string | null;
 }
 
 export interface RenderedNote {
   bodyHtml: string;
+  /** Every vault path the page links to: exactly what its asset route serves. */
+  assets: string[];
+}
+
+/** Internal: options plus the set of vault paths the page ended up linking. */
+interface RenderContext extends RenderOptions {
+  used: Set<string>;
 }
 
 function esc(s: string): string {
@@ -57,13 +77,129 @@ export function relAssetPath(src: string): string | null {
   return s;
 }
 
+/** Undo `esc` (the only entity form this module writes). */
+function unesc(s: string): string {
+  return s.replace(/&#(\d+);/g, (_m, n: string) => String.fromCharCode(Number(n)));
+}
+
+/** Vault path from segments, or null when `..` climbs out of the vault. */
+function joinSegments(parts: string[]): string | null {
+  const out: string[] = [];
+  for (const p of parts) {
+    if (p === "" || p === ".") continue;
+    if (p === "..") {
+      if (out.length === 0) return null;
+      out.pop();
+      continue;
+    }
+    out.push(p);
+  }
+  return out.length > 0 ? out.join("/") : null;
+}
+
+/**
+ * The vault paths a note's `src` may name, most likely first. `/x` is the
+ * vault root (what the app writes); a bare `x` is the note's folder first
+ * (what the app shows), then the root; `<a b.png>` and `a%20b.png` are both
+ * the file `a b.png`. Schemes, backslashes and climbs out of the vault name
+ * nothing.
+ */
+export function assetCandidates(src: string, notePath?: string): string[] {
+  let s = src.trim();
+  if (s.startsWith("<") && s.endsWith(">")) s = s.slice(1, -1).trim();
+  if (s === "" || s.includes("\\") || s.startsWith("//")) return [];
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s)) return [];
+  const forms = [s];
+  if (/%[0-9a-fA-F]{2}/.test(s)) {
+    try {
+      const decoded = decodeURIComponent(s);
+      if (decoded !== s && !decoded.includes("\\")) forms.push(decoded);
+    } catch {
+      // Not valid percent-encoding: the literal name is the only reading.
+    }
+  }
+  const slash = notePath ? notePath.lastIndexOf("/") : -1;
+  const noteDir = notePath && slash > 0 ? notePath.slice(0, slash).split("/") : [];
+  const bases = s.startsWith("/") || noteDir.length === 0 ? [[]] : [noteDir, []];
+  const out: string[] = [];
+  for (const base of bases) {
+    for (const f of forms) {
+      const p = joinSegments([...base, ...f.split("/")]);
+      if (p !== null && !out.includes(p)) out.push(p);
+    }
+  }
+  return out;
+}
+
+/** Note formats: a link to one stays text (the target may be private). */
+const NOTE_EXTS = new Set(["md", "markdown", "mdx", "txt", "html", "htm", "canvas", "url", "webloc"]);
+
+/** `alt|400` or `alt|400x300` → width 400, the app's image size (#244). */
+const SIZE_RE = /\|\s*(\d{1,5})(?:\s*x\s*\d{1,5})?\s*$/;
+
+function extOf(path: string): string {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toLowerCase() : "";
+}
+
+type FileKind = "image" | "video" | "audio" | "open" | "download" | "none";
+
+/** How the page shows a vault file, decided by the same tables the asset route serves it by. */
+function fileKind(path: string): FileKind {
+  const ext = extOf(path);
+  if (!ext || NOTE_EXTS.has(ext)) return "none";
+  const mime = EXT_MIME[ext];
+  if (!mime || NEVER_INLINE_MIME.has(mime) || !isAllowedMime(mime)) return "none";
+  if (!SAFE_INLINE_MIME.has(mime)) return "download";
+  if (mime.startsWith("image/")) return "image";
+  if (mime.startsWith("video/")) return "video";
+  if (mime.startsWith("audio/")) return "audio";
+  return "open";
+}
+
+/**
+ * A vault file from `src` as page markup, or null when `src` names no vault
+ * file this page can show (the caller then keeps the markdown as text).
+ * `embed` = `![…](…)`: images, video and audio play in place; everything
+ * else is a link that opens or downloads it.
+ */
+function vaultFileHtml(src: string, labelEsc: string, embed: boolean, ctx: RenderContext): string | null {
+  const candidates = assetCandidates(src, ctx.notePath);
+  if (candidates.length === 0) return null;
+  const rel = ctx.pickAsset ? ctx.pickAsset(candidates) : candidates[0];
+  if (!rel) return null;
+  const kind = fileKind(rel);
+  const name = esc(rel.slice(rel.lastIndexOf("/") + 1));
+  if (kind === "none") return embed ? `<span class="file-chip">${name}</span>` : null;
+  const url = ctx.assetUrl(rel);
+  if (!url) return null;
+  ctx.used.add(rel);
+  const href = esc(url);
+  if (embed && kind === "image") {
+    const size = SIZE_RE.exec(labelEsc);
+    const width = size ? Number(size[1]) : 0;
+    const alt = size ? labelEsc.slice(0, size.index).trimEnd() : labelEsc;
+    const w = width > 0 ? ` width="${width}"` : "";
+    return `<img src="${href}" alt="${alt}"${w} loading="lazy" />`;
+  }
+  if (embed && kind === "video") {
+    return `<video class="media" src="${href}" controls preload="metadata" title="${name}"></video>`;
+  }
+  if (embed && kind === "audio") {
+    return `<audio class="media" src="${href}" controls preload="metadata" title="${name}"></audio>`;
+  }
+  const text = embed ? name : labelEsc || name;
+  return `<a class="file-link" href="${href}" target="_blank" rel="noopener noreferrer">${text}</a>`;
+}
+
 const SAFE_LINK_RE = /^(https?:\/\/|mailto:)/i;
 
 /**
  * Inline transforms over ALREADY-ESCAPED text. Code spans are lifted out
  * first so nothing inside them is treated as markdown, then restored last.
  */
-function renderInline(escaped: string, opts: RenderOptions): string {
+function renderInline(escaped: string, opts: RenderContext): string {
   const stash: string[] = [];
   const keep = (html: string): string => {
     stash.push(html);
@@ -82,27 +218,32 @@ function renderInline(escaped: string, opts: RenderOptions): string {
     return keep(`<span class="wikilink">${label}</span>`);
   });
 
-  // ![alt](src) — vault-relative images become <img> via assetUrl; external
-  // images become plain links (rendering them would leak every viewer's IP to
-  // the image host); anything else stays literal text.
-  s = s.replace(/!\[([^\]\n]*)\]\(([^)\s]+)(?:\s+[^)]*)?\)/g, (m, alt: string, src: string) => {
-    const rel = relAssetPath(src);
-    if (rel !== null) {
-      const url = opts.assetUrl(rel);
-      if (url) return keep(`<img src="${esc(url)}" alt="${alt}" loading="lazy" />`);
-      return m;
+  // ![alt](src) — a vault file shows the way the app shows it (`vaultFileHtml`);
+  // an outside image becomes a plain link; anything else stays literal text.
+  // A destination may be wrapped in <…> (spaces allowed inside); the text here
+  // is already escaped, so those brackets arrive as &#60; / &#62;.
+  s = s.replace(/!\[([^\]\n]*)\]\((&#60;[^\n]*?&#62;|[^)\s]+)(?:\s+[^)]*)?\)/g, (m, alt: string, srcEsc: string) => {
+    const src = unesc(srcEsc);
+    if (!SAFE_LINK_RE.test(src)) {
+      const html = vaultFileHtml(src, alt, true, opts);
+      return html === null ? m : keep(html);
     }
-    if (SAFE_LINK_RE.test(src)) {
-      return keep(
-        `<a href="${src}" rel="noopener noreferrer" target="_blank">${alt || src}</a>`,
-      );
-    }
-    return m;
+    // An outside image becomes a plain link: rendering it would leak every
+    // viewer's IP to the image host. The ESCAPED text goes in the attribute.
+    return keep(
+      `<a href="${srcEsc}" rel="noopener noreferrer" target="_blank">${alt || srcEsc}</a>`,
+    );
   });
 
   // [text](url) — https/http/mailto only; other schemes stay literal text.
-  s = s.replace(/\[([^\]\n]+)\]\(([^)\s]+)(?:\s+[^)]*)?\)/g, (m, text: string, url: string) => {
-    if (!SAFE_LINK_RE.test(url)) return m;
+  s = s.replace(/\[([^\]\n]+)\]\((&#60;[^\n]*?&#62;|[^)\s]+)(?:\s+[^)]*)?\)/g, (m, text: string, url: string) => {
+    if (!SAFE_LINK_RE.test(url)) {
+      // A file the note links to (the app writes `[report.docx](/attachments/…)`
+      // for anything it cannot show in place): a link that opens or downloads
+      // it. A link to a note stays text.
+      const html = vaultFileHtml(unesc(url), text, false, opts);
+      return html === null ? m : keep(html);
+    }
     return keep(`<a href="${url}" rel="noopener noreferrer" target="_blank">${text}</a>`);
   });
 
@@ -147,7 +288,7 @@ function columnAligns(sep: string): Array<"left" | "center" | "right"> {
 }
 
 /** Block-level pass over escaped lines. Recursion only for blockquote bodies. */
-function renderBlocks(lines: string[], opts: RenderOptions): string {
+function renderBlocks(lines: string[], opts: RenderContext): string {
   const out: string[] = [];
   const listStack: ListFrame[] = [];
 
@@ -288,5 +429,7 @@ export function renderNoteHtml(md: string, opts: RenderOptions): RenderedNote {
   const escaped = esc(
     stripFrontmatter(md).replace(/\r\n/g, "\n").replace(/\u0000/g, ""),
   );
-  return { bodyHtml: renderBlocks(escaped.split("\n"), opts) };
+  const ctx: RenderContext = { ...opts, used: new Set() };
+  const bodyHtml = renderBlocks(escaped.split("\n"), ctx);
+  return { bodyHtml, assets: [...ctx.used] };
 }

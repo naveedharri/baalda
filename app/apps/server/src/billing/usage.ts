@@ -22,7 +22,7 @@ export interface OrgUsage {
 
 export interface AccountUsage {
   vaults: OrgUsage[];
-  totals: { people: number; notes: number; storageBytes: number; files: number; vaults: number };
+  totals: { people: number; agents: number; notes: number; storageBytes: number; files: number; vaults: number };
   limits: PlanLimits;
 }
 
@@ -36,7 +36,8 @@ export async function accountUsage(db: Queryable, accountId: string): Promise<Ac
     files: number;
   }>(
     `SELECT o.id AS org_id, o.name,
-            (SELECT count(*)::int FROM member m WHERE m."organizationId" = o.id) AS people,
+            (SELECT count(*)::int FROM member m WHERE m."organizationId" = o.id
+                AND NOT EXISTS (SELECT 1 FROM agent_accounts a WHERE a.user_id = m."userId")) AS people,
             (SELECT count(*)::int FROM notes n JOIN vaults v ON v.id = n.vault_id
               WHERE v.organization_id = o.id AND n.deleted_at IS NULL) AS notes,
             (SELECT coalesce(sum(b.size), 0)::bigint FROM blobs b JOIN vaults v ON v.id = b.vault_id
@@ -49,10 +50,14 @@ export async function accountUsage(db: Queryable, accountId: string): Promise<Ac
       ORDER BY bao.attached_at, o.id`,
     [accountId],
   );
-  const { rows: people } = await db.query<{ n: number }>(
-    `SELECT count(DISTINCT m."userId")::int AS n
+  // People and agent accounts (#435) apart: on Team an agent takes a seat
+  // (the plan's `seatsUsed` says so); here they are listed separately.
+  const { rows: people } = await db.query<{ n: number; a: number }>(
+    `SELECT count(DISTINCT m."userId") FILTER (WHERE a.user_id IS NULL)::int AS n,
+            count(DISTINCT m."userId") FILTER (WHERE a.user_id IS NOT NULL AND a.draft_since IS NULL)::int AS a
        FROM billing_account_orgs bao
        JOIN member m ON m."organizationId" = bao.organization_id
+       LEFT JOIN agent_accounts a ON a.user_id = m."userId"
       WHERE bao.billing_account_id = $1`,
     [accountId],
   );
@@ -70,6 +75,7 @@ export async function accountUsage(db: Queryable, accountId: string): Promise<Ac
     totals: {
       // Distinct across vaults: one person in two vaults is one seat.
       people: people[0]?.n ?? 0,
+      agents: people[0]?.a ?? 0,
       notes: vaults.reduce((s, v) => s + v.notes, 0),
       storageBytes: vaults.reduce((s, v) => s + v.storageBytes, 0),
       files: vaults.reduce((s, v) => s + v.files, 0),

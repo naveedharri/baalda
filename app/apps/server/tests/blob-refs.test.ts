@@ -31,6 +31,17 @@ async function seedDocText(docId: string, text: string): Promise<void> {
   doc.destroy();
 }
 
+/** Letters that do not compress (an index row holds about 2.7 KB of them). */
+function noise(n: number): string {
+  let x = 343;
+  let out = "";
+  for (let i = 0; i < n; i++) {
+    x = (1103515245 * x + 12345) & 0x7fffffff;
+    out += String.fromCharCode(97 + (x % 26));
+  }
+  return out;
+}
+
 const refsOf = async (docId: string) =>
   (
     await pool.query<{ rel_path: string }>(
@@ -57,6 +68,12 @@ describe("asset reference extraction", () => {
       "attachments/a1b2.png",
       "attachments/deadbeef.xlsx",
     ]);
+  });
+
+  it("skips a link-shaped run longer than any path a computer can hold", () => {
+    const kept = `attachments/${"k".repeat(1000)}.png`;
+    const md = `![](${kept}) ![](attachments/${noise(20_000)}) ![](attachments/ok.png)`;
+    expect(assetRefsFromMarkdown(md).sort()).toEqual([kept, "attachments/ok.png"]);
   });
 
   it("lowercases, dedupes, and keeps both forms of a percent-encoded path", () => {
@@ -112,6 +129,27 @@ describe("blob_refs maintenance", () => {
 
     await purgeNoteIndex([docId]);
     expect(await refsOf(docId)).toEqual([]);
+  });
+
+  it("indexes a note holding a link-shaped run too long to record, and the rest of it", async () => {
+    // A link that never closes before 20 KB of letters (a paste, a script) read
+    // as one path whose key no index row can hold: the whole write failed, so
+    // the note's other references and its link edges never updated, and a
+    // vault rebuild stopped at that note.
+    const docId = await seedNote(vaultId, null, "Long.md");
+    await seedDocText(docId, `![x](attachments/${noise(20_000)}) ![p](attachments/ok.png) [[Other]]`);
+    expect(await indexDoc(docId)).toBe(true);
+    expect(await refsOf(docId)).toEqual(["attachments/ok.png"]);
+    const { rows } = await pool.query("SELECT to_title FROM note_links WHERE from_doc = $1", [docId]);
+    expect(rows.map((r) => r.to_title)).toEqual(["Other"]);
+
+    const b = await seedNote(vaultId, null, "B.md");
+    await seedDocText(b, "[x](attachments/b.pdf)");
+    await indexDoc(b);
+    await pool.query("DELETE FROM blob_refs WHERE vault_id = $1", [vaultId]);
+    expect(await rebuildBlobRefs(vaultId)).toBe(2);
+    expect(await refsOf(docId)).toEqual(["attachments/ok.png"]);
+    expect(await refsOf(b)).toEqual(["attachments/b.pdf"]);
   });
 
   it("rebuilds a whole vault's references from note_index", async () => {

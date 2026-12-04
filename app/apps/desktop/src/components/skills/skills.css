@@ -878,7 +878,8 @@ code.skills-target-path {
 }
 /* Cards after Claude's skills directory: a very light grey fill, no border or
    shadow, a touch darker on hover. Three per row, two below
-   ~760px of panel and one below ~480px (container queries on `.skills-scroll`,
+   ~900px of panel and one below ~560px (a card under ~290px cut the name and
+   wrapped its byline; a zoomed app is a narrow one) (container queries on `.skills-scroll`,
    or `.skills-grid-host` where a grid lives outside the Skills tab);
    rows share one height. A neutral 40px tile, the title, a muted byline under it, and a
    three-line description that runs almost to the right edge. The
@@ -897,12 +898,12 @@ code.skills-target-path {
   grid-auto-rows: 1fr;
   gap: var(--sp-3);
 }
-@container skills-panel (max-width: 760px) {
+@container skills-panel (max-width: 900px) {
   .skills-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
-@container skills-panel (max-width: 480px) {
+@container skills-panel (max-width: 560px) {
   .skills-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -2595,4 +2596,13 @@ button.secondary.skills-hdr-btn.skills-shared-btn:hover:not(:disabled) {
 .link-btn.skills-audience-btn:hover .skills-audience-text {
   color: var(--text-secondary);
   text-decoration: underline;
+}
+
+/* A card's byline is one line that ends in "…" (its full text is the hover
+   title). The skill page's meta line wraps (redesign.css), and that rule
+   reached the cards too: a narrow card stacked "~/.codex/skills · 2 files"
+   over three lines. */
+html .skills-card-byline .skills-meta-line {
+  white-space: nowrap;
+  overflow-wrap: normal;
 }

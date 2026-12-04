@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { backlinkNotes } from "../lib/backlinks";
 import { noteLabel } from "../lib/notePath";
+import "./BacklinksPanel.css";
 import { useStore } from "../store";
 
 /**
@@ -39,25 +41,25 @@ export function BacklinksPanel() {
   // Only markdown notes participate in wikilinks; HTML pages have no backlinks.
   if (!notePath || /\.html?$/i.test(notePath) || backlinks.length === 0) return null;
 
-  const count = backlinks.length;
   const currentLabel = noteLabel(notePath);
+  const notes = backlinkNotes(backlinks, currentLabel);
+  const count = notes.length;
   return (
     <div className="backlinks-float" ref={rootRef}>
       {open && (
-        <div className="account-popover backlinks-popover" role="menu" aria-label="Backlinks">
+        // Its own card, not the account menu's: that one's rules pinned it to
+        // the pill's left edge (off the window on the right) and added the
+        // "Your account" label (#442).
+        <div className="backlinks-popover" role="menu" aria-label="Backlinks">
           <div className="backlinks-popover-head">
             <span className="subhead">Linked from</span>
             <span className="backlinks-popover-count">{count.toLocaleString()}</span>
           </div>
           <ul className="backlinks-list">
-            {backlinks.map((b) => {
+            {notes.map((b) => {
               const folder = b.path.includes("/") ? b.path.slice(0, b.path.lastIndexOf("/")) : null;
-              // `linkText` is the raw `[[…]]` target — almost always this
-              // note's own name, so it only earns a line when it's an alias.
-              const alias =
-                b.linkText && b.linkText.trim().toLowerCase() !== currentLabel.toLowerCase()
-                  ? b.linkText.trim()
-                  : null;
+              // An alias only: the `[[…]]` text is almost always this note's own name.
+              const alias = b.alias;
               return (
                 <li
                   key={b.id}

@@ -1169,7 +1169,7 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       const s = settingsRef.current;
       if (s.scope !== "global" || webgl == null) return "flat";
       if (s.shape === "globe" && S.visNodes.length < GLOBE_MIN_NODES) return "flat";
-      return s.shape ?? "globe";
+      return s.shape ?? "ring";
     }
 
     function morphing(): boolean {

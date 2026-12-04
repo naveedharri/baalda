@@ -834,7 +834,56 @@ pub async fn download_file(
     let parent = abs
         .parent()
         .ok_or_else(|| AppError::new("attachment has no parent directory"))?;
-    std::fs::create_dir_all(parent)?;
+    // The folders this download makes are its own: a download that fails (a
+    // dropped connection, a teammate's delete winning the race, a bad hash)
+    // takes back the EMPTY ones it made. Left behind, the empty folder had no
+    // server identity, so this device registered it as a NEW folder and a
+    // folder a teammate had just deleted came back for everyone (five-app test,
+    // 2026-12-04: a picture's download hung for a minute while its folder was
+    // deleted).
+    let created = create_dirs_tracked(parent)?;
+    let out = fetch_into(&abs, parent, url, headers, expected_sha256).await;
+    if out.is_err() {
+        remove_created_dirs(&created);
+    }
+    out
+}
+
+/// Every missing directory from `dir` up to the first one that exists, deepest
+/// first, then `create_dir_all(dir)`: what this call made, so it can take it back.
+fn create_dirs_tracked(dir: &Path) -> AppResult<Vec<PathBuf>> {
+    let mut missing = Vec::new();
+    let mut cur = Some(dir);
+    while let Some(d) = cur {
+        if d.exists() {
+            break;
+        }
+        missing.push(d.to_path_buf());
+        cur = d.parent();
+    }
+    std::fs::create_dir_all(dir)?;
+    Ok(missing)
+}
+
+/// Remove the directories `create_dirs_tracked` made, deepest first, only
+/// while they are empty: anything another writer put there in the meantime
+/// keeps its folder (and so every folder above it).
+fn remove_created_dirs(dirs: &[PathBuf]) {
+    for d in dirs {
+        if std::fs::remove_dir(d).is_err() {
+            break;
+        }
+    }
+}
+
+/// The fetch half of `download_file`: temp file, hash, rename.
+async fn fetch_into(
+    abs: &Path,
+    parent: &Path,
+    url: &str,
+    headers: &HashMap<String, String>,
+    expected_sha256: Option<&str>,
+) -> AppResult<DownloadOutcome> {
     let file_name = abs
         .file_name()
         .and_then(|s| s.to_str())
@@ -894,13 +943,42 @@ pub async fn download_file(
             )));
         }
     }
-    std::fs::rename(&tmp, &abs)?;
+    std::fs::rename(&tmp, abs)?;
     Ok(DownloadOutcome { status, bytes: written, sha256 })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_download_takes_back_the_empty_folders_it_made() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path();
+        std::fs::create_dir_all(vault.join("Kept")).unwrap();
+        std::fs::write(vault.join("Kept/other.png"), b"x").unwrap();
+        // Nothing listens on port 1: the request fails before any byte.
+        let url = "http://127.0.0.1:1/blob";
+        let out = block_on(download_file(vault, "Gone/Deeper/pic.png", url, &HashMap::new(), None, true));
+        assert!(out.is_err());
+        assert!(!vault.join("Gone").exists(), "the folders it made are taken back");
+        // A folder that was already there stays, with what is in it.
+        let out = block_on(download_file(vault, "Kept/New/pic.png", url, &HashMap::new(), None, true));
+        assert!(out.is_err());
+        assert!(!vault.join("Kept/New").exists());
+        assert!(vault.join("Kept/other.png").exists());
+    }
+
+    #[test]
+    fn taking_back_stops_at_a_folder_someone_else_filled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let made = create_dirs_tracked(&tmp.path().join("A/B/C")).unwrap();
+        assert_eq!(made.len(), 3);
+        std::fs::write(tmp.path().join("A/B/note.md"), b"hi").unwrap();
+        remove_created_dirs(&made);
+        assert!(!tmp.path().join("A/B/C").exists());
+        assert!(tmp.path().join("A/B/note.md").exists());
+    }
 
     /// Run one future to completion. A hand-rolled `#[tokio::test]`, so the
     /// test build does not pull a proc-macro crate for two async cases.

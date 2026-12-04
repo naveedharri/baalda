@@ -332,6 +332,12 @@ const PAGE_CSS = `
   article li { margin: 0.3em 0; }
   article li::marker { color: var(--ink-faint); }
   article img { display: block; max-width: 100%; height: auto; border-radius: 14px; margin: 0.4em 0 1.1em; }
+  article video.media { display: block; max-width: 100%; border-radius: 14px; margin: 0.4em 0 1.1em; background: #000; }
+  article audio.media { display: block; width: 100%; max-width: 520px; margin: 0.4em 0 1.1em; }
+  a.file-link, .file-chip { display: inline-flex; align-items: center; gap: 6px; padding: 0.15em 0.6em;
+                            border: 1px solid var(--border); border-radius: 8px; background: var(--bg-soft);
+                            font-size: 0.92em; color: var(--ink); text-decoration: none; }
+  a.file-link:hover { border-color: var(--violet); }
   article hr { border: 0; border-top: 1px solid var(--border); margin: 2.4em 0; }
   article a { color: var(--violet); text-decoration: underline; text-decoration-thickness: 1px;
               text-underline-offset: 3px; text-decoration-color: rgba(124, 92, 255, 0.4); }
@@ -430,6 +436,8 @@ const PAGE_HEADERS: Record<string, string> = {
     // data: for the embedded wordmark, the bucket for redirected images (see
     // `bucketImageOrigins`), and the self-hosted fonts (`http/fonts.ts`).
     `default-src 'none'; img-src ${["'self'", "data:", ...bucketImageOrigins()].join(" ")}; ` +
+    // Video and audio players fetch through the same route and redirect.
+    `media-src ${["'self'", ...bucketImageOrigins()].join(" ")}; ` +
     "style-src 'unsafe-inline'; font-src 'self'",
 };
 
@@ -505,12 +513,71 @@ async function viewMarkdown(
   }
 }
 
-/** Display title: stored title, else the filename without extension. */
-function noteTitle(row: PublicNoteRow): string {
-  const t = row.title?.trim();
-  if (t) return t.replace(/\.md$/i, "");
-  const stem = row.rel_path.split("/").pop() ?? row.rel_path;
-  return stem.replace(/\.md$/i, "");
+/**
+ * The heading: the note's FILE NAME without its extension, which is what the
+ * app shows as its title (`notePath.ts noteLabel`). The stored `title` is the
+ * search title and keeps the name a note was created under: a note made as
+ * "Untitled" and renamed in the app still had it, so its page said "Untitled".
+ */
+export function noteTitle(row: Pick<PublicNoteRow, "title" | "rel_path">): string {
+  const name = row.rel_path.slice(row.rel_path.lastIndexOf("/") + 1);
+  const dot = name.lastIndexOf(".");
+  const stem = (dot > 0 ? name.slice(0, dot) : name).trim();
+  return stem || row.title?.trim() || "Untitled";
+}
+
+/** Candidate paths one lookup asks about at most (a note naming more keeps the rest as text). */
+const MAX_ASSET_LOOKUP = 2000;
+
+/**
+ * Of `paths`, the ones that name a stored file in this vault: an
+ * `attachments/` drop at its upload path, a tree file at its CURRENT path (a
+ * rename or a folder move only moves the `files` row, as the blob listing
+ * says).
+ */
+async function storedPaths(vaultId: string, paths: string[]): Promise<Set<string>> {
+  if (paths.length === 0) return new Set();
+  const { rows } = await pool.query<{ p: string }>(
+    `SELECT b.rel_path AS p FROM blobs b
+      WHERE b.vault_id = $1 AND b.status = 'ready' AND b.rel_path = ANY($2::text[])
+        AND NOT EXISTS (SELECT 1 FROM files f WHERE f.id = b.doc_id AND f.vault_id = b.vault_id)
+     UNION
+     SELECT f.path FROM files f
+      WHERE f.vault_id = $1 AND f.path = ANY($2::text[])
+        AND EXISTS (SELECT 1 FROM blobs b WHERE b.doc_id = f.id AND b.vault_id = f.vault_id AND b.status = 'ready')`,
+    [vaultId, paths.slice(0, MAX_ASSET_LOOKUP)],
+  );
+  return new Set(rows.map((r) => r.p));
+}
+
+/**
+ * The page body and the exact set of vault paths it links. Two passes: the
+ * first learns every path a src could mean, one lookup says which hold a file,
+ * the second picks those. The asset route serves only the second pass's set,
+ * so the token reaches exactly what the page shows.
+ */
+async function renderPublicNote(
+  row: PublicNoteRow,
+  token: string,
+  md: string,
+): Promise<{ bodyHtml: string; assets: Set<string> }> {
+  const assetUrl = (rel: string) => `/p/${token}/a/${rel.split("/").map(encodeURIComponent).join("/")}`;
+  const asked = new Set<string>();
+  renderNoteHtml(md, {
+    assetUrl,
+    notePath: row.rel_path,
+    pickAsset: (c) => {
+      for (const p of c) asked.add(p);
+      return c[0] ?? null;
+    },
+  });
+  const stored = await storedPaths(row.vault_id, [...asked]);
+  const out = renderNoteHtml(md, {
+    assetUrl,
+    notePath: row.rel_path,
+    pickAsset: (c) => c.find((p) => stored.has(p)) ?? c[0] ?? null,
+  });
+  return { bodyHtml: out.bodyHtml, assets: new Set(out.assets) };
 }
 
 /**
@@ -557,10 +624,7 @@ export function createPublicPageRoutes(deps: PublicPageDeps): Hono {
     const view = await viewMarkdown(deps, row, token);
     if (!view) return miss(c);
     const md = view.md ?? "";
-    const { bodyHtml } = renderNoteHtml(md, {
-      assetUrl: (rel) =>
-        `/p/${token}/a/${rel.split("/").map(encodeURIComponent).join("/")}`,
-    });
+    const { bodyHtml } = await renderPublicNote(row, token, md);
     const title = noteTitle(row);
     // The private-link flow, one click away: /open/note bounces into the app,
     // where the viewer's own session and ACL decide what they see — the button
@@ -577,10 +641,10 @@ export function createPublicPageRoutes(deps: PublicPageDeps): Hono {
     );
   });
 
-  // Images the note embeds, scoped by the same token. The containment check —
-  // the note's own current text must reference the path — is the per-note twin
-  // of `canReadAttachment`, but exact rather than index-lagged: the token
-  // grants this note, so it grants only what this note shows.
+  // Files the note shows, scoped by the same token. The containment check — the
+  // page rendered from the note's own current text links this path — is the
+  // per-note twin of `canReadAttachment`, but exact rather than index-lagged:
+  // the token grants this note, so it grants only what this note shows.
   app.get("/p/:token/a/*", async (c) => {
     const token = c.req.param("token");
     const row = await noteForToken(token);
@@ -602,7 +666,8 @@ export function createPublicPageRoutes(deps: PublicPageDeps): Hono {
     }
 
     const md = (await viewMarkdown(deps, row, token))?.md;
-    if (!md || !md.includes(relPath)) return miss(c);
+    if (!md) return miss(c);
+    if (!(await renderPublicNote(row, token, md)).assets.has(relPath)) return miss(c);
 
     const { rows } = await pool.query<{
       id: string;
@@ -612,9 +677,18 @@ export function createPublicPageRoutes(deps: PublicPageDeps): Hono {
       storage_key: string | null;
       doc_id: string | null;
     }>(
-      `SELECT id, mime, filename, storage_provider, storage_key, doc_id
-         FROM blobs
-        WHERE vault_id = $1 AND rel_path = $2 AND status = 'ready'`,
+      // A tree file by its CURRENT path (`files.path`), an `attachments/` drop
+      // by its upload path; the newest ready copy.
+      `SELECT * FROM (
+         SELECT b.id, b.mime, b.filename, b.storage_provider, b.storage_key, b.doc_id, b.created_at
+           FROM files f JOIN blobs b ON b.doc_id = f.id AND b.vault_id = f.vault_id
+          WHERE f.vault_id = $1 AND f.path = $2 AND b.status = 'ready'
+         UNION ALL
+         SELECT b.id, b.mime, b.filename, b.storage_provider, b.storage_key, b.doc_id, b.created_at
+           FROM blobs b
+          WHERE b.vault_id = $1 AND b.rel_path = $2 AND b.status = 'ready'
+            AND NOT EXISTS (SELECT 1 FROM files f WHERE f.id = b.doc_id AND f.vault_id = b.vault_id)
+       ) x ORDER BY created_at DESC LIMIT 1`,
       [row.vault_id, relPath],
     );
     const blob = rows[0];
@@ -654,7 +728,8 @@ export function createPublicPageRoutes(deps: PublicPageDeps): Hono {
       // `text/html` inline just because the object's own metadata says so.
       const result = await store.get(storageKeyForRow(blob), {
         mime: inline ? mime : "application/octet-stream",
-        filename: blob.filename,
+        // The name it has now (a renamed tree file keeps its upload name on the blob).
+        filename: relPath.slice(relPath.lastIndexOf("/") + 1) || blob.filename,
         disposition: inline ? "inline" : "attachment",
         ...(range ? { range } : {}),
       });

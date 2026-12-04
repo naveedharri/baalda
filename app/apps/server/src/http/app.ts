@@ -52,6 +52,7 @@ import { SITE_ICON_PNG_BASE64 } from "../site-icon.js";
 import { bugReportRoutes } from "./routes/bug-reports.js";
 import { createShareRoutes, type ShareDeps } from "./routes/shares.js";
 import { createOrgRoutes } from "./routes/orgs.js";
+import { AGENT_ACCOUNTS_FEATURE, createAgentRoutes } from "./routes/agents.js";
 import { createVaultKeyRoutes } from "./routes/vault-keys.js";
 import { createKeyRecoveryRoutes } from "./routes/key-recovery.js";
 import { createMessageRoutes, MESSAGES_FEATURE } from "./routes/messages.js";
@@ -359,6 +360,7 @@ export function createApp(deps: AppDeps): Hono {
         ACCESS_BOARD_FEATURE,
         // Access groups (migration 097, `routes/groups.ts`).
         ACCESS_GROUPS_FEATURE,
+        AGENT_ACCOUNTS_FEATURE,
         SKILLS_FEATURE,
         SKILL_ACCESS_FEATURE,
         // In-app messages (`/api/messages`, docs/MESSAGES.md).
@@ -487,6 +489,34 @@ export function createApp(deps: AppDeps): Hono {
     }
     return res;
   });
+  // The roster older screens read (Better Auth's list-members) leaves out an
+  // agent still being set up (#435), like the members overview. Untouched
+  // (the same response) whenever there is none, which is nearly always.
+  app.get("/api/auth/organization/list-members", async (c) => {
+    const res = await auth.handler(c.req.raw);
+    if (!res.ok) return res;
+    const body = (await res.clone().json().catch(() => null)) as
+      | { members?: Array<{ userId?: string }>; total?: number }
+      | Array<{ userId?: string }>
+      | null;
+    const list = Array.isArray(body) ? body : body?.members;
+    if (!Array.isArray(list) || list.length === 0) return res;
+    const ids = list.map((m) => m?.userId).filter((id): id is string => typeof id === "string");
+    const { rows } = await pool.query<{ user_id: string }>(
+      "SELECT user_id FROM agent_accounts WHERE user_id = ANY($1::text[]) AND draft_since IS NOT NULL",
+      [ids],
+    );
+    if (rows.length === 0) return res;
+    const hidden = new Set(rows.map((r) => r.user_id));
+    const kept = list.filter((m) => !hidden.has(m?.userId ?? ""));
+    const next = Array.isArray(body)
+      ? kept
+      : { ...body, members: kept, ...(typeof body?.total === "number" ? { total: body.total - (list.length - kept.length) } : {}) };
+    const headers = new Headers(res.headers);
+    headers.delete("content-length");
+    return new Response(JSON.stringify(next), { status: res.status, headers });
+  });
+
   app.on(["GET", "POST"], "/api/auth/*", async (c) => {
     // OAuth connector tokens are stored as hashes (W3): the token endpoint is
     // wrapped, and Better Auth's HTTP session probe (which would accept a
@@ -614,6 +644,10 @@ export function createApp(deps: AppDeps): Hono {
       onAclChanged: deps.onAclChanged,
       billingProvider,
     }),
+  );
+  app.route(
+    "/api",
+    createAgentRoutes({ disconnectDoc: deps.disconnectDoc, onAclChanged: deps.onAclChanged, billingProvider }),
   );
   app.route("/api", createBillingRoutes({ provider: billingProvider }));
   app.route("/api", graphRoutes);

@@ -51,7 +51,7 @@ export interface GraphSettings {
   labelScale: number;
   /** Node fill color strategy. */
   colorMode: ColorMode;
-  /** Globe is the default; a globe of a small vault draws flat. */
+  /** Ring is the default (2026-12-01); a globe of a small vault draws flat. */
   shape: GraphShape;
 
   // ---- Filter ----
@@ -78,7 +78,7 @@ export const DEFAULT_SETTINGS: GraphSettings = {
   edgeThickness: 2.7,
   labelScale: 0.4,
   colorMode: "folder",
-  shape: "globe",
+  shape: "ring",
   search: "",
   minDegree: 0,
   hideOrphans: true,
@@ -99,14 +99,21 @@ export const SETTING_RANGES = {
 // Bumped to v6 (was v5) so the new physics/appearance defaults take effect over any saved
 // values — a persisted v4 blob would otherwise pin every existing install to the
 // old look, which is precisely what re-tuning the defaults is meant to fix.
-export const SETTINGS_STORAGE_KEY = "context.graph.settings.v6";
+// v7 (2026-12-01) makes Ring the default shape: a saved v6 blob keeps every
+// tuned value but moves to Ring once, since saving wrote the old default
+// `globe` even for people who never picked a shape.
+export const SETTINGS_STORAGE_KEY = "context.graph.settings.v7";
+const PREVIOUS_STORAGE_KEY = "context.graph.settings.v6";
 
 /** Load persisted settings, merged over defaults (tolerant of missing/old keys). */
 export function loadSettings(): GraphSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_SETTINGS };
-    const parsed = JSON.parse(raw) as Partial<GraphSettings>;
+    const previous = raw ? null : localStorage.getItem(PREVIOUS_STORAGE_KEY);
+    if (!raw && !previous) return { ...DEFAULT_SETTINGS };
+    const parsed = raw
+      ? (JSON.parse(raw) as Partial<GraphSettings>)
+      : { ...(JSON.parse(previous!) as Partial<GraphSettings>), shape: DEFAULT_SETTINGS.shape };
     // `scope` is forced regardless of what was stored: local mode no longer has
     // a control, so a saved `"local"` would strand someone in a scope they can't
     // see the toggle for and can't get out of.

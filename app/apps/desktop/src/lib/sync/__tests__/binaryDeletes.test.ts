@@ -507,6 +507,97 @@ describe("BinaryDeleteQueue", () => {
     await h.queue.drain();
     expect(h.movedIds).toEqual([["Team/guide.pdf", "Team/guide-v2.pdf"]]);
   });
+
+  it("never puts a rename back when the new folder is just not on the server yet", async () => {
+    // A folder deleted and the same picture added in a brand-new folder a
+    // second later: the pairing reads it as a rename, and the server answers
+    // `path_folder_mismatch` until the new folder is registered. Putting the
+    // rename back re-created the deleted folder and took the new copy away.
+    const h = harness({
+      local: [{ relPath: "New/copy.png", sha256: "sha-b1" }],
+      server: [blob("b1", "Old/photo.png")],
+      onDisk: ["New/copy.png"],
+      fileIds: { "Old/photo.png": "file-1" },
+    });
+    const reverted: Array<[string, string]> = [];
+    h.deps.revertMove = async (from, to) => {
+      reverted.push([from, to]);
+      return true;
+    };
+    const tooEarly = Object.assign(new Error("Path does not match its folder"), {
+      status: 400,
+      body: { error: "Path does not match its folder", code: "path_folder_mismatch" },
+    });
+    const move = vi.spyOn(h.deps, "moveFile").mockRejectedValueOnce(tooEarly);
+    h.queue.noteChanged("Old/photo.png");
+    h.queue.noteChanged("New/copy.png");
+    await h.queue.drain();
+
+    expect(move).toHaveBeenCalledTimes(1);
+    expect(reverted).toEqual([]);
+    expect(h.toasts).toEqual([]);
+    expect(h.deleted).toEqual([]);
+    expect(h.queue.hasUnsettled()).toBe(true);
+
+    // The folder is registered by the next window: the move goes through.
+    await h.queue.drain();
+    expect(h.movedIds).toEqual([["Old/photo.png", "New/copy.png"]]);
+    expect(reverted).toEqual([]);
+  });
+
+  it("never puts a too-early rename back, even when its windows run out", async () => {
+    const h = harness({
+      local: [{ relPath: "New/copy.png", sha256: "sha-b1" }],
+      server: [blob("b1", "Old/photo.png")],
+      onDisk: ["New/copy.png"],
+      fileIds: { "Old/photo.png": "file-1" },
+    });
+    const reverted: Array<[string, string]> = [];
+    h.deps.revertMove = async (from, to) => {
+      reverted.push([from, to]);
+      return true;
+    };
+    const noFolder = () =>
+      Object.assign(new Error("No folder"), { status: 400, body: { code: "path_folder_mismatch" } });
+    vi.spyOn(h.deps, "moveFile").mockImplementation(async () => {
+      throw noFolder();
+    });
+    h.queue.noteChanged("Old/photo.png");
+    h.queue.noteChanged("New/copy.png");
+    await h.queue.drain();
+    await h.queue.drain();
+    expect(reverted).toEqual([]);
+    await h.queue.drain();
+    await h.queue.drain();
+    // Let go without a put-back, a toast or a delete: the mirror finishes it.
+    expect(reverted).toEqual([]);
+    expect(h.toasts).toEqual([]);
+    expect(h.deleted).toEqual([]);
+    expect(h.blobsDeleted).toEqual([]);
+    expect(h.queue.hasUnsettled()).toBe(false);
+  });
+
+  it("still puts back a rename the server refuses for good (403 rename_not_creator)", async () => {
+    const h = harness({
+      local: [{ relPath: "Team/guide-v2.pdf", sha256: "sha-b1" }],
+      server: [blob("b1", "Team/guide.pdf")],
+      onDisk: ["Team/guide-v2.pdf"],
+      fileIds: { "Team/guide.pdf": "file-1" },
+    });
+    const reverted: Array<[string, string]> = [];
+    h.deps.revertMove = async (from, to) => {
+      reverted.push([from, to]);
+      return true;
+    };
+    vi.spyOn(h.deps, "moveFile").mockRejectedValueOnce(
+      Object.assign(new Error("not yours"), { status: 403, body: { code: "rename_not_creator" } }),
+    );
+    h.queue.noteChanged("Team/guide.pdf");
+    h.queue.noteChanged("Team/guide-v2.pdf");
+    await h.queue.drain();
+    expect(reverted).toEqual([["Team/guide.pdf", "Team/guide-v2.pdf"]]);
+    expect(h.toasts).toHaveLength(1);
+  });
 });
 
 describe("suppressNext — the revocation's claim on its own echo", () => {

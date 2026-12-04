@@ -98,7 +98,8 @@ describe("team model, billing not enforced", () => {
     const acct = await account(owner);
     const org = await vaultOn(acct, owner);
     const plan = await resolveAccountPlan(pool, { orgId: org });
-    expect(plan.limits).toEqual({ people: null, vaults: null, storageBytes: null, notesPerVault: null, fileSync: true });
+    // A self-hosted server has no agent cap either (#435).
+    expect(plan.limits).toEqual({ people: null, vaults: null, storageBytes: null, notesPerVault: null, fileSync: true, agents: null });
     expect(await checkInviteSeat(pool, org, "a@x.com")).toBeNull();
     expect(await canSyncAttachments(org)).toBe(true);
   });
@@ -138,6 +139,7 @@ describe("team model, enforced", () => {
     expect(plan.seatsUsed).toBe(2);
     expect(plan.vaultsAttached).toBe(2);
     expect(plan.limits.people).toBe(2);
+    expect(plan.limits.agents).toBe(1);
     expect(plan.limits.fileSync).toBe(false);
     expect(plan.limits.notesPerVault).toBe(config.abuseMaxNotes);
     expect(plan.limits.storageBytes).toBe(config.abuseMaxStorageMb * 1024 * 1024);
@@ -170,6 +172,7 @@ describe("team model, enforced", () => {
     expect(plan.plan).toBe("team");
     expect(plan.limits.fileSync).toBe(true);
     expect(plan.limits.people).toBeNull();
+    expect(plan.limits.agents).toBeNull();
     await pool.query(`UPDATE billing_accounts SET complimentary_until = now() - interval '1 day' WHERE id = $1`, [acct]);
     expect((await resolveAccountPlan(pool, { orgId: org })).plan).toBe("free");
   });

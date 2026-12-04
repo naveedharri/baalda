@@ -90,6 +90,8 @@
   --access-view-fg: #7a6212;
   --access-none-bg: #f0f0f2;
   --access-none-fg: #55555f;
+  --agent-bg: #e0f2fe;          /* agent accounts (#435): tag and robot backdrops */
+  --agent-fg: #075985;
 
   /* Borders */
   --border: rgba(30, 27, 24, 0.09);
@@ -284,6 +286,8 @@
   --access-view-fg: #f2c45c;
   --access-none-bg: rgba(255, 255, 255, 0.06);
   --access-none-fg: #b6b6bf;
+  --agent-bg: rgba(56, 189, 248, 0.16);
+  --agent-fg: #7dd3fc;
 
   --border: rgba(255, 255, 255, 0.09);
   --border-strong: rgba(255, 255, 255, 0.18);
@@ -339,6 +343,8 @@
     --access-view-fg: #f2c45c;
     --access-none-bg: rgba(255, 255, 255, 0.06);
     --access-none-fg: #b6b6bf;
+    --agent-bg: rgba(56, 189, 248, 0.16);
+    --agent-fg: #7dd3fc;
 
     --border: rgba(255, 255, 255, 0.09);
     --border-strong: rgba(255, 255, 255, 0.18);

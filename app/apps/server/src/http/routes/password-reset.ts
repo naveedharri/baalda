@@ -5,6 +5,7 @@ import { config } from "../../config.js";
 import { pool } from "../../db/pool.js";
 import { emailEnabled, sendMail } from "../../email/mailer.js";
 import { resetPasswordEmail } from "../../email/templates.js";
+import { isAgentEmail } from "../../agents/address.js";
 
 /**
  * `POST /api/password-reset/request { email }` — ask for a reset link, and be
@@ -81,7 +82,9 @@ passwordResetRoutes.post("/password-reset/request", async (c) => {
     [email],
   );
   const user = rows[0];
-  if (!user) return c.json({ error: "no_account" }, 404);
+  // An agent account has no password and no mailbox: answer as for an unknown
+  // address (#435).
+  if (!user || isAgentEmail(user.email)) return c.json({ error: "no_account" }, 404);
 
   // Same shape Better Auth's request-password-reset writes: the token is the
   // identifier, the user id the value. Its reset-password endpoint consumes it.

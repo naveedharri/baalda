@@ -276,15 +276,30 @@ const CLIENTS: { id: Client; label: string }[] = [
  * second step replaces the first in place, so nothing on the page behind it
  * moves; the token list updates underneath.
  */
-function NewMcpTokenDialog({
+export function NewMcpTokenDialog({
   mcpUrl,
   onCreated,
   onClose,
+  mint,
+  text,
 }: {
   mcpUrl: string;
   onCreated: (row: McpTokenRow) => void;
   onClose: () => void;
+  /** Make the key; default: one of the caller's own tokens. An agent's key
+   *  page (#435) passes its own. */
+  mint?: (name: string) => Promise<McpTokenRow & { token: string }>;
+  /** Wording for an agent's key; default: the caller's own token. */
+  text?: { title: string; done: string; intro: string; placeholder: string; create: string; fallbackName: string };
 }) {
+  const words = text ?? {
+    title: "New access token",
+    done: "Your new token",
+    intro: "Name it after the app that will use it, so you can tell your tokens apart later.",
+    placeholder: "e.g. Claude Desktop",
+    create: "Create token",
+    fallbackName: "MCP token",
+  };
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<{ name: string; token: string } | null>(null);
@@ -306,7 +321,9 @@ function NewMcpTokenDialog({
   const create = async () => {
     setError(null);
     try {
-      const minted = await authManager.api.createMcpToken(name.trim() || "MCP token", syncManager.registry.vaultId);
+      const minted = mint
+        ? await mint(name.trim() || words.fallbackName)
+        : await authManager.api.createMcpToken(name.trim() || words.fallbackName, syncManager.registry.vaultId);
       const { token, ...row } = minted;
       setCreated({ name: minted.name, token });
       onCreated(row);
@@ -338,11 +355,11 @@ function NewMcpTokenDialog({
         className="modal skills-form-dialog mcp-token-dialog"
         role="dialog"
         aria-modal="true"
-        aria-label={created ? "Your new token" : "New access token"}
+        aria-label={created ? words.done : words.title}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="skills-form-head">
-          <h2 className="confirm-title">{created ? "Your new token" : "New access token"}</h2>
+          <h2 className="confirm-title">{created ? words.done : words.title}</h2>
           <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
             ✕
           </button>
@@ -351,12 +368,12 @@ function NewMcpTokenDialog({
         {!created ? (
           <>
             <p className="skills-form-intro">
-              Name it after the app that will use it, so you can tell your tokens apart later.
+              {words.intro}
             </p>
             <input
               autoFocus
               value={name}
-              placeholder="e.g. Claude Desktop"
+              placeholder={words.placeholder}
               aria-label="Token name"
               onChange={(e) => setName(e.target.value)}
               onKeyDown={(e) => {
@@ -374,7 +391,7 @@ function NewMcpTokenDialog({
                 busyLabel="Creating…"
                 onClick={create}
               >
-                Create token
+                {words.create}
               </BusyButton>
             </div>
           </>
@@ -532,7 +549,7 @@ function CopyBlock({ value, label }: { value: string; label: string }) {
 /** A connection is "active" when it made a request in the last few minutes
  *  (MCP here is stateless HTTP — there's no socket to watch, so recency is it). */
 const CONNECTED_WINDOW_MS = 3 * 60 * 1000;
-function isConnected(lastUsedAt: string | null): boolean {
+export function isConnected(lastUsedAt: string | null): boolean {
   if (!lastUsedAt) return false;
   return Date.now() - new Date(lastUsedAt).getTime() < CONNECTED_WINDOW_MS;
 }
@@ -551,7 +568,7 @@ export function relTime(iso: string): string {
 }
 
 /** Best-effort human name for a client from its User-Agent. */
-function clientLabel(ua: string | null): string {
+export function clientLabel(ua: string | null): string {
   if (!ua) return "Unknown client";
   const s = ua.toLowerCase();
   if (s.includes("claude-code") || s.includes("claude code")) return "Claude Code";

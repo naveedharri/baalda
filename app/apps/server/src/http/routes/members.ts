@@ -21,6 +21,7 @@ import { vaultKeysEnabled } from "../../crypto/config.js";
 import { vaultOrg } from "../../permissions/lookup.js";
 import { parseInviteVaultKeys, storeInvitationWrap } from "../../members/invitation-keys.js";
 import { GroupError, groupsByUser, rememberInvitationGroups, validGroupIds } from "../../groups/service.js";
+import { isUndeliverableEmail } from "../../agents/address.js";
 
 /**
  * The Members & access page.
@@ -102,11 +103,19 @@ memberRoutes.get("/orgs/:orgId/members/overview", async (c) => {
       image: string | null;
       joined_at: Date;
       last_seen_at: Date | null;
+      agent: boolean;
+      agent_used_at: Date | null;
     }>(
       `SELECT m."userId" AS user_id, m.id AS member_id, m.role, u.name, u.email, u.image,
-              m."createdAt" AS joined_at, m.last_seen_at
+              m."createdAt" AS joined_at, m.last_seen_at,
+              (a.user_id IS NOT NULL) AS agent,
+              (SELECT max(t.last_used_at) FROM mcp_tokens t
+                WHERE a.user_id IS NOT NULL AND t.user_id = m."userId" AND t.organization_id = m."organizationId") AS agent_used_at
          FROM member m JOIN "user" u ON u.id = m."userId"
+         LEFT JOIN agent_accounts a ON a.user_id = m."userId"
         WHERE m."organizationId" = $1
+          -- An agent still being set up (Add agent window open) is nobody's business yet.
+          AND (a.draft_since IS NULL)
         ORDER BY (m.role = 'owner') DESC, (m.role = 'admin') DESC, lower(coalesce(u.name, u.email))`,
       [orgId],
     ),
@@ -208,10 +217,15 @@ memberRoutes.get("/orgs/:orgId/members/overview", async (c) => {
       memberId: m.member_id,
       role: m.role,
       name: m.name,
-      email: m.email,
+      // An agent account (#435) has no real address: never shown.
+      email: m.agent ? "" : m.email,
       image: m.image,
       joinedAt: new Date(m.joined_at).toISOString(),
-      lastActiveAt: m.last_seen_at ? new Date(m.last_seen_at).toISOString() : null,
+      // An agent is active when one of its keys is used.
+      lastActiveAt: m.agent
+        ? (m.agent_used_at ? new Date(m.agent_used_at).toISOString() : null)
+        : m.last_seen_at ? new Date(m.last_seen_at).toISOString() : null,
+      ...(m.agent ? { agent: true } : {}),
       invitedBy: inviters.get(m.user_id) ?? null,
       groupIds: memberGroups.get(m.user_id) ?? [],
       ...(levels
@@ -498,7 +512,8 @@ memberRoutes.post("/orgs/:orgId/invitations", async (c) => {
   const emails = [
     ...new Set(rawEmails.map((e) => (typeof e === "string" ? e.trim().toLowerCase() : ""))),
   ];
-  const bad = emails.filter((e) => !EMAIL_RE.test(e) || e.length > 254);
+  // An undeliverable `.invalid` address (an agent account's, #435) can't accept.
+  const bad = emails.filter((e) => !EMAIL_RE.test(e) || e.length > 254 || isUndeliverableEmail(e));
   if (bad.length) {
     return c.json({ error: "invalid_email", message: "One or more addresses are not valid", invalid: bad }, 400);
   }

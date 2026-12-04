@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useEffect, useMemo, useRef, type CSSProperties } from "react";
+import { MoreDotsIcon } from "./MoreDotsIcon";
 import { useStore } from "../store";
 import { requestNewDashboard as dispatchNewDashboard, type DashboardCreationIntent } from "../lib/homeEvents";
 import { mergePins, visiblePinnedItems, pinKey, effectiveHomeNote, isHomeNavigation } from "../lib/pins";
@@ -61,7 +62,7 @@ export function HomeSection() {
       // click. Outside pointerdown handles that case without removing its target.
       onBlur={(event) => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) closeMenu(); }}
       onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); closeMenu(); menu.current?.querySelector<HTMLElement>("summary")?.focus(); } }}>
-      <summary className="icon-btn" aria-label="Home options" title="Home options">···</summary>
+      <summary className="icon-btn" aria-label="Home options" title="Home options"><MoreDotsIcon /></summary>
       <div className="home-sidebar-menu-items">
         <button type="button" onClick={() => { closeMenu(); useStore.setState({ homePickerOpen: true }); }}>Change Home…</button>
         {st.personalHomeDocId && <button type="button" onClick={() => { closeMenu(); void st.setHome(null, "personal").catch(onError); }}>{sharedHome ? "Use vault Home instead" : "Unset Home"}</button>}
@@ -129,7 +130,7 @@ export function PinnedSection() {
           options={[{ value: "unpin", label: shared ? "Unpin for everyone" : "Unpin" }]}
           ariaLabel={`Pinned options for ${displayName(path.split("/").pop() ?? path, item.kind === "folder")}`}
           triggerClassName="row-more-btn pinned-more"
-          triggerContent="···"
+          triggerContent={<MoreDotsIcon />}
           caret={false}
           onSelect={() => void st.togglePin(path, item.kind === "folder", shared ? "vault" : "personal").catch(onError)}
         />}

@@ -3665,3 +3665,72 @@ html:not(.rd-off) .modal .members-access-search:focus-within {
 html:not(.rd-off) .modal .members-access-search input { -webkit-appearance: none; appearance: none; font-size: var(--fs-md); width: auto; }
 html:not(.rd-off) .modal .members-access-search input::-webkit-search-decoration { -webkit-appearance: none; }
 html:not(.rd-off) .group-picker-search { margin-bottom: var(--sp-2); }
+
+/* View only chip sits in the page flow at the top of the note, on the row with
+   the faces of who is here, never floating over the title: whatever the window
+   size, the title starts below it with a clear gap (2026-12-01). */
+.editor-topbar:has(> .rd-viewonly:not(.rd-localonly)) { padding-left: var(--sp-6); padding-bottom: 16px; }
+.editor-topbar > .rd-viewonly:not(.rd-localonly) {
+  position: relative !important; top: auto !important; bottom: auto !important;
+  left: auto !important; right: auto !important;
+  margin: 0 auto !important; /* centred on the faces' row: same height as them */
+  flex: 0 1 auto; min-width: 0; max-width: 100%;
+}
+.rd-viewonly > svg, .rd-viewonly-label { flex: none; }
+.rd-viewonly-msg { min-width: 0; }
+
+/* Pinned rows: the card (hover, open note) spans the same 12px → right line as
+   the note rows below, so the star sits inside it, 8px in, like a note's icon.
+   It started 7px right of the star, which poked out of the card (2026-12-02). */
+html:not(.rd-off) .sidebar .pinned-section .pinned-row::after { left: -6px; right: -14px; }
+
+/* Home row looks like a pinned row: no background, even while Home is open,
+   and the pins' hover colour (2026-12-04). The "Choose a home" row keeps its
+   dashed outline. */
+html:not(.rd-off) .home-sidebar-row:not(.is-unset),
+html:not(.rd-off) .home-sidebar-row.selected:not(.is-unset) { background: transparent !important; box-shadow: none !important; }
+html:not(.rd-off) .home-sidebar-row:not(.is-unset):hover { background: var(--bg-hover) !important; }
+
+/* Home and pinned rows line up with the file tree (measured 2026-12-04 at a
+   302px sidebar: tree box 12→298, its ⋯ a 22px icon at 242→264). The Home box
+   was 20→260 and its ⋯ sat at 223→251; the pins' ⋯ was a 24px "···" text at
+   252→276. All three now draw the same icon in the same column. */
+html:not(.rd-off) .home-sidebar-row {
+  margin-left: -8px !important; padding-left: 8px !important;
+  width: calc(var(--sidebar-layout-w, 302px) - 16px) !important; border-radius: 9px;
+}
+html:not(.rd-off) .home-sidebar-entry:has(.home-sidebar-menu) .home-sidebar-row { padding-right: 60px; }
+html:not(.rd-off) .home-sidebar-menu { right: -11px; }
+html:not(.rd-off) .home-sidebar-menu summary,
+html:not(.rd-off) .row-more-btn.pinned-more {
+  display: flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; min-width: 22px; padding: 0; border: 0;
+  background: none !important; color: var(--text-primary); font-size: 0;
+}
+html:not(.rd-off) .row-more-btn.pinned-more { margin-right: 12px; }
+html:not(.rd-off) .home-sidebar-menu summary svg,
+html:not(.rd-off) .row-more-btn.pinned-more svg { width: 22px; height: 22px; flex-shrink: 0; }
+html:not(.rd-off) .home-sidebar-entry:hover .home-sidebar-menu summary,
+html:not(.rd-off) .home-sidebar-entry:focus-within .home-sidebar-menu summary,
+html:not(.rd-off) .pinned-row:hover .pinned-more,
+html:not(.rd-off) .pinned-row:focus-within .pinned-more { opacity: 0.85; }
+html:not(.rd-off) .home-sidebar-menu[open] summary,
+html:not(.rd-off) .home-sidebar-menu summary:hover,
+html:not(.rd-off) .pinned-more[aria-expanded="true"],
+html:not(.rd-off) .row-more-btn.pinned-more:hover { opacity: 1; }
+/* The empty "Set a home" box stays on the icon line and ends at x=260, so its
+   ⋯ sits inside it, 8px from its right edge (230→252), not on the border. */
+html:not(.rd-off) .home-sidebar-entry:has(.home-sidebar-row.is-unset) .home-sidebar-menu { right: 1px; }
+html:not(.rd-off) .home-sidebar-entry:has(.home-sidebar-menu) .home-sidebar-row.is-unset { padding-right: 38px; }
+
+/* People and access: switching between People and Access groups swaps the
+   page's buttons in the same place and fades the new buttons and list in. */
+.members-access-header-actions { animation: members-tab-swap 200ms ease both; }
+.members-access-view { animation: members-tab-swap 200ms ease both; }
+@keyframes members-tab-swap {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .members-access-header-actions, .members-access-view { animation: none; }
+}

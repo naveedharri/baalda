@@ -107,6 +107,16 @@ export function pillProgress(
 }
 
 /**
+ * The open note's connection as the pill reads it. A view-only note's socket
+ * is `read-only`, but that is a fact about permissions, not about syncing: the
+ * pill only says whether things are syncing, and the view-only chip on the note
+ * says the rest (2026-12-01). So a read-only socket reads like a synced one.
+ */
+export function pillStatus(status: string): string {
+  return status === "read-only" ? "synced" : status;
+}
+
+/**
  * Pure label for the sync pill. Extracted so the (surprisingly load-bearing)
  * "Syncing…" vs "Synced · just now" logic is unit-testable without a DOM.
  *
@@ -141,17 +151,15 @@ export function syncBadgeLabel(args: {
    *  vault-wide pill reports once no run is live. */
   vaultStatus?: string;
 }): string {
-  const { status, pending, lastSyncedAt, now, enabled, noteOpen, vaultStatus } = args;
+  const { pending, lastSyncedAt, now, enabled, noteOpen, vaultStatus } = args;
+  const status = pillStatus(args.status);
   const progress = pillProgress(args.progress);
   if (progress?.phase === "removing") {
     return `Updating access · ${Math.max(0, progress.total - progress.done).toLocaleString()} remaining`;
   }
   // A grant fact about the open note outranks everything else: there is no point
   // reporting upload progress on a doc we are not allowed to write.
-  if (noteOpen !== false) {
-    if (status === "no-access") return "No access";
-    if (status === "read-only") return "Read-only";
-  }
+  if (noteOpen !== false && status === "no-access") return "No access";
   // Terminal and vault-wide-relevant: this note will never reach the server on
   // its own, so it outranks run progress whether or not it is the open note.
   // Saying "Syncing…" over a doc the server has permanently refused is the lie
@@ -203,12 +211,11 @@ export function syncBadgeTone(args: {
   /** See {@link syncBadgeLabel}. */
   vaultStatus?: string;
 }): string {
-  const { status, noteOpen, vaultStatus } = args;
+  const { noteOpen, vaultStatus } = args;
+  const status = pillStatus(args.status);
   const progress = pillProgress(args.progress);
   if (progress?.phase === "removing") return "connecting";
-  if (noteOpen !== false && (status === "no-access" || status === "read-only")) {
-    return status;
-  }
+  if (noteOpen !== false && status === "no-access") return status;
   // Red, not amber: nothing about these resolves on its own.
   if (status === "too-large" || status === "deleted") return "error";
   if (isSyncRunActive(progress)) return "connecting";
@@ -352,7 +359,7 @@ export function SyncBadge({
   // Only tick the relative clock once we're settled (synced, nothing pending, no
   // bulk run — while one is live the label is a counter, not a timestamp).
   const now = useNowTick(
-    status === "synced" && !pending && lastSyncedAt != null && !running,
+    pillStatus(status) === "synced" && !pending && lastSyncedAt != null && !running,
   );
   const label = syncBadgeLabel({
     status,

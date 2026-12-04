@@ -44,6 +44,9 @@ export interface PlanLimits {
   /** Live notes per vault; null = no cap. */
   notesPerVault: number | null;
   fileSync: boolean;
+  /** Agent accounts (#435) on top of people: Free allows one; on Team each
+   *  agent takes a seat instead (counted in `seatsUsed`), so null. */
+  agents: number | null;
 }
 
 export interface AccountPlan {
@@ -51,8 +54,11 @@ export interface AccountPlan {
   plan: PlanName;
   status: PlanStatus;
   seatsPurchased: number | null;
+  /** Seats in use: people, plus agents on Team (an agent takes a seat there). */
   seatsUsed: number;
   seatsReserved: number;
+  /** Agent accounts on the account (#435), whatever the plan. */
+  agentsUsed: number;
   vaultsAttached: number;
   /** Computed only (approved plan §3.4); enforcement is a later slice. */
   lapsed: boolean;
@@ -65,6 +71,8 @@ const ACTIVE = ["active", "past_due"];
 const MIB = 1024 * 1024;
 const FREE_PEOPLE_DEFAULT = 2;
 const FREE_VAULTS_DEFAULT = 1;
+/** Free includes one agent account on top of its people (decided 2026-12-03). */
+export const FREE_AGENTS = 1;
 /** Today's hardcoded Free note cap (vault mode only). */
 const LEGACY_FREE_NOTE_LIMIT = 20_000;
 
@@ -90,6 +98,7 @@ const UNLIMITED: PlanLimits = {
   storageBytes: null,
   notesPerVault: null,
   fileSync: true,
+  agents: null,
 };
 
 function normalizeStatus(status: string | null | undefined): PlanStatus {
@@ -119,7 +128,10 @@ interface AccountRow {
   plan_override: string | null;
   complimentary_until: Date | null;
   vaults: number;
+  /** People: members who are not agents. */
   people: number;
+  /** Agent accounts (#435); absent in older test rows = 0. */
+  agents?: number;
   reserved: number;
   sub_status: string | null;
   sub_seats: number | null;
@@ -135,14 +147,20 @@ async function loadAccount(db: Queryable, accountId: string): Promise<AccountRow
   const { rows } = await db.query<AccountRow>(
     `WITH orgs AS (
        SELECT organization_id FROM billing_account_orgs WHERE billing_account_id = $1
-     ), people AS (
-       SELECT DISTINCT m."userId" AS user_id, lower(u.email) AS email
+     ), everyone AS (
+       SELECT DISTINCT m."userId" AS user_id, lower(u.email) AS email,
+              EXISTS (SELECT 1 FROM agent_accounts a WHERE a.user_id = m."userId") AS agent
          FROM member m JOIN orgs o ON o.organization_id = m."organizationId"
          JOIN "user" u ON u.id = m."userId"
+        -- An agent still being set up holds no seat; finishing it checks one.
+        WHERE NOT EXISTS (SELECT 1 FROM agent_accounts d WHERE d.user_id = m."userId" AND d.draft_since IS NOT NULL)
+     ), people AS (
+       SELECT user_id, email FROM everyone WHERE NOT agent
      )
      SELECT ba.free_people_limit, ba.free_synced_vaults, ba.plan_override, ba.complimentary_until,
             (SELECT count(*)::int FROM orgs) AS vaults,
             (SELECT count(*)::int FROM people) AS people,
+            (SELECT count(*)::int FROM everyone WHERE agent) AS agents,
             (SELECT count(DISTINCT lower(i.email))::int
                FROM invitation i JOIN orgs o ON o.organization_id = i."organizationId"
               WHERE i.status = 'pending' AND i."expiresAt" > now()
@@ -168,7 +186,8 @@ export function planFromRow(
   enforced: boolean,
   now: Date = new Date(),
 ): AccountPlan {
-  const seatsUsed = row?.people ?? 0;
+  const people = row?.people ?? 0;
+  const agentsUsed = row?.agents ?? 0;
   const seatsReserved = row?.reserved ?? 0;
   const vaultsAttached = row?.vaults ?? 0;
   const status = normalizeStatus(row?.sub_status);
@@ -181,6 +200,9 @@ export function planFromRow(
     row?.plan_override === "team" &&
     (row.complimentary_until === null || new Date(row.complimentary_until) > now);
   const plan: PlanName = subscribed || complimentary ? "team" : "free";
+  // On Team an agent takes a seat; on Free it is counted on its own (one is
+  // included on top of the people), never in a person's place (#435).
+  const seatsUsed = plan === "team" ? people + agentsUsed : people;
   const seatsPurchased = subscribed && row?.sub_seats != null ? Number(row.sub_seats) : null;
   const freePeople = row?.free_people_limit ?? FREE_PEOPLE_DEFAULT;
   const freeVaults = row?.free_synced_vaults ?? FREE_VAULTS_DEFAULT;
@@ -189,7 +211,7 @@ export function planFromRow(
     enforced &&
     plan === "free" &&
     row?.sub_status != null &&
-    (seatsUsed > freePeople || vaultsAttached > freeVaults);
+    (seatsUsed > freePeople || agentsUsed > FREE_AGENTS || vaultsAttached > freeVaults);
 
   let limits: PlanLimits;
   if (!enforced) limits = UNLIMITED;
@@ -202,9 +224,10 @@ export function planFromRow(
       storageBytes: abuseMaxStorageBytes(),
       notesPerVault: abuseMaxNotes(),
       fileSync: false,
+      agents: FREE_AGENTS,
     };
   }
-  return { accountId, plan, status, seatsPurchased, seatsUsed, seatsReserved, vaultsAttached, lapsed, limits };
+  return { accountId, plan, status, seatsPurchased, seatsUsed, seatsReserved, agentsUsed, vaultsAttached, lapsed, limits };
 }
 
 /** Vault mode: today's per-org semantics, delegated to the old helpers. */
@@ -214,15 +237,21 @@ async function legacyPlan(db: Queryable, target: PlanTarget): Promise<AccountPla
   const active = orgId ? await orgHasActiveSubscription(orgId, db) : false;
   let seatsUsed = 0;
   let seatsReserved = 0;
+  let agentsUsed = 0;
   if (orgId) {
-    const { rows } = await db.query<{ m: number; p: number }>(
-      `SELECT (SELECT count(*)::int FROM member WHERE "organizationId" = $1) AS m,
+    const { rows } = await db.query<{ m: number; p: number; a: number }>(
+      `SELECT (SELECT count(*)::int FROM member m WHERE m."organizationId" = $1
+                  AND NOT EXISTS (SELECT 1 FROM agent_accounts d WHERE d.user_id = m."userId" AND d.draft_since IS NOT NULL)) AS m,
               (SELECT count(*)::int FROM invitation WHERE "organizationId" = $1
-                  AND status = 'pending' AND "expiresAt" > now()) AS p`,
+                  AND status = 'pending' AND "expiresAt" > now()) AS p,
+              (SELECT count(*)::int FROM member m JOIN agent_accounts a ON a.user_id = m."userId"
+                WHERE m."organizationId" = $1 AND a.draft_since IS NULL) AS a`,
       [orgId],
     );
+    // Vault mode counts every member, agents included (per-vault Pro, legacy).
     seatsUsed = rows[0]?.m ?? 0;
     seatsReserved = rows[0]?.p ?? 0;
+    agentsUsed = rows[0]?.a ?? 0;
   }
   const limits: PlanLimits = !enforced
     ? { ...UNLIMITED, notesPerVault: requiresCloudPlan() && !active ? LEGACY_FREE_NOTE_LIMIT : null }
@@ -232,6 +261,7 @@ async function legacyPlan(db: Queryable, target: PlanTarget): Promise<AccountPla
         storageBytes: orgId ? await legacyStorageLimitBytes(orgId, db) : null,
         notesPerVault: requiresCloudPlan() && !active ? LEGACY_FREE_NOTE_LIMIT : null,
         fileSync: orgId ? await legacyCanSyncAttachments(orgId, db) : false,
+        agents: null,
       };
   return {
     accountId: null,
@@ -240,6 +270,7 @@ async function legacyPlan(db: Queryable, target: PlanTarget): Promise<AccountPla
     seatsPurchased: null,
     seatsUsed,
     seatsReserved,
+    agentsUsed,
     vaultsAttached: orgId ? 1 : 0,
     lapsed: false,
     limits,
@@ -263,15 +294,18 @@ export async function resolveAccountPlan(
     // a user who owns nothing: Free with only what that vault itself holds.
     let row: AccountRow | null = null;
     if ("orgId" in target) {
-      const { rows } = await db.query<{ people: number; reserved: number }>(
-        `SELECT (SELECT count(*)::int FROM member WHERE "organizationId" = $1) AS people,
+      const { rows } = await db.query<{ people: number; agents: number; reserved: number }>(
+        `SELECT (SELECT count(*)::int FROM member m WHERE m."organizationId" = $1
+                   AND NOT EXISTS (SELECT 1 FROM agent_accounts a WHERE a.user_id = m."userId")) AS people,
+                (SELECT count(*)::int FROM member m JOIN agent_accounts a ON a.user_id = m."userId"
+                  WHERE m."organizationId" = $1 AND a.draft_since IS NULL) AS agents,
                 (SELECT count(DISTINCT lower(email))::int FROM invitation WHERE "organizationId" = $1
                     AND status = 'pending' AND "expiresAt" > now()) AS reserved`,
         [target.orgId],
       );
       row = {
         free_people_limit: null, free_synced_vaults: null, plan_override: null, complimentary_until: null,
-        vaults: 1, people: rows[0]?.people ?? 0, reserved: rows[0]?.reserved ?? 0,
+        vaults: 1, people: rows[0]?.people ?? 0, agents: rows[0]?.agents ?? 0, reserved: rows[0]?.reserved ?? 0,
         sub_status: null, sub_seats: null, sub_period_end: null,
       };
     }
@@ -375,6 +409,43 @@ export async function checkJoinSeat(
   if (cap === null) return null;
   if (await alreadyOnAccount(db, orgId, who)) return null;
   return p.seatsUsed + 1 > cap ? refusal(p, cap) : null;
+}
+
+/**
+ * Agent creation (#435). Team: an agent takes a seat, and pending invitations
+ * keep theirs (members + reserved + 1 must fit, like an invite). Free: one
+ * agent on top of the people. Lapsed: read-only. Unenforced/legacy: no cap.
+ */
+export type AgentRefusal = SeatRefusal | { code: "agent_limit_reached"; limit: number };
+
+export async function checkAgentSeat(
+  db: Queryable,
+  orgId: string,
+  plan?: AccountPlan,
+): Promise<AgentRefusal | null> {
+  const p = plan ?? (await resolveAccountPlan(db, { orgId }));
+  if (p.lapsed) return { code: "account_read_only" };
+  if (p.plan === "team") {
+    const cap = p.limits.people;
+    if (cap === null) return null;
+    return p.seatsUsed + p.seatsReserved + 1 > cap ? refusal(p, cap) : null;
+  }
+  const cap = p.limits.agents;
+  if (cap === null) return null;
+  return p.agentsUsed + 1 > cap ? { code: "agent_limit_reached", limit: cap } : null;
+}
+
+/** JSON body for an agent refusal (402). */
+export function agentRefusalBody(r: AgentRefusal): Record<string, unknown> {
+  if (r.code === "agent_limit_reached") {
+    return {
+      error: "agent_limit_reached",
+      code: "agent_limit_reached",
+      limit: r.limit,
+      message: `Free includes ${r.limit} agent. Upgrade to Team to add more.`,
+    };
+  }
+  return seatRefusalBody(r);
 }
 
 /** JSON body for a seat refusal (402). */

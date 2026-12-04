@@ -1592,7 +1592,19 @@ export class AttachmentSync {
   noteFileMoved(from: string, to: string, id: string): void {
     if (this.fileIds.get(from) === id) this.fileIds.delete(from);
     this.fileIds.set(to, id);
+    this.movedAtSeq.set(id, ++this.moveSeq);
   }
+
+  /**
+   * Counts every move of a files row made on this device (a rename the delete
+   * queue paired, a teammate's move followed), so a pass can tell a listing read
+   * BEFORE the move from one read after it. A listing older than this device's
+   * own move still names the old path, and following it put the file back
+   * where the person had just moved it from (re-creating a folder they had
+   * deleted; five-app test, 2026-12-04). Such a follow waits for the next pass.
+   */
+  private moveSeq = 0;
+  private readonly movedAtSeq = new Map<string, number>();
 
   private docIdFor(relPath: string): string | null {
     return this.fileIds.get(relPath) ?? this.deps.knownFileId?.(relPath) ?? null;
@@ -1966,6 +1978,7 @@ export class AttachmentSync {
     // matters because every call site is fire-and-forget.
     let local: LocalAttachment[];
     let server: ServerBlob[];
+    const seqAtListing = this.moveSeq;
     const localListing = this.deps.listLocal();
     try {
       [local, server] = await Promise.all([localListing, this.deps.listServer()]);
@@ -2068,6 +2081,9 @@ export class AttachmentSync {
     const hiddenEmbeds = await this.settleHiddenEmbeds(local, server);
     if (!this.current()) return { uploaded: 0, downloaded: 0 };
     if (!this.attachmentSyncBlocked) await this.moveRenamedOffline(plan.toMove);
+    // Ids this pass has itself moved: a follow ordered through a temporary name
+    // is two legs for one id, and its own first leg is not "a move made here".
+    const followedHere = new Set<string>();
     for (const f of orderMoves(plan.toFollow, (m) => swapTempPath(m.from, m.docId))) {
       if (!this.current()) break;
       // A live window owns these paths; the delete queue pairs them itself.
@@ -2075,7 +2091,14 @@ export class AttachmentSync {
         this.skippedForPendingDelete = true;
         continue;
       }
+      // Moved here after this listing was read: the listing is what is stale.
+      if (!followedHere.has(f.docId) && (this.movedAtSeq.get(f.docId) ?? 0) > seqAtListing) {
+        console.info(`[attachments] ${f.from} moved on this computer after the listing — not following it back to ${f.to}`);
+        if (this.current()) this.scheduleReconcile();
+        continue;
+      }
       if (!(await this.deps.followFileMove?.(f.from, f.to))) continue;
+      followedHere.add(f.docId);
       this.fileIds.delete(f.from);
       this.fileIds.set(f.to, f.docId);
       this.setBase(f.docId, f.sha256);

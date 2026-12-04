@@ -1726,6 +1726,8 @@ async function readAccountBody(accountId: string, canManage: boolean) {
     vaults: string[];
     image: string | null;
     lastSeenAt: string | null;
+    /** An agent account (#435): takes a seat on Team, no email. */
+    agent?: boolean;
   }[] = [];
   if (canManage) {
     // `image` and `lastSeenAt` (newest across the account's vaults) feed the
@@ -1737,15 +1739,18 @@ async function readAccountBody(accountId: string, canManage: boolean) {
       vaults: string[];
       image: string | null;
       last_seen_at: Date | null;
+      agent: boolean;
     }>(
       `SELECT u.id AS user_id, u.name, u.email, u.image,
               array_agg(o.name ORDER BY o.name) AS vaults,
-              max(m.last_seen_at) AS last_seen_at
+              max(m.last_seen_at) AS last_seen_at,
+              EXISTS (SELECT 1 FROM agent_accounts a WHERE a.user_id = u.id) AS agent
          FROM billing_account_orgs bao
          JOIN member m ON m."organizationId" = bao.organization_id
          JOIN "user" u ON u.id = m."userId"
          JOIN organization o ON o.id = bao.organization_id
         WHERE bao.billing_account_id = $1
+          AND NOT EXISTS (SELECT 1 FROM agent_accounts d WHERE d.user_id = u.id AND d.draft_since IS NOT NULL)
         GROUP BY u.id, u.name, u.email, u.image
         ORDER BY u.name, u.email`,
       [accountId],
@@ -1757,6 +1762,7 @@ async function readAccountBody(accountId: string, canManage: boolean) {
       vaults: r.vaults,
       image: r.image ?? null,
       lastSeenAt: r.last_seen_at ? new Date(r.last_seen_at).toISOString() : null,
+      ...(r.agent ? { agent: true, email: "" } : {}),
     }));
   }
   const complimentaryUntil = acct.rows[0]?.complimentary_until;

@@ -2275,6 +2275,14 @@ export class SyncManager implements InboundHost {
     return this.aclChangedAt;
   }
 
+  /** Would an access change reach this computer right now? True while the
+   *  vault channel is up and synced once: the server's `acl-changed` /
+   *  `revoked` frames then stamp {@link accessSignalAt} within moments.
+   *  Dashboards reuse a readable listing longer only while this holds. */
+  hearsAccessChanges(): boolean {
+    return this.liveSince != null && !this.channelDown;
+  }
+
   /**
    * The inbound plan is about to remove a revoked TREE BINARY from disk.
    *
@@ -4557,6 +4565,11 @@ export class SyncManager implements InboundHost {
    *  - `held`: an over-cap note batch in the last {@link HELD_BINARY_REFUSE_MS}
    *    sat in this file's folder, above it or below it.
    */
+  /** A vanished folder not yet judged as moved or deleted, or the judging. */
+  private folderPairingUndecided(): boolean {
+    return this.pairingFolders || [...this.goneFolders.keys()].some((f) => !this.goneFolderAttempts.has(f));
+  }
+
   private binaryBesideNoteDeletes(relPath: string): "wait" | "held" | null {
     const dir = parentDirOf(relPath) ?? "";
     const within = (p: string, f: string) => f === "" || isUnder(p, f);
@@ -9060,6 +9073,12 @@ export class SyncManager implements InboundHost {
       // refusal is the whole reason the flag exists.
       deleteBlob: (id) => api.deleteBlob(id),
       moveFile: async ({ id, relPath }) => {
+        // Into a folder made in the same breath: register it first (#410). Not
+        // while a vanished folder is still being paired with one that appeared:
+        // registering the new name first would split ONE folder move into a new
+        // folder plus file moves, and its sharing stays behind (#266). The move
+        // is then answered `path_folder_mismatch` and simply tried again.
+        if (!this.folderPairingUndecided()) await registry.ensureParentFolders(relPath);
         await api.registerFile({ vaultId, id, path: relPath });
       },
       notify: (text, tone) => toast(text, tone ?? "error"),

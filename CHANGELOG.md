@@ -7,7 +7,63 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+### Added
+- **Agent accounts (#435).** Owners and admins can add an agent (a name, then what it can open): a vault member that is not a person, with no email
+  or password, for an AI tool that works on its own (on a server, say). It gets access like anyone (its own level,
+  access groups, shared folders), and its tokens, made on its page, reach only what it can. Removing it stops its
+  tokens at once; what it wrote stays. Free includes one agent on top of its 2 people; on Team each agent takes a seat.
+- **Zoom the whole app (#438).** ⌘ (Ctrl on Windows and Linux) with + or − makes everything bigger or smaller
+  in 10% steps, from the normal size up to 150%; ⌘0 goes back to 100%. Ctrl + mouse wheel works
+  too on Windows and Linux. A short message says the new size and offers Reset. Each computer remembers its own
+  level, also set in Account Settings → Appearance → Zoom.
+
 ### Fixed
+- **Dashboards keep answering on big vaults (#437).** A dashboard that asked many things at once was refused
+  ("Too many pending requests"), and one stuck answer could block every later one. Now every question is answered,
+  requests past 20 wait their turn instead of being refused, and a stuck one is answered with an error before the page
+  gives up. Checking what you may read no longer downloads the vault's whole list for each question: the answer is
+  reused for up to 15 seconds while Baalda is connected (dropped at once when your access changes) and 2 seconds
+  otherwise, and saving the page's scroll position or widget state doesn't ask at all. On a 6,000-note vault, 100
+  reads one after another took 35 seconds and now take under half a second; 800 questions at once are all answered
+  in under a second.
+- **The backlinks card stays inside the window (#442)** and lists each linking note once.
+- **Keyboard shortcuts work as soon as the window is in front**, without a first click, after opening or reloading.
+- **MCP: Can edit everything reaches the top of the vault.** Someone on Can edit everything (a person or an agent)
+  can now create notes and folders at the top level over MCP, as in the app. Before, only owners and admins could.
+- **Moving a picture by copying it and deleting the old folder no longer undoes itself.** When a file's
+  folder was deleted and the same file appeared in a new folder within a few seconds (a copy-then-delete
+  move, as across disks), the deleted folder and file came back and the new copy disappeared. Files moved
+  into a brand-new folder now register that folder first, and a sync pass never moves a file back to
+  where it was just moved from.
+- **A deleted folder no longer comes back when a picture in it was still downloading.** A download
+  that failed (a slow connection, or the folder deleted meanwhile) left the folder it had made, empty; the
+  app then registered it as a new folder and it came back on everyone's computer. A failed download now
+  removes the empty folders it made.
+- **MCP names files where they are now.** `list_attachments`, `read_attachment_text` and file hits in `search_notes`
+  gave a renamed or moved file's old path, so reading it by its real path failed.
+- **Home and pinned rows line up with the notes below:** the same ⋯ in the same place, and the Home row has no grey
+  background, with the same hover colour as the other rows.
+- **Attachment downloads no longer overload the server (#343).** Opening an `attachments/` file uses the same
+  reference check as the attachment list and asks the notes that link the file first (`blob_refs`). Before, every
+  download read the full text of every note the person could read; since 0.1.113 that is everyone's path in a vault
+  with a Private item, and a file no note mentions hit the statement timeout every time. A note that names thousands
+  of attachment paths (an HTML app, say) no longer makes the list or a download time out either: the check reads the
+  shorter of a note's reference excerpt and its text, and no longer costs the square of the paths a note names. A file
+  whose path ends part way into its own folder's name (`attachments/attach` beside `attachments/attachments/…`)
+  is no longer refused. Who may open what is otherwise unchanged. The attachment shadow log says each disagreement
+  once per vault every 10 minutes, with counts, instead of once per request.
+- **Public link pages show the note's files (#434).** Videos and audio now play on the page instead of showing as
+  broken pictures; PDFs and documents open or download from a link. A picture beside the note, a file renamed or
+  moved after it was added, a name with spaces and a picture size (`![x|300](…)`) all load. The heading is the
+  note's file name, as in the app (a note renamed from "Untitled" kept "Untitled"). The link now opens only the
+  files its page shows, not any path written somewhere in the note.
+- **A note with a very long unclosed link is indexed again.** A link like `![](attachments/…` that runs on for
+  thousands of characters was read as one path too long to store, which failed the note's whole link update (its
+  other attachments and note links stayed out of date) and stopped a vault-wide link rebuild at that note. Such
+  runs are now skipped: no file path is that long.
+- **View-only notes.** The status chip at the top no longer says "Read-only" (it only says how syncing is going), and
+  the view-only banner sits in line with the faces of who is here, above the title at any window size, without naming
+  who can edit.
 - **New vaults never send plain text.** A vault this computer can encrypt is keyed before the first sync sends
   anything, and a vault that "Turn on sync" creates is keyed before its first note goes up. Before, a new vault's
   first notes reached the server unencrypted in the seconds before the key was set.
@@ -25,6 +81,10 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   panel's own greys instead of a blue tint.
 
 ### Changed
+- **The graph opens on Ring.** Ring is the default shape; saved graph settings keep their tuned values and move to
+  Ring once.
+- **0.1.118 (silent).** Attachment downloads no longer overload the server (#343), public link pages show the
+  note's files (#434), pinned rows hold the star, the graph opens on Ring, and view-only notes get a cleaner status chip.
 - **0.1.117 (silent).** New vaults are encrypted before their first note, the Windows stall with many folders (#428),
   smooth big graphs and a solid globe, skeleton loaders for skills lists, updates that wait for every platform's
   build, and release builds that retry Mac jobs GitHub never gave a machine.

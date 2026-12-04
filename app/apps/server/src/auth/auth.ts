@@ -16,6 +16,7 @@ import { announceMemberJoined, announceMemberRemoved, announceOrgChanged } from 
 import { dispatchMail, emailEnabled } from "../email/mailer.js";
 import { verifyEmailEmail } from "../email/templates.js";
 import { clearThrottle } from "./signin-throttle.js";
+import { isAgent } from "../agents/identity.js";
 import { isValidVaultIcon } from "./vault-icon.js";
 import { isValidProfileImage } from "./profile-image.js";
 import { hasExpiryNotice } from "../invitations/expiries.js";
@@ -236,6 +237,17 @@ export const auth = betterAuth({
     }),
   },
   databaseHooks: {
+    // An agent account (#435) never signs in: it has no password and no
+    // Google identity, and this refuses a session for it by any other road.
+    session: {
+      create: {
+        before: async (session) => {
+          if (await isAgent(session.userId)) {
+            throw new APIError("FORBIDDEN", { message: "agent_account", error: "agent_account" });
+          }
+        },
+      },
+    },
     user: {
       update: {
         before: async (user) => {

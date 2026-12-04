@@ -13,6 +13,7 @@ const api = vi.hoisted(() => ({
   setTeamAccess: vi.fn(), setAccessDefault: vi.fn(), setBulkAccess: vi.fn(),
   inviteMany: vi.fn(), cancelInvitation: vi.fn(), getJoinCode: vi.fn(),
   listAccessTree: vi.fn(), resolveAccessSummary: vi.fn(), resolveAccessSummaries: vi.fn(),
+  getHealth: vi.fn(),
 }));
 vi.mock("../../lib/auth/authManager", () => ({
   authManager: { api, getServerUrl: () => "http://test.invalid" },
@@ -287,5 +288,33 @@ describe("Members and access tab", () => {
     expect(host.querySelector(".members-access-source")).toBeNull();
     expect(rowOf("Ali Shared").querySelector(".members-access-cell")?.getAttribute("title")).toBe("Some folders or notes are shared with them.");
     expect(rowOf("Sara Own").querySelector(".members-access-cell")?.getAttribute("title")).toBe("Set just for them: Can view everything.");
+  });
+
+  it("agents (#435): Add agent only on a server that has them; an agent row is tagged and has no role change", async () => {
+    const { forgetServerFeatures } = await import("../../lib/serverFeatures");
+    const agentRow = { ...person("a1", "Research agent"), email: "", agent: true, access: { level: "view" as const } };
+    api.getMembersOverview.mockResolvedValue(overview([person("u1", "Owner One", "owner"), agentRow]));
+    forgetServerFeatures("http://test.invalid");
+    api.getHealth.mockResolvedValue({ ok: true, features: [] });
+    await render();
+    await flush();
+    const addAgent = () => [...host.querySelectorAll("button")].find((b) => b.textContent === "Add agent");
+    expect(addAgent()).toBeUndefined();
+    act(() => root.unmount());
+    root = createRoot(host);
+    forgetServerFeatures("http://test.invalid");
+    api.getHealth.mockResolvedValue({ ok: true, features: ["agent-accounts"] });
+    await render();
+    await flush();
+    await flush();
+    expect(addAgent()).toBeDefined();
+    const row = host.querySelector('[aria-label="Open profile of Research agent"]')!;
+    expect(row.querySelector(".member-agent-tag")?.textContent).toBe("Agent");
+    await act(async () => (host.querySelector('[aria-label="Actions for Research agent"]') as HTMLElement).click());
+    const items = [...document.querySelectorAll('[role="menuitem"]')].map((i) => i.textContent);
+    expect(items).toContain("Remove agent");
+    expect(items).toContain("Tokens");
+    expect(items).not.toContain("Make admin");
+    forgetServerFeatures("http://test.invalid");
   });
 });

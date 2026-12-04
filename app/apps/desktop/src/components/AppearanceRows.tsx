@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
+import { APP_ZOOM_DEFAULT, APP_ZOOM_LEVELS, getAppZoom, setAppZoom, subscribeAppZoom } from "../lib/appZoom";
 import type { AppearanceKey, ResolvedAppearance } from "../lib/appearanceSettings";
 import type { PropertiesMode } from "../lib/editor/frontmatter";
 import {
@@ -20,6 +21,38 @@ import { ContentWidthPreview } from "./ContentWidthPreview";
 import { MenuSelect } from "./MenuSelect";
 import { Switch } from "./Switch";
 import { ThemeToggle } from "./ThemeToggle";
+
+const zoomLabel = (z: number) => `${Math.round(z * 100)}%`;
+const ZOOM_OPTIONS = APP_ZOOM_LEVELS.map((z) => ({
+  value: String(z),
+  label: z === APP_ZOOM_DEFAULT ? `${zoomLabel(z)} (normal)` : zoomLabel(z),
+}));
+
+/**
+ * Whole-app zoom, this computer only (lib/appZoom.ts). The keys change it too,
+ * so it follows the level rather than holding its own.
+ */
+function ZoomRow() {
+  const zoom = useSyncExternalStore(subscribeAppZoom, getAppZoom);
+  const mac = typeof document !== "undefined" && document.documentElement.dataset.platform === "macos";
+  const keys = mac ? "⌘ + and ⌘ −" : "Ctrl + and Ctrl −";
+  return (
+    <div className="menu-row">
+      <span className="menu-row-label">
+        Zoom
+        <span className="field-hint">Makes everything in the app bigger. {keys} do the same.</span>
+      </span>
+      <MenuSelect<string>
+        value={String(zoom)}
+        options={ZOOM_OPTIONS}
+        onSelect={(v) => setAppZoom(Number(v))}
+        ariaLabel="Zoom"
+        triggerClassName="role-field-trigger"
+        triggerContent={zoomLabel(zoom)}
+      />
+    </div>
+  );
+}
 
 const THEME_OPTIONS: ReadonlyArray<{ value: ThemeMode; label: string }> = [
   { value: "system", label: "System" },
@@ -68,6 +101,8 @@ export function AppearanceRows(props: {
           <ThemeToggle />
         )}
       </div>
+      {/* This computer's own: a vault can't set it for everyone. */}
+      {!vault && <ZoomRow />}
       <label className="menu-row toggle-row">
         <span className="menu-row-label">
           Automatic file colors

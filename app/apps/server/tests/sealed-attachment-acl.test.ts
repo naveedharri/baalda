@@ -8,6 +8,7 @@ import { KeyRequiredError } from "../src/crypto/transport.js";
 import type { DocCrypto } from "../src/crypto/doc-crypto.js";
 import { sealSearchRow } from "../src/index/sealed-index.js";
 import { clearBarePathMemo, sealedReferencedPaths } from "../src/permissions/sealed-refs.js";
+import { replaceBlobRefs } from "../src/blobs/refs.js";
 import { resetDb } from "./helpers/db.js";
 import { seedMember, seedNote, seedOrg, seedUser, seedVault } from "./helpers/seed.js";
 
@@ -33,7 +34,13 @@ const PATHS = [
 ];
 const blob = (rel_path: string) => ({ id: `blob:${rel_path}`, rel_path });
 
-async function vault(org: string, owner: string, member: string, crypto: (v: string) => DocCrypto | undefined) {
+async function vault(
+  org: string,
+  owner: string,
+  member: string,
+  crypto: (v: string) => DocCrypto | undefined,
+  opts: { refs?: boolean } = {},
+) {
   const v = await seedVault(org);
   const c = crypto(v);
   if (c) {
@@ -51,6 +58,9 @@ async function vault(org: string, owner: string, member: string, crypto: (v: str
     } else {
       await pool.query("INSERT INTO note_index (doc_id, vault_id, title, content) VALUES ($1, $2, $3, $4)", [docId, v, title, body]);
     }
+    // The indexer's link index, written from the same body: the single gate
+    // asks it first which notes to look at.
+    if (opts.refs) await replaceBlobRefs(docId, v, body);
   }
   return { vaultId: v, crypto: c };
 }
@@ -96,6 +106,20 @@ describe("attachment rule on keyed vaults (W3)", () => {
       const b = await canReadAttachment(member, keyed.vaultId, p, null, undefined, keyed.crypto);
       expect([p, b]).toEqual([p, a]);
     }
+  });
+
+  it("answers the same keyed as unkeyed when the link index names the notes to look at", async () => {
+    const plain = await vault(org, owner, member, () => undefined, { refs: true });
+    const key = randomBytes(32);
+    const keyed = await vault(org, owner, member, (v) => ({ vaultId: v, key, generation: 1 }), { refs: true });
+    const listPlain = (await filterReadableBlobs(member, plain.vaultId, PATHS.map(blob))).map((b) => b.rel_path);
+    for (const p of PATHS) {
+      const a = await canReadAttachment(member, plain.vaultId, p);
+      const b = await canReadAttachment(member, keyed.vaultId, p, null, undefined, keyed.crypto);
+      expect([p, a, b]).toEqual([p, listPlain.includes(p), listPlain.includes(p)]);
+    }
+    // Without the key the linked note cannot be judged: refused, never guessed.
+    await expect(canReadAttachment(member, keyed.vaultId, "attachments/pic.png")).rejects.toBeInstanceOf(KeyRequiredError);
   });
 
   it("cuts each sealed note an excerpt on first read, then answers from excerpts alone, the same way", async () => {

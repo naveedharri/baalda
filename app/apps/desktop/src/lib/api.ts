@@ -17,7 +17,7 @@ import type {
 } from "./skills/types";
 import { parseVaultAppearanceSettings, type VaultAppearanceSettings } from "./appearanceSettings";
 import type { SeedResultFields } from "./sync/seedRegister";
-import { rememberAvatarImage } from "./avatarIdentity";
+import { rememberAgent, rememberAvatarImage } from "./avatarIdentity";
 import { parseHealth, type ServerHealth } from "./serverFeatures";
 import { CLIENT_OUTDATED_CODE, CLIENT_VERSION, CLIENT_VERSION_PARAM } from "./clientVersion";
 import { APP_CHANNEL, APP_SCHEME } from "./deepLinkScheme";
@@ -453,6 +453,19 @@ export interface MemberOverview {
   access?: { level: MemberAccessLevel; own?: boolean; ownLevel?: "edit" | "view" | "none" | null; personal?: boolean };
   /** The access groups they are in (absent on servers without groups). */
   groupIds?: string[];
+  /** An agent account (#435): not a person, no email, always a plain member. */
+  agent?: boolean;
+}
+
+/** An agent account of a vault (`GET /api/orgs/:orgId/agents`, owners/admins). */
+export interface AgentAccount {
+  userId: string;
+  name: string;
+  createdAt: string;
+  createdBy: { userId: string; name: string | null } | null;
+  /** How many MCP keys it has. */
+  keys: number;
+  lastUsedAt: string | null;
 }
 
 /** A grant an access group holds (owners/admins only). */
@@ -1054,6 +1067,8 @@ export interface MyBillingAccount {
     /** Newer servers: the person's picture and last activity across the account's vaults. */
     image?: string | null;
     lastSeenAt?: string | null;
+    /** An agent account (#435): takes a seat on Team, has no email. */
+    agent?: boolean;
   }[];
   vaults: { orgId: string; name: string }[];
   /** Vaults with pending invitations that hold seats; counts sum to
@@ -2906,6 +2921,68 @@ export class ApiClient {
     await this.request<unknown>("DELETE", `/api/mcp/tokens/${encodeURIComponent(id)}`);
   }
 
+  // ---- Agent accounts (#435; server feature `agent-accounts`) ---------------
+
+  async listAgents(orgId: string): Promise<AgentAccount[]> {
+    const { data } = await this.request<{ agents: AgentAccount[] }>("GET", `/api/orgs/${encodeURIComponent(orgId)}/agents`);
+    for (const a of data.agents ?? []) rememberAgent(a.userId, true);
+    return data.agents ?? [];
+  }
+
+  /** `access`: its own whole-vault level; `groupIds`: groups it joins (one or the other). */
+  async createAgent(
+    orgId: string,
+    body: { name: string; access?: "none" | "view" | "edit"; groupIds?: string[]; draft?: boolean },
+  ): Promise<AgentAccount> {
+    const { data } = await this.request<{ agent: AgentAccount }>("POST", `/api/orgs/${encodeURIComponent(orgId)}/agents`, { body });
+    rememberAgent(data.agent.userId, true);
+    return data.agent;
+  }
+
+  /** Finish an agent made with `draft: true`: from now on everyone sees it. */
+  async finishAgent(orgId: string, agentId: string): Promise<AgentAccount> {
+    const { data } = await this.request<{ agent: AgentAccount }>(
+      "POST",
+      `/api/orgs/${encodeURIComponent(orgId)}/agents/${encodeURIComponent(agentId)}/finish`,
+      { body: {} },
+    );
+    return data.agent;
+  }
+
+  async renameAgent(orgId: string, agentId: string, name: string): Promise<void> {
+    await this.request("PATCH", `/api/orgs/${encodeURIComponent(orgId)}/agents/${encodeURIComponent(agentId)}`, { body: { name } });
+  }
+
+  async removeAgent(orgId: string, agentId: string): Promise<void> {
+    await this.request("DELETE", `/api/orgs/${encodeURIComponent(orgId)}/agents/${encodeURIComponent(agentId)}`);
+  }
+
+  async listAgentKeys(orgId: string, agentId: string): Promise<McpTokenRow[]> {
+    const { data } = await this.request<{ keys: McpTokenRow[] }>(
+      "GET",
+      `/api/orgs/${encodeURIComponent(orgId)}/agents/${encodeURIComponent(agentId)}/keys`,
+    );
+    return data.keys ?? [];
+  }
+
+  /** The plaintext `token` is shown once. `vaultId`: the open keyed vault, so
+   *  the key carries the vault key from birth (sent as `X-Baalda-VK`). */
+  async createAgentKey(orgId: string, agentId: string, name: string, vaultId?: string | null): Promise<McpTokenRow & { token: string }> {
+    const { data } = await this.request<McpTokenRow & { token: string }>(
+      "POST",
+      `/api/orgs/${encodeURIComponent(orgId)}/agents/${encodeURIComponent(agentId)}/keys`,
+      { body: { name }, vaultScope: vaultId },
+    );
+    return data;
+  }
+
+  async revokeAgentKey(orgId: string, agentId: string, keyId: string): Promise<void> {
+    await this.request(
+      "DELETE",
+      `/api/orgs/${encodeURIComponent(orgId)}/agents/${encodeURIComponent(agentId)}/keys/${encodeURIComponent(keyId)}`,
+    );
+  }
+
   // ---- Public links ---------------------------------------------------------
 
   /**
@@ -3365,9 +3442,10 @@ export class ApiClient {
     return data.files ?? [];
   }
 
-  async listNotes(vaultId: string): Promise<RegisteredNote[]> {
+  async listNotes(vaultId: string, opts: { timeoutMs?: number } = {}): Promise<RegisteredNote[]> {
     const { data } = await this.request<{ notes: RegisteredNote[] }>("GET", "/api/notes", {
       query: { vaultId },
+      timeoutMs: opts.timeoutMs,
     });
     return data.notes ?? [];
   }
@@ -4226,7 +4304,10 @@ export class ApiClient {
     const members = data.members ?? [];
     // Teach the shared avatar directory each member's picture, so surfaces
     // that only carry an id (presence, version rows) draw the same face.
-    for (const m of members) rememberAvatarImage(m.userId, m.image ?? null);
+    for (const m of members) {
+      rememberAvatarImage(m.userId, m.image ?? null);
+      rememberAgent(m.userId, !!m.agent);
+    }
     return {
       members,
       invitations: data.invitations ?? [],
