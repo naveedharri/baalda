@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AccessGroup, AgentAccount, MemberOverview } from "../lib/api";
 import { authManager } from "../lib/auth/authManager";
 import { syncManager } from "../lib/sync/docSession";
@@ -9,6 +9,7 @@ import { AsyncButton } from "./AsyncButton";
 import { CheckIcon } from "./CheckIcon";
 import { Modal } from "./GroupsPanel";
 import { MemberAccessBoard } from "./MemberAccessBoard";
+import { measureBox, morphBox, stopMorph } from "./wizardMorph";
 import "./AgentAccounts.css";
 
 /**
@@ -53,6 +54,24 @@ export function AddAgentDialog({
     if (pending.current) void authManager.api.removeAgent(orgId, pending.current).catch(() => {});
   }, [orgId]);
 
+  // Between the steps the dialog grows (or shrinks) smoothly from its old size
+  // while the new step fades in: the size it had just before the switch.
+  const headRef = useRef<HTMLDivElement>(null);
+  const sizeBefore = useRef<ReturnType<typeof measureBox>>(null);
+  const goTo = (s: "name" | "access") => {
+    const box = headRef.current?.closest<HTMLElement>(".modal");
+    sizeBefore.current = measureBox(box);
+    if (box) stopMorph(box);
+    setStep(s);
+  };
+  useLayoutEffect(() => {
+    const from = sizeBefore.current;
+    sizeBefore.current = null;
+    const box = headRef.current?.closest<HTMLElement>(".modal");
+    if (!box || !from) return;
+    morphBox(box, from, [...box.children].filter((c) => c !== headRef.current));
+  }, [step]);
+
   const trimmed = name.trim() || suggested;
   const problem = agentNameProblem(name);
   const vaultId = syncManager.registry.vaultId;
@@ -86,7 +105,7 @@ export function AddAgentDialog({
         joined.current = new Set(picked);
         setBoardKey((k) => k + 1);
       }
-      setStep("access");
+      goTo("access");
     } catch (e) {
       setError(agentErrorMessage(e, canManageBilling));
     } finally {
@@ -126,7 +145,7 @@ export function AddAgentDialog({
 
   return (
     <Modal label="Add an agent" onClose={close} className={`is-wizard agent-wizard${step === "name" ? " is-compact" : ""}`} closeOnBackdrop={step === "name" && !draft}>
-      <div className="invite-head">
+      <div className="invite-head" ref={headRef}>
         <span className="group-wizard-title">
           <h2 className="confirm-title">Add an agent</h2>
           <ol className="wizard-steps" aria-label={`Step ${stepNo}`}>
@@ -216,7 +235,7 @@ export function AddAgentDialog({
               hideIntro
               accessSource={null}
               hasPersonal={false}
-              hideReset
+              hideSetEverything
               inGroups={joined.current.size > 0}
             />
           </>
@@ -228,7 +247,7 @@ export function AddAgentDialog({
       <div className="invite-foot">
         {step === "access" ? (
           <div className="confirm-actions">
-            <button type="button" className="ghost-pill" onClick={() => { setError(null); setStep("name"); }}>← Back</button>
+            <button type="button" className="ghost-pill" onClick={() => { setError(null); goTo("name"); }}>← Back</button>
           </div>
         ) : <span />}
         <div className="confirm-actions">

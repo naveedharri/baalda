@@ -25,7 +25,8 @@ vi.mock("../../lib/sync/docSession", () => ({
 vi.mock("../FileTree", () => ({ iconForPath: () => null }));
 vi.mock("../MemberAccessBoard", async (orig) => ({
   ...(await orig<typeof import("../MemberAccessBoard")>()),
-  MemberAccessBoard: (p: { member: { name: string } }) => createElement("div", { className: "stub-board" }, `Board for ${p.member.name}`),
+  MemberAccessBoard: (p: { member: { name: string }; hideSetEverything?: boolean }) =>
+    createElement("div", { className: "stub-board", "data-hide-set": String(!!p.hideSetEverything) }, `Board for ${p.member.name}`),
 }));
 vi.mock("../../lib/toast", () => ({ toast: vi.fn() }));
 vi.mock("../../store", async () => {
@@ -186,6 +187,39 @@ describe("Add an agent (#435): two steps, like a new group", () => {
     expect(api.finishAgent).toHaveBeenCalledWith("org-1", "a2");
     expect(onAdded).toHaveBeenCalledWith(expect.objectContaining({ userId: "a2" }));
     expect(api.removeAgent).not.toHaveBeenCalled();
+  });
+
+  it("the window grows smoothly into the board and shrinks back, and the board has no Set everything to", async () => {
+    const calls: { el: Element; frames: Keyframe[] }[] = [];
+    const proto = HTMLElement.prototype as unknown as Record<string, unknown>;
+    const savedAnimate = proto.animate;
+    const savedRect = proto.getBoundingClientRect;
+    proto.animate = function (this: Element, frames: Keyframe[]) {
+      calls.push({ el: this, frames });
+      return { id: "", cancel() {}, addEventListener() {} };
+    };
+    proto.getBoundingClientRect = function (this: Element) {
+      if (!this.classList.contains("modal")) return { width: 0, height: 0 };
+      return this.classList.contains("is-compact") ? { width: 640, height: 404 } : { width: 1040, height: 760 };
+    };
+    try {
+      api.createAgent.mockResolvedValue(made);
+      await renderDialog();
+      await type(nameInput(), "Writer");
+      await click(button("Next")!);
+      await settle();
+      const modal = document.querySelector(".modal")!;
+      const sizes = () => calls.filter((c) => c.el === modal).map((c) => c.frames);
+      expect(sizes()).toEqual([[{ width: "640px", height: "404px" }, { width: "1040px", height: "760px" }]]);
+      expect(calls.some((c) => c.el.classList.contains("group-wizard-body"))).toBe(true);
+      expect(document.querySelector(".stub-board")!.getAttribute("data-hide-set")).toBe("true");
+      await click(button("← Back")!);
+      await settle();
+      expect(sizes()[1]).toEqual([{ width: "1040px", height: "760px" }, { width: "640px", height: "404px" }]);
+    } finally {
+      proto.animate = savedAnimate;
+      proto.getBoundingClientRect = savedRect;
+    }
   });
 
   it("an empty name takes the suggested one, never a name the vault already has", async () => {
