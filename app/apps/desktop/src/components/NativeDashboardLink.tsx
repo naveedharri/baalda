@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { DashboardLinkLoader } from "./DashboardLinkLoader";
 import * as ipc from "../lib/ipc";
+import { toLogicalBounds } from "../lib/appZoom";
 
 /** An unprivileged native webview occupying this tab's content rectangle. */
 export function NativeDashboardLink({ url }: { url: string }) {
@@ -17,7 +18,8 @@ export function NativeDashboardLink({ url }: { url: string }) {
       frame = requestAnimationFrame(tick);
       if (busy || failed || !host.current) return;
       const rect = host.current.getBoundingClientRect();
-      const bounds = { x: Math.max(0, rect.x), y: Math.max(0, rect.y), width: Math.max(1, Math.min(rect.right, innerWidth) - Math.max(0, rect.x)), height: Math.max(1, Math.min(rect.bottom, innerHeight) - Math.max(0, rect.y)) };
+      // Measured in CSS px; the native view is placed in window px, which the app zoom scales.
+      const bounds = toLogicalBounds({ x: Math.max(0, rect.x), y: Math.max(0, rect.y), width: Math.max(1, Math.min(rect.right, innerWidth) - Math.max(0, rect.x)), height: Math.max(1, Math.min(rect.bottom, innerHeight) - Math.max(0, rect.y)) });
       // Native views are above DOM layers. Hide while a menu/dialog/panel owns
       // that layer; retain the loaded page so closing it restores the viewer.
       const overlay = document.querySelector('[role="menu"], [role="dialog"], [aria-modal="true"], .modal-backdrop, .context-menu, .dashboard-agent-backdrop');

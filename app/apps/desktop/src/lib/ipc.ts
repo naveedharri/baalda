@@ -18,7 +18,7 @@ export type { YjsState } from "./ipcCodec";
 export const openExternal = (url: string) => openUrl(url);
 
 /** Whole-app zoom level of this webview (lib/appZoom.ts). */
-export const setWebviewZoom = (scale: number) => getCurrentWebview().setZoom(scale);
+export const setWebviewZoom = async (scale: number): Promise<void> => getCurrentWebview().setZoom(scale);
 
 /** Native, unprivileged viewer positioned inside the current dashboard tab. */
 export interface DashboardLinkBounds { x: number; y: number; width: number; height: number }
