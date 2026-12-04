@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AccessGroup, AgentAccount, MemberOverview } from "../lib/api";
 import { authManager } from "../lib/auth/authManager";
 import { syncManager } from "../lib/sync/docSession";
@@ -9,7 +9,7 @@ import { AsyncButton } from "./AsyncButton";
 import { CheckIcon } from "./CheckIcon";
 import { Modal } from "./GroupsPanel";
 import { MemberAccessBoard } from "./MemberAccessBoard";
-import { measureBox, morphBox, stopMorph } from "./wizardMorph";
+import { useWizardMorph } from "./wizardMorph";
 import "./AgentAccounts.css";
 
 /**
@@ -55,22 +55,9 @@ export function AddAgentDialog({
   }, [orgId]);
 
   // Between the steps the dialog grows (or shrinks) smoothly from its old size
-  // while the new step fades in: the size it had just before the switch.
-  const headRef = useRef<HTMLDivElement>(null);
-  const sizeBefore = useRef<ReturnType<typeof measureBox>>(null);
-  const goTo = (s: "name" | "access") => {
-    const box = headRef.current?.closest<HTMLElement>(".modal");
-    sizeBefore.current = measureBox(box);
-    if (box) stopMorph(box);
-    setStep(s);
-  };
-  useLayoutEffect(() => {
-    const from = sizeBefore.current;
-    sizeBefore.current = null;
-    const box = headRef.current?.closest<HTMLElement>(".modal");
-    if (!box || !from) return;
-    morphBox(box, from, [...box.children].filter((c) => c !== headRef.current));
-  }, [step]);
+  // while the new step fades in.
+  const { headRef, beforeStep } = useWizardMorph(step);
+  const goTo = (s: "name" | "access") => { beforeStep(); setStep(s); };
 
   const trimmed = name.trim() || suggested;
   const problem = agentNameProblem(name);
@@ -163,7 +150,7 @@ export function AddAgentDialog({
         </span>
         <button type="button" className="invite-close" aria-label="Close" onClick={close}>×</button>
       </div>
-      <div className="group-wizard-body">
+      <div className={`group-wizard-body${step === "access" ? " is-board" : ""}`}>
         {step === "name" ? (
           <>
             <p className="field-hint group-wizard-note">

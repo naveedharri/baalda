@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { useLayoutEffect, useRef } from "react";
+import "./wizard.css";
+
 /**
  * A dialog that changes size between wizard steps (Add agent: a small name
  * step, then a large access board) grows or shrinks smoothly from its old size
@@ -68,4 +71,29 @@ export function morphBox(box: HTMLElement, from: Size | null, content: readonly 
   anim.addEventListener("finish", done);
   anim.addEventListener("cancel", done);
   return anim;
+}
+
+/**
+ * The wizard's side: put `headRef` on the dialog's head (the title and the
+ * steps, which stay put) and call `beforeStep()` just before changing step.
+ * Same-size steps (New access group) still get the content fading up, and the
+ * steps line filling in (wizard.css), so every wizard moves the same way.
+ */
+export function useWizardMorph(step: unknown) {
+  const headRef = useRef<HTMLDivElement>(null);
+  const sizeBefore = useRef<Size | null>(null);
+  const boxOf = () => headRef.current?.closest<HTMLElement>(".modal") ?? null;
+  const beforeStep = () => {
+    const box = boxOf();
+    sizeBefore.current = measureBox(box);
+    if (box) stopMorph(box);
+  };
+  useLayoutEffect(() => {
+    const from = sizeBefore.current;
+    sizeBefore.current = null;
+    const box = boxOf();
+    if (!box || !from) return;
+    morphBox(box, from, [...box.children].filter((c) => c !== headRef.current));
+  }, [step]);
+  return { headRef, beforeStep };
 }

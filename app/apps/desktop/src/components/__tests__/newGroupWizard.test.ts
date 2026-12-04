@@ -73,6 +73,44 @@ describe("New access group: two steps, created only at the end", () => {
     expect(api.addGroupMembers).not.toHaveBeenCalled();
   });
 
+  it("between the steps the content fades up in the same-size dialog, and back again", async () => {
+    const calls: { el: Element; frames: Keyframe[] }[] = [];
+    const proto = HTMLElement.prototype as unknown as Record<string, unknown>;
+    const savedAnimate = proto.animate;
+    const savedRect = proto.getBoundingClientRect;
+    proto.animate = function (this: Element, frames: Keyframe[]) {
+      calls.push({ el: this, frames });
+      return { id: "", cancel() {}, addEventListener() {} };
+    };
+    proto.getBoundingClientRect = function (this: Element) {
+      return this.classList.contains("modal") ? { width: 1040, height: 760 } : { width: 0, height: 0 };
+    };
+    try {
+      await open();
+      await act(async () => button("Next").click());
+      await settle();
+      const modal = document.body.querySelector(".modal")!;
+      expect(calls.some((c) => c.el === modal)).toBe(false);
+      const faded = calls.map((c) => c.el.classList[0]);
+      expect(faded).toContain("group-wizard-body");
+      expect(faded).toContain("invite-foot");
+      // Step 2's board is one fixed size: the body is marked for it.
+      expect(document.body.querySelector(".group-wizard-body.is-board")).not.toBeNull();
+      calls.length = 0;
+      await act(async () => button("← Back").click());
+      await settle();
+      expect(calls.map((c) => c.el.classList[0])).toContain("group-wizard-body");
+      expect(document.body.querySelector(".group-wizard-body.is-board")).toBeNull();
+      // "New members join this group" sits below the people, outside their scroll, above the buttons.
+      const settings = document.body.querySelector(".modal > .group-dialog-settings");
+      expect(settings?.textContent).toContain("New members join this group");
+      expect(settings?.nextElementSibling?.classList.contains("invite-foot")).toBe(true);
+    } finally {
+      proto.animate = savedAnimate;
+      proto.getBoundingClientRect = savedRect;
+    }
+  });
+
   it("Create asks about people whose own setting differs; Keep their own adds them and changes nothing else", async () => {
     api.groupHeld.mockResolvedValue([
       { userId: "sam", resourceType: "vault", resourceId: "org-1", current: "edit", groupGives: "none", ownAt: "here", ownPlace: { resourceType: "vault", resourceId: "org-1" } },

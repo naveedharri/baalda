@@ -34,6 +34,7 @@ import { AgentTag } from "./AgentTag";
 import { CheckIcon } from "./CheckIcon";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { MemberAccessBoard } from "./MemberAccessBoard";
+import { useWizardMorph } from "./wizardMorph";
 import { MenuSelect } from "./MenuSelect";
 import { RowActionsMenu, type RowAction } from "./RowActionsMenu";
 import { Switch } from "./Switch";
@@ -473,6 +474,9 @@ function NewGroupWizard({ orgId, groups, candidates, myUserId, template, onClose
   const nameOf = (userId: string) => { const m = byId.get(userId); return m?.name || m?.email || "Someone"; };
   const imageOf = (userId: string) => byId.get(userId)?.image ?? null;
   const count = picked.size;
+  // Between the steps the content fades up and the steps line fills in, like Add agent.
+  const { headRef, beforeStep } = useWizardMorph(step);
+  const goTo = (s: "people" | "access" | "own") => { beforeStep(); setStep(s); };
 
   const reloadDraft = async (id: string) => {
     const list = await authManager.api.listGroups(orgId);
@@ -495,7 +499,7 @@ function NewGroupWizard({ orgId, groups, candidates, myUserId, template, onClose
         await authManager.api.updateGroup(orgId, draft.id, { name: finalName });
         await reloadDraft(draft.id);
       }
-      setStep("access");
+      goTo("access");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -531,7 +535,7 @@ function NewGroupWizard({ orgId, groups, candidates, myUserId, template, onClose
       const list = count
         ? await authManager.api.groupHeld(orgId, draft.id, { addUserIds: [...picked] }).catch(() => [] as HeldPerson[])
         : [];
-      if (list.length) { setHeld(list); setChosen(new Set()); setStep("own"); return; }
+      if (list.length) { setHeld(list); setChosen(new Set()); goTo("own"); return; }
       await commit([]);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -551,7 +555,7 @@ function NewGroupWizard({ orgId, groups, candidates, myUserId, template, onClose
 
   return (
     <Modal label="New access group" onClose={close} className="is-wizard" closeOnBackdrop={step === "people"}>
-      <div className="invite-head">
+      <div className="invite-head" ref={headRef}>
         <span className="group-wizard-title">
           <h2 className="confirm-title">New access group</h2>
           <ol className="wizard-steps" aria-label={`Step ${stepNo}`}>
@@ -569,7 +573,7 @@ function NewGroupWizard({ orgId, groups, candidates, myUserId, template, onClose
         </span>
         <button type="button" className="invite-close" aria-label="Close" onClick={close}>×</button>
       </div>
-      <div className="group-wizard-body">
+      <div className={`group-wizard-body${step === "access" ? " is-board" : ""}`}>
         {step === "people" ? (
           <>
             <label className="group-dialog-field">
@@ -595,16 +599,6 @@ function NewGroupWizard({ orgId, groups, candidates, myUserId, template, onClose
               onToggle={(id) => setPicked((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; })}
               onToggleAll={(ids, on) => setPicked((p) => { const n = new Set(p); for (const id of ids) { if (on) n.add(id); else n.delete(id); } return n; })}
             />
-            {/* Settings, not more people: switch rows, set apart from the cards. */}
-            <div className="group-dialog-settings">
-            <label className="group-dialog-setting">
-              <span className="group-dialog-setting-text">
-                New members join this group
-                <small className="muted">Everyone who joins {"the vault"} later is added automatically.</small>
-              </span>
-              <Switch checked={autoJoin} onChange={setAutoJoin} ariaLabel="New members join this group" />
-            </label>
-            </div>
           </>
         ) : step === "own" && held && draft ? (
           <>
@@ -630,11 +624,23 @@ function NewGroupWizard({ orgId, groups, candidates, myUserId, template, onClose
           </>
         ) : null}
       </div>
+      {/* Settings, not more people: a switch row kept at the bottom, above the buttons, while the people scroll. */}
+      {step === "people" && (
+        <div className="group-dialog-settings">
+          <label className="group-dialog-setting">
+            <span className="group-dialog-setting-text">
+              New members join this group
+              <small className="muted">Everyone who joins {"the vault"} later is added automatically.</small>
+            </span>
+            <Switch checked={autoJoin} onChange={setAutoJoin} ariaLabel="New members join this group" />
+          </label>
+        </div>
+      )}
       {error && <div className="auth-error">{error}</div>}
       <div className="invite-foot">
         {step !== "people" ? (
           <div className="confirm-actions">
-            <button type="button" className="ghost-pill" onClick={() => { if (step === "own") { setHeld(null); setStep("access"); } else setStep("people"); }}>← Back</button>
+            <button type="button" className="ghost-pill" onClick={() => { if (step === "own") { setHeld(null); goTo("access"); } else goTo("people"); }}>← Back</button>
           </div>
         ) : <span />}
         <div className="confirm-actions">
