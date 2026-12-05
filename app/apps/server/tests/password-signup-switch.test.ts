@@ -41,6 +41,8 @@ describe("DISABLE_PASSWORD_SIGNUP", () => {
     expect(res.status).toBe(400);
     const body = (await res.json()) as { code?: string };
     expect(body.code).toBe("EMAIL_PASSWORD_SIGN_UP_DISABLED");
+    // An older app still shows Sign up and prints the server's message as is.
+    expect((body as { message?: string }).message).toMatch(/sign.?up/i);
   });
 
   it("tells the app: no Sign up tab, Microsoft offered", async () => {
