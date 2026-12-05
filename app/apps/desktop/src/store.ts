@@ -1346,7 +1346,7 @@ const vaultsConfirmedGone = new Set<string>();
  * call, so `turnOnSyncForCurrentVault` can tell "this folder belongs to
  * another vault" apart from a genuine connection failure.
  */
-let lastSyncRefusal: { kind: "stamp-mismatch"; stampedOrgId: string } | null = null;
+let lastSyncRefusal: { kind: "stamp-mismatch"; stampedOrgId: string } | { kind: "vault-key" } | null = null;
 
 async function clearVaultStamp(vault: ipc.VaultInfo, orgId: string): Promise<boolean> {
   const tombstone = JSON.stringify({
@@ -4202,6 +4202,10 @@ export const useStore = create<AppStore>((set, get) => ({
         if (refusal?.kind === "stamp-mismatch") {
           throw new Error(foreignFolderMessage(refusal.stampedOrgId));
         }
+        // Paused for the vault key (its state not known yet, e.g. the server
+        // was briefly unreachable): sync starts by itself once it is, and the
+        // sidebar says "Sync paused" meanwhile. Not a failure to report.
+        if (refusal?.kind === "vault-key") return;
         throw new Error(
           "Couldn't connect to this vault. Check your connection and try again.",
         );
@@ -5793,6 +5797,7 @@ export const useStore = create<AppStore>((set, get) => ({
         // W3: paused for the vault key. Nothing on disk was touched; run the
         // whole enable again once the key state is known and safe.
         if (result.reason === VAULT_KEY_PAUSE_REASON) {
+          lastSyncRefusal = { kind: "vault-key" };
           const off = onVaultKeyBlockChange((_vaultId, blocked) => {
             if (blocked) return;
             off();
