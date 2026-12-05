@@ -432,6 +432,7 @@ export function VaultSettingsDialog({
             <BillingTab canManage={canManage} isSynced={isSynced} />
           ) : shown === "mcp" ? (
             <McpTab
+              manager={canManage}
               onAddAgent={
                 canManage
                   ? () => {

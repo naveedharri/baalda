@@ -461,3 +461,28 @@ button.secondary.mcp-directory-btn:hover:not(:disabled) {
 html .mcp-conn.open:hover {
   background: transparent;
 }
+
+/* An agent's Tokens tab: the heading carries New token on its right. */
+.mcp-tokens-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
+.mcp-tokens-head .primary {
+  height: 34px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+/* Rows that open nothing: no pointer, no hover tint. */
+.mcp-conn-list.is-static .mcp-conn-head {
+  cursor: default;
+}
+html .mcp-conn-list.is-static .mcp-conn:hover {
+  background: transparent;
+}
+.mcp-tool-note {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+}

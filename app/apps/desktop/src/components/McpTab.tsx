@@ -27,7 +27,7 @@ import "./McpTab.css";
  */
 /** `onAddAgent`: given to owners and admins, who can add agent accounts; the
  *  tip under the tokens opens People and access → Add agent. */
-export function McpTab({ onAddAgent }: { onAddAgent?: () => void }) {
+export function McpTab({ onAddAgent, manager = true }: { onAddAgent?: () => void; manager?: boolean }) {
   const session = useStore((s) => s.session);
   const serverUrl = useStore((s) => s.serverUrl);
   // Agent accounts (#435): offered only on a server that has them.
@@ -47,6 +47,8 @@ export function McpTab({ onAddAgent }: { onAddAgent?: () => void }) {
 
   const [tokens, setTokens] = useState<McpTokenRow[]>([]);
   const [tools, setTools] = useState<McpToolInfo[]>([]);
+  // A plain member never sees the owner/admin tools: they would be refused.
+  const shownTools = manager ? tools : withoutManagerTools(tools);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [revoking, setRevoking] = useState<McpTokenRow | null>(null);
@@ -236,24 +238,7 @@ export function McpTab({ onAddAgent }: { onAddAgent?: () => void }) {
                     </div>
                   </div>
                   {open && (
-                    <div className="mcp-tool-groups">
-                      {groupTools(tools).map((g) => (
-                        <div key={g.access} className={`mcp-tool-group is-${g.access}`}>
-                          <div className="mcp-tool-group-head">
-                            <span className="mcp-tool-group-dot" aria-hidden="true" />
-                            {g.label}
-                            <span className="mcp-tool-group-count">{g.tools.length}</span>
-                          </div>
-                          <ul className="mcp-tool-chips">
-                            {g.tools.map((tool) => (
-                              <li key={tool.name} title={tool.description}>
-                                {tool.name}
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      ))}
-                    </div>
+                    <McpToolGroups tools={shownTools} />
                   )}
                 </li>
               );
@@ -607,6 +592,37 @@ export function groupTools(tools: readonly McpToolInfo[]): { access: McpToolInfo
     ...g,
     tools: tools.filter((t) => t.access === g.access).sort((a, b) => a.name.localeCompare(b.name)),
   })).filter((g) => g.tools.length > 0);
+}
+
+/** Leaves out the tools only owners and admins can use (a member's or an
+ *  agent's list). An older server marks none, so nothing is left out. */
+export function withoutManagerTools(tools: readonly McpToolInfo[]): McpToolInfo[] {
+  return tools.filter((t) => !t.managersOnly);
+}
+
+/** A token's tools, opened from its row: three plain groups. */
+export function McpToolGroups({ tools, note }: { tools: readonly McpToolInfo[]; note?: string }) {
+  return (
+    <div className="mcp-tool-groups">
+      {groupTools(tools).map((g) => (
+        <div key={g.access} className={`mcp-tool-group is-${g.access}`}>
+          <div className="mcp-tool-group-head">
+            <span className="mcp-tool-group-dot" aria-hidden="true" />
+            {g.label}
+            <span className="mcp-tool-group-count">{g.tools.length}</span>
+          </div>
+          <ul className="mcp-tool-chips">
+            {g.tools.map((tool) => (
+              <li key={tool.name} title={tool.description}>
+                {tool.name}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+      {note && <p className="mcp-tool-note">{note}</p>}
+    </div>
+  );
 }
 
 export function isConnected(lastUsedAt: string | null): boolean {

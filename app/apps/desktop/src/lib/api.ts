@@ -718,6 +718,8 @@ export interface McpToolInfo {
   name: string;
   description: string;
   access: "read" | "write" | "destructive";
+  /** Only owners and admins can use it (absent on older servers). */
+  managersOnly?: boolean;
 }
 
 /** The MCP connections view for a vault: each token plus the shared tool catalog. */

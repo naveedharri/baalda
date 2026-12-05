@@ -109,3 +109,23 @@ it("clicking anywhere on a token's row opens its tools; Revoke doesn't", async (
   expect([...host.querySelectorAll("button")].some((b) => /tools/i.test(b.textContent ?? ""))).toBe(false);
   health.connections = { tokens: [], tools: [] };
 });
+
+it("a plain member's tool list leaves out the owner/admin tools; an owner's keeps them", async () => {
+  health.features = [];
+  health.connections = {
+    tokens: [{ id: "t1", name: "Laptop", tokenPrefix: "mcp_abc", useCount: 0, lastUsedAt: null, createdAt: new Date().toISOString(), lastClient: null }],
+    tools: [
+      { name: "read_note", access: "read", description: "" },
+      { name: "manage_group", access: "destructive", description: "", managersOnly: true },
+    ],
+  };
+  for (const [manager, shows] of [[false, false], [true, true]] as const) {
+    await act(async () => root.render(createElement(McpTab, { manager, key: String(manager) })));
+    await settle();
+    await act(async () => (host.querySelector(".mcp-conn-name") as HTMLElement).click());
+    const text = host.querySelector(".mcp-tool-groups")?.textContent ?? "";
+    expect(text).toContain("read_note");
+    expect(text.includes("manage_group")).toBe(shows);
+  }
+  health.connections = { tokens: [], tools: [] };
+});
