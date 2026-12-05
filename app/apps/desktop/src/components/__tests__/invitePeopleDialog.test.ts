@@ -92,7 +92,7 @@ describe("Invite people dialog", () => {
 
   it("sets the join code's access in ONE menu, like the email tab: a level, or groups instead", async () => {
     api.getJoinCodeInfo.mockResolvedValue({ code: "2TG7KNEA", groupIds: [], level: null });
-    const groups = [{ id: "g1", name: "Sales" }];
+    const groups = [{ id: "g1", name: "Sales" }, { id: "g9", name: "Everyone", autoJoin: true }];
     await act(async () =>
       root.render(createElement(InvitePeopleDialog, { orgId: "org-1", canSetCodeGroups: true, groups: groups as never, onClose: vi.fn(), onInvited: vi.fn() })),
     );
@@ -102,7 +102,7 @@ describe("Invite people dialog", () => {
     expect(fields.map((f) => f.querySelector(".invite-field-label")?.textContent)).toEqual(["People who join get"]);
     const trigger = () => document.body.querySelector<HTMLButtonElement>('button[aria-label="People who join get"]')!;
     expect(trigger().textContent).toContain("No access");
-    expect(document.body.querySelector(".invite-access-note")?.textContent).toBe("They'll see an empty vault until you share notes or add them to a group.");
+    expect(document.body.querySelector(".invite-access-note")?.textContent).toBe("They also join Everyone, which takes every new member.");
     // The menu lists the levels, then the groups under their own heading.
     await act(async () => trigger().click());
     expect(document.body.querySelector(".access-menu")?.textContent).toContain("Or add to access groups");
@@ -110,13 +110,19 @@ describe("Invite people dialog", () => {
     await act(async () => radio("Can view everything").click());
     expect(api.setJoinCodeLevel).toHaveBeenLastCalledWith("org-1", "view");
     expect(trigger().textContent).toContain("Can view everything");
+    // A level of their own takes them out of Everyone: neither said nor ticked.
     expect(document.body.querySelector(".invite-access-note")).toBeNull();
+    await act(async () => trigger().click());
+    const everyone = [...document.body.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((li) => li.textContent?.startsWith("Everyone"))!;
+    expect(everyone.getAttribute("aria-checked")).toBe("false");
+    await act(async () => trigger().click());
     // A group instead: the level goes (the server clears it too).
     await act(async () => trigger().click());
     const check = [...document.body.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((li) => li.textContent?.startsWith("Sales"))!;
     await act(async () => check.click());
     expect(api.setJoinCodeGroups).toHaveBeenLastCalledWith("org-1", ["g1"]);
-    expect(trigger().textContent).toMatch(/^Sales▾?$/);
+    // Groups keep the one that takes everyone, so it is named too.
+    expect(trigger().textContent).toMatch(/^Everyone \+ 1▾?$/);
     // Back to No access: the groups go.
     await act(async () => trigger().click());
     await act(async () => radio("No access").click());

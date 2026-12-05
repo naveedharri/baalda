@@ -278,7 +278,8 @@ export function InvitePeopleDialog({ orgId, vaultName = "this vault", newMembers
           label: g.name,
           hint: g.autoJoin ? "Takes new members automatically" : i === 0 ? "Joins the group and gets what it can open" : undefined,
           section: i === 0 && codeLevelsKnown ? "Or add to access groups" : undefined,
-          checked: g.autoJoin || codeGroupIds.includes(g.id),
+          // A code level takes joiners out of the groups that take everyone.
+          checked: (g.autoJoin && !codeLevel) || codeGroupIds.includes(g.id),
         }))
       : []),
   ];
@@ -433,7 +434,9 @@ export function InvitePeopleDialog({ orgId, vaultName = "this vault", newMembers
             )}
             {(() => {
               if (!(codeLevelsKnown || codeGroupsShown)) return null;
-              const onLevel = codeLevelsKnown && !codeGroupIds.length;
+              // With a level of their own they leave the groups that take
+              // everyone (as with an invite's level), so only on No access.
+              const onLevel = codeLevelsKnown && !codeGroupIds.length && !codeLevel;
               const line = onLevel && autoJoinNames.length
                 ? `They also join ${autoJoinNames.join(", ")}, which ${autoJoinNames.length === 1 ? "takes" : "take"} every new member.`
                 : !codeGroupIds.length && !codeLevel && !autoJoinNames.length && !legacyNewMembers && canManageCode
