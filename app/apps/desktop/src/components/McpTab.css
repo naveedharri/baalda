@@ -252,51 +252,73 @@ button.secondary.mcp-directory-btn:hover:not(:disabled) {
   gap: var(--sp-4);
   font-size: var(--fs-sm);
 }
-.mcp-tool-list {
-  list-style: none;
-  margin: 0;
-  padding: var(--sp-3) var(--sp-4);
+/* A token's tools, opened from "Show tools": three plain groups (read,
+   change, delete), each a coloured heading over quiet name chips. Colours are
+   the access ones: read green, change amber, delete red. */
+.mcp-tool-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  padding: var(--sp-4);
   border-top: 1px solid var(--border);
-  background: var(--bg-subtle);
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--sp-1) var(--sp-3);
 }
-.mcp-tool-list li {
+.mcp-tool-group {
+  --group-fg: var(--access-edit-fg);
+  --group-bg: var(--access-edit-bg);
+}
+.mcp-tool-group.is-write {
+  --group-fg: var(--access-view-fg);
+  --group-bg: var(--access-view-bg);
+}
+.mcp-tool-group.is-destructive {
+  --group-fg: var(--danger);
+  --group-bg: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+.mcp-tool-group-head {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
   font-size: var(--fs-sm);
-  min-width: 0;
-}
-.mcp-tool-list code {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-weight: 600;
   color: var(--text-primary);
 }
-.mcp-tool-badge {
-  flex: none;
-  font-size: 10px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-  border-radius: var(--radius-sm);
-  padding: 1px 5px;
+.mcp-tool-group-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--group-fg);
+}
+.mcp-tool-group-count {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--group-fg);
+  background: var(--group-bg);
+  border-radius: var(--radius-pill);
+  padding: 0 var(--sp-2);
+  line-height: 18px;
+}
+.mcp-tool-chips {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mcp-tool-chips li {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
   color: var(--text-secondary);
-  background: var(--bg-hover);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 2px var(--sp-2);
+  cursor: default;
 }
-.mcp-tool-badge.read {
-  color: #2563eb;
-  background: rgba(37, 99, 235, 0.12);
-}
-.mcp-tool-badge.write {
-  color: #b45309;
-  background: rgba(217, 119, 6, 0.14);
-}
-.mcp-tool-badge.destructive {
-  color: var(--danger);
-  background: color-mix(in srgb, var(--danger) 14%, transparent);
+.mcp-tool-chips li:hover {
+  color: var(--text-primary);
+  border-color: color-mix(in srgb, var(--group-fg) 40%, var(--border));
 }
 
 /* New token dialog. */
@@ -361,4 +383,81 @@ button.secondary.mcp-directory-btn:hover:not(:disabled) {
 }
 .mcp-conn-actions {
   margin-left: auto;
+}
+
+/* The tokens get the page's full width under the address card. */
+.mcp-tokens {
+  margin-top: var(--sp-8);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.mcp-section-title {
+  margin: 0;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+/* Show tools / Revoke: quiet text buttons, a tint only on hover. */
+.mcp-conn-actions {
+  gap: var(--sp-1);
+}
+.mcp-conn-actions button.mcp-ghost-btn {
+  height: 30px;
+  padding: 0 var(--sp-3);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mcp-conn-actions button.mcp-ghost-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.mcp-conn-actions button.mcp-ghost-btn.mcp-revoke {
+  color: var(--danger);
+}
+.mcp-conn-actions button.mcp-ghost-btn.mcp-revoke:hover {
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+}
+/* MCP's header carries New token at the top right (the People page's header). */
+.members-access-header .members-access-header-actions {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  gap: var(--sp-2);
+}
+.mcp-tokens .mcp-empty {
+  border: 0;
+  border-radius: 12px;
+  padding: 22px;
+  background: var(--bg-app);
+  color: var(--text-tertiary);
+}
+
+/* The whole row opens a token's tools; the chevron at the end says so. An
+   open token never tints grey (only a closed row does, on hover). */
+.mcp-conn-head {
+  cursor: pointer;
+}
+.mcp-conn-head:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: 10px;
+}
+.mcp-conn-chevron {
+  flex: none;
+  color: var(--text-tertiary);
+  transition: transform 0.15s ease;
+}
+.mcp-conn.open .mcp-conn-chevron {
+  transform: rotate(180deg);
+}
+html .mcp-conn.open:hover {
+  background: transparent;
 }

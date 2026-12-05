@@ -4,7 +4,8 @@ import { createPortal } from "react-dom";
 import type { McpToolInfo, McpTokenRow } from "../lib/api";
 import { authManager } from "../lib/auth/authManager";
 import * as ipc from "../lib/ipc";
-import { isManagedServer } from "../lib/serverFeatures";
+import { isManagedServer, serverFeatures } from "../lib/serverFeatures";
+import { AGENT_ACCOUNTS_FEATURE } from "../lib/agents";
 import { toast } from "../lib/toast";
 import { copySensitiveText, SENSITIVE_COPIED_MESSAGE } from "../lib/clipboard";
 import { useStore } from "../store";
@@ -24,9 +25,22 @@ import "./McpTab.css";
  * Nothing on the page moves when you act: a new token is minted and shown in
  * a dialog, and every Copy flips to a tick in place.
  */
-export function McpTab() {
+/** `onAddAgent`: given to owners and admins, who can add agent accounts; the
+ *  tip under the tokens opens People and access → Add agent. */
+export function McpTab({ onAddAgent }: { onAddAgent?: () => void }) {
   const session = useStore((s) => s.session);
   const serverUrl = useStore((s) => s.serverUrl);
+  // Agent accounts (#435): offered only on a server that has them.
+  const canAddAgent = !!onAddAgent;
+  const [agentsOn, setAgentsOn] = useState(false);
+  useEffect(() => {
+    if (!canAddAgent) return;
+    let live = true;
+    void serverFeatures(serverUrl, () => authManager.api.getHealth(serverUrl)).then((f) => {
+      if (live) setAgentsOn(f.has(AGENT_ACCOUNTS_FEATURE));
+    });
+    return () => { live = false; };
+  }, [serverUrl, canAddAgent]);
 
   const mcpUrl = `${serverUrl.replace(/\/+$/, "")}/api/mcp`;
   const hasVault = !!session?.activeOrganizationId;
@@ -79,21 +93,34 @@ export function McpTab() {
     }
   };
 
+  const header = (
+    <div className="members-access-header">
+      <h2 className="settings-section-title">MCP</h2>
+      {hasVault && (
+        <span className="members-access-header-actions">
+          <button type="button" className="primary members-invite-btn" onClick={() => setCreating(true)}>
+            New token
+          </button>
+        </span>
+      )}
+    </div>
+  );
+
   if (!hasVault) {
     return (
-      <div className="muted perm-empty">
-        MCP needs an active vault. Create or switch to one first.
-      </div>
+      <>
+        {header}
+        <div className="muted perm-empty">
+          MCP needs an active vault. Create or switch to one first.
+        </div>
+      </>
     );
   }
 
   return (
     <>
-      <p className="mcp-lede">
-        Connect any MCP-compatible AI client to this vault. It gets the same
-        access you do: read, search, create, edit and delete notes and folders.
-        Owners and admins can also manage the team's access from the same chat.
-      </p>
+      {header}
+      <p className="mcp-lede">Connect an AI app to this vault. It can do everything you can.</p>
 
       <div className="profile-rows mcp-rows">
         {isManagedServer(serverUrl) && (
@@ -122,100 +149,118 @@ export function McpTab() {
           </div>
         </div>
 
-        <div className="profile-row profile-row-top">
-          <div className="profile-row-label">
-            <span className="profile-row-title">Access tokens</span>
-            <span className="profile-row-hint">
-              Each token connects one AI client as you, in this vault. Revoke any time.
-            </span>
-            <button
-              type="button"
-              className="mcp-new-token"
-              onClick={() => setCreating(true)}
-            >
-              New token
-            </button>
+        {onAddAgent && agentsOn && (
+          <div className="profile-row mcp-agent-row">
+            <div className="profile-row-label">
+              <span className="profile-row-title">Agent accounts</span>
+              <span className="profile-row-hint">
+                Let an AI reach only some notes.
+              </span>
+            </div>
+            <div className="profile-row-control mcp-row-end">
+              <button type="button" className="secondary" onClick={onAddAgent}>
+                Add agent
+              </button>
+            </div>
           </div>
-          <div className="profile-row-control">
-      {loading ? (
-        <div className="mcp-empty">Loading…</div>
-      ) : tokens.length === 0 ? (
-        <div className="mcp-empty">No tokens yet. Create one to connect an AI client.</div>
-      ) : (
-        <ul className="mcp-conn-list">
-          {tokens.map((t) => {
-            const live = isConnected(t.lastUsedAt);
-            const open = expanded === t.id;
-            return (
-              <li key={t.id} className={`mcp-conn${open ? " open" : ""}`}>
-                <div className="mcp-conn-head">
-                  <span
-                    className={`mcp-dot ${live ? "on" : "off"}`}
-                    title={live ? "Connected" : "Disconnected"}
-                    aria-hidden="true"
-                  />
-                  <div className="mcp-conn-main">
-                    <div className="mcp-conn-title">
-                      <span className="mcp-conn-name">{t.name}</span>
-                      <span className={`mcp-status ${live ? "on" : "off"}`}>
-                        {live ? "Connected" : "Disconnected"}
-                      </span>
-                    </div>
-                    <div className="mcp-conn-sub">
-                      {[
-                        t.lastClient ? clientLabel(t.lastClient) : null,
-                        t.tokenPrefix,
-                        `${t.useCount} ${t.useCount === 1 ? "call" : "calls"}`,
-                        t.lastUsedAt
-                          ? `last active ${relTime(t.lastUsedAt)}`
-                          : `created ${relTime(t.createdAt)}, never used`,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </div>
-                  </div>
-                  <div className="mcp-conn-actions">
-                    <button
-                      type="button"
-                      className="link-btn"
-                      aria-expanded={open}
-                      onClick={() => setExpanded((e) => (e === t.id ? null : t.id))}
-                    >
-                      {open ? "Hide tools" : `Tools · ${tools.length}`}
-                    </button>
-                    <button
-                      type="button"
-                      className="link-btn danger"
-                      onClick={() => setRevoking(t)}
-                    >
-                      Revoke
-                    </button>
-                  </div>
-                </div>
-                {open && (
-                  <ul className="mcp-tool-list">
-                    {tools.map((tool) => (
-                      <li key={tool.name} title={tool.description}>
-                        <span className={`mcp-tool-badge ${tool.access}`}>
-                          {tool.access === "read"
-                            ? "read"
-                            : tool.access === "destructive"
-                              ? "delete"
-                              : "write"}
-                        </span>
-                        <code>{tool.name}</code>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-          </div>
-        </div>
+        )}
       </div>
+
+      <section className="mcp-tokens" aria-label="Access tokens">
+        <h3 className="mcp-section-title">Access tokens</h3>
+        {loading ? (
+          <div className="mcp-empty">Loading…</div>
+        ) : tokens.length === 0 ? (
+          <div className="mcp-empty">No tokens yet.</div>
+        ) : (
+          <ul className="mcp-conn-list">
+            {tokens.map((t) => {
+              const live = isConnected(t.lastUsedAt);
+              const open = expanded === t.id;
+              return (
+                <li key={t.id} className={`mcp-conn${open ? " open" : ""}`}>
+                  <div
+                    className="mcp-conn-head"
+                    role="button"
+                    tabIndex={0}
+                    aria-expanded={open}
+                    title={open ? "Hide tools" : "Show tools"}
+                    onClick={() => setExpanded((e) => (e === t.id ? null : t.id))}
+                    onKeyDown={(ev) => {
+                      if (ev.target !== ev.currentTarget) return;
+                      if (ev.key === "Enter" || ev.key === " ") {
+                        ev.preventDefault();
+                        setExpanded((e) => (e === t.id ? null : t.id));
+                      }
+                    }}
+                  >
+                    <span
+                      className={`mcp-dot ${live ? "on" : "off"}`}
+                      title={live ? "Connected" : "Not connected"}
+                      aria-hidden="true"
+                    />
+                    <div className="mcp-conn-main">
+                      <div className="mcp-conn-title">
+                        <span className="mcp-conn-name">{t.name}</span>
+                        <span className={`mcp-status ${live ? "on" : "off"}`}>
+                          {live ? "Connected" : "Not connected"}
+                        </span>
+                      </div>
+                      <div className="mcp-conn-sub">
+                        {[
+                          t.lastClient ? clientLabel(t.lastClient) : null,
+                          t.tokenPrefix,
+                          `${t.useCount} ${t.useCount === 1 ? "call" : "calls"}`,
+                          t.lastUsedAt
+                            ? `last active ${relTime(t.lastUsedAt)}`
+                            : `created ${relTime(t.createdAt)}, never used`,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </div>
+                    </div>
+                    <div className="mcp-conn-actions">
+                      <button
+                        type="button"
+                        className="mcp-ghost-btn mcp-revoke"
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          setRevoking(t);
+                        }}
+                      >
+                        Revoke
+                      </button>
+                      <svg className="mcp-conn-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="m6 9 6 6 6-6" />
+                      </svg>
+                    </div>
+                  </div>
+                  {open && (
+                    <div className="mcp-tool-groups">
+                      {groupTools(tools).map((g) => (
+                        <div key={g.access} className={`mcp-tool-group is-${g.access}`}>
+                          <div className="mcp-tool-group-head">
+                            <span className="mcp-tool-group-dot" aria-hidden="true" />
+                            {g.label}
+                            <span className="mcp-tool-group-count">{g.tools.length}</span>
+                          </div>
+                          <ul className="mcp-tool-chips">
+                            {g.tools.map((tool) => (
+                              <li key={tool.name} title={tool.description}>
+                                {tool.name}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
 
       {creating && (
         <NewMcpTokenDialog
@@ -549,6 +594,21 @@ function CopyBlock({ value, label }: { value: string; label: string }) {
 /** A connection is "active" when it made a request in the last few minutes
  *  (MCP here is stateless HTTP — there's no socket to watch, so recency is it). */
 const CONNECTED_WINDOW_MS = 3 * 60 * 1000;
+const TOOL_GROUPS: { access: McpToolInfo["access"]; label: string }[] = [
+  { access: "read", label: "Can read" },
+  { access: "write", label: "Can change" },
+  { access: "destructive", label: "Can delete" },
+];
+
+/** A token's tools in three plain groups (read, change, delete), A to Z
+ *  inside each; an empty group is left out. */
+export function groupTools(tools: readonly McpToolInfo[]): { access: McpToolInfo["access"]; label: string; tools: McpToolInfo[] }[] {
+  return TOOL_GROUPS.map((g) => ({
+    ...g,
+    tools: tools.filter((t) => t.access === g.access).sort((a, b) => a.name.localeCompare(b.name)),
+  })).filter((g) => g.tools.length > 0);
+}
+
 export function isConnected(lastUsedAt: string | null): boolean {
   if (!lastUsedAt) return false;
   return Date.now() - new Date(lastUsedAt).getTime() < CONNECTED_WINDOW_MS;

@@ -39,7 +39,7 @@ import {
 import { LimitNudge } from "./LimitNudge";
 import { UpgradeDialog } from "./UpgradeDialog";
 import { useLocalFolderClasses, useLocalVaults, useRecentVaults } from "./useVaultLists";
-import { hiddenForeignFootnote, visibleFolders } from "../lib/vault/vaultList";
+import { visibleFolders } from "../lib/vault/vaultList";
 import { formatDate, UnsyncConfirmDialog } from "./VaultSettingsDialog";
 import { AccountVaultPage } from "./AccountVaultPage";
 import {
@@ -49,9 +49,6 @@ import {
   vaultSettingsAction,
 } from "../lib/accountVaultPage";
 
-function plural(n: number, one: string, many: string): string {
-  return `${n} ${n === 1 ? one : many}`;
-}
 
 /**
  * Vaults: switch between vaults, create/join, and manage where their
@@ -165,11 +162,6 @@ export function AccountVaultsTab() {
   // The account's plan applies to every row, so it is not repeated per row;
   // only a lapsed account (sync read-only for its vaults) earns a pill.
   const accountLapsed = !!billing?.account.lapsed;
-  const freeVaultLimit =
-    billing && billing.account.plan === "free"
-      ? (billing.usage.limits.vaults ?? billing.account.limits.vaults)
-      : null;
-  const baseFreeVaults = billingConfig?.free?.syncedVaults ?? null;
 
   useEffect(() => {
     let cancelled = false;
@@ -564,12 +556,6 @@ export function AccountVaultsTab() {
   // vault is hidden (signed out: every stamped folder). Nothing renders until
   // EVERY folder's stamp has settled, so other accounts' vaults never flash.
   const localsShown = foldersResolved ? visibleFolders(locals, folderClasses) : [];
-  // Counted only when signed in: signed out there is no "other" account.
-  const hiddenForeign =
-    session && foldersResolved
-      ? locals.filter((r) => folderClasses.get(r.path) === "foreign").length
-      : 0;
-  const foreignFootnote = hiddenForeignFootnote(hiddenForeign);
   const localsOrdered = [
     ...localsShown.filter((r) => !syncEnabled && vault?.path === r.path),
     ...localsShown.filter((r) => !(!syncEnabled && vault?.path === r.path)),
@@ -850,7 +836,7 @@ export function AccountVaultsTab() {
               </svg>
               <input
                 type="search"
-                placeholder={`Search ${plural(totalVaults, "vault", "vaults")}`}
+                placeholder="Search"
                 aria-label="Search vaults"
                 value={vaultQuery}
                 onChange={(e) => setVaultQuery(e.target.value)}
@@ -865,11 +851,6 @@ export function AccountVaultsTab() {
                 <span>
                   Synced vaults <b>{organizations.length}</b>
                 </span>
-                {syncedHidden > 0 && (
-                  <span className="vaults-section-note">
-                    Showing the {RECENT_VAULT_CARDS} you opened last
-                  </span>
-                )}
               </div>
               {syncedShown.length === 0 ? (
                 <p className="vaults-empty-line">
@@ -888,7 +869,7 @@ export function AccountVaultsTab() {
                       role: myRoleIn(o.id),
                       onDevice: !!bound[o.id],
                       folderMissing: missing,
-                      usage: usage ? { people: usage.people, notes: usage.notes } : null,
+                      usage: usage ? { people: usage.people } : null,
                       ownerName: ownerNameOf(o.id),
                     });
                     if (usage && accountLapsed) parts.push({ text: "Read-only", tone: "danger" });
@@ -968,15 +949,6 @@ export function AccountVaultsTab() {
                     <path d="m6 9 6 6 6-6" />
                   </svg>
                 </button>
-              )}
-              {freeVaultLimit != null && (
-                <p className="muted">
-                  Free includes {plural(freeVaultLimit, "synced vault", "synced vaults")} on this account
-                  {baseFreeVaults != null && freeVaultLimit > baseFreeVaults
-                    ? " (includes vaults you had before)"
-                    : ""}
-                  .
-                </p>
               )}
               {limitNudge && (
                 <LimitNudge
@@ -1072,7 +1044,6 @@ export function AccountVaultsTab() {
                   })}
                 </div>
               )}
-              {foreignFootnote && <p className="muted account-vaults-footnote">{foreignFootnote}</p>}
             </section>
           )}
 

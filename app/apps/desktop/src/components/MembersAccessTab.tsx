@@ -125,10 +125,13 @@ export function prefetchRoster(orgId: string | null, canManage: boolean): void {
   });
 }
 
-export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetToken = 0 }: {
+export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetToken = 0, startAddAgent = false, onAddAgentStarted }: {
   canManage: boolean;
   /** Bumped when the active nav item is clicked again: back to the roster (#308). */
   resetToken?: number;
+  /** Open Add agent at once (MCP's agent tip); `onAddAgentStarted` clears it. */
+  startAddAgent?: boolean;
+  onAddAgentStarted?: () => void;
   /** Switch the settings dialog to another page (the MCP hint uses it). */
   onOpenTab?: (tab: SettingsTab) => void;
   /** Close the settings dialog, so a note opened from a profile is visible. */
@@ -158,6 +161,11 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [inviteOpen, setInviteOpen] = useState(false);
   const [addAgentOpen, setAddAgentOpen] = useState(false);
+  useEffect(() => {
+    if (!startAddAgent) return;
+    if (canManage) setAddAgentOpen(true);
+    onAddAgentStarted?.();
+  }, [startAddAgent, canManage, onAddAgentStarted]);
   const [profile, setProfile] = useState<{ userId: string; tab: ProfileTab } | null>(null);
   const loadGen = useRef(0);
 
