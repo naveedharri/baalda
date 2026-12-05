@@ -15,7 +15,7 @@ import {
   revokeMcpToken,
   verifyMcpToken,
 } from "../../mcp/tokens.js";
-import { TOOLS, TOOLS_BY_NAME } from "../../mcp/tools.js";
+import { TOOLS, MANAGER_ONLY_TOOLS, TOOLS_BY_NAME } from "../../mcp/tools.js";
 import { mcpBuckets, rateLimitKey, toolCallCost } from "../../mcp/rate-limit.js";
 import { inc } from "../../metrics/sync-metrics.js";
 import { vaultKeysEnabled } from "../../crypto/config.js";
@@ -36,6 +36,7 @@ const TOOL_CATALOG = TOOLS.map((t) => ({
     : t.annotations?.readOnlyHint
       ? ("read" as const)
       : ("write" as const),
+  managersOnly: MANAGER_ONLY_TOOLS.has(t.name),
 }));
 
 /**

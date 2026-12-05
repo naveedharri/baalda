@@ -8,16 +8,28 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
+- **Sign in with Microsoft (#404).** Work, school and personal Microsoft accounts can sign in with Continue with
+  Microsoft, in the app and on the page AI tools use to connect, once the server has a Microsoft app set up
+  (`MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET`; `MICROSOFT_TENANT_ID` limits it to one company). A Microsoft
+  sign-in joins an existing account with the same email only when Microsoft vouches for the address (always for a
+  personal Microsoft account; for a work account when its company owns the address's domain). A server can
+  also turn off new password accounts (`DISABLE_PASSWORD_SIGNUP=true`): the app hides Sign up and new people use
+  Google or Microsoft, while existing passwords keep working. A Google or Microsoft sign-in that the server refuses
+  now says why in the app instead of waiting until it times out. Account Settings → Profile lists the ways an
+  account can sign in (Password, Google, Microsoft).
 - **Agent accounts (#435).** Owners and admins can add an agent (a name, then what it can open): a vault member that is not a person, with no email
   or password, for an AI tool that works on its own (on a server, say). It gets access like anyone (its own level,
   access groups, shared folders), and its tokens, made on its page, reach only what it can. Removing it stops its
-  tokens at once; what it wrote stays. Free includes one agent on top of its 2 people; on Team each agent takes a seat.
+  tokens at once; what it wrote stays. Free includes one agent on top of its 2 people; on Team agents take no seat. The Upgrade window lists
+  agent accounts on both plans and no longer adds a line about the people already in your vaults.
 - **Zoom the whole app (#438).** ⌘ (Ctrl on Windows and Linux) with + or − makes everything bigger or smaller
   in 10% steps, from the normal size up to 150%; ⌘0 goes back to 100%. Ctrl + mouse wheel works
   too on Windows and Linux. A short message says the new size and offers Reset. Each computer remembers its own
   level, also set in Account Settings → Appearance → Zoom.
 
 ### Fixed
+- **Security fixes.** Invitations and join codes are harder to misuse, and content hidden from someone stays out
+  of their reach in more places (attachments, Trash and diagrams in notes).
 - **Dashboards keep answering on big vaults (#437).** A dashboard that asked many things at once was refused
   ("Too many pending requests"), and one stuck answer could block every later one. Now every question is answered,
   requests past 20 wait their turn instead of being refused, and a stuck one is answered with an error before the page

@@ -1726,7 +1726,7 @@ async function readAccountBody(accountId: string, canManage: boolean) {
     vaults: string[];
     image: string | null;
     lastSeenAt: string | null;
-    /** An agent account (#435): takes a seat on Team, no email. */
+    /** An agent account (#435): takes no seat, no email. */
     agent?: boolean;
   }[] = [];
   if (canManage) {

@@ -22,8 +22,8 @@ export interface TrashRouteDeps {
 
 /**
  * GET  /api/vaults/:vaultId/trash   deleted notes the caller could read
- * POST /api/notes/:docId/restore    undelete (edit on the note, or owner/admin)
- * GET  /api/notes/:docId/trash-content  a deleted note's current text (read, or owner/admin)
+ * POST /api/notes/:docId/restore    undelete (edit on the note)
+ * GET  /api/notes/:docId/trash-content  a deleted note's current text (read on the note)
  */
 export function createTrashRoutes(deps: TrashRouteDeps): Hono {
   const routes = new Hono();

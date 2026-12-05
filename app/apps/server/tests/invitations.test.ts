@@ -4,7 +4,8 @@ import { createApp } from "../src/http/app.js";
 import { testAppDeps } from "./helpers/app.js";
 import { pool } from "../src/db/pool.js";
 import { resetDb } from "./helpers/db.js";
-import { authHeaders, bearerHeaders, createOrg, signUp, type TestUser } from "./helpers/auth.js";
+import { authHeaders, bearerHeaders, createOrg, signUp, type TestUser, signUpConfirmed, confirmEmail } from "./helpers/auth.js";
+import { __resetJoinCodeGuard, WRONG_PER_ACCOUNT } from "../src/members/join-code-guard.js";
 import { __setMailerForTests, memoryOutbox } from "../src/email/mailer.js";
 
 /**
@@ -128,14 +129,11 @@ describe("invitation emails + landing page", () => {
     });
     expect((await app.request("/api/invitations/nope/preview")).status).toBe(404);
 
-    // The inbox works for a password sign-up whose email is NOT verified —
-    // the case Better Auth's own list-user-invitations refuses with 403.
+    // Anyone can sign up with any address: until it is confirmed the inbox is
+    // empty, and the invitation reaches them only through the emailed link.
     const tee = await signUp("Tee@inv3.io");
-    const { rows } = await pool.query<{ emailVerified: boolean }>(
-      `SELECT "emailVerified" FROM "user" WHERE id = $1`,
-      [tee.userId],
-    );
-    expect(rows[0].emailVerified).toBe(false);
+    expect(await (await app.request("/api/invitations/mine", { headers: authHeaders(tee) })).json()).toEqual([]);
+    await confirmEmail(tee);
 
     const mine = await app.request("/api/invitations/mine", { headers: authHeaders(tee) });
     expect(mine.status).toBe(200);
@@ -195,7 +193,7 @@ describe("invitation emails + landing page", () => {
 
     // Ada signs up with a differently-cased address and uses the code instead
     // of the email link.
-    const ada = await signUp("ada@INV5.io");
+    const ada = await signUpConfirmed("ada@INV5.io");
     const res = await join(ada, code);
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ organizationId: org.id, alreadyMember: false, role: "admin" });
@@ -215,6 +213,75 @@ describe("invitation emails + landing page", () => {
       query: { organizationId: org.id },
     })) as Array<{ status: string }>;
     expect(pending.filter((i) => i.status === "pending")).toHaveLength(0);
+  });
+
+  it("an unconfirmed address that takes an invitee's name gets nothing of the invitation", async () => {
+    const owner = await signUp("owner@inv7.io");
+    const org = await createOrg(owner, "Acme", "acme-inv7");
+    const inv = await invite(owner, org.id, "boss@inv7.io", "admin");
+    const code = await joinCode(owner);
+
+    // Someone who doesn't own boss@inv7.io signs up with it.
+    const taker = await signUp("boss@inv7.io");
+    expect(await (await app.request("/api/invitations/mine", { headers: authHeaders(taker) })).json()).toEqual([]);
+    const res = await join(taker, code);
+    expect(await res.json()).toMatchObject({ alreadyMember: false, role: "member" });
+    expect((await invitationRow(inv.id)).status).toBe("pending");
+
+    // Now a member: the vault's invitation list must not hand them the id.
+    const listed = await app.request(`/api/auth/organization/list-invitations?organizationId=${org.id}`, { headers: authHeaders(taker) });
+    expect(listed.status).toBe(403);
+    expect(await listed.text()).not.toContain(inv.id);
+    const full = await app.request(`/api/auth/organization/get-full-organization?organizationId=${org.id}`, { headers: authHeaders(taker) });
+    const fullText = await full.text();
+    expect(fullText).toContain(org.id);
+    expect(fullText).not.toContain(inv.id);
+    // The owner still sees it.
+    const ownerList = await auth.api.listInvitations({ headers: bearerHeaders(owner), query: { organizationId: org.id } });
+    expect(JSON.stringify(ownerList)).toContain(inv.id);
+    // And with the id anyway, accepting it neither makes them admin nor
+    // confirms an address they never proved.
+    const accepted = await app.request("/api/auth/organization/accept-invitation", {
+      method: "POST",
+      headers: { ...authHeaders(taker), "content-type": "application/json" },
+      body: JSON.stringify({ invitationId: inv.id }),
+    });
+    expect(accepted.status).toBe(400);
+    const { rows } = await pool.query<{ role: string; v: boolean }>(
+      `SELECT m.role, u."emailVerified" AS v FROM member m JOIN "user" u ON u.id = m."userId"
+        WHERE m."organizationId" = $1 AND m."userId" = $2`,
+      [org.id, taker.userId],
+    );
+    expect(rows[0]).toEqual({ role: "member", v: false });
+  });
+
+  it("opening the invite link confirms the address", async () => {
+    const owner = await signUp("owner@inv8.io");
+    const org = await createOrg(owner, "Acme", "acme-inv8");
+    const inv = await invite(owner, org.id, "new@inv8.io");
+    const tee = await signUp("new@inv8.io");
+    await auth.api.acceptInvitation({ headers: bearerHeaders(tee), body: { invitationId: inv.id } });
+    const { rows } = await pool.query<{ v: boolean }>('SELECT "emailVerified" AS v FROM "user" WHERE id = $1', [tee.userId]);
+    expect(rows[0].v).toBe(true);
+  });
+
+  it("wrong codes are limited per account; a right code then waits too", async () => {
+    __resetJoinCodeGuard();
+    try {
+      const owner = await signUp("owner@inv9.io");
+      const org = await createOrg(owner, "Acme", "acme-inv9");
+      const code = await joinCode(owner);
+      const guesser = await signUp("guess@inv9.io");
+      for (let i = 0; i < WRONG_PER_ACCOUNT; i++) expect((await join(guesser, "ZZZZZZZ" + (i % 10))).status).toBe(404);
+      const blocked = await join(guesser, code);
+      expect(blocked.status).toBe(429);
+      expect(Number(blocked.headers.get("retry-after"))).toBeGreaterThan(0);
+      // Someone else is not held back by it.
+      const other = await signUp("other@inv9.io");
+      expect(await (await join(other, code)).json()).toMatchObject({ organizationId: org.id, alreadyMember: false });
+    } finally {
+      __resetJoinCodeGuard();
+    }
   });
 
   it("join code without an invitation still yields a plain member", async () => {

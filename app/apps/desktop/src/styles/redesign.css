@@ -2383,6 +2383,8 @@ html:not(.rd-off) .modal.auth-dialog .segmented button.active { background: var(
 }
 .auth-dialog .oauth-btn:hover:not(:disabled) { box-shadow: 0 0 0 1px rgba(var(--rd-ink), 0.14), 0 6px 16px -8px rgba(var(--rd-ink), 0.25) !important; transform: translateY(-1px); }
 .auth-dialog .oauth-btn svg { width: 18px; height: 18px; }
+.auth-dialog .oauth-btn + .oauth-btn { margin-top: 8px; }
+.auth-dialog .auth-hint.auth-social-note { margin-top: 10px; }
 .auth-dialog .auth-divider { display: flex; align-items: center; gap: 12px; margin: 16px 0; color: var(--text-tertiary); font-size: 12px; }
 .auth-dialog .auth-divider::before, .auth-dialog .auth-divider::after { content: ""; flex: 1; height: 1px; background: rgba(var(--rd-ink), 0.1); }
 .auth-dialog .auth-divider span { background: none !important; padding: 0 !important; }

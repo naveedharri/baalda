@@ -63,11 +63,11 @@ export function agentErrorMessage(e: unknown, canManageBilling: boolean): string
     }
     if (code === "seat_limit_reached") {
       return canManageBilling
-        ? "Every seat is in use. Each agent takes a seat: add a seat in Billing first."
-        : "Every seat is in use. Each agent takes a seat: ask the vault owner to add one.";
+        ? "Every seat is in use. Add a seat in Billing first."
+        : "Every seat is in use. Ask the vault owner to add one.";
     }
     if (code === "account_read_only") return "This vault is read-only until the subscription is renewed.";
-    if (code === "too_many_agents") return "This vault has as many agents as it can hold.";
+    if (code === "too_many_agents") return "You can't add more agents. Remove one to add another.";
     if (code === "too_many_drafts") return "Too many agents are being added right now. Finish or close the others, then try again.";
     if (code === "agent_not_finished") return "Finish adding this agent first.";
     if (code === "agent_manager_required") return "Only the vault owner or an admin can add agents.";

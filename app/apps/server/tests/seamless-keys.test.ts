@@ -13,7 +13,7 @@ import { makeVkCheck } from "../src/crypto/vk-check.js";
 import { VAULT_KEYS_MIN_DESKTOP } from "../src/http/client-version.js";
 import { testAppDeps } from "./helpers/app.js";
 import { resetDb } from "./helpers/db.js";
-import { authHeaders, bearerHeaders, createOrg, signUp, type TestUser } from "./helpers/auth.js";
+import { authHeaders, bearerHeaders, createOrg, signUp, type TestUser, signUpConfirmed } from "./helpers/auth.js";
 import { markEncryptionRequested, seedMember, seedVault } from "./helpers/seed.js";
 import { sweepInvitationKeys } from "../src/members/invitation-keys.js";
 
@@ -291,7 +291,7 @@ describe("seamless vault keys", () => {
 
   it("B3 on the join-code path with a live invitation", async () => {
     const s = await setup();
-    const invitee = await signUp("bycode@seamless.test");
+    const invitee = await signUpConfirmed("bycode@seamless.test");
     const pk = await publishKey(invitee);
     const res = await call(s.owner, "POST", `/orgs/${s.orgId}/invitations`, { emails: ["bycode@seamless.test"] });
     const invitationId = ((await res.json()) as { results: Array<{ invitationId: string }> }).results[0].invitationId;

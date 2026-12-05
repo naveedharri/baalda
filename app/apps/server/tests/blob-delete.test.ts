@@ -36,6 +36,11 @@ async function seedBlob(relPath: string): Promise<string> {
 
 async function seedRef(relPath: string): Promise<string> {
   const docId = randomUUID();
+  // A live note behind the reference: a reference to no note names nothing.
+  await pool.query(
+    "INSERT INTO notes (id, vault_id, rel_path, doc_id, created_by) VALUES ($1, $2, $3, $1, $4)",
+    [docId, vaultId, `n-${docId.slice(0, 8)}.md`, owner.userId],
+  );
   await pool.query(
     "INSERT INTO blob_refs (vault_id, rel_path, doc_id) VALUES ($1, $2, $3)",
     [vaultId, relPath.toLowerCase(), docId],

@@ -862,3 +862,17 @@ export const TOOLS: McpTool[] = [
 ];
 
 export const TOOLS_BY_NAME = new Map(TOOLS.map((t) => [t.name, t]));
+
+/**
+ * Tools only owners and admins can use (everyone else is refused). The
+ * desktop leaves them out of a member's or an agent's tool list: an agent is
+ * always a member, so they would only ever be refused.
+ */
+export const MANAGER_ONLY_TOOLS: ReadonlySet<string> = new Set([
+  "get_access_default",
+  "set_access_default",
+  "list_resource_access",
+  "manage_access",
+  "manage_group",
+  "list_access_audit",
+]);

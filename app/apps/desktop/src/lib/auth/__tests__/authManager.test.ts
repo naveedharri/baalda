@@ -31,7 +31,7 @@ function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
   } as unknown as ApiClient;
 }
 
-describe("AuthManager.signInWithGoogle", () => {
+describe("AuthManager.signInWithProvider", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -40,7 +40,7 @@ describe("AuthManager.signInWithGoogle", () => {
     const api = fakeApi();
     const mgr = new AuthManager(api);
 
-    const user = await mgr.signInWithGoogle();
+    const user = await mgr.signInWithProvider("google");
 
     expect(user.id).toBe("u1");
     // Listener started before anything else.
@@ -49,13 +49,19 @@ describe("AuthManager.signInWithGoogle", () => {
     expect(api.socialSignInUrl).toHaveBeenCalledWith(
       "google",
       expect.stringContaining("127.0.0.1%3A5123%2Fcb"),
+      expect.any(String),
     );
     // …and carries the listener's CSRF state nonce (URL-encoded in the nested
     // redirect), so a foreign callback is rejected by the Rust listener.
     expect(api.socialSignInUrl).toHaveBeenCalledWith(
       "google",
       expect.stringContaining("state%3Dtest-nonce"),
+      expect.any(String),
     );
+    // A refused sign-in comes back through the same handoff, so the app hears
+    // the reason instead of waiting out the loopback timeout.
+    const [, callbackURL, errorCallbackURL] = vi.mocked(api.socialSignInUrl).mock.calls[0];
+    expect(errorCallbackURL).toBe(callbackURL);
     // The authorize URL is opened in the system browser.
     expect(ipc.openExternal).toHaveBeenCalledWith("https://accounts.google.com/authorize?x=1");
     // The one-time code from the loopback is exchanged.
@@ -78,12 +84,23 @@ describe("AuthManager.signInWithGoogle", () => {
     );
   });
 
+  it("runs the same flow for Microsoft", async () => {
+    const api = fakeApi();
+    const mgr = new AuthManager(api);
+    await expect(mgr.signInWithProvider("microsoft")).resolves.toMatchObject({ id: "u1" });
+    expect(api.socialSignInUrl).toHaveBeenCalledWith(
+      "microsoft",
+      expect.stringContaining("/api/desktop-auth/finish?redirect="),
+      expect.stringContaining("/api/desktop-auth/finish?redirect="),
+    );
+  });
+
   it("propagates a failure from the loopback wait (no token stored)", async () => {
     vi.mocked(ipc.googleOauthAwait).mockRejectedValueOnce(new Error("timed out"));
     vi.mocked(ipc.keychainSet).mockClear();
     const mgr = new AuthManager(fakeApi());
 
-    await expect(mgr.signInWithGoogle()).rejects.toThrow("timed out");
+    await expect(mgr.signInWithProvider("google")).rejects.toThrow("timed out");
     expect(ipc.keychainSet).not.toHaveBeenCalled();
     expect(ipc.googleOauthReturnToApp).not.toHaveBeenCalled();
   });
@@ -92,7 +109,7 @@ describe("AuthManager.signInWithGoogle", () => {
     vi.mocked(ipc.keychainSet).mockRejectedValueOnce(new Error("keychain locked"));
     const mgr = new AuthManager(fakeApi());
 
-    await expect(mgr.signInWithGoogle()).rejects.toThrow("keychain locked");
+    await expect(mgr.signInWithProvider("google")).rejects.toThrow("keychain locked");
     expect(ipc.googleOauthReturnToApp).not.toHaveBeenCalled();
   });
 
@@ -101,7 +118,7 @@ describe("AuthManager.signInWithGoogle", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const mgr = new AuthManager(fakeApi());
 
-    await expect(mgr.signInWithGoogle()).resolves.toMatchObject({ id: "u1" });
+    await expect(mgr.signInWithProvider("google")).resolves.toMatchObject({ id: "u1" });
     expect(ipc.keychainSet).toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith(
       "[oauth] sign-in completed but the app could not be focused",

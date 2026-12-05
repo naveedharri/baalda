@@ -162,8 +162,13 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   access you pick is applied the moment they accept. Invitations expire after 7 days.
   On a server with email configured (the managed service does) the invitee gets an email with a
   link that opens Baalda on the invitation; otherwise People and access shows a **Copy link** for each
-  pending invitation to paste into chat. Someone invited by email who uses the join code instead
-  ends up in exactly the same place, with the invited role.
+  pending invitation to paste into chat. An invitation also shows inside the app, but only once the
+  person's email address is confirmed (Google and Microsoft sign-ins are; a password sign-up confirms
+  through the email Baalda sends, or by opening the invite link, which always works). Someone invited
+  by email who confirmed their address and uses the join code instead ends up in exactly the same
+  place, with the invited role; with an unconfirmed address the code gives what it gives anyone.
+  Only owners and admins see the list of waiting invitations. After too many wrong join codes in a
+  row, Baalda asks the person to wait a few minutes before trying again.
 - **Roles**: owner, admin, member.
 - **Leaving a vault** (members and admins): Account Settings → Vaults → **Leave** on the vault, then
   confirm. Access ends on all your devices at once, the vault disappears from your switcher and
@@ -285,19 +290,26 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   like anyone (Can edit everything, Can view everything, No access plus shared folders, or access
   groups), then make tokens for it on its page (Tokens tab). The AI using a token can open only
   what the agent can. Removing the agent stops its tokens at once; what it wrote stays. Agents
-  can't be made admins. Free includes one agent on top of its 2 people; on Team each agent takes a
-  seat. Self-hosted servers have no limit. Not yet: setting up agents through MCP, and a
+  can't be made admins. Free includes one agent on top of its 2 people; on Team agents are
+  unlimited and take no seat. Self-hosted servers have no limit. Not yet: setting up agents through MCP, and a
   windowless sync program for servers (planned).
 - Bring your own model. Baalda ships no AI model, no API key requirement, and no chat panel.
 - **Planned**: in-app AI panel, AI as a live collaboration peer, richer vector search.
 
 ## Accounts and security
 
-- Email + password accounts (argon2id hashing). Google sign-in is available when the server has
-  it configured (the managed service does). **Forgot password?** on the sign-in screen emails a
+- Email + password accounts (argon2id hashing). **Continue with Google** and **Continue with
+  Microsoft** (work, school or personal Microsoft accounts) are available when the server has them
+  configured. A self-hosted server can limit Microsoft sign-in to its own company, and can turn off
+  new password accounts so new people join only with Google or Microsoft (existing passwords keep
+  working). A Microsoft sign-in joins an existing account with the same email only when Microsoft
+  vouches for the address (always for a personal Microsoft account; for a work account when its
+  company owns the email's domain); otherwise it asks the person to sign in the way they did before.
+  One email is one account: Password, Google and Microsoft are different ways into it, and Account
+  Settings → Profile → Sign-in lists the ways that work for that account. **Forgot password?** on the sign-in screen emails a
   one-hour reset link when the server has email configured (the managed service does; a
-  self-hosted server needs `EMAIL_FROM` + SMTP or Resend). An account created with Google can use
-  the same link to set a password. Sign-up sends a confirmation email but it isn't required to
+  self-hosted server needs `EMAIL_FROM` + SMTP or Resend). An account created with Google or Microsoft
+  can use the same link to set a password. Sign-up sends a confirmation email but it isn't required to
   sign in yet. No two-factor authentication.
 - Session token lives in the operating system keychain, never in a file.
 - Server stores binary sync records, not `.md` files, and synced notes are **encrypted at rest**: each synced vault has its own AES-256 key held only on
@@ -333,7 +345,7 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   later in Account settings → Connection. An account belongs to one server, so the sign-in form
   always names the server it is signing you in to. Admins can send teammates one link,
   `https://<your-server>/open/connect`, which opens the app and asks them to confirm.
-  No plan limits, and Google sign-in / billing are optional switches.
+  No plan limits, and Google / Microsoft sign-in and billing are optional switches.
 - **Managed server** at `https://api.baalda.com` (the default in the app). Same code as the
   self-hosted server. It is live and self-serve today: a team can sign up, sync and collaborate
   right away on Free, and upgrade to Team from inside the app when they need more people.
@@ -344,7 +356,7 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
     sidebar need Team. Accounts that already had more vaults or members
     keep what they have; they just cannot add more without Team.
   - **Team**: $10 per seat per month, or $110 per seat per year, with a minimum of 3 seats.
-    Every person is a seat, the owner included, and so is every agent account. One Team account covers every vault the owner
+    Every person is a seat, the owner included; agent accounts are unlimited and take no seat. One Team account covers every vault the owner
     has, with unlimited vaults and unlimited people within the seats bought. Adds the Baalda
     Assistant and standalone file sync.
   - **How to buy**: Account Settings → Plan & Billing (the owner). Pick the number of seats and
@@ -370,5 +382,6 @@ use their own name.
 ## Roadmap (Planned, not shipped)
 
 From `docs/STATUS.md` Phase 4: rich WYSIWYG editing, vector/hybrid search, AI as a live CRDT
-peer, end-to-end encryption, OAuth beyond Google, iOS. Also not built: comments and mentions,
+peer, end-to-end encryption, single sign-on beyond Google and Microsoft (Okta, Keycloak and other
+OIDC providers), Microsoft group-based access and automatic removal of people a company disables, iOS. Also not built: comments and mentions,
 plugins, Office file import.

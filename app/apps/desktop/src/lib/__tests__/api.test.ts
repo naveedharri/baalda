@@ -238,7 +238,9 @@ describe("ApiClient against a mocked fetch", () => {
     const api = new ApiClient({ baseUrl: "http://localhost:3010", fetchImpl: impl });
     expect(await api.getAuthMethods()).toEqual({
       emailPassword: true,
+      passwordSignUp: true,
       google: false,
+      microsoft: false,
       passwordReset: false,
       invitationEmail: false,
       bugReport: false,
@@ -250,9 +252,12 @@ describe("ApiClient against a mocked fetch", () => {
     // password reset must not be offered as one that can send the email.
     const { impl } = fakeFetch(() => ({ json: { emailPassword: true, google: true } }));
     const api = new ApiClient({ baseUrl: "http://localhost:3010", fetchImpl: impl });
+    // It never said passwordSignUp, and it takes sign-ups; it has no Microsoft.
     expect(await api.getAuthMethods()).toEqual({
       emailPassword: true,
+      passwordSignUp: true,
       google: true,
+      microsoft: false,
       passwordReset: false,
       invitationEmail: false,
       bugReport: false,
@@ -263,7 +268,9 @@ describe("ApiClient against a mocked fetch", () => {
     const { impl } = fakeFetch(() => ({
       json: {
         emailPassword: true,
+        passwordSignUp: false,
         google: false,
+        microsoft: true,
         passwordReset: true,
         invitationEmail: true,
         bugReport: true,
@@ -272,7 +279,9 @@ describe("ApiClient against a mocked fetch", () => {
     const api = new ApiClient({ baseUrl: "http://localhost:3010", fetchImpl: impl });
     expect(await api.getAuthMethods()).toEqual({
       emailPassword: true,
+      passwordSignUp: false,
       google: false,
+      microsoft: true,
       passwordReset: true,
       invitationEmail: true,
       bugReport: true,

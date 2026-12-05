@@ -456,6 +456,19 @@ async function assertRootNotFrozen(
   }
 }
 
+const NOT_READABLE_MESSAGE = "Something already exists at this path that you do not have access to.";
+
+/**
+ * An adopt by path answers only for an item the caller can see on its own,
+ * like HTTP's `canSeeFolder` / `canAdoptDoc` (registry/batch-ops.ts). Edit on
+ * the parent alone is not enough: a group's No access, a Private item or an
+ * "Only what's shared" vault hides an item inside a folder the caller edits.
+ */
+async function folderVisibleTo(auth: McpAuth, vaultId: string, folderId: string): Promise<boolean> {
+  const rows = await listVisibleFolders(auth.userId, vaultId, pool);
+  return rows.some((f) => f.id === folderId);
+}
+
 export async function createFolder(
   ctx: McpContext,
   input: { vaultId: string; name: string; path: string; parentId?: string | null },
@@ -491,6 +504,9 @@ export async function createFolder(
   );
   if (existing.rows[0]) {
     const row = existing.rows[0];
+    if (!(await folderVisibleTo(ctx.auth, input.vaultId, row.id))) {
+      throw new McpToolError(NOT_READABLE_MESSAGE, "not_readable");
+    }
     return { folderId: row.id, parentId, name: row.name, path: row.path, adopted: true };
   }
   // After the adopt path: freezing the root must not break re-registering a
@@ -521,6 +537,9 @@ export async function createFolder(
       );
       const w = winner.rows[0];
       if (w) {
+        if (!(await folderVisibleTo(ctx.auth, input.vaultId, w.id))) {
+          throw new McpToolError(NOT_READABLE_MESSAGE, "not_readable");
+        }
         return { folderId: w.id, parentId, name: w.name, path: w.path, adopted: true };
       }
     }
@@ -906,11 +925,16 @@ export async function createNote(
   );
   if (existing.rows[0]) {
     const row = existing.rows[0];
+    // Judged on the note's OWN access, like HTTP's `canAdoptDoc`: edit on the
+    // parent folder alone answered with a hidden note's id and title, and
+    // wrote into it while it was empty.
+    const notePerm = await effectivePermission(ctx.auth.userId, row.id);
+    if (notePerm === "none") throw new McpToolError(NOT_READABLE_MESSAGE, "not_readable");
     // Seed content only into an EMPTY note. "Create" must never become a way to
     // overwrite a note that already says something — that's `update_note`, which
     // the caller can reach for once `adopted` has told it what happened.
     let seeded = false;
-    if (input.content) {
+    if (input.content && notePerm === "edit") {
       const current = await writeOrToolError(() => ctx.docWriter.readContent(input.vaultId, row.id, crypto));
       if (current.trim().length === 0) {
         const content = input.content;

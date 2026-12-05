@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
-import type { McpTokenRow } from "../lib/api";
+import type { McpToolInfo, McpTokenRow } from "../lib/api";
 import { authManager } from "../lib/auth/authManager";
 import { syncManager } from "../lib/sync/docSession";
 import { agentErrorMessage } from "../lib/agents";
 import { toast } from "../lib/toast";
 import { useStore } from "../store";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { CopyField, NewMcpTokenDialog, clientLabel, isConnected, relTime } from "./McpTab";
+import { CopyField, McpToolGroups, NewMcpTokenDialog, clientLabel, isConnected, relTime, withoutManagerTools } from "./McpTab";
 import "./McpTab.css";
 
 /**
@@ -21,6 +21,20 @@ export function AgentTokens({ orgId, agentId, agentName }: { orgId: string; agen
   const [failed, setFailed] = useState(false);
   const [creating, setCreating] = useState(false);
   const [revoking, setRevoking] = useState<McpTokenRow | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  // The tools every token has (the vault's catalog), less the owner/admin
+  // ones: an agent is always a member, so those would only be refused.
+  const [tools, setTools] = useState<McpToolInfo[]>([]);
+
+  useEffect(() => {
+    let live = true;
+    // A failure (or an api without the call) just leaves the rows closed.
+    Promise.resolve()
+      .then(() => authManager.api.listMcpConnections())
+      .then((r) => { if (live) setTools(withoutManagerTools(r.tools)); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [orgId]);
 
   useEffect(() => {
     let live = true;
@@ -45,60 +59,92 @@ export function AgentTokens({ orgId, agentId, agentName }: { orgId: string; agen
   };
 
   return (
-    <div className="profile-rows mcp-rows">
-      <div className="profile-row">
-        <div className="profile-row-label">
-          <span className="profile-row-title">Server address</span>
-          <span className="profile-row-hint">Paste it into the AI tool, with a token below.</span>
+    <>
+      <div className="profile-rows mcp-rows">
+        <div className="profile-row">
+          <div className="profile-row-label">
+            <span className="profile-row-title">Server address</span>
+            <span className="profile-row-hint">Paste it into the AI app.</span>
+          </div>
+          <div className="profile-row-control"><CopyField value={mcpUrl} label="server address" /></div>
         </div>
-        <div className="profile-row-control"><CopyField value={mcpUrl} label="server address" /></div>
       </div>
-      <div className="profile-row profile-row-top">
-        <div className="profile-row-label">
-          <span className="profile-row-title">Tokens</span>
-          <span className="profile-row-hint">
-            Each token connects one AI tool as {agentName}. It can open only what {agentName} can. Revoke any time.
-          </span>
-          <button type="button" className="mcp-new-token" onClick={() => setCreating(true)}>New token</button>
+
+      <section className="mcp-tokens" aria-label="Tokens">
+        <div className="mcp-tokens-head">
+          <h3 className="mcp-section-title">Tokens</h3>
+          <button type="button" className="primary members-invite-btn" onClick={() => setCreating(true)}>
+            New token
+          </button>
         </div>
-        <div className="profile-row-control">
-          {tokens === null ? (
-            <div className="mcp-empty">{failed ? "Couldn't load the tokens." : "Loading…"}</div>
-          ) : tokens.length === 0 ? (
-            <div className="mcp-empty">No tokens yet. Create one to connect an AI tool.</div>
-          ) : (
-            <ul className="mcp-conn-list">
-              {tokens.map((t) => {
-                const on = isConnected(t.lastUsedAt);
-                return (
-                  <li key={t.id} className="mcp-conn">
-                    <div className="mcp-conn-head">
-                      <span className={`mcp-dot ${on ? "on" : "off"}`} aria-hidden="true" />
-                      <div className="mcp-conn-main">
-                        <div className="mcp-conn-title">
-                          <span className="mcp-conn-name">{t.name}</span>
-                          <span className={`mcp-status ${on ? "on" : "off"}`}>{on ? "Connected" : "Disconnected"}</span>
-                        </div>
-                        <div className="mcp-conn-sub">
-                          {[
-                            t.lastClient ? clientLabel(t.lastClient) : null,
-                            t.tokenPrefix,
-                            `${t.useCount} ${t.useCount === 1 ? "call" : "calls"}`,
-                            t.lastUsedAt ? `last active ${relTime(t.lastUsedAt)}` : `created ${relTime(t.createdAt)}, never used`,
-                          ].filter(Boolean).join(" · ")}
-                        </div>
+        {tokens === null ? (
+          <div className="mcp-empty">{failed ? "Couldn't load the tokens." : "Loading…"}</div>
+        ) : tokens.length === 0 ? (
+          <div className="mcp-empty">No tokens yet.</div>
+        ) : (
+          <ul className={`mcp-conn-list${tools.length ? "" : " is-static"}`}>
+            {tokens.map((t) => {
+              const on = isConnected(t.lastUsedAt);
+              const canOpen = tools.length > 0;
+              const isOpen = canOpen && open === t.id;
+              const toggle = () => setOpen((o) => (o === t.id ? null : t.id));
+              return (
+                <li key={t.id} className={`mcp-conn${isOpen ? " open" : ""}`}>
+                  <div
+                    className="mcp-conn-head"
+                    {...(canOpen
+                      ? {
+                          role: "button",
+                          tabIndex: 0,
+                          "aria-expanded": isOpen,
+                          title: isOpen ? "Hide tools" : "Show tools",
+                          onClick: toggle,
+                          onKeyDown: (ev: React.KeyboardEvent<HTMLDivElement>) => {
+                            if (ev.target !== ev.currentTarget) return;
+                            if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); toggle(); }
+                          },
+                        }
+                      : {})}
+                  >
+                    <span className={`mcp-dot ${on ? "on" : "off"}`} aria-hidden="true" />
+                    <div className="mcp-conn-main">
+                      <div className="mcp-conn-title">
+                        <span className="mcp-conn-name">{t.name}</span>
+                        <span className={`mcp-status ${on ? "on" : "off"}`}>{on ? "Connected" : "Not connected"}</span>
                       </div>
-                      <div className="mcp-conn-actions">
-                        <button type="button" className="link-btn danger" onClick={() => setRevoking(t)}>Revoke</button>
+                      <div className="mcp-conn-sub">
+                        {[
+                          t.lastClient ? clientLabel(t.lastClient) : null,
+                          t.tokenPrefix,
+                          `${t.useCount} ${t.useCount === 1 ? "call" : "calls"}`,
+                          t.lastUsedAt ? `last active ${relTime(t.lastUsedAt)}` : `created ${relTime(t.createdAt)}, never used`,
+                        ].filter(Boolean).join(" · ")}
                       </div>
                     </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-      </div>
+                    <div className="mcp-conn-actions">
+                      <button
+                        type="button"
+                        className="mcp-ghost-btn mcp-revoke"
+                        onClick={(ev) => { ev.stopPropagation(); setRevoking(t); }}
+                      >
+                        Revoke
+                      </button>
+                      {canOpen && (
+                        <svg className="mcp-conn-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="m6 9 6 6 6-6" />
+                        </svg>
+                      )}
+                    </div>
+                  </div>
+                  {isOpen && (
+                    <McpToolGroups tools={tools} note={`It only reaches the notes ${agentName} can open (see Access).`} />
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
 
       {creating && (
         <NewMcpTokenDialog
@@ -126,6 +172,6 @@ export function AgentTokens({ orgId, agentId, agentName }: { orgId: string; agen
           Any AI tool using this token stops reaching the vault right away. You can make a new one any time.
         </ConfirmDialog>
       )}
-    </div>
+    </>
   );
 }

@@ -414,11 +414,6 @@ export function UpgradeDialog({
                   <div className="upgrade-tier-footnote upgrade-tier-centered">
                     No commitment · Cancel anytime
                   </div>
-                  {used > 0 && (
-                    <div className="upgrade-tier-footnote upgrade-tier-centered">
-                      Includes the {used} {used === 1 ? "person" : "people"} already in your vaults
-                    </div>
-                  )}
                   {error && <div className="auth-error">{error}</div>}
                 </div>
 

@@ -11,6 +11,7 @@ import { orgRole, vaultOrg } from "../../permissions/lookup.js";
 import {
   canEditDoc,
   canReadAttachment,
+  awaitingRemoval,
   canWriteBlob,
   filterReadableBlobs,
 } from "../../permissions/http-gates.js";
@@ -29,6 +30,9 @@ import {
 } from "../../blobs/config.js";
 import { objectKey } from "../../blobs/keys.js";
 import { docsReferencing } from "../../blobs/refs.js";
+import { refsAreCurrent } from "../../blobs/attachment-cleanup.js";
+import { effectivePermission } from "../../permissions/resolver.js";
+import { readsWholeVault } from "../../permissions/vault-docs.js";
 import { canSyncAttachments, storageLimitBytes } from "../../billing/entitlements.js";
 import { teamModel } from "../../billing/plan.js";
 import { verifyUploadToken } from "../../blobs/upload-token.js";
@@ -1907,6 +1911,8 @@ blobRoutes.put("/vaults/:vaultId/blobs/:blobId/text", async (c) => {
     if (await refusedForBilling(org)) return c.json(ACCOUNT_READ_ONLY_BODY, 402);
     return c.json({ error: "This vault is read-only for you" }, 403);
   }
+  // Unseen is not found (see `canSeeBlob`).
+  if (!(await canSeeBlob(session.userId, row))) return c.json({ error: "Blob not found" }, 404);
   if (row.doc_id && !(await canEditDoc(session.userId, row.doc_id))) {
     if (await refusedForBilling(org)) return c.json(ACCOUNT_READ_ONLY_BODY, 402);
     return c.json({ error: "This file is read-only for you" }, 403);
@@ -2323,6 +2329,52 @@ blobRoutes.on("HEAD", "/blobs/:id", async (c) => {
  * the default answer is a refusal that NAMES the notes (`referencedBy`) — the
  * caller can then open them, or say `?force=1` and mean it.
  */
+
+/**
+ * May this member see the blob at all? Deleting it or writing its search text
+ * is refused (as a 404, the same answer as no such blob) to anyone who could
+ * not open it: a tree file by its own access, an `attachments/` drop when they
+ * read the whole vault or a live note they can read uses it (`blob_refs`).
+ * Stricter than the download gate's text search on purpose: no key is needed,
+ * and a lagging index only ever refuses.
+ */
+async function canSeeBlob(
+  userId: string,
+  row: { vault_id: string | null; rel_path: string | null; doc_id: string | null },
+): Promise<boolean> {
+  if (!row.vault_id) return true;
+  if (row.doc_id) {
+    const { rowCount } = await pool.query("SELECT 1 FROM files WHERE id = $1 AND vault_id = $2", [row.doc_id, row.vault_id]);
+    if ((rowCount ?? 0) > 0) return (await effectivePermission(userId, row.doc_id)) !== "none";
+  }
+  if (await readsWholeVault(pool, userId, row.vault_id)) {
+    return !row.rel_path || !(await awaitingRemoval(pool, row.vault_id, [row.rel_path])).has(row.rel_path.toLowerCase());
+  }
+  const { readable } = await liveRefsFor(userId, row.vault_id, row.rel_path);
+  return readable.length > 0;
+}
+
+/** Live notes that use this path, split by whether the member can read them. */
+async function liveRefsFor(
+  userId: string,
+  vaultId: string,
+  relPath: string | null,
+): Promise<{ readable: string[]; hidden: number }> {
+  const refs = await docsReferencing(vaultId, relPath);
+  if (refs.length === 0) return { readable: [], hidden: 0 };
+  const { rows } = await pool.query<{ id: string }>(
+    "SELECT id FROM notes WHERE id = ANY($1) AND deleted_at IS NULL",
+    [refs],
+  );
+  const readable: string[] = [];
+  let hidden = 0;
+  for (const { id } of rows) {
+    if ((await effectivePermission(userId, id)) !== "none") readable.push(id);
+    else hidden += 1;
+  }
+  return { readable: readable.sort(), hidden };
+}
+
 blobRoutes.delete("/blobs/:id", async (c) => {
   const session = await getSession(c);
   if (!session) return c.json({ error: "Authentication required" }, 401);
@@ -2340,15 +2392,25 @@ blobRoutes.delete("/blobs/:id", async (c) => {
     return c.json({ error: "This vault is read-only for you" }, 403);
   }
 
+  // Only someone who can see it may delete it; to anyone else it does not exist.
+  if (!(await canSeeBlob(session.userId, row))) return c.json({ error: "Blob not found" }, 404);
+
   const force = ["1", "true", "yes"].includes((c.req.query("force") ?? "").toLowerCase());
-  if (!force && row.vault_id) {
-    const referencedBy = await docsReferencing(row.vault_id, row.rel_path);
-    if (referencedBy.length > 0) {
+  if (row.vault_id) {
+    // Names only the notes this member can read. A note they cannot read that
+    // still uses it keeps it, `force` or not.
+    // Until the vault's references are current (this brings them up to date
+    // when it can) a hidden use may be missing from them, so only someone who
+    // reads every note may force it then.
+    const unsure =
+      force && !(await readsWholeVault(pool, session.userId, row.vault_id)) && !(await refsAreCurrent(row.vault_id));
+    const { readable, hidden } = await liveRefsFor(session.userId, row.vault_id, row.rel_path);
+    if (unsure || hidden > 0 || (!force && readable.length > 0)) {
       return c.json(
         {
           error: "This attachment is still used by a note",
           code: "blob_referenced",
-          referencedBy,
+          referencedBy: readable,
         },
         409,
       );

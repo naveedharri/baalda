@@ -4,7 +4,7 @@ import { createApp } from "../src/http/app.js";
 import { testAppDeps } from "./helpers/app.js";
 import { pool } from "../src/db/pool.js";
 import { resetDb } from "./helpers/db.js";
-import { authHeaders, bearerHeaders, createOrg, signUp, type TestUser } from "./helpers/auth.js";
+import { authHeaders, bearerHeaders, createOrg, signUp, type TestUser, signUpConfirmed } from "./helpers/auth.js";
 import { seedMember } from "./helpers/seed.js";
 import { memoryOutbox } from "../src/email/mailer.js";
 
@@ -58,7 +58,7 @@ describe("invitations with access", () => {
   beforeEach(async () => {
     await resetDb();
     memoryOutbox.length = 0;
-    owner = await signUp("owner@inv-access.test");
+    owner = await signUpConfirmed("owner@inv-access.test");
     orgId = (await createOrg(owner, "Inv", `inv-${Date.now()}`)).id;
   });
   afterEach(() => {
@@ -98,12 +98,12 @@ describe("invitations with access", () => {
     const tooMany = Array.from({ length: 51 }, (_, i) => `p${i}@inv-access.test`);
     expect((await inviteMany(owner, orgId, { emails: tooMany, role: "member", access: null })).status).toBe(400);
 
-    const admin = await signUp("admin@inv-access.test");
+    const admin = await signUpConfirmed("admin@inv-access.test");
     await seedMember(orgId, admin.userId, "admin");
     const ok = await inviteMany(admin, orgId, { emails: ["x@y.zz"], role: "admin", access: null });
     expect(ok.status).toBe(200);
 
-    const member = await signUp("member@inv-access.test");
+    const member = await signUpConfirmed("member@inv-access.test");
     await seedMember(orgId, member.userId, "member");
     expect((await inviteMany(member, orgId, { emails: ["z@y.zz"], role: "member", access: null })).status).toBe(403);
 
@@ -118,7 +118,7 @@ describe("invitations with access", () => {
   });
 
   it("join-code acceptance applies the invite's access as a per-user vault row", async () => {
-    const invitee = await signUp("private@inv-access.test");
+    const invitee = await signUpConfirmed("private@inv-access.test");
     const { results } = (await (
       await inviteMany(owner, orgId, { emails: [invitee.email], role: "member", access: "private" })
     ).json()) as InviteResponse;
@@ -130,14 +130,14 @@ describe("invitations with access", () => {
   });
 
   it("readonly maps to the vault-level view row", async () => {
-    const invitee = await signUp("ro@inv-access.test");
+    const invitee = await signUpConfirmed("ro@inv-access.test");
     await inviteMany(owner, orgId, { emails: [invitee.email], role: "member", access: "readonly" });
     expect((await joinByCode(owner, invitee)).status).toBe(200);
     expect(await personalVaultRows(orgId, invitee.userId)).toEqual(["view"]);
   });
 
   it("no access chosen ⇒ nothing applied", async () => {
-    const invitee = await signUp("plain@inv-access.test");
+    const invitee = await signUpConfirmed("plain@inv-access.test");
     await inviteMany(owner, orgId, { emails: [invitee.email], role: "member", access: null });
     expect((await joinByCode(owner, invitee)).status).toBe(200);
     expect(await personalVaultRows(orgId, invitee.userId)).toEqual([]);
@@ -156,54 +156,54 @@ describe("invitations with access", () => {
       (await pool.query("SELECT group_id FROM access_group_members WHERE organization_id = $1 AND user_id = $2", [orgId, userId])).rows.map((r) => r.group_id);
 
     for (const [access, row] of [["readonly", "view"], ["private", "denied"], ["open", "edit"]] as const) {
-      const invitee = await signUp(`lvl-${access}@inv-access.test`);
+      const invitee = await signUpConfirmed(`lvl-${access}@inv-access.test`);
       await inviteMany(owner, orgId, { emails: [invitee.email], role: "member", access });
       expect((await joinByCode(owner, invitee)).status).toBe(200);
       expect(await personalVaultRows(orgId, invitee.userId)).toEqual([row]);
       expect(await groupsOf(invitee.userId), access).toEqual([]);
     }
     // Better Auth accept: same.
-    const viaAccept = await signUp("lvl-accept@inv-access.test");
+    const viaAccept = await signUpConfirmed("lvl-accept@inv-access.test");
     const { results } = (await (
       await inviteMany(owner, orgId, { emails: [viaAccept.email], role: "member", access: "readonly" })
     ).json()) as InviteResponse;
     await auth.api.acceptInvitation({ headers: bearerHeaders(viaAccept), body: { invitationId: results[0].invitationId! } });
     expect(await groupsOf(viaAccept.userId)).toEqual([]);
     // No level on the invite: the group still takes them.
-    const plain = await signUp("lvl-plain@inv-access.test");
+    const plain = await signUpConfirmed("lvl-plain@inv-access.test");
     await inviteMany(owner, orgId, { emails: [plain.email], role: "member", access: null });
     expect((await joinByCode(owner, plain)).status).toBe(200);
     expect(await groupsOf(plain.userId)).toEqual([gid]);
   });
 
   it("an admin invite that names no level starts at Can edit everything (older apps, the API)", async () => {
-    const viaAccept = await signUp("admin-accept@inv-access.test");
+    const viaAccept = await signUpConfirmed("admin-accept@inv-access.test");
     const { results } = (await (
       await inviteMany(owner, orgId, { emails: [viaAccept.email], role: "admin" })
     ).json()) as InviteResponse;
     await auth.api.acceptInvitation({ headers: bearerHeaders(viaAccept), body: { invitationId: results[0].invitationId! } });
     expect(await personalVaultRows(orgId, viaAccept.userId)).toEqual(["edit"]);
 
-    const viaCode = await signUp("admin-code@inv-access.test");
+    const viaCode = await signUpConfirmed("admin-code@inv-access.test");
     await inviteMany(owner, orgId, { emails: [viaCode.email], role: "admin" });
     expect((await joinByCode(owner, viaCode)).status).toBe(200);
     expect(await personalVaultRows(orgId, viaCode.userId)).toEqual(["edit"]);
 
     // A level the invite did choose is kept as it is.
-    const chose = await signUp("admin-view@inv-access.test");
+    const chose = await signUpConfirmed("admin-view@inv-access.test");
     await inviteMany(owner, orgId, { emails: [chose.email], role: "admin", access: "readonly" });
     expect((await joinByCode(owner, chose)).status).toBe(200);
     expect(await personalVaultRows(orgId, chose.userId)).toEqual(["view"]);
 
     // A plain member invited with nothing still gets nothing of their own.
-    const plain = await signUp("member-none@inv-access.test");
+    const plain = await signUpConfirmed("member-none@inv-access.test");
     await inviteMany(owner, orgId, { emails: [plain.email], role: "member" });
     expect((await joinByCode(owner, plain)).status).toBe(200);
     expect(await personalVaultRows(orgId, plain.userId)).toEqual([]);
   });
 
   it("Better Auth accept applies the invite's access too", async () => {
-    const invitee = await signUp("accept@inv-access.test");
+    const invitee = await signUpConfirmed("accept@inv-access.test");
     const { results } = (await (
       await inviteMany(owner, orgId, { emails: [invitee.email], role: "member", access: "open" })
     ).json()) as InviteResponse;

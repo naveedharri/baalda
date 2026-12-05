@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { googleEnabled } from "../src/auth/auth.js";
+import { googleEnabled, microsoftEnabled } from "../src/auth/auth.js";
 import { desktopOauthRoutes } from "../src/http/routes/desktop-oauth.js";
 import {
   __clearDesktopCodes,
@@ -94,5 +94,36 @@ describe("desktop-oauth routes", () => {
     // google mirrors the server's config (creds present ⇒ true), not a fixed
     // value — so this holds whether or not the dev .env sets GOOGLE_CLIENT_ID.
     expect(body.google).toBe(googleEnabled);
+    const more = body as unknown as { microsoft: boolean; passwordSignUp: boolean };
+    expect(more.microsoft).toBe(microsoftEnabled);
+    expect(more.passwordSignUp).toBe(true);
+  });
+
+  it("forwards a refused sign-in's reason to the app's loopback", async () => {
+    const redirect = "http://127.0.0.1:5555/cb?state=n1";
+    const res = await app.request(
+      `/api/desktop-auth/finish?redirect=${encodeURIComponent(redirect)}&error=account_not_linked`,
+    );
+    expect(res.status).toBe(302);
+    const to = new URL(res.headers.get("location")!);
+    expect(to.origin).toBe("http://127.0.0.1:5555");
+    expect(to.searchParams.get("state")).toBe("n1");
+    expect(to.searchParams.get("error")).toBe("account_not_linked");
+    expect(to.searchParams.get("code")).toBeNull();
+  });
+
+  it("never forwards an odd error value as it came", async () => {
+    const redirect = "http://127.0.0.1:5555/cb?state=n1";
+    const res = await app.request(
+      `/api/desktop-auth/finish?redirect=${encodeURIComponent(redirect)}&error=${encodeURIComponent("<b>x</b>")}`,
+    );
+    expect(new URL(res.headers.get("location")!).searchParams.get("error")).toBe("unknown");
+  });
+
+  it("still refuses a non-loopback target when an error is present", async () => {
+    const res = await app.request(
+      "/api/desktop-auth/finish?redirect=" + encodeURIComponent("https://evil.example.com/x") + "&error=access_denied",
+    );
+    expect(res.status).toBe(400);
   });
 });

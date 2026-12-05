@@ -277,6 +277,8 @@ export function VaultSettingsDialog({
     };
   }, [initialSection]);
   const setTab = (t: SettingsTab) => setTabRaw(visibleTab(t));
+  // MCP's agent tip opens People and access with Add agent already open.
+  const [addAgentAsked, setAddAgentAsked] = useState(false);
 
   // Esc, click-away, focus and the backdrop all live in `SettingsModal`.
   const activeOrg =
@@ -402,7 +404,7 @@ export function VaultSettingsDialog({
         <section key={shown} ref={contentRef} className="settings-content rd-tab-in" aria-label={activeTab.label}>
           {/* People and access (and Skills) swap the title for a back link
               while a profile (or a skill) is open. */}
-          {!((shown === "members" || shown === "skills") && !lockedTab) && <h2 className="settings-section-title">{rdLabel(activeTab)}</h2>}
+          {!((shown === "members" || shown === "skills" || shown === "mcp") && !lockedTab) && <h2 className="settings-section-title">{rdLabel(activeTab)}</h2>}
           {shown === "general" ? (
             <GeneralTab
               isSynced={isSynced}
@@ -423,11 +425,23 @@ export function VaultSettingsDialog({
               onOpenTab={setTab}
               onCloseSettings={onClose}
               resetToken={tabReset}
+              startAddAgent={addAgentAsked}
+              onAddAgentStarted={() => setAddAgentAsked(false)}
             />
           ) : shown === "billing" ? (
             <BillingTab canManage={canManage} isSynced={isSynced} />
           ) : shown === "mcp" ? (
-            <McpTab />
+            <McpTab
+              manager={canManage}
+              onAddAgent={
+                canManage
+                  ? () => {
+                      setAddAgentAsked(true);
+                      setTab("members");
+                    }
+                  : undefined
+              }
+            />
           ) : shown === "skills" ? (
             <SkillsTab canManage={canManage} resetToken={tabReset} />
           ) : shown === "versioning" ? (

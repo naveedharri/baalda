@@ -42,7 +42,7 @@ discount. Seats you add later cost the regular Team price.
 ## I forgot my password.
 On the sign-in screen choose **Forgot password?**, enter your email, and follow the link we
 send (valid for one hour). Setting a new password signs out every other device. If you first
-joined with Google, the same link lets you add a password. On a self-hosted server without
+joined with Google or Microsoft, the same link lets you add a password. On a self-hosted server without
 email set up, ask the person running it: they can set a new password from the server
 (`pnpm run set-password`).
 

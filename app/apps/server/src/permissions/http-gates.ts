@@ -26,6 +26,7 @@ import { isAccountReadOnly } from "../billing/lapse.js";
 import { REF_WINDOW_CHARS, scheduleRefWindowRefresh } from "../blobs/ref-windows.js";
 import { inc } from "../metrics/sync-metrics.js";
 import { KeyRequiredError } from "../crypto/transport.js";
+import { AWAITING_REMOVAL } from "../blobs/attachment-cleanup.js";
 
 /** The refusal a billing-lapsed vault answers every write with (HTTP 402),
  *  ahead of `no_write_access` / `root_frozen`. */
@@ -275,6 +276,28 @@ async function fileDoc(
  * readable set, from reference excerpts. The answer is the text rule's, as
  * before, in every mode.
  */
+/**
+ * `attachments/` paths on their way out: queued by a purge (`attachment_cleanup`)
+ * and used by no live note. The clean-up waits while the vault's index catches
+ * up; until it runs, nobody gets them, not even someone who reads every item.
+ * Their notes are deleted, and the folder that hid them may be gone too, so
+ * read-everything would otherwise hand them to the people they were kept from.
+ */
+export async function awaitingRemoval(
+  db: Queryable,
+  vaultId: string,
+  relPaths: readonly (string | null)[],
+): Promise<Set<string>> {
+  const paths = [...new Set(relPaths.filter((p): p is string => !!p).map((p) => p.toLowerCase()))];
+  if (paths.length === 0) return new Set();
+  const { rows } = await db.query<{ rel_path: string }>(
+    `SELECT x.rel_path FROM (SELECT $1::text AS vault_id, p AS rel_path FROM unnest($2::text[]) AS p) x
+      WHERE ${AWAITING_REMOVAL("x")}`,
+    [vaultId, paths],
+  );
+  return new Set(rows.map((r) => r.rel_path));
+}
+
 export async function canReadAttachment(
   userId: string,
   vaultId: string,
@@ -290,7 +313,9 @@ export async function canReadAttachment(
   if (!access) return false; // unknown vault or not a member
   // Only someone who reads every item may skip the reference check: a folder
   // deny or a Private join snapshot leaves vault-wide grantees scoped too.
-  if (await readsWholeVault(db, userId, vaultId, access)) return true;
+  if (await readsWholeVault(db, userId, vaultId, access)) {
+    return !relPath || !(await awaitingRemoval(db, vaultId, [relPath])).has(relPath.toLowerCase());
+  }
   if (!relPath) return false; // legacy blob w/o a path — no readable note to tie it to
 
   const mode = attachmentAclMode();
@@ -522,9 +547,13 @@ export async function filterReadableBlobs<T extends BlobAclRow>(
     blobs.filter((b) => isTreeFile(b) && readableDocs.has(b.doc_id as string)),
   );
   if (rest.length > 0) {
-    const visibleRest = (await readsWholeVault(db, userId, vaultId, access))
-      ? rest
-      : await filterByNoteReferenceMode(userId, vaultId, rest, await readable(), db, crypto);
+    let visibleRest: T[];
+    if (await readsWholeVault(db, userId, vaultId, access)) {
+      const leaving = await awaitingRemoval(db, vaultId, rest.map((b) => b.rel_path));
+      visibleRest = rest.filter((b) => !b.rel_path || !leaving.has(b.rel_path.toLowerCase()));
+    } else {
+      visibleRest = await filterByNoteReferenceMode(userId, vaultId, rest, await readable(), db, crypto);
+    }
     for (const b of visibleRest) keep.add(b);
   }
   return blobs.filter((b) => keep.has(b));
