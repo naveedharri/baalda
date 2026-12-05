@@ -285,8 +285,8 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   like anyone (Can edit everything, Can view everything, No access plus shared folders, or access
   groups), then make tokens for it on its page (Tokens tab). The AI using a token can open only
   what the agent can. Removing the agent stops its tokens at once; what it wrote stays. Agents
-  can't be made admins. Free includes one agent on top of its 2 people; on Team each agent takes a
-  seat. Self-hosted servers have no limit. Not yet: setting up agents through MCP, and a
+  can't be made admins. Free includes one agent on top of its 2 people; on Team agents are
+  unlimited and take no seat. Self-hosted servers have no limit. Not yet: setting up agents through MCP, and a
   windowless sync program for servers (planned).
 - Bring your own model. Baalda ships no AI model, no API key requirement, and no chat panel.
 - **Planned**: in-app AI panel, AI as a live collaboration peer, richer vector search.
@@ -351,7 +351,7 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
     sidebar need Team. Accounts that already had more vaults or members
     keep what they have; they just cannot add more without Team.
   - **Team**: $10 per seat per month, or $110 per seat per year, with a minimum of 3 seats.
-    Every person is a seat, the owner included, and so is every agent account. One Team account covers every vault the owner
+    Every person is a seat, the owner included; agent accounts are unlimited and take no seat. One Team account covers every vault the owner
     has, with unlimited vaults and unlimited people within the seats bought. Adds the Baalda
     Assistant and standalone file sync.
   - **How to buy**: Account Settings → Plan & Billing (the owner). Pick the number of seats and

@@ -1074,7 +1074,7 @@ export interface MyBillingAccount {
     /** Newer servers: the person's picture and last activity across the account's vaults. */
     image?: string | null;
     lastSeenAt?: string | null;
-    /** An agent account (#435): takes a seat on Team, has no email. */
+    /** An agent account (#435): takes no seat, has no email. */
     agent?: boolean;
   }[];
   vaults: { orgId: string; name: string }[];

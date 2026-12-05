@@ -172,7 +172,7 @@ describe("team model, enforced", () => {
     expect(plan.plan).toBe("team");
     expect(plan.limits.fileSync).toBe(true);
     expect(plan.limits.people).toBeNull();
-    expect(plan.limits.agents).toBeNull();
+    expect(plan.limits.agents).toBe(config.teamMaxAgents); // Team's hidden ceiling
     await pool.query(`UPDATE billing_accounts SET complimentary_until = now() - interval '1 day' WHERE id = $1`, [acct]);
     expect((await resolveAccountPlan(pool, { orgId: org })).plan).toBe("free");
   });

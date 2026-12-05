@@ -20,7 +20,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - **Agent accounts (#435).** Owners and admins can add an agent (a name, then what it can open): a vault member that is not a person, with no email
   or password, for an AI tool that works on its own (on a server, say). It gets access like anyone (its own level,
   access groups, shared folders), and its tokens, made on its page, reach only what it can. Removing it stops its
-  tokens at once; what it wrote stays. Free includes one agent on top of its 2 people; on Team each agent takes a seat.
+  tokens at once; what it wrote stays. Free includes one agent on top of its 2 people; on Team agents take no seat. The Upgrade window lists
+  agent accounts on both plans and no longer adds a line about the people already in your vaults.
 - **Zoom the whole app (#438).** ⌘ (Ctrl on Windows and Linux) with + or − makes everything bigger or smaller
   in 10% steps, from the normal size up to 150%; ⌘0 goes back to 100%. Ctrl + mouse wheel works
   too on Windows and Linux. A short message says the new size and offers Reset. Each computer remembers its own
