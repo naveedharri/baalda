@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { InvitePeopleDialog, inviteAccessOptions, legacyNewMembersSetting } from "../InvitePeopleDialog";
 import { useStore } from "../../store";
 
-const api = vi.hoisted(() => ({ getJoinCodeInfo: vi.fn(), setJoinCodeGroups: vi.fn(), inviteMany: vi.fn() }));
+const api = vi.hoisted(() => ({ getJoinCodeInfo: vi.fn(), setJoinCodeGroups: vi.fn(), setJoinCodeLevel: vi.fn(), inviteMany: vi.fn() }));
 vi.mock("../../lib/auth/authManager", () => ({ authManager: { api, getServerUrl: () => "http://test.invalid" } }));
 vi.mock("../../store", async () => {
   const { create } = await import("zustand");
@@ -26,6 +26,7 @@ describe("Invite people dialog", () => {
     });
     api.getJoinCodeInfo.mockResolvedValue({ code: "2TG7KNEA", groupIds: [] });
     api.setJoinCodeGroups.mockImplementation(async (_org: string, ids: string[]) => ids);
+    api.setJoinCodeLevel.mockImplementation(async (_org: string, level: string | null) => level);
     api.inviteMany.mockResolvedValue([]);
     host = document.createElement("div");
     document.body.appendChild(host);
@@ -76,7 +77,7 @@ describe("Invite people dialog", () => {
     );
     const codeTab = [...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) => b.textContent === "Join code")!;
     await act(async () => codeTab.click());
-    const trigger = () => document.body.querySelector<HTMLButtonElement>('button[aria-label="People who join are added to"]')!;
+    const trigger = () => document.body.querySelector<HTMLButtonElement>('button[aria-label="People who join get"]')!;
     expect(trigger().textContent).toMatch(/^Everyone▾?$/);
     await act(async () => trigger().click());
     const item = (name: string) => [...document.body.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((li) => li.textContent?.startsWith(name))!;
@@ -89,12 +90,45 @@ describe("Invite people dialog", () => {
     expect(api.setJoinCodeGroups).toHaveBeenCalledTimes(1);
   });
 
-  it("says No group when the code adds nobody to a group", async () => {
+  it("sets the join code's access in ONE menu, like the email tab: a level, or groups instead", async () => {
+    api.getJoinCodeInfo.mockResolvedValue({ code: "2TG7KNEA", groupIds: [], level: null });
+    const groups = [{ id: "g1", name: "Sales" }];
+    await act(async () =>
+      root.render(createElement(InvitePeopleDialog, { orgId: "org-1", canSetCodeGroups: true, groups: groups as never, onClose: vi.fn(), onInvited: vi.fn() })),
+    );
+    const codeTab = [...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) => b.textContent === "Join code")!;
+    await act(async () => codeTab.click());
+    const fields = [...document.body.querySelectorAll(".invite-field")];
+    expect(fields.map((f) => f.querySelector(".invite-field-label")?.textContent)).toEqual(["People who join get"]);
+    const trigger = () => document.body.querySelector<HTMLButtonElement>('button[aria-label="People who join get"]')!;
+    expect(trigger().textContent).toContain("No access");
+    expect(document.body.querySelector(".invite-access-note")?.textContent).toBe("They'll see an empty vault until you share notes or add them to a group.");
+    // The menu lists the levels, then the groups under their own heading.
+    await act(async () => trigger().click());
+    expect(document.body.querySelector(".access-menu")?.textContent).toContain("Or add to access groups");
+    const radio = (label: string) => [...document.body.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((li) => li.textContent?.startsWith(label))!;
+    await act(async () => radio("Can view everything").click());
+    expect(api.setJoinCodeLevel).toHaveBeenLastCalledWith("org-1", "view");
+    expect(trigger().textContent).toContain("Can view everything");
+    expect(document.body.querySelector(".invite-access-note")).toBeNull();
+    // A group instead: the level goes (the server clears it too).
+    await act(async () => trigger().click());
+    const check = [...document.body.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((li) => li.textContent?.startsWith("Sales"))!;
+    await act(async () => check.click());
+    expect(api.setJoinCodeGroups).toHaveBeenLastCalledWith("org-1", ["g1"]);
+    expect(trigger().textContent).toMatch(/^Sales▾?$/);
+    // Back to No access: the groups go.
+    await act(async () => trigger().click());
+    await act(async () => radio("No access").click());
+    expect(api.setJoinCodeGroups).toHaveBeenLastCalledWith("org-1", []);
+    expect(trigger().textContent).toContain("No access");
+  });
+
+  it("shows nothing to choose when the server can't set the code's access or groups", async () => {
     await act(async () => root.render(createElement(InvitePeopleDialog, { orgId: "org-1", onClose: vi.fn(), onInvited: vi.fn() })));
     const codeTab = [...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) => b.textContent === "Join code")!;
     await act(async () => codeTab.click());
-    expect(document.body.querySelector(".invite-code-row")?.textContent).toContain("They start on No access until you share something with them");
-    expect(document.body.querySelector(".invite-code-row .muted")?.textContent).toBe("No group");
+    expect(document.body.querySelector(".invite-field")).toBeNull();
   });
 
   const pick = async (menu: string, label: string) => {
@@ -128,12 +162,14 @@ describe("Invite people dialog", () => {
   });
 
   it("in a vault still on an older New members setting, says what joiners actually get", async () => {
-    await act(async () => root.render(createElement(InvitePeopleDialog, { ...base, newMembersAccess: "open" })));
+    api.getJoinCodeInfo.mockResolvedValue({ code: "2TG7KNEA", groupIds: [], level: null });
+    await act(async () => root.render(createElement(InvitePeopleDialog, { ...base, canSetCodeGroups: true, newMembersAccess: "open" })));
     expect(document.body.querySelector('button[aria-label="Access"]')?.textContent).toContain("Vault default");
     expect(note()).toBeNull();
     const codeTab = [...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) => b.textContent === "Join code")!;
     await act(async () => codeTab.click());
-    expect(document.body.querySelector(".invite-code-row")?.textContent).toContain("New members start on Can edit everything");
+    expect(document.body.querySelector('button[aria-label="People who join get"]')?.textContent).toContain("Vault default");
+    expect(document.body.querySelector(".invite-access-note")).toBeNull();
     expect(inviteAccessOptions("member", "readonly")[2]).toMatchObject({ value: "default", label: "Vault default", hint: "New members start on Can view everything", tag: "Default" });
     // The converted model: no level of their own reads No access.
     expect(inviteAccessOptions("member", "private")[2]).toMatchObject({ value: "default", label: "No access" });

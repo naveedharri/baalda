@@ -1747,8 +1747,8 @@ export class ApiClient {
   /** Same tri-state for `GET /api/blobs/:id/url` (presigned download). */
   private blobUrlSupported: boolean | null = null;
   /** Same tri-state for `PUT /api/vaults/:id/blobs/:id/text` (extracted text).
-   *  A 404 here means the server predates the route OR has forgotten the blob;
-   *  either way there is nothing to retry, so the whole session stops asking. */
+   *  A plain 404 means the server predates the route, so the session stops
+   *  asking; a JSON 404 is about one blob and changes nothing here. */
   private blobTextSupported: boolean | null = null;
 
   constructor(opts: ApiClientOptions = {}) {
@@ -4923,7 +4923,13 @@ export class ApiClient {
       );
       this.blobTextSupported = true;
     } catch (e) {
-      if (e instanceof ApiError && e.status === 404) this.blobTextSupported = false;
+      // Only a route that is absent (the framework's plain 404) means this
+      // server takes no text. A JSON 404 is about this one blob (gone, not
+      // ready, or not one this member can see): before, it switched text off
+      // for every later file until the app restarted.
+      if (e instanceof ApiError && e.status === 404 && !(e.body && typeof e.body === "object")) {
+        this.blobTextSupported = false;
+      }
       throw asBlobError(e);
     }
   }

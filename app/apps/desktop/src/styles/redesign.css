@@ -2558,6 +2558,9 @@ html:not(.rd-off) .invite-code-tiles span {
 html:not(.rd-off) .invite-code-tiles span.gap { margin-left: 10px; }
 html:not(.rd-off) .invite-code-note { margin: 0; max-width: 360px; text-align: center; font-size: var(--fs-sm); color: var(--text-tertiary); line-height: 1.45; }
 html:not(.rd-off) .invite-copy { min-width: 132px; }
+/* Copy code and Make a new code side by side, one height, like the footer's pair. */
+html:not(.rd-off) .invite-code-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+html:not(.rd-off) .invite-people-fields.is-single { grid-template-columns: 1fr; margin-top: 16px; }
 html:not(.rd-off) .invite-copy.is-copied,
 html:not(.rd-off) .invite-copy.is-copied:hover { background: var(--rdc-2f7a46, #2f7a46); box-shadow: 0 8px 18px -8px rgba(47, 122, 70, 0.55); }
 html:not(.rd-off) .invite-code-row {
