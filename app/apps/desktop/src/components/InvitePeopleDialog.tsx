@@ -13,6 +13,11 @@ import { LimitNudge } from "./LimitNudge";
 import { PeopleLimitNotice, inviteLimitError, peopleLimitKind } from "./PeopleLimitNotice";
 import { MenuSelect } from "./MenuSelect";
 import { toast } from "../lib/toast";
+import { serverFeatures } from "../lib/serverFeatures";
+import { ConfirmDialog } from "./ConfirmDialog";
+
+/** The server can replace the join code (`POST /api/orgs/:orgId/join-code/rotate`). */
+const JOIN_CODE_ROTATE_FEATURE = "join-code-rotate";
 import { UpgradeDialog } from "./UpgradeDialog";
 
 /** `default` = no level of their own: only what is shared with them or their groups. */
@@ -179,6 +184,27 @@ export function InvitePeopleDialog({ orgId, vaultName = "this vault", newMembers
   // Redesign: email and join code each get a tab of their own.
   const [tab, setTab] = useState<"email" | "code">("email");
   const [copied, setCopied] = useState(false);
+  // "Make a new code" (owners/admins, on a server that can): the old code stops.
+  const [canRenewCode, setCanRenewCode] = useState(false);
+  const [renewing, setRenewing] = useState(false);
+  useEffect(() => {
+    if (!canManageCode) return;
+    let live = true;
+    void serverFeatures(serverUrl, () => authManager.api.getHealth(serverUrl)).then((f) => {
+      if (live) setCanRenewCode(f.has(JOIN_CODE_ROTATE_FEATURE));
+    });
+    return () => { live = false; };
+  }, [serverUrl, canManageCode]);
+  const renewCode = async () => {
+    try {
+      const fresh = await authManager.api.rotateJoinCode(orgId);
+      setCode(await vaultKeysJoinCode(orgId, fresh));
+      setRenewing(false);
+      toast("New join code made. The old one no longer works.");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Couldn't make a new join code.", "error");
+    }
+  };
 
   // The access groups the join code adds people to; null until known, and on
   // a server that cannot set them (no groups section then).
@@ -243,10 +269,10 @@ export function InvitePeopleDialog({ orgId, vaultName = "this vault", newMembers
     : "No group";
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !upgradeOpen) onClose(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !upgradeOpen && !renewing) onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, upgradeOpen]);
+  }, [onClose, upgradeOpen, renewing]);
 
   const commitDraft = () => {
     if (!draft.trim()) return;
@@ -343,6 +369,11 @@ export function InvitePeopleDialog({ orgId, vaultName = "this vault", newMembers
               <button type="button" className={`primary invite-copy${copied ? " is-copied" : ""}`} disabled={!code} onClick={() => void copyCode()}>
                 {copied ? "Copied" : "Copy code"}
               </button>
+              {canRenewCode && code && (
+                <button type="button" className="ghost-pill sm" onClick={() => setRenewing(true)}>
+                  Make a new code
+                </button>
+              )}
             </div>
             <div className="invite-code-row">
               <span>
@@ -529,6 +560,18 @@ export function InvitePeopleDialog({ orgId, vaultName = "this vault", newMembers
         </div>
         </>)}
         {upgradeOpen && <UpgradeDialog onClose={() => setUpgradeOpen(false)} />}
+        {renewing && (
+          <ConfirmDialog
+            title="Make a new join code?"
+            subtitle={vaultName}
+            confirmLabel="Make a new code"
+            onConfirm={renewCode}
+            onCancel={() => setRenewing(false)}
+          >
+            <p>The code you have now will stop working right away. People who already joined keep their access.</p>
+            <p>Anyone you gave the old code to will need the new one. This can't be undone.</p>
+          </ConfirmDialog>
+        )}
       </div>
     </div>,
     document.body,

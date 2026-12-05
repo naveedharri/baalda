@@ -43,6 +43,13 @@ function jwtSecret(): string {
       "[config] JWT_SECRET is the insecure .env.example placeholder — fine for local dev only, FATAL in production.",
     );
   }
+  // HS256 keys shorter than the hash add nothing but guessability. Warned, not
+  // refused: refusing would take down a running self-host on its next restart.
+  if (Buffer.byteLength(v, "utf8") < 32) {
+    console.warn(
+      "[config] JWT_SECRET is shorter than 32 bytes. Use a longer one: openssl rand -base64 32 (changing it signs everyone out).",
+    );
+  }
   return v;
 }
 

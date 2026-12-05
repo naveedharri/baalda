@@ -265,6 +265,34 @@ describe("invitation emails + landing page", () => {
     expect(rows[0].v).toBe(true);
   });
 
+  it("a new join code stops the old one; members stay; only owners and admins may make one", async () => {
+    __resetJoinCodeGuard();
+    const owner = await signUp("owner@inv10.io");
+    const org = await createOrg(owner, "Acme", "acme-inv10");
+    const old = await joinCode(owner);
+    const early = await signUp("early@inv10.io");
+    expect((await join(early, old)).status).toBe(200);
+    const rotate = (u: TestUser) => app.request(`/api/orgs/${org.id}/join-code/rotate`, { method: "POST", headers: authHeaders(u) });
+    expect((await rotate(early)).status).toBe(403);
+    const outsider = await signUp("out@inv10.io");
+    expect((await rotate(outsider)).status).toBe(404);
+    const res = await rotate(owner);
+    expect(res.status).toBe(200);
+    const fresh = ((await res.json()) as { code: string }).code;
+    expect(fresh).toMatch(/^[A-HJ-NP-Z2-9]{8}$/);
+    expect(fresh).not.toBe(old);
+    expect(await joinCode(owner)).toBe(fresh);
+    const late = await signUp("late@inv10.io");
+    expect((await join(late, old)).status).toBe(404);
+    expect((await join(late, fresh)).status).toBe(200);
+    const { rows } = await pool.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM member WHERE "organizationId" = $1 AND "userId" = $2`,
+      [org.id, early.userId],
+    );
+    expect(rows[0].n).toBe(1);
+    __resetJoinCodeGuard();
+  });
+
   it("wrong codes are limited per account; a right code then waits too", async () => {
     __resetJoinCodeGuard();
     try {

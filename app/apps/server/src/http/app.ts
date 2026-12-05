@@ -308,6 +308,30 @@ export function createApp(deps: AppDeps): Hono {
     }),
   );
 
+  // Baseline safety headers on everything this server answers, where a route
+  // did not set its own: no type sniffing, no address of our pages (a reset
+  // link carries its token) sent to other sites, and no framing of our pages
+  // (sign-in and consent screens) by another site. Shared note pages (/p/*)
+  // set their own and may be embedded. `same-origin`, not `no-referrer`: under
+  // no-referrer a browser sends `Origin: null` on a same-origin form POST, and
+  // Better Auth refuses that.
+  app.use("*", async (c, next) => {
+    await next();
+    const add = (name: string, value: string) => {
+      if (c.res.headers.has(name)) return;
+      try {
+        c.res.headers.set(name, value);
+      } catch {
+        // An immutable Response (Response.redirect): copy it once, then set.
+        c.res = new Response(c.res.body, c.res);
+        c.res.headers.set(name, value);
+      }
+    };
+    add("X-Content-Type-Options", "nosniff");
+    add("Referrer-Policy", "same-origin");
+    if (!c.req.path.startsWith("/p/")) add("X-Frame-Options", "DENY");
+  });
+
   // Response compression for the JSON API. The registry listings are what make
   // this worth having: GET /api/notes for a several-hundred-note vault is a few
   // hundred KB of highly repetitive JSON, and it is on the critical path of every
@@ -379,6 +403,8 @@ export function createApp(deps: AppDeps): Hono {
         MORE_FILE_TYPES_FEATURE,
         SYNC_FOLDER_SWITCHES_FEATURE,
         BAALDAIGNORE_FEATURE,
+        // `POST /api/orgs/:orgId/join-code/rotate`: a new code, the old one stops.
+        "join-code-rotate",
         // Client-held vault keys (W3), only while BAALDA_VAULT_KEYS is on.
         ...(vaultKeysEnabled() ? [VAULT_KEYS_FEATURE] : []),
       ],

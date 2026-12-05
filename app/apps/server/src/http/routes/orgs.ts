@@ -645,6 +645,35 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
     return c.json({ level: rows[0].access_level });
   });
 
+  // Replace the join code (owner/admin): the old code stops working at once.
+  // People who joined stay; the code's level and groups stay with it. The key
+  // part a desktop added to the old code goes with it (migration 084 trigger).
+  orgRoutes.post("/orgs/:orgId/join-code/rotate", async (c) => {
+    const session = await getSession(c);
+    if (!session) return c.json({ error: "Authentication required" }, 401);
+    const orgId = c.req.param("orgId");
+    const role = await orgRole(orgId, session.userId);
+    if (!role) return c.json({ error: "Unknown vault" }, 404);
+    if (role !== "owner" && role !== "admin") {
+      return c.json({ error: "access_manager_required", message: "Only owners and admins can change this" }, 403);
+    }
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const code = generateCode();
+      try {
+        const { rows } = await pool.query<{ code: string }>(
+          `INSERT INTO org_join_codes (organization_id, code) VALUES ($1, $2)
+           ON CONFLICT (organization_id) DO UPDATE SET code = EXCLUDED.code, created_at = now()
+           RETURNING code`,
+          [orgId, code],
+        );
+        return c.json({ code: rows[0]!.code });
+      } catch (err) {
+        if ((err as { code?: string }).code !== "23505") throw err;
+      }
+    }
+    return c.json({ error: "Could not make a new join code" }, 500);
+  });
+
   // Redeem a join code: join the vault as a 'member' (idempotent).
   orgRoutes.post("/orgs/join", async (c) => {
     const session = await getSession(c);

@@ -2726,6 +2726,15 @@ export class ApiClient {
     return data.level;
   }
 
+  /** Replace the vault's join code (owner/admin); the old one stops working. */
+  async rotateJoinCode(orgId: string): Promise<string> {
+    const { data } = await this.request<{ code: string }>(
+      "POST",
+      `/api/orgs/${encodeURIComponent(orgId)}/join-code/rotate`,
+    );
+    return data.code;
+  }
+
   /** Choose the access groups the vault's join code adds people to (owner/admin). */
   async setJoinCodeGroups(orgId: string, groupIds: string[]): Promise<string[]> {
     const { data } = await this.request<{ groupIds: string[] }>(

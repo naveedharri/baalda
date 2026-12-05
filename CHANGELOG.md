@@ -8,6 +8,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
+- **Make a new join code.** Owners and admins can replace a vault's join code (Invite people → Join code →
+  Make a new code). The old code stops working at once; people who already joined keep their access.
 - **Sign in with Microsoft (#404).** Work, school and personal Microsoft accounts can sign in with Continue with
   Microsoft, in the app and on the page AI tools use to connect, once the server has a Microsoft app set up
   (`MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET`; `MICROSOFT_TENANT_ID` limits it to one company). A Microsoft
@@ -29,7 +31,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ### Fixed
 - **Security fixes.** Invitations and join codes are harder to misuse, and content hidden from someone stays out
-  of their reach in more places (attachments, Trash and diagrams in notes).
+  of their reach in more places (attachments, Trash and diagrams in notes). A link in a note can no longer move
+  the app's window to a web page; web links open in your browser.
+
 - **Dashboards keep answering on big vaults (#437).** A dashboard that asked many things at once was refused
   ("Too many pending requests"), and one stuck answer could block every later one. Now every question is answered,
   requests past 20 wait their turn instead of being refused, and a stuck one is answered with an error before the page

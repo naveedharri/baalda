@@ -168,7 +168,9 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   by email who confirmed their address and uses the join code instead ends up in exactly the same
   place, with the invited role; with an unconfirmed address the code gives what it gives anyone.
   Only owners and admins see the list of waiting invitations. After too many wrong join codes in a
-  row, Baalda asks the person to wait a few minutes before trying again.
+  row, Baalda asks the person to wait a few minutes before trying again. If a join code got out,
+  an owner or admin can press **Make a new code** under the code: the old one stops working at
+  once, and people who already joined keep their access. This can't be undone.
 - **Roles**: owner, admin, member.
 - **Leaving a vault** (members and admins): Account Settings → Vaults → **Leave** on the vault, then
   confirm. Access ends on all your devices at once, the vault disappears from your switcher and

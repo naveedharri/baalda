@@ -171,6 +171,10 @@ export const auth = betterAuth({
   // the server. Better Auth's 7-day default therefore logs people out if they
   // don't open the app for a week. Give sessions a 30-day life, refreshed
   // whenever they're a day old, so a returning user stays signed in.
+  // Reset-link tokens and sign-in states are stored as their SHA-256, so a
+  // read of the database or a backup cannot use them. A row written before
+  // this is still found (Better Auth falls back to the plain value).
+  verification: { storeIdentifier: "hashed" },
   session: {
     expiresIn: 60 * 60 * 24 * 30, // 30 days
     updateAge: 60 * 60 * 24, // refresh once the session is a day old
