@@ -10,9 +10,18 @@ const LABELS: ReadonlyArray<readonly [id: string, label: string]> = [
   ["microsoft", "Microsoft"],
 ];
 
+export interface SignInMethod {
+  id: string;
+  label: string;
+}
+
 /** Fixed order, each once; a provider this app doesn't know is left out
  *  rather than shown as a raw id. */
-export function signInMethodLabels(providerIds: readonly string[]): string[] {
+export function signInMethods(providerIds: readonly string[]): SignInMethod[] {
   const have = new Set(providerIds);
-  return LABELS.filter(([id]) => have.has(id)).map(([, label]) => label);
+  return LABELS.filter(([id]) => have.has(id)).map(([id, label]) => ({ id, label }));
+}
+
+export function signInMethodLabels(providerIds: readonly string[]): string[] {
+  return signInMethods(providerIds).map((m) => m.label);
 }

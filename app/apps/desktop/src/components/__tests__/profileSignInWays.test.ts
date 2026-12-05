@@ -37,6 +37,12 @@ afterEach(async () => {
   host.remove();
 });
 
+const shown = () =>
+  [...(row()?.querySelectorAll(".profile-signin-way") ?? [])].map((li) => ({
+    label: li.textContent,
+    logo: li.querySelector("svg") !== null,
+  }));
+
 const row = () =>
   [...host.querySelectorAll(".profile-row")].find((r) => r.querySelector(".profile-row-title")?.textContent === "Sign-in");
 
@@ -44,8 +50,23 @@ it("lists every way in, in plain words", async () => {
   ways.next = ["microsoft", "credential"];
   useStore.setState({ session: session("u1") } as never);
   await act(async () => root.render(createElement(ProfileTab)));
-  expect(row()?.textContent).toContain("Password, Microsoft");
+  expect(shown()).toEqual([
+    { label: "Password", logo: true },
+    { label: "Microsoft", logo: true },
+  ]);
   expect(row()?.textContent).toContain("The ways you can sign in to this account.");
+});
+
+it("shows each way with its own logo", async () => {
+  ways.next = ["google", "microsoft", "credential", "github"];
+  useStore.setState({ session: session("u7") } as never);
+  await act(async () => root.render(createElement(ProfileTab)));
+  expect(shown().map((s) => s.label)).toEqual(["Password", "Google", "Microsoft"]);
+  const fills = [...row()!.querySelectorAll(".profile-signin-way svg")].map((svg) =>
+    [...svg.querySelectorAll("path")].map((p) => p.getAttribute("fill")).filter(Boolean).join(" "),
+  );
+  expect(fills[1]).toContain("#4285F4"); // Google's blue
+  expect(fills[2]).toBe("#F25022 #7FBA00 #00A4EF #FFB900"); // Microsoft's four squares
 });
 
 it("shows nothing when the server can't say (no guessing)", async () => {

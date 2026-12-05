@@ -49,7 +49,9 @@ import {
 } from "../lib/appearanceSettings";
 import type { EditorMeasure } from "../lib/prefs";
 import { CheckIcon } from "./CheckIcon";
-import { signInMethodLabels } from "../lib/auth/signInMethods";
+import { signInMethods, type SignInMethod } from "../lib/auth/signInMethods";
+import { SIGN_IN_GLYPHS } from "./SignInGlyphs";
+import "./signInWays.css";
 
 /**
  * Account settings — a centered modal over the app (sibling to Vault settings,
@@ -255,14 +257,14 @@ export function ProfileTab() {
 
   // The ways this account can sign in (Password, Google, Microsoft). Nothing
   // shows when the server can't say. Re-read when the account changes.
-  const [signInWays, setSignInWays] = useState<string[] | null>(null);
+  const [signInWays, setSignInWays] = useState<SignInMethod[] | null>(null);
   const userId = session?.user.id;
   useEffect(() => {
     if (!userId) return;
     let live = true;
     setSignInWays(null);
     void authManager.api.signInMethods().then((ids) => {
-      if (live) setSignInWays(ids === null ? null : signInMethodLabels(ids));
+      if (live) setSignInWays(ids === null ? null : signInMethods(ids));
     });
     return () => {
       live = false;
@@ -443,7 +445,17 @@ export function ProfileTab() {
             </div>
             <div className="profile-row-control">
               <div className="profile-email">
-                <span className="profile-email-value">{signInWays.join(", ")}</span>
+                <ul className="profile-signin-ways">
+                  {signInWays.map(({ id, label }) => {
+                    const Glyph = SIGN_IN_GLYPHS[id];
+                    return (
+                      <li key={id} className="profile-signin-way">
+                        {Glyph && <Glyph size={14} />}
+                        <span>{label}</span>
+                      </li>
+                    );
+                  })}
+                </ul>
               </div>
             </div>
           </div>
