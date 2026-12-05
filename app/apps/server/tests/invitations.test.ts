@@ -255,14 +255,35 @@ describe("invitation emails + landing page", () => {
     expect(rows[0]).toEqual({ role: "member", v: false });
   });
 
-  it("opening the invite link confirms the address", async () => {
+  it("accepting by the invite link leaves the address unconfirmed (anyone owning a vault holds its ids)", async () => {
     const owner = await signUp("owner@inv8.io");
     const org = await createOrg(owner, "Acme", "acme-inv8");
     const inv = await invite(owner, org.id, "new@inv8.io");
     const tee = await signUp("new@inv8.io");
     await auth.api.acceptInvitation({ headers: bearerHeaders(tee), body: { invitationId: inv.id } });
     const { rows } = await pool.query<{ v: boolean }>('SELECT "emailVerified" AS v FROM "user" WHERE id = $1', [tee.userId]);
-    expect(rows[0].v).toBe(true);
+    expect(rows[0].v).toBe(false);
+    const { rows: m } = await pool.query('SELECT 1 FROM member WHERE "userId" = $1 AND "organizationId" = $2', [tee.userId, org.id]);
+    expect(m).toHaveLength(1);
+  });
+
+  it("accepting an invitation to your own vault confirms nothing for other vaults' invitations", async () => {
+    // Someone signs up with another person's address (unconfirmed), invites that
+    // address to a vault they made themselves and accepts by id: the invitation
+    // a real vault sent that address must still not reach them.
+    const owner = await signUpConfirmed("owner@inv11.io");
+    const realOrg = await createOrg(owner, "Real", "real-inv11");
+    const realInv = await invite(owner, realOrg.id, "victim@inv11.io", "admin");
+    const squatter = await signUp("victim@inv11.io");
+    // A vault of their own, made with a second account they control.
+    const helper = await signUpConfirmed("helper@inv11.io");
+    const helperOrg = await createOrg(helper, "Helper", "helper-inv11");
+    const helperInv = await invite(helper, helperOrg.id, "victim@inv11.io");
+    await auth.api.acceptInvitation({ headers: bearerHeaders(squatter), body: { invitationId: helperInv.id } });
+    const mine = (await (await app.request("/api/invitations/mine", { headers: authHeaders(squatter) })).json()) as Array<{ id: string }>;
+    expect(mine.map((i) => i.id)).not.toContain(realInv.id);
+    const res = await join(squatter, await joinCode(owner));
+    expect(await res.json()).toMatchObject({ role: "member" });
   });
 
   it("a new join code stops the old one; members stay; only owners and admins may make one", async () => {
