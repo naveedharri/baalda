@@ -77,10 +77,10 @@ export function setUserEventPublisher(fn: ((userId: string, event: UserEvent) =>
 }
 
 /** The account (if any) that `email` signs in as. */
-async function userIdForEmail(email: string): Promise<string | null> {
+async function userIdForEmail(email: string, opts: { confirmed?: boolean } = {}): Promise<string | null> {
   const { rows } = await pool.query<{ id: string }>(
-    `SELECT id FROM "user" WHERE lower(email) = lower($1) LIMIT 1`,
-    [email],
+    `SELECT id FROM "user" WHERE lower(email) = lower($1) AND ($2::boolean IS NOT TRUE OR "emailVerified") LIMIT 1`,
+    [email, opts.confirmed ?? false],
   );
   return rows[0]?.id ?? null;
 }
@@ -100,7 +100,8 @@ export async function announceInvitation(args: {
 }): Promise<void> {
   if (!publisher) return;
   try {
-    const userId = await userIdForEmail(args.email);
+    // Only to an account that confirmed this address (as /invitations/mine).
+    const userId = await userIdForEmail(args.email, { confirmed: true });
     if (!userId) return;
     publisher(userId, {
       t: "invitation",

@@ -1,3 +1,4 @@
+import { pool } from "../../src/db/pool.js";
 import { auth } from "../../src/auth/auth.js";
 
 export interface TestUser {
@@ -21,6 +22,17 @@ export async function signUp(
   if (!token) throw new Error("signUp: no set-auth-token header");
   const body = (await res.json()) as { user: { id: string } };
   return { userId: body.user.id, email, token };
+}
+
+/** Mark an account's email as confirmed (as the confirm-email link does). */
+export async function confirmEmail(user: TestUser): Promise<TestUser> {
+  await pool.query('UPDATE "user" SET "emailVerified" = true WHERE id = $1', [user.userId]);
+  return user;
+}
+
+/** Sign up, then confirm the email: someone who proved the address is theirs. */
+export async function signUpConfirmed(email: string, password?: string, name?: string): Promise<TestUser> {
+  return confirmEmail(await signUp(email, password, name));
 }
 
 /** Sign in an existing user and return a fresh bearer token. */

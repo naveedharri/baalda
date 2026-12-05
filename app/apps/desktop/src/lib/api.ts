@@ -2662,8 +2662,9 @@ export class ApiClient {
    * Our own `/api/invitations/mine` FIRST, Better Auth's route only as a 404
    * fallback for an older self-hosted server. Better Auth's
    * `list-user-invitations` answers 403 for any user whose email isn't
-   * verified — which is every password sign-up — so the in-app invite inbox was
-   * silently empty for exactly the people who most needed it.
+   * verified. Ours lists them only for a confirmed address too (anyone can
+   * sign up with any address); an unconfirmed one gets an empty list and
+   * joins through the emailed link, which confirms it.
    */
   async listUserInvitations(): Promise<Invitation[]> {
     try {

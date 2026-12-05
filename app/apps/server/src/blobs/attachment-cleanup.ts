@@ -28,6 +28,18 @@ type Queryable = {
   query: <R = Record<string, unknown>>(sql: string, params?: unknown[]) => Promise<{ rows: R[] }>;
 };
 
+/**
+ * SQL: the `attachments/` blob aliased `b` is waiting to be removed (queued by
+ * a purge and used by no live note). Nobody may list, search or download it
+ * until the clean-up has run, not even someone who reads every item.
+ */
+export const AWAITING_REMOVAL = (b: string) => `EXISTS (
+  SELECT 1 FROM attachment_cleanup q
+   WHERE q.vault_id = ${b}.vault_id AND q.rel_path = lower(${b}.rel_path)
+     AND NOT EXISTS (
+       SELECT 1 FROM blob_refs r JOIN notes n ON n.id = r.doc_id AND n.deleted_at IS NULL
+        WHERE r.vault_id = q.vault_id AND r.rel_path = q.rel_path))`;
+
 /** The extractor version whose references a cleanup may trust. */
 export const BLOB_REFS_VERSION = 3;
 

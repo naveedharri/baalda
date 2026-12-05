@@ -162,8 +162,13 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   access you pick is applied the moment they accept. Invitations expire after 7 days.
   On a server with email configured (the managed service does) the invitee gets an email with a
   link that opens Baalda on the invitation; otherwise People and access shows a **Copy link** for each
-  pending invitation to paste into chat. Someone invited by email who uses the join code instead
-  ends up in exactly the same place, with the invited role.
+  pending invitation to paste into chat. An invitation also shows inside the app, but only once the
+  person's email address is confirmed (Google and Microsoft sign-ins are; a password sign-up confirms
+  through the email Baalda sends, or by opening the invite link, which always works). Someone invited
+  by email who confirmed their address and uses the join code instead ends up in exactly the same
+  place, with the invited role; with an unconfirmed address the code gives what it gives anyone.
+  Only owners and admins see the list of waiting invitations. After too many wrong join codes in a
+  row, Baalda asks the person to wait a few minutes before trying again.
 - **Roles**: owner, admin, member.
 - **Leaving a vault** (members and admins): Account Settings → Vaults → **Leave** on the vault, then
   confirm. Access ends on all your devices at once, the vault disappears from your switcher and

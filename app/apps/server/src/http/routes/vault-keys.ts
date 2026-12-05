@@ -39,7 +39,7 @@ import {
 } from "../../crypto/conversion.js";
 import { orgRole, vaultOrg } from "../../permissions/lookup.js";
 import { announceUserMessagesChanged } from "../../messages/events.js";
-import { getSession } from "../session.js";
+import { getSession, emailConfirmed } from "../session.js";
 import {
   PASSWORD_UNLOCK_OFF,
   accountKeyPepper,
@@ -622,6 +622,9 @@ export function createVaultKeyRoutes(): Hono {
     const vaultId = c.req.param("vaultId");
     const member = await membership(vaultId, session.userId);
     if (!member) return c.json({ error: "Unknown vault" }, 404);
+    // Matched by address, so only for an address the account confirmed
+    // (opening the invite link confirms it).
+    if (!(await emailConfirmed(session.userId))) return c.json({ wraps: [] });
     const { rows } = await pool.query<{ invitation_id: string; generation: number; wrapped_vk: Buffer }>(
       `SELECT ivk.invitation_id, ivk.generation, ivk.wrapped_vk
          FROM invitation_vault_keys ivk

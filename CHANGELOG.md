@@ -28,6 +28,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   level, also set in Account Settings → Appearance → Zoom.
 
 ### Fixed
+- **Security fixes.** Invitations and join codes are harder to misuse, and content hidden from someone stays out
+  of their reach in more places (attachments, Trash and diagrams in notes).
 - **Dashboards keep answering on big vaults (#437).** A dashboard that asked many things at once was refused
   ("Too many pending requests"), and one stuck answer could block every later one. Now every question is answered,
   requests past 20 wait their turn instead of being refused, and a stuck one is answered with an error before the page

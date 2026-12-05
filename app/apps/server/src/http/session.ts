@@ -1,5 +1,6 @@
 import type { Context } from "hono";
 import { auth } from "../auth/auth.js";
+import { pool } from "../db/pool.js";
 
 export interface SessionInfo {
   userId: string;
@@ -22,6 +23,17 @@ export async function getSession(c: Context): Promise<SessionInfo | null> {
       (result.session as { activeOrganizationId?: string | null } | undefined)
         ?.activeOrganizationId ?? null,
   };
+}
+
+/**
+ * Has this account shown it owns its email address (the confirm-email link,
+ * Google, a verified Microsoft sign-in, or an invite link it opened)? Read from
+ * the database, never a cached session. Only a confirmed address may claim
+ * what was sent to it: the invitations waiting for it, or an invited role.
+ */
+export async function emailConfirmed(userId: string): Promise<boolean> {
+  const { rows } = await pool.query<{ v: boolean }>('SELECT "emailVerified" AS v FROM "user" WHERE id = $1', [userId]);
+  return rows[0]?.v === true;
 }
 
 /** Throwing guard for routes that require auth. */

@@ -491,6 +491,14 @@ export const auth = betterAuth({
         },
         afterAcceptInvitation: async (data) => {
           await attributeMembershipEvent(data.member.id, "insert", data.user.id);
+          // The invitation id only ever reaches the invited inbox, and accept
+          // checked its address against this account's: that confirms it.
+          await authPool
+            .query(`UPDATE "user" SET "emailVerified" = true WHERE id = $1 AND lower(email) = lower($2) AND NOT "emailVerified"`, [
+              data.user.id,
+              data.invitation.email,
+            ])
+            .catch((err) => console.error("[invitations] confirming email on accept failed:", (err as Error).message));
           // An invite that chose nothing (an older app) keeps giving the vault's
           // old team level (2026-11-27). Read before the choices are consumed.
           const chose = await invitationHadChoice([data.invitation.id]).catch(() => true);
