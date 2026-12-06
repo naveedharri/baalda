@@ -278,12 +278,14 @@ describe("Team plan copy", () => {
     expect(FREE_PLAN_LACKS).toContain("Standalone file sync");
     expect(TEAM_BENEFITS).toEqual([
       "Unlimited people, one seat each",
+      "Unlimited agent accounts",
       "Unlimited synced vaults",
       "Standalone file sync",
       "Priority support",
     ]);
     expect(FREE_PLAN_INCLUDES).toEqual([
       "2 people",
+      "1 agent account",
       "1 synced vault",
       "Unlimited notes and attachments",
       "MCP for your AI tools",

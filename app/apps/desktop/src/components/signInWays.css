@@ -1,0 +1,19 @@
+/* Account Settings → Profile → Sign-in: each way to sign in with its mark. */
+.profile-signin-ways {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-4);
+  margin: 0;
+  padding: 6px 0;
+  list-style: none;
+}
+.profile-signin-way {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.profile-signin-way svg {
+  flex: none;
+}

@@ -4,7 +4,7 @@ import { config } from "../../config.js";
 import { emailEnabled, sendMail } from "../../email/mailer.js";
 import { invitationEmail } from "../../email/templates.js";
 import { orgRole } from "../../permissions/lookup.js";
-import { getSession } from "../session.js";
+import { getSession, emailConfirmed } from "../session.js";
 import {
   invitationJson,
   invitationState,
@@ -27,9 +27,11 @@ import { redactAddresses } from "../../invitations/sweep.js";
  *  - GET /api/invitations/mine (session) — pending invitations addressed to the
  *    signed-in user's email. Better Auth's `list-user-invitations` exists for
  *    this but answers 403 for any user whose email is not verified — which was
- *    every password sign-up — so the in-app invite inbox was silently empty for
- *    almost everyone. Membership actions still go through Better Auth (accept
- *    checks the invitation's email against the session's).
+ *    every password sign-up. Ours lists them only for a CONFIRMED address too
+ *    (anyone can sign up with any address); an unconfirmed one gets [] and
+ *    uses the invite link, which confirms it on accept (auth.ts). Membership
+ *    actions still go through Better Auth (accept checks the invitation's
+ *    email against the session's).
  *
  *  - POST /api/invitations/:id/send (owner/admin) — email the invitation link
  *    and REPORT the outcome: 200 { sent: true }, 502 { error: "send_failed",
@@ -52,6 +54,9 @@ const ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 invitationRoutes.get("/invitations/mine", async (c) => {
   const session = await getSession(c);
   if (!session) return c.json({ error: "Authentication required" }, 401);
+  // Anyone can sign up with any address: until it is confirmed, the
+  // invitations sent to it reach them only through the link in the email.
+  if (!(await emailConfirmed(session.userId))) return c.json([]);
   const rows = await listPendingInvitationsFor(pool, session.email);
   return c.json(rows.map(invitationJson));
 });

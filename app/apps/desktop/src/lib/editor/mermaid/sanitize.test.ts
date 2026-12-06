@@ -71,8 +71,10 @@ describe("sanitizeMermaidSvg", () => {
     const anchors = Array.from(parse(out).querySelectorAll("a"));
     expect(anchors[0].getAttribute("href")).toBeNull();
     expect(anchors[1].getAttribute("xlink:href")).toBeNull();
-    // A real link survives: mermaid emits those for `click … href` directives.
-    expect(anchors[2].getAttribute("href")).toBe("https://example.com");
+    // A real link (mermaid emits those for `click … href`) opens outside the
+    // app: its address moves to data-href, never a live href on this window.
+    expect(anchors[2].getAttribute("href")).toBeNull();
+    expect(anchors[2].getAttribute("data-href")).toBe("https://example.com");
   });
 
   it("drops a data:text/html URL but keeps a data: image", () => {
@@ -101,5 +103,32 @@ describe("sanitizeMermaidSvg", () => {
     expect(div.getAttribute("onclick")).toBeNull();
     expect(div.getAttribute("style")).toBe("color:red");
     expect(out.toLowerCase()).not.toContain("bad()");
+  });
+
+  it("never leaves a link that would take the app window to another page", () => {
+    const out = parse(
+      sanitizeMermaidSvg(
+        '<svg><a href="https://evil.test/login"><text>x</text></a><a xlink:href="http://evil.test"><text>y</text></a><a href="#node-1"><text>z</text></a></svg>',
+      ),
+    );
+    const links = Array.from(out.querySelectorAll("a"));
+    expect(links[0].hasAttribute("href")).toBe(false);
+    expect(links[0].getAttribute("data-href")).toBe("https://evil.test/login");
+    expect(links[1].hasAttribute("xlink:href")).toBe(false);
+    expect(links[2].getAttribute("href")).toBe("#node-1");
+  });
+
+  it("drops SVG animation, forms and navigating attributes", () => {
+    const out = parse(
+      sanitizeMermaidSvg(
+        '<svg><a><set attributeName="href" to="https://evil.test"/><animate attributeName="href" values="https://evil.test"/></a><g target="_top" ping="https://evil.test"></g></svg><form action="https://evil.test"><button formaction="https://evil.test">go</button></form>',
+      ),
+    );
+    expect(out.getElementsByTagName("set").length).toBe(0);
+    expect(out.getElementsByTagName("animate").length).toBe(0);
+    expect(out.querySelector("form")).toBeNull();
+    expect(out.querySelector("g")!.hasAttribute("target")).toBe(false);
+    expect(out.querySelector("g")!.hasAttribute("ping")).toBe(false);
+    expect(out.querySelector("[formaction]")).toBeNull();
   });
 });

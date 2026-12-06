@@ -50,8 +50,7 @@ export async function accountUsage(db: Queryable, accountId: string): Promise<Ac
       ORDER BY bao.attached_at, o.id`,
     [accountId],
   );
-  // People and agent accounts (#435) apart: on Team an agent takes a seat
-  // (the plan's `seatsUsed` says so); here they are listed separately.
+  // People and agent accounts (#435) apart: an agent never takes a seat.
   const { rows: people } = await db.query<{ n: number; a: number }>(
     `SELECT count(DISTINCT m."userId") FILTER (WHERE a.user_id IS NULL)::int AS n,
             count(DISTINCT m."userId") FILTER (WHERE a.user_id IS NOT NULL AND a.draft_since IS NULL)::int AS a

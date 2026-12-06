@@ -7,7 +7,7 @@ import { effectivePermission } from "../src/permissions/resolver.js";
 import { canCreateIn, vaultRootWritable } from "../src/permissions/http-gates.js";
 import { listDeletedReadableDocsInVault } from "../src/permissions/vault-docs.js";
 import { recordingAppDeps } from "./helpers/app.js";
-import { authHeaders, createOrg, signUp, type TestUser } from "./helpers/auth.js";
+import { authHeaders, createOrg, signUp, type TestUser, signUpConfirmed } from "./helpers/auth.js";
 import { resetDb } from "./helpers/db.js";
 import { sealVault, seedFolder, seedLock, seedMember, seedNote, seedVault, seedVaultGrant } from "./helpers/seed.js";
 
@@ -314,7 +314,7 @@ describe("access groups: write gates", () => {
     expect(await effectivePermission(dan.userId, notes.open)).toBe("edit");
 
     // An invited person who joins by code gets their invitation's choices, not the code's.
-    const eve = await signUp("eve@groups-http.test");
+    const eve = await signUpConfirmed("eve@groups-http.test");
     expect((await call(owner, "POST", `/api/orgs/${org}/invitations`, { emails: ["eve@groups-http.test"] })).status).toBe(200);
     expect((await call(eve, "POST", "/api/orgs/join", { code: got.code })).status).toBe(200);
     const eveIn = await pool.query("SELECT 1 FROM access_group_members WHERE group_id = $1 AND user_id = $2", [groupId, eve.userId]);

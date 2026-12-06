@@ -5,7 +5,8 @@ import { pool } from "../../db/pool.js";
 import { orgRole } from "../../permissions/lookup.js";
 import { nextAccessRevision } from "../../permissions/access-management.js";
 import { forgetMemberKeys } from "../../crypto/member-keys.js";
-import { getSession } from "../session.js";
+import { getSession, emailConfirmed } from "../session.js";
+import { callerAddress, joinCodeWaitSeconds, recordWrongJoinCode } from "../../members/join-code-guard.js";
 import { canAddMember } from "../../billing/entitlements.js";
 import { checkJoinSeat, seatRefusalBody, teamModel } from "../../billing/plan.js";
 import {
@@ -644,6 +645,35 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
     return c.json({ level: rows[0].access_level });
   });
 
+  // Replace the join code (owner/admin): the old code stops working at once.
+  // People who joined stay; the code's level and groups stay with it. The key
+  // part a desktop added to the old code goes with it (migration 084 trigger).
+  orgRoutes.post("/orgs/:orgId/join-code/rotate", async (c) => {
+    const session = await getSession(c);
+    if (!session) return c.json({ error: "Authentication required" }, 401);
+    const orgId = c.req.param("orgId");
+    const role = await orgRole(orgId, session.userId);
+    if (!role) return c.json({ error: "Unknown vault" }, 404);
+    if (role !== "owner" && role !== "admin") {
+      return c.json({ error: "access_manager_required", message: "Only owners and admins can change this" }, 403);
+    }
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const code = generateCode();
+      try {
+        const { rows } = await pool.query<{ code: string }>(
+          `INSERT INTO org_join_codes (organization_id, code) VALUES ($1, $2)
+           ON CONFLICT (organization_id) DO UPDATE SET code = EXCLUDED.code, created_at = now()
+           RETURNING code`,
+          [orgId, code],
+        );
+        return c.json({ code: rows[0]!.code });
+      } catch (err) {
+        if ((err as { code?: string }).code !== "23505") throw err;
+      }
+    }
+    return c.json({ error: "Could not make a new join code" }, 500);
+  });
+
   // Redeem a join code: join the vault as a 'member' (idempotent).
   orgRoutes.post("/orgs/join", async (c) => {
     const session = await getSession(c);
@@ -656,6 +686,14 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
     const code = typeof body.code === "string" ? body.code.trim().split("-")[0].trim().toUpperCase() : "";
     if (!code) return c.json({ error: "code is required" }, 400);
 
+    const ip = callerAddress(c.req.raw.headers);
+    const wait = joinCodeWaitSeconds(session.userId, ip);
+    if (wait > 0) {
+      c.header("Retry-After", String(wait));
+      const message = "Too many wrong codes. Please wait a few minutes and try again.";
+      return c.json({ error: message, message, code: "rate_limited", retryAfter: wait }, 429);
+    }
+
     const { rows } = await pool.query<{ organization_id: string; name: string }>(
       `SELECT j.organization_id, o.name
          FROM org_join_codes j JOIN organization o ON o.id = j.organization_id
@@ -663,7 +701,10 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
       [code],
     );
     const target = rows[0];
-    if (!target) return c.json({ error: "Unknown join code" }, 404);
+    if (!target) {
+      recordWrongJoinCode(session.userId, ip);
+      return c.json({ error: "Unknown join code" }, 404);
+    }
 
     const organizationId = target.organization_id;
     if (await orgRole(organizationId, session.userId)) {
@@ -677,13 +718,17 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
     // is an admin), the invitation is marked accepted so it stops showing as
     // "pending" in Members and stops holding a seat, and the seat cap is not
     // re-checked — their seat was already counted when the invitation was made.
-    const invited = await pool.query<{ id: string; role: string | null; live: boolean }>(
-      `SELECT id, role, ("expiresAt" > now()) AS live
-         FROM invitation
-        WHERE "organizationId" = $1 AND lower(email) = lower($2) AND status = 'pending'
-        ORDER BY "createdAt" DESC`,
-      [organizationId, session.email],
-    );
+    // Only for a CONFIRMED address: anyone can sign up with any address, and
+    // an unconfirmed joiner is just someone with the code.
+    const invited = (await emailConfirmed(session.userId))
+      ? await pool.query<{ id: string; role: string | null; live: boolean }>(
+          `SELECT id, role, ("expiresAt" > now()) AS live
+             FROM invitation
+            WHERE "organizationId" = $1 AND lower(email) = lower($2) AND status = 'pending'
+            ORDER BY "createdAt" DESC`,
+          [organizationId, session.email],
+        )
+      : { rows: [] as { id: string; role: string | null; live: boolean }[] };
     const liveInvite = invited.rows.find((r) => r.live);
     const role = liveInvite?.role === "admin" ? "admin" : "member";
 

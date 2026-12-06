@@ -1,4 +1,4 @@
-//! Loopback listener for desktop Google sign-in (spec 04 §7).
+//! Loopback listener for desktop Google / Microsoft sign-in (spec 04 §7).
 //!
 //! Google consent can't redirect into the Tauri webview, so it runs in the
 //! system browser and lands on a short-lived `http://127.0.0.1:<port>/…` URL
@@ -131,10 +131,11 @@ pub async fn google_oauth_await(state: State<'_, AppState>) -> AppResult<String>
 
     match recv {
         Ok(Ok(code)) => Ok(code),
-        Ok(Err(msg)) => Err(AppError::new(format!("Google sign-in failed: {msg}"))),
-        Err(RecvTimeoutError::Timeout) => Err(AppError::new("Google sign-in timed out")),
+        // The UI keys its wording off "Sign-in failed: <code>" (signInErrorCopy.ts).
+        Ok(Err(msg)) => Err(AppError::new(format!("Sign-in failed: {msg}"))),
+        Err(RecvTimeoutError::Timeout) => Err(AppError::new("Sign-in timed out")),
         Err(RecvTimeoutError::Disconnected) => {
-            Err(AppError::new("Google sign-in was interrupted"))
+            Err(AppError::new("Sign-in was interrupted"))
         }
     }
 }

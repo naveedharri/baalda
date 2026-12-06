@@ -1,28 +1,64 @@
 import { describe, expect, it } from "vitest";
-import { GOOGLE_NO_PASSWORD_HINT, signInErrorCopy } from "../signInErrorCopy";
+import { noPasswordHint, signInErrorCopy, socialSignInErrorMessage } from "../signInErrorCopy";
 
 describe("signInErrorCopy", () => {
   it("shows only the main sentence on the first failure", () => {
-    expect(signInErrorCopy("Invalid email or password", { googleEnabled: true, attempts: 1 })).toEqual({
+    expect(signInErrorCopy("Invalid email or password", { socialLabels: ["Google"], attempts: 1 })).toEqual({
       message: "Invalid email or password.",
       hint: null,
     });
   });
 
-  it("adds the Google hint from the second failure for the same email", () => {
-    expect(signInErrorCopy("Invalid email or password", { googleEnabled: true, attempts: 2 }).hint).toBe(
-      GOOGLE_NO_PASSWORD_HINT,
+  it("adds the hint from the second failure for the same email", () => {
+    expect(signInErrorCopy("Invalid email or password", { socialLabels: ["Google"], attempts: 2 }).hint).toBe(
+      "Signed up with Google? Use Continue with Google, or reset your password.",
     );
   });
 
-  it("never shows the Google hint when Google sign-in is not offered", () => {
-    expect(signInErrorCopy("Invalid email or password", { googleEnabled: false, attempts: 5 }).hint).toBeNull();
+  it("names every sign-in this server offers, and only those", () => {
+    expect(noPasswordHint(["Microsoft"])).toBe(
+      "Signed up with Microsoft? Use Continue with Microsoft, or reset your password.",
+    );
+    expect(noPasswordHint(["Google", "Microsoft"])).toBe(
+      "Signed up with Google or Microsoft? Use that button, or reset your password.",
+    );
+  });
+
+  it("never shows the hint when no Google or Microsoft sign-in is offered", () => {
+    expect(signInErrorCopy("Invalid email or password", { socialLabels: [], attempts: 5 }).hint).toBeNull();
   });
 
   it("passes other errors through unchanged", () => {
-    expect(signInErrorCopy("Network error", { googleEnabled: true, attempts: 3 })).toEqual({
+    expect(signInErrorCopy("Network error", { socialLabels: ["Google"], attempts: 3 })).toEqual({
       message: "Network error",
       hint: null,
     });
+  });
+});
+
+describe("socialSignInErrorMessage", () => {
+  it("explains the refusals the server forwards", () => {
+    expect(socialSignInErrorMessage("Sign-in failed: account_not_linked", "Microsoft")).toMatch(
+      /already has a Baalda account/,
+    );
+    expect(socialSignInErrorMessage("Sign-in failed: signup_disabled", "Microsoft")).toMatch(
+      /New accounts are turned off/,
+    );
+    expect(socialSignInErrorMessage("Sign-in failed: email_not_found", "Microsoft")).toBe(
+      "Microsoft didn't share your email address. Ask your IT team, or sign in another way.",
+    );
+    expect(socialSignInErrorMessage("Sign-in failed: access_denied", "Google")).toMatch(/cancelled/);
+  });
+
+  it("covers a timeout and anything unknown with plain sentences", () => {
+    expect(socialSignInErrorMessage("Sign-in timed out", "Google")).toBe(
+      "The browser didn't finish signing in. Try again.",
+    );
+    expect(socialSignInErrorMessage("Sign-in failed: unknown", "Google")).toBe(
+      "Sign-in didn't go through. Try again.",
+    );
+    expect(socialSignInErrorMessage("oauth: no listen in progress", "Google")).toBe(
+      "Sign-in didn't go through. Try again.",
+    );
   });
 });

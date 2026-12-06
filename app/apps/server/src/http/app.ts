@@ -308,6 +308,30 @@ export function createApp(deps: AppDeps): Hono {
     }),
   );
 
+  // Baseline safety headers on everything this server answers, where a route
+  // did not set its own: no type sniffing, no address of our pages (a reset
+  // link carries its token) sent to other sites, and no framing of our pages
+  // (sign-in and consent screens) by another site. Shared note pages (/p/*)
+  // set their own and may be embedded. `same-origin`, not `no-referrer`: under
+  // no-referrer a browser sends `Origin: null` on a same-origin form POST, and
+  // Better Auth refuses that.
+  app.use("*", async (c, next) => {
+    await next();
+    const add = (name: string, value: string) => {
+      if (c.res.headers.has(name)) return;
+      try {
+        c.res.headers.set(name, value);
+      } catch {
+        // An immutable Response (Response.redirect): copy it once, then set.
+        c.res = new Response(c.res.body, c.res);
+        c.res.headers.set(name, value);
+      }
+    };
+    add("X-Content-Type-Options", "nosniff");
+    add("Referrer-Policy", "same-origin");
+    if (!c.req.path.startsWith("/p/")) add("X-Frame-Options", "DENY");
+  });
+
   // Response compression for the JSON API. The registry listings are what make
   // this worth having: GET /api/notes for a several-hundred-note vault is a few
   // hundred KB of highly repetitive JSON, and it is on the critical path of every
@@ -379,6 +403,8 @@ export function createApp(deps: AppDeps): Hono {
         MORE_FILE_TYPES_FEATURE,
         SYNC_FOLDER_SWITCHES_FEATURE,
         BAALDAIGNORE_FEATURE,
+        // `POST /api/orgs/:orgId/join-code/rotate`: a new code, the old one stops.
+        "join-code-rotate",
         // Client-held vault keys (W3), only while BAALDA_VAULT_KEYS is on.
         ...(vaultKeysEnabled() ? [VAULT_KEYS_FEATURE] : []),
       ],
@@ -489,6 +515,14 @@ export function createApp(deps: AppDeps): Hono {
     }
     return res;
   });
+  /** Is this user an owner or admin of the vault? */
+  const managesOrg = async (orgId: string, userId: string): Promise<boolean> =>
+    (
+      await pool.query(
+        `SELECT 1 FROM member WHERE "organizationId" = $1 AND "userId" = $2 AND role IN ('owner', 'admin')`,
+        [orgId, userId],
+      )
+    ).rows.length > 0;
   // The roster older screens read (Better Auth's list-members) leaves out an
   // agent still being set up (#435), like the members overview. Untouched
   // (the same response) whenever there is none, which is nearly always.
@@ -517,6 +551,29 @@ export function createApp(deps: AppDeps): Hono {
     return new Response(JSON.stringify(next), { status: res.status, headers });
   });
 
+  // Invitation ids are what an invite link carries, so only owners and admins
+  // may list them. Anyone can sign up with any address: a member who joined by
+  // code under an invitee's unconfirmed address must not read the id there.
+  app.get("/api/auth/organization/list-invitations", async (c) => {
+    const session = await getSession(c);
+    const orgId = c.req.query("organizationId") ?? session?.activeOrganizationId ?? null;
+    if (session && (!orgId || !(await managesOrg(orgId, session.userId)))) {
+      return c.json({ message: "Only an owner or admin can see invitations", code: "access_manager_required" }, 403);
+    }
+    return auth.handler(c.req.raw);
+  });
+  app.get("/api/auth/organization/get-full-organization", async (c) => {
+    const res = await auth.handler(c.req.raw);
+    if (!res.ok) return res;
+    const body = (await res.clone().json().catch(() => null)) as { id?: unknown; invitations?: unknown } | null;
+    if (!body || typeof body.id !== "string" || !Array.isArray(body.invitations) || body.invitations.length === 0) return res;
+    const session = await getSession(c);
+    if (session && (await managesOrg(body.id, session.userId))) return res;
+    const headers = new Headers(res.headers);
+    headers.delete("content-length");
+    return new Response(JSON.stringify({ ...body, invitations: [] }), { status: res.status, headers });
+  });
+
   app.on(["GET", "POST"], "/api/auth/*", async (c) => {
     // OAuth connector tokens are stored as hashes (W3): the token endpoint is
     // wrapped, and Better Auth's HTTP session probe (which would accept a
@@ -536,6 +593,18 @@ export function createApp(deps: AppDeps): Hono {
       return c.json({ error: "leave_not_supported_here", message: "Leave a vault with POST /api/orgs/:orgId/leave." }, 403);
     }
     const session = await getSession(c);
+    // Someone already in the vault never accepts an invitation into it.
+    if (session && c.req.path === "/api/auth/organization/accept-invitation") {
+      const body = (await c.req.raw.clone().json().catch(() => null)) as { invitationId?: unknown } | null;
+      if (typeof body?.invitationId === "string") {
+        const { rows } = await pool.query(
+          `SELECT 1 FROM invitation i JOIN member m ON m."organizationId" = i."organizationId" AND m."userId" = $2
+            WHERE i.id = $1`,
+          [body.invitationId, session.userId],
+        );
+        if (rows.length) return c.json({ message: "You are already in this vault", code: "already_member" }, 400);
+      }
+    }
     const response = await auditRequestActor.run(session?.userId ?? null, () => auth.handler(c.req.raw));
     // Better Auth's leave endpoint bypasses its afterRemoveMember hook.
     if (session && response.ok && c.req.path === "/api/auth/organization/leave") {

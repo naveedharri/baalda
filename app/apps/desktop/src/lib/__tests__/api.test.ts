@@ -238,7 +238,9 @@ describe("ApiClient against a mocked fetch", () => {
     const api = new ApiClient({ baseUrl: "http://localhost:3010", fetchImpl: impl });
     expect(await api.getAuthMethods()).toEqual({
       emailPassword: true,
+      passwordSignUp: true,
       google: false,
+      microsoft: false,
       passwordReset: false,
       invitationEmail: false,
       bugReport: false,
@@ -250,9 +252,12 @@ describe("ApiClient against a mocked fetch", () => {
     // password reset must not be offered as one that can send the email.
     const { impl } = fakeFetch(() => ({ json: { emailPassword: true, google: true } }));
     const api = new ApiClient({ baseUrl: "http://localhost:3010", fetchImpl: impl });
+    // It never said passwordSignUp, and it takes sign-ups; it has no Microsoft.
     expect(await api.getAuthMethods()).toEqual({
       emailPassword: true,
+      passwordSignUp: true,
       google: true,
+      microsoft: false,
       passwordReset: false,
       invitationEmail: false,
       bugReport: false,
@@ -263,7 +268,9 @@ describe("ApiClient against a mocked fetch", () => {
     const { impl } = fakeFetch(() => ({
       json: {
         emailPassword: true,
+        passwordSignUp: false,
         google: false,
+        microsoft: true,
         passwordReset: true,
         invitationEmail: true,
         bugReport: true,
@@ -272,7 +279,9 @@ describe("ApiClient against a mocked fetch", () => {
     const api = new ApiClient({ baseUrl: "http://localhost:3010", fetchImpl: impl });
     expect(await api.getAuthMethods()).toEqual({
       emailPassword: true,
+      passwordSignUp: false,
       google: false,
+      microsoft: true,
       passwordReset: true,
       invitationEmail: true,
       bugReport: true,
@@ -429,9 +438,10 @@ describe("ApiClient tree-binary routes", () => {
     expect(row.docId).toBe("local-1");
   });
 
-  it("PUTs extracted text, and stops offering it after a 404", async () => {
+  it("PUTs extracted text, and stops offering it after a plain 404 (no such route)", async () => {
     let status = 204;
-    const { impl, calls } = fakeFetch(() => ({ status, json: {} }));
+    let json: unknown = {};
+    const { impl, calls } = fakeFetch(() => ({ status, json }));
     const api = new ApiClient({ baseUrl: "https://api.test", token: "t", fetchImpl: impl });
 
     await api.uploadBlobText("v1", "blob-1", {
@@ -452,7 +462,16 @@ describe("ApiClient tree-binary routes", () => {
     });
     expect(api.supportsBlobText()).toBe(true);
 
+    // A JSON 404 is about that one blob (gone, or one this member can't see):
+    // the next blob is still sent.
     status = 404;
+    json = { error: "Blob not found" };
+    await expect(
+      api.uploadBlobText("v1", "blob-hidden", { chars: 1, content: "x", source: "client", sha256: "h" }),
+    ).rejects.toThrow();
+    expect(api.supportsBlobText()).toBe(true);
+
+    json = undefined;
     await expect(
       api.uploadBlobText("v1", "blob-2", { chars: 1, content: "x", source: "client", sha256: "d" }),
     ).rejects.toThrow();

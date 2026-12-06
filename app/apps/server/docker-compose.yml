@@ -8,8 +8,9 @@ services:
       POSTGRES_PASSWORD: context
       POSTGRES_DB: context
     ports:
-      # Host 5439 -> container 5432 (avoids clashing with a local Postgres on 5432)
-      - "5439:5432"
+      # Host 5439 -> container 5432 (avoids clashing with a local Postgres on 5432).
+      # This computer only: the dev password is not a secret.
+      - "127.0.0.1:5439:5432"
     volumes:
       - context_pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -26,7 +27,7 @@ services:
     restart: unless-stopped
     profiles: ["ha"]
     ports:
-      - "6389:6379" # Host 6389 -> container 6379 (avoids clashing with a local Redis)
+      - "127.0.0.1:6389:6379" # This computer only. Host 6389 -> container 6379 (avoids clashing with a local Redis)
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 3s

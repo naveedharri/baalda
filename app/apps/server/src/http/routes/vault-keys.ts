@@ -39,7 +39,7 @@ import {
 } from "../../crypto/conversion.js";
 import { orgRole, vaultOrg } from "../../permissions/lookup.js";
 import { announceUserMessagesChanged } from "../../messages/events.js";
-import { getSession } from "../session.js";
+import { getSession, emailConfirmed } from "../session.js";
 import {
   PASSWORD_UNLOCK_OFF,
   accountKeyPepper,
@@ -622,17 +622,20 @@ export function createVaultKeyRoutes(): Hono {
     const vaultId = c.req.param("vaultId");
     const member = await membership(vaultId, session.userId);
     if (!member) return c.json({ error: "Unknown vault" }, 404);
+    // Matched by address. An unconfirmed address gets only the invitations it
+    // accepted itself: accepting needs the id, which only the invite link carries.
+    const confirmed = await emailConfirmed(session.userId);
     const { rows } = await pool.query<{ invitation_id: string; generation: number; wrapped_vk: Buffer }>(
       `SELECT ivk.invitation_id, ivk.generation, ivk.wrapped_vk
          FROM invitation_vault_keys ivk
          JOIN invitation i ON i.id = ivk.invitation_id
         WHERE ivk.vault_id = $1 AND i."organizationId" = $2
           AND lower(i.email) = lower($3)
-          AND i.status IN ('pending', 'accepted')
+          AND (i.status = 'accepted' OR ($4::boolean AND i.status = 'pending'))
           AND ivk.wrapped_vk IS NOT NULL
         ORDER BY i."createdAt" DESC
         LIMIT 20`,
-      [vaultId, member.orgId, session.email],
+      [vaultId, member.orgId, session.email, confirmed],
     );
     return c.json({
       wraps: rows.map((r) => ({

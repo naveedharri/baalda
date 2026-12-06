@@ -30,7 +30,7 @@ strictDepBuilds: true
 # through mermaid; drop each entry once mermaid's own range requires the fixed
 # version.
 overrides:
-  dompurify: ">=3.4.17"
+  dompurify: ">=3.5.0"
   katex: ">=0.18.2"
   # Mammoth's CLI uses the v1 compatibility API retained in argparse 2.
   # argparse 1 pulls in unpatched sprintf-js (GHSA-hp3w-g68c-fv3c).

@@ -156,15 +156,15 @@ const ROLE_LABEL: Record<string, string> = { owner: "Owner", admin: "Admin", mem
  * something we actually know; an unknown one is left out, never guessed:
  * "Current" for the open vault; the caller's role when the server told us
  * (the open vault's member list, or the billing listing); then ONE detail:
- * the folder is missing, it has never been opened here, its people/notes
- * counts (vaults on this account), or whose vault it is.
+ * the folder is missing, it has never been opened here, how many people
+ * (vaults on this account), or whose vault it is.
  */
 export function syncedCardMeta(input: {
   isOpen: boolean;
   role: string | null;
   onDevice: boolean;
   folderMissing: boolean;
-  usage: { people: number; notes: number } | null;
+  usage: { people: number } | null;
   ownerName: string | null;
 }): CardMetaPart[] {
   const parts: CardMetaPart[] = [];
@@ -175,7 +175,7 @@ export function syncedCardMeta(input: {
   else if (!input.onDevice) parts.push({ text: "Not on this device", tone: "cloud" });
   else if (input.usage) {
     parts.push({
-      text: `${plural(input.usage.people, "person", "people")} · ${plural(input.usage.notes, "note", "notes")}`,
+      text: plural(input.usage.people, "person", "people"),
     });
   } else if (input.ownerName && input.role !== "owner") {
     parts.push({ text: `${input.ownerName}’s vault` });

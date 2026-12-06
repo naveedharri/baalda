@@ -39,6 +39,7 @@ export const LIMIT_CODES: ReadonlyArray<readonly [string, LimitKind]> = [
  * Free features. */
 export const TEAM_BENEFITS = [
   "Unlimited people, one seat each",
+  "Unlimited agent accounts",
   "Unlimited synced vaults",
   "Standalone file sync",
   "Priority support",
@@ -47,6 +48,7 @@ export const TEAM_BENEFITS = [
 /** What the Free plan includes, as the Upgrade dialog's Free card lists it. */
 export const FREE_PLAN_INCLUDES = [
   "2 people",
+  "1 agent account",
   "1 synced vault",
   "Unlimited notes and attachments",
   "MCP for your AI tools",

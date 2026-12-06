@@ -130,7 +130,7 @@ export function SaveVaultKeyCard({ vaultId, vaultName }: { vaultId: string; vaul
       {settingPassword && (
         <div className="save-key-panel">
           <p className="save-key-desc">
-            A Baalda password unlocks your vaults on a new computer. You can also sign in with it, as well as with Google.
+            A Baalda password unlocks your vaults on a new computer. You can also use it to sign in, as well as the way you sign in now.
           </p>
           <input type="password" placeholder="New password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="new-password" />
           <input type="password" placeholder="Repeat password" value={pw2} onChange={(e) => setPw2(e.target.value)} autoComplete="new-password" />

@@ -20,7 +20,7 @@ import type pg from "pg";
 import { pool as defaultPool } from "../db/pool.js";
 import { loadDocState } from "../yjs/persistence.js";
 import { purgeBlobRefs, replaceBlobRefs } from "../blobs/refs.js";
-import { queueAttachmentCleanup } from "../blobs/attachment-cleanup.js";
+import { AWAITING_REMOVAL, queueAttachmentCleanup } from "../blobs/attachment-cleanup.js";
 import { cachedRefHeads, refText } from "../blobs/ref-windows.js";
 import { cosineSimilarity, EMBED_DIM, embed, tokenize } from "./embedder.js";
 import { loadPages, pageMatchCount, pageMatchCountWithPath, vocabMasks } from "./search-pages.js";
@@ -1075,7 +1075,7 @@ async function searchBlobText(
       WHERE bt.vault_id = $1
         AND (
           (b.doc_id IS NOT NULL AND b.doc_id = ANY($2::text[]))
-          OR (b.doc_id IS NULL AND $4::boolean)
+          OR (b.doc_id IS NULL AND $4::boolean AND NOT ${AWAITING_REMOVAL("b")})
         )
         AND ($9::text[] IS NULL OR bt.blob_id = ANY($9::text[]))
       ORDER BY bt.blob_id
@@ -1179,7 +1179,7 @@ async function searchBlobText(
         WHERE bt.vault_id = $1
           AND (
             (b.doc_id IS NOT NULL AND b.doc_id = ANY($2::text[]))
-            OR (b.doc_id IS NULL AND $3::boolean)
+            OR (b.doc_id IS NULL AND $3::boolean AND NOT ${AWAITING_REMOVAL("b")})
           )
         ORDER BY bt.blob_id
         LIMIT $4`,

@@ -85,6 +85,31 @@ describe("password reset", () => {
     expect(replay.status).toBe(400);
   });
 
+  it("keeps only a hash of the reset token in the database; an older plain row still works", async () => {
+    await signUp("hash@reset.io", "old-password-1");
+    expect((await post("/api/password-reset/request", { email: "hash@reset.io" })).status).toBe(200);
+    const token = lastResetToken("hash@reset.io");
+    const { rows } = await pool.query<{ identifier: string }>(
+      `SELECT identifier FROM verification WHERE identifier LIKE '%' || $1 || '%'`,
+      [token],
+    );
+    expect(rows).toEqual([]);
+    const { rows: all } = await pool.query<{ n: number }>(`SELECT count(*)::int AS n FROM verification`);
+    expect(all[0].n).toBeGreaterThan(0);
+    expect((await post("/api/auth/reset-password", { newPassword: "new-password-2", token })).status).toBe(200);
+
+    // A link mailed before the change (a plain row) still resets once.
+    const bob = await signUp("plain@reset.io", "old-password-1");
+    await pool.query(
+      `INSERT INTO verification (id, identifier, value, "expiresAt", "createdAt", "updatedAt")
+       VALUES ('legacy-row', 'reset-password:legacyplaintoken123', $1, now() + interval '1 hour', now(), now())`,
+      [bob.userId],
+    );
+    expect((await post("/api/auth/reset-password", { newPassword: "new-password-3", token: "legacyplaintoken123" })).status).toBe(200);
+    await signIn("plain@reset.io", "new-password-3");
+    expect((await post("/api/auth/reset-password", { newPassword: "new-password-4", token: "legacyplaintoken123" })).status).not.toBe(200);
+  });
+
   it("says plainly when there is no account for the address, and sends nothing", async () => {
     const res = await post("/api/password-reset/request", { email: "nobody@reset.io" });
     expect(res.status).toBe(404);

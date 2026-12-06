@@ -135,4 +135,16 @@ describe("renderEmbeddedHtml", () => {
     );
     expect(el.innerHTML).not.toContain("__TAURI_INTERNALS__");
   });
+
+  it("drops SVG animation, which could give a link a live address after this pass", () => {
+    const el = render(
+      `<svg><a><animate attributeName="href" values="https://evil.test/login"/><set attributeName="href" to="https://evil.test"/>
+        <animateMotion/><animateTransform/><discard/><text>Q3 report.pdf</text></a></svg>`,
+    );
+    for (const tag of ["animate", "set", "animateMotion", "animateTransform", "discard"]) {
+      expect(el.getElementsByTagName(tag).length, tag).toBe(0);
+    }
+    expect(el.querySelector("a")?.hasAttribute("href")).toBe(false);
+    expect(el.textContent).toContain("Q3 report.pdf");
+  });
 });

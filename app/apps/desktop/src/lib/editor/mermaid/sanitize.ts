@@ -29,7 +29,14 @@
 import { isDangerousUrl } from "../urlSafety";
 
 /** Tags that could execute or pull in code — dropped outright. */
-const BLOCKED_TAGS = new Set(["SCRIPT", "IFRAME", "OBJECT", "EMBED", "LINK", "META", "BASE"]);
+const BLOCKED_TAGS = new Set([
+  "SCRIPT", "IFRAME", "OBJECT", "EMBED", "LINK", "META", "BASE", "FORM",
+  // SVG animation can set an attribute (an <a>'s href) after this pass.
+  "ANIMATE", "SET", "ANIMATEMOTION", "ANIMATETRANSFORM", "DISCARD",
+]);
+
+/** Attributes that make a click or submit navigate the app window. */
+const NAVIGATING_ATTRS = new Set(["action", "formaction", "formtarget", "target", "ping"]);
 
 /**
  * Scrub a mermaid-generated SVG string: drop executable elements, `on*`
@@ -48,9 +55,22 @@ export function sanitizeMermaidSvg(svg: string): string {
       el.remove();
       continue;
     }
+    // A diagram link may keep only an in-page "#…" target as a live href, so a
+    // click can never take the whole app window to another page.
+    const isAnchor = el.tagName.toUpperCase() === "A";
     for (const attr of Array.from(el.attributes)) {
       const name = attr.name.toLowerCase();
-      if (name.startsWith("on")) {
+      if (name.startsWith("on") || NAVIGATING_ATTRS.has(name)) {
+        el.removeAttribute(attr.name);
+        continue;
+      }
+      if (isAnchor && (name === "href" || name === "xlink:href") && !attr.value.trim().startsWith("#")) {
+        // Like a note's own HTML links: a web or mail address opens outside
+        // the app through the editor's link handler, never in this window.
+        if (/^(https?:|mailto:)/i.test(attr.value.trim())) {
+          el.setAttribute("data-href", attr.value.trim());
+          el.classList.add("cm-md-link");
+        }
         el.removeAttribute(attr.name);
         continue;
       }

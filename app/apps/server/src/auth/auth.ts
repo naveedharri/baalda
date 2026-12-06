@@ -19,6 +19,7 @@ import { clearThrottle } from "./signin-throttle.js";
 import { isAgent } from "../agents/identity.js";
 import { isValidVaultIcon } from "./vault-icon.js";
 import { isValidProfileImage } from "./profile-image.js";
+import { microsoftUserFields, type MicrosoftClaims } from "./microsoft-profile.js";
 import { hasExpiryNotice } from "../invitations/expiries.js";
 import { invitationActivityChanged } from "../invitations/sweep.js";
 import { applyAdminStart, applyInvitationAccess, applyNewMemberDefault, invitationHadChoice } from "../members/invitation-access.js";
@@ -58,18 +59,61 @@ export const authPool = new pg.Pool({
   application_name: "baalda-auth",
 });
 
-// Google social sign-in is opt-in: only wired when both creds are present, so a
-// self-hosted server without them just omits the provider (the desktop hides
-// the button and email+password keeps working).
-export const googleEnabled = Boolean(config.googleClientId && config.googleClientSecret);
-const socialProviders = googleEnabled
-  ? {
-      google: {
-        clientId: config.googleClientId!,
-        clientSecret: config.googleClientSecret!,
-      },
-    }
-  : undefined;
+// Social sign-in is opt-in per provider: each is wired only when both its creds
+// are present, so a self-hosted server without them just omits it (the desktop
+// hides the button and email+password keeps working).
+type SocialConfig = Pick<
+  typeof config,
+  "googleClientId" | "googleClientSecret" | "microsoftClientId" | "microsoftClientSecret" | "microsoftTenantId"
+>;
+
+export function buildSocialProviders(cfg: SocialConfig) {
+  const providers: {
+    google?: { clientId: string; clientSecret: string };
+    microsoft?: {
+      clientId: string;
+      clientSecret: string;
+      tenantId: string;
+      prompt: "select_account";
+      disableDefaultScope: true;
+      scope: string[];
+      mapProfileToUser: (profile: MicrosoftClaims) => ReturnType<typeof microsoftUserFields>;
+    };
+  } = {};
+  if (cfg.googleClientId && cfg.googleClientSecret) {
+    providers.google = { clientId: cfg.googleClientId, clientSecret: cfg.googleClientSecret };
+  }
+  if (cfg.microsoftClientId && cfg.microsoftClientSecret) {
+    const tenantId = cfg.microsoftTenantId;
+    providers.microsoft = {
+      clientId: cfg.microsoftClientId,
+      clientSecret: cfg.microsoftClientSecret,
+      tenantId,
+      // People often have a work AND a personal Microsoft account signed in;
+      // let them pick instead of silently using whichever is current.
+      prompt: "select_account",
+      // Better Auth's default adds offline_access; we never refresh Microsoft
+      // tokens, so we don't ask for it. User.Read is what the profile photo needs.
+      disableDefaultScope: true,
+      scope: ["openid", "profile", "email", "User.Read"],
+      // Decides whether the address may link onto an existing account, fills a
+      // missing email and cleans the photo (auth/microsoft-profile.ts).
+      mapProfileToUser: (profile) => microsoftUserFields(profile, { tenantId }),
+    };
+  }
+  return providers;
+}
+
+const socialProviders = buildSocialProviders(config);
+export const googleEnabled = Boolean(socialProviders.google);
+export const microsoftEnabled = Boolean(socialProviders.microsoft);
+const anySocial = googleEnabled || microsoftEnabled;
+
+if (config.disablePasswordSignup && !anySocial) {
+  console.warn(
+    "[auth] DISABLE_PASSWORD_SIGNUP is on but neither Google nor Microsoft sign-in is set up: nobody new can create an account.",
+  );
+}
 
 /** Password-reset links live one hour (Better Auth's default, made explicit
  *  because the email and the reset page both state it). Shared with
@@ -127,6 +171,10 @@ export const auth = betterAuth({
   // the server. Better Auth's 7-day default therefore logs people out if they
   // don't open the app for a week. Give sessions a 30-day life, refreshed
   // whenever they're a day old, so a returning user stays signed in.
+  // Reset-link tokens and sign-in states are stored as their SHA-256, so a
+  // read of the database or a backup cannot use them. A row written before
+  // this is still found (Better Auth falls back to the plain value).
+  verification: { storeIdentifier: "hashed" },
   session: {
     expiresIn: 60 * 60 * 24 * 30, // 30 days
     updateAge: 60 * 60 * 24, // refresh once the session is a day old
@@ -139,6 +187,10 @@ export const auth = betterAuth({
     // created without it, and locking them out would be the #99 failure mode
     // in reverse. Flip this once every account has had a chance to verify.
     requireEmailVerification: false,
+    // DISABLE_PASSWORD_SIGNUP (#404): no new password accounts; new people use
+    // Google or Microsoft. Sign-in, reset and the Baalda password that unlocks
+    // vaults (POST /api/me/password) are untouched.
+    disableSignUp: config.disablePasswordSignup,
     password: {
       hash: (password: string) => hashPassword(password),
       verify: ({ hash, password }: { hash: string; password: string }) =>
@@ -183,12 +235,17 @@ export const auth = betterAuth({
         },
       }
     : {}),
-  ...(socialProviders ? { socialProviders } : {}),
+  ...(anySocial ? { socialProviders } : {}),
   account: {
     // Identity is the email: signing in with Google links to an existing
     // email+password account with the same address (and vice-versa) instead of
     // forking a second account. Google is trusted because it returns a verified
     // email, so we know the person signing in really owns the address.
+    //
+    // Microsoft is NOT trusted by name, and must never be: on the multi-tenant
+    // endpoint anyone can make their own tenant and put someone else's address
+    // on a user there. It links only when its `emailVerified` is true, which
+    // auth/microsoft-profile.ts decides from what Microsoft actually vouches for.
     accountLinking: {
       enabled: true,
       trustedProviders: ["google"],
@@ -438,6 +495,10 @@ export const auth = betterAuth({
         },
         afterAcceptInvitation: async (data) => {
           await attributeMembershipEvent(data.member.id, "insert", data.user.id);
+          // Accepting does NOT confirm the address: whoever owns a vault holds
+          // its invitation ids, so anyone could invite an address they typed
+          // and accept it. The vault key the link carries is reached through
+          // this accepted invitation alone (keys/invite-wrap).
           // An invite that chose nothing (an older app) keeps giving the vault's
           // old team level (2026-11-27). Read before the choices are consumed.
           const chose = await invitationHadChoice([data.invitation.id]).catch(() => true);
