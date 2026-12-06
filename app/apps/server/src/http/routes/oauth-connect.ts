@@ -252,6 +252,13 @@ oauthConnectRoutes.post("/api/oauth/consents/:id/complete", async (c) => {
 // Better Auth's /api/auth/* handler, so this runs first.
 oauthConnectRoutes.get(AUTHORIZE_PATH, async (c, next) => {
   const url = new URL(c.req.url);
+  // A parameter sent twice reaches Better Auth as an array, which its own
+  // `prompt === "consent"` test reads as "no consent asked". OAuth forbids
+  // repeating any parameter (RFC 6749 §3.1), so refuse the request outright.
+  const keys = [...url.searchParams.keys()];
+  if (new Set(keys).size !== keys.length) {
+    return c.json({ error: "invalid_request", error_description: "A parameter was sent more than once." }, 400);
+  }
   if (url.searchParams.get("prompt") === "consent") return next();
   url.searchParams.set("prompt", "consent");
   return c.redirect(`${config.betterAuthUrl}${AUTHORIZE_PATH}?${url.searchParams.toString()}`, 302);

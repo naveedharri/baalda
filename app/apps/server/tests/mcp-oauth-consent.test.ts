@@ -33,6 +33,21 @@ describe("MCP authorize always shows the vault picker", () => {
     expect(new URL(res.headers.get("location")!).searchParams.get("prompt")).toBe("consent");
   });
 
+  it("refuses an authorize that repeats a parameter", async () => {
+    reached.length = 0;
+    for (const qs of [
+      "client_id=abc&prompt=consent&prompt=consent",
+      "client_id=abc&prompt=consent&prompt=none",
+      "client_id=abc&client_id=def&prompt=consent",
+      "client_id=abc&redirect_uri=https%3A%2F%2Fa.example&redirect_uri=https%3A%2F%2Fb.example&prompt=consent",
+    ]) {
+      const res = await app.request(`/api/auth/mcp/authorize?${qs}`);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: "invalid_request" });
+    }
+    expect(reached).toHaveLength(0);
+  });
+
   it("passes an authorize that already carries prompt=consent to Better Auth", async () => {
     reached.length = 0;
     const res = await app.request("/api/auth/mcp/authorize?client_id=abc&prompt=consent");
