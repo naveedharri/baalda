@@ -4,7 +4,7 @@ import { testAppDeps } from "./helpers/app.js";
 import { pool } from "../src/db/pool.js";
 import { resetDb } from "./helpers/db.js";
 import { signUp } from "./helpers/auth.js";
-import { clearThrottle } from "../src/auth/signin-throttle.js";
+import { clearThrottle, lockedForSeconds, recordFailure, withPasswordSlot } from "../src/auth/signin-throttle.js";
 
 /** Issue #237: failed sign-ins are throttled per account, from any IP. */
 const app = createApp(testAppDeps());
@@ -100,6 +100,68 @@ describe("sign-in throttle", () => {
     const bb = (await b.json()) as Record<string, unknown>;
     expect(bb).toEqual(ab);
   });
+describe("the per-account password slot", () => {
+  it("many sign-ins at once, for different addresses, never use up the database pool", async () => {
+    // More checks in flight than the pool has connections. Each check reads the
+    // lock, takes a while (the password hash) and records a failure, the way a
+    // real one does. None may hold a connection while it waits on another.
+    const n = pool.options.max + 15;
+    const started = Date.now();
+    const results = Promise.all(
+      Array.from({ length: n }, (_, i) =>
+        withPasswordSlot(`burst-${i}@example.com`, async () => {
+          await lockedForSeconds(`burst-${i}@example.com`);
+          await new Promise((r) => setTimeout(r, 300));
+          await recordFailure(`burst-${i}@example.com`);
+          return i;
+        }),
+      ),
+    );
+    // Other requests keep being served meanwhile.
+    await new Promise((r) => setTimeout(r, 100));
+    const t0 = Date.now();
+    await pool.query("SELECT 1");
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(await results).toEqual(Array.from({ length: n }, (_, i) => i));
+    expect(Date.now() - started).toBeLessThan(4000);
+    const { rows } = await pool.query<{ n: string }>("SELECT count(*) AS n FROM signin_slots");
+    expect(Number(rows[0].n)).toBe(0);
+  });
+
+  it("one account still runs one check at a time", async () => {
+    let inside = 0;
+    let most = 0;
+    await Promise.all(
+      Array.from({ length: 6 }, () =>
+        withPasswordSlot("one@example.com", async () => {
+          inside++;
+          most = Math.max(most, inside);
+          await new Promise((r) => setTimeout(r, 30));
+          inside--;
+        }),
+      ),
+    );
+    expect(most).toBe(1);
+  });
+
+  it("a slot left behind by a crash frees itself once its lease ends", async () => {
+    const { createHash } = await import("node:crypto");
+    const key = createHash("sha256").update("signin:crashed@example.com").digest("hex");
+    await pool.query(
+      "INSERT INTO signin_slots (key, holder, until) VALUES ($1, 'gone', now() - interval '1 second')",
+      [key],
+    );
+    expect(await withPasswordSlot("Crashed@Example.com", async () => "ran")).toBe("ran");
+    // A live one is waited on, then answered busy.
+    await pool.query(
+      "INSERT INTO signin_slots (key, holder, until) VALUES ($1, 'live', now() + interval '1 minute')",
+      [key],
+    );
+    expect(await withPasswordSlot("crashed@example.com", async () => "ran")).toBeNull();
+    await pool.query("DELETE FROM signin_slots WHERE key = $1", [key]);
+  }, 15000);
+});
+
 describe("every body format the sign-in route accepts is throttled", () => {
     const send = (contentType: string | null, body: string, ip = "10.9.0.1") =>
       app.request("/api/auth/sign-in/email", {
