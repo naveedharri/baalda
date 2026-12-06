@@ -22,6 +22,16 @@ const app = createApp(testAppDeps({ docWriter }));
 
 const TOKEN_SHAPE = /^[A-Za-z0-9_-]{32}$/;
 
+async function seedUserVaultGrantRaw(orgId: string, userId: string, permission: string): Promise<string> {
+  const id = randomUUID();
+  await pool.query(
+    `INSERT INTO shares (id, org_id, resource_type, resource_id, principal_type, principal_id, permission)
+     VALUES ($1, $2, 'vault', $2, 'user', $3, $4)`,
+    [id, orgId, userId, permission],
+  );
+  return id;
+}
+
 async function mint(user: TestUser, docId: string) {
   return app.fetch(
     new Request(`http://local/api/notes/${docId}/public-link`, {
@@ -148,6 +158,28 @@ describe("public note links", () => {
     expect((await mint(creator, ownDoc)).status).toBe(403);
     // An owner still may.
     expect((await mint(owner, ownDoc)).status).toBe(201);
+  });
+
+  it("a link stops when the person who made it can no longer read the note", async () => {
+    const creator = await signUp(`leaver-${randomUUID().slice(0, 8)}@pl.test`);
+    await seedMember(orgId, creator.userId, "member");
+    const ownDoc = await seedNote(vault, null, "leaving.md", creator.userId);
+    const res = await mint(creator, ownDoc);
+    expect(res.status).toBe(201);
+    const { token } = (await res.json()) as { token: string };
+    const path = `/p/${token}`;
+    const view = () => app.fetch(new Request(`http://local${path}`));
+    expect((await view()).status).toBe(200);
+    // Set to No access on the whole vault.
+    const denied = await seedUserVaultGrantRaw(orgId, creator.userId, "denied");
+    expect((await view()).status).toBe(404);
+    expect((await app.fetch(new Request(`http://local${path}/a/x.png`))).status).toBe(404);
+    // Access back: the link answers again.
+    await pool.query("DELETE FROM shares WHERE id = $1", [denied]);
+    expect((await view()).status).toBe(200);
+    // Removed from the vault.
+    await pool.query('DELETE FROM member WHERE "organizationId" = $1 AND "userId" = $2', [orgId, creator.userId]);
+    expect((await view()).status).toBe(404);
   });
 
   it("GET /p/:token renders the note read-only for anyone, with the safety headers", async () => {

@@ -300,9 +300,8 @@ describe("red team round 2 (W3)", () => {
     expect((await app.request(`/p/${token}/a/X/secret.pdf`)).status).toBe(200);
     await removeMember(w, w.leaver);
     expect((await app.request(`/p/${token}/a/X/secret.pdf`)).status).toBe(404);
-    // RESIDUAL: the note page itself stays published (a link is a capability
-    // on that note; an owner/admin revokes it from the note's share menu).
-    expect((await app.request(`/p/${token}`)).status).toBe(200);
+    // The note page closes too: a link publishes only while its maker may read.
+    expect((await app.request(`/p/${token}`)).status).toBe(404);
   });
 
   // ── C. token holders without membership ───────────────────────────────────
