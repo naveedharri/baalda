@@ -60,12 +60,36 @@ export async function trashedNotePermission(
  * channel's `ready.tombstones`; the ids are the client's own (its hello), so
  * naming them leaks nothing. One indexed query over a bounded list.
  */
+/** Ids asked about with no count query at all. */
+export const PROBE_FREE_IDS = 10_000;
+
+/**
+ * A client names the ids it holds, and nothing stops it naming made-up ones: a
+ * million of them were one ANY() lookup per connect. No honest client holds
+ * more ids than the vault ever had (notes, files and file tombstones), so a
+ * longer list is cut there before it reaches the query.
+ */
+async function withinVaultSize(vaultId: string, docIds: string[], db: Queryable): Promise<string[]> {
+  if (docIds.length <= PROBE_FREE_IDS) return docIds;
+  const { rows } = await db.query<{ n: string }>(
+    `SELECT (SELECT count(*) FROM notes WHERE vault_id = $1)
+           + (SELECT count(*) FROM files WHERE vault_id = $1)
+           + (SELECT count(*) FROM file_tombstones WHERE vault_id = $1) AS n`,
+    [vaultId],
+  );
+  const most = Number(rows[0]?.n ?? 0) + PROBE_FREE_IDS;
+  if (docIds.length <= most) return docIds;
+  console.warn(`[vault-channel] ${docIds.length} held ids named for a vault of ${most - PROBE_FREE_IDS}; probing ${most}`);
+  return docIds.slice(0, most);
+}
+
 export async function deletedNotesAmong(
   vaultId: string,
   docIds: string[],
   db: Queryable = defaultPool,
 ): Promise<Set<string>> {
   if (docIds.length === 0) return new Set();
+  docIds = await withinVaultSize(vaultId, docIds, db);
   // Notes, and the tree files (`files` ids, which ride `hello.files`) the
   // server deleted: a deleted file is a DELETE too, never an access change.
   // Named as revoked, the desktop asked the access-check about an id with no
