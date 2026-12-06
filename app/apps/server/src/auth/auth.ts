@@ -141,6 +141,12 @@ async function hasPendingInvitation(organizationId: string, email: string): Prom
   return rows.length > 0;
 }
 
+/** The roles an invitation may carry: exactly "member" or "admin". */
+function refuseUnlessInviteRole(role: unknown): void {
+  if (role === "member" || role === "admin") return;
+  throw new APIError("BAD_REQUEST", { message: "invalid_role", error: "invalid_role" });
+}
+
 export const auth = betterAuth({
   appName: BRAND_NAME,
   database: authPool,
@@ -400,6 +406,10 @@ export const auth = betterAuth({
           }
         },
         beforeCreateInvitation: async (data) => {
+          // Only plain roles. Better Auth accepts a comma list ("admin, owner")
+          // and checks "only an owner may invite an owner" on the untrimmed
+          // parts, so a padded list let an admin create an owner.
+          refuseUnlessInviteRole(data.invitation.role);
           // A re-invite replaces a pending row rather than adding a seat, so it
           // must pass even at the cap — otherwise a full free vault could never
           // re-send a lost invitation.
@@ -423,6 +433,8 @@ export const auth = betterAuth({
         // Hard gate at acceptance (team model only; vault mode never gated it):
         // members + 1 must fit, and someone already on the account takes no seat.
         beforeAcceptInvitation: async (data) => {
+          // An invitation written before the check above never makes an owner.
+          refuseUnlessInviteRole(data.invitation.role);
           if (!teamModel()) return;
           const refused = await checkJoinSeat(authPool, data.organization.id, {
             userId: data.user.id,
