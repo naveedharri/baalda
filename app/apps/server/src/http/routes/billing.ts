@@ -70,6 +70,11 @@ interface ConfirmedCheckout {
  */
 const APP_SCHEMES: readonly string[] = ["baalda", "baalda-staging", "baalda-dev"];
 
+/** How long a checkout's confirmation is reused for reloads of the success page. */
+export const SUCCESS_CONFIRM_REUSE_MS = 5 * 60_000;
+/** Most provider lookups the public success page makes in a minute. */
+export const SUCCESS_CONFIRMS_PER_MINUTE = 30;
+
 /** `v` when it is one of {@link APP_SCHEMES}, else null. */
 export function allowedAppScheme(v: unknown): string | null {
   return typeof v === "string" && APP_SCHEMES.includes(v) ? v : null;
@@ -372,6 +377,31 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
   // bounce into the desktop app on this deployment's URL scheme — the same
   // hand-off the account pages use — so nobody is left staring at a browser tab
   // wondering whether the app noticed.
+  // The success page is public, so each visit's provider lookup is rationed:
+  // one per checkout id per few minutes (reloads share it), and a fixed number
+  // a minute overall, so a loop of made-up ids cannot use up the provider's
+  // request allowance that real checkouts and seat changes depend on. The
+  // webhook and the app's own reconcile still confirm anything skipped here.
+  const seenCheckouts = new Map<string, { at: number; result: Promise<ConfirmedCheckout> }>();
+  const lookupsAt: number[] = [];
+  const confirmRationed = (checkoutId: string): Promise<ConfirmedCheckout> | null => {
+    const now = Date.now();
+    const seen = seenCheckouts.get(checkoutId);
+    if (seen && now - seen.at < SUCCESS_CONFIRM_REUSE_MS) return seen.result;
+    while (lookupsAt.length && now - lookupsAt[0]! >= 60_000) lookupsAt.shift();
+    if (lookupsAt.length >= SUCCESS_CONFIRMS_PER_MINUTE) return null;
+    lookupsAt.push(now);
+    const result = confirmCheckout(checkoutId);
+    // A failed lookup is not kept: the next reload asks again.
+    result.catch(() => {
+      if (seenCheckouts.get(checkoutId)?.result === result) seenCheckouts.delete(checkoutId);
+    });
+    seenCheckouts.delete(checkoutId);
+    seenCheckouts.set(checkoutId, { at: now, result });
+    if (seenCheckouts.size > 5_000) seenCheckouts.delete(seenCheckouts.keys().next().value!);
+    return result;
+  };
+
   billing.get("/billing/success", async (c) => {
     if (!billingEnabled()) return c.json({ error: "Not found" }, 404);
     const checkoutId = c.req.query("checkout_id") ?? "";
@@ -386,7 +416,9 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       // must render even when the provider is unreachable — the app's polling
       // and the webhook are still behind it.
       try {
-        const confirmed = await confirmCheckout(checkoutId);
+        const pending = confirmRationed(checkoutId);
+        if (!pending) throw new Error("too many lookups this minute");
+        const confirmed = await pending;
         orgId = confirmed.orgId;
         seats = confirmed.seats;
         if (confirmed.productId && isTeamProduct(confirmed.productId)) team = true;
