@@ -273,6 +273,12 @@ export const config = {
   batchMaxFiles: int("BATCH_MAX_FILES", 200),
   batchMaxDocs: int("BATCH_MAX_DOCS", 100),
   /**
+   * Largest single vault-channel message, in MiB. The first message carries
+   * one line per note the device holds (~100 bytes each), so 64 fits a vault
+   * of about 600,000 notes; raise it for a bigger self-hosted vault.
+   */
+  vaultChannelMaxMb: int("VAULT_CHANNEL_MAX_MB", 64),
+  /**
    * Total DECODED bytes one `docs/batch` may carry. The route also takes a
    * 16 MB `bodyLimit`, which bounds what is read off the socket; this bounds
    * what is held in heap after base64 decoding, which is the number that

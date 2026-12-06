@@ -32,6 +32,9 @@ const OWN_LIMIT: Array<[string, RegExp]> = [
 ];
 const NOTE_SIZED: Array<[string, RegExp]> = [
   ["POST", /^\/api\/mcp$/],
+  // A file's extracted text: up to 1M characters, which JSON escaping can
+  // grow well past the default.
+  ["PUT", new RegExp(`^/api/vaults/${SEG}/blobs/${SEG}/text$`)],
   ["POST", new RegExp(`^/api/notes/${SEG}/reset-crdt$`)],
 ];
 const PUBLIC = /^\/api\/(auth|password-reset|desktop-auth)(\/|$)/;

@@ -49,6 +49,7 @@ describe("bodyCapFor", () => {
     ["POST", "/api/vaults/v/folders/batch", BODY_LIMIT_DEFAULT],
     ["POST", "/api/mcp", "note"],
     ["POST", "/api/notes/n/reset-crdt", "note"],
+    ["PUT", "/api/vaults/v/blobs/b/text", "note"],
     ["GET", "/api/mcp", BODY_LIMIT_DEFAULT],
     ["POST", "/api/notes", null],
     ["POST", "/api/vaults/v/notes/batch", null],
@@ -93,6 +94,19 @@ describe("request bodies are bounded", () => {
   it("lets a note-sized MCP call through and refuses a bigger one", async () => {
     expect((await post("/api/mcp", 5 * MiB)).status).not.toBe(413);
     expect((await post("/api/mcp", bodyLimitNote() + 1024)).status).toBe(413);
+  });
+
+  it("lets the largest extracted text a desktop sends through", async () => {
+    // 1M characters that JSON writes as 6 bytes each (control characters).
+    const content = "\u0001".repeat(1_000_000);
+    const body = JSON.stringify({ content, sha256: "0".repeat(64) });
+    expect(body.length).toBeGreaterThan(BODY_LIMIT_DEFAULT);
+    const res = await app.request("/api/vaults/v/blobs/b/text", {
+      method: "PUT",
+      headers: { "content-type": "application/json", origin: "http://localhost" },
+      body,
+    });
+    expect(res.status).not.toBe(413);
   });
 
   it("leaves routes with their own cap to it", async () => {

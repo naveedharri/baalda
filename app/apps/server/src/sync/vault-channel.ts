@@ -50,7 +50,7 @@ import {
   type ServerControl,
   type PresenceFrame,
 } from "./vault-protocol.js";
-import { VAULT_CHANNEL_MAX_PAYLOAD } from "./ws-limits.js";
+import { vaultChannelMaxPayload } from "./ws-limits.js";
 
 /**
  * Vault replication channel (spec 05 §3.1) — a **stateless relay**. It never
@@ -428,7 +428,7 @@ export class VaultChannel {
 
   /** Wire the channel onto the HTTP server's upgrade at `config.vaultSyncPath`. */
   attachUpgrade(httpServer: HttpServer): WebSocketServer {
-    const wss = new WebSocketServer({ noServer: true, maxPayload: VAULT_CHANNEL_MAX_PAYLOAD });
+    const wss = new WebSocketServer({ noServer: true, maxPayload: vaultChannelMaxPayload() });
     httpServer.on("upgrade", (req: IncomingMessage, socket: Socket, head: Buffer) => {
       const { pathname } = new URL(req.url ?? "/", "http://localhost");
       if (pathname !== config.vaultSyncPath && pathname !== `${config.vaultSyncPath}/`) {
