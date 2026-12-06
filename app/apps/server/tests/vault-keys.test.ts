@@ -217,7 +217,11 @@ describe("vault key routes", () => {
     await call(s.member, "PUT", "/me/keys", { publicKey: b64(randomBytes(32)) }); // replaced
     const mine = await call(s.member, "GET", `/vaults/${s.vaultId}/keys/mine`);
     expect(mine.status).toBe(202);
-    const reqs = await (await call(s.owner, "GET", `/vaults/${s.vaultId}/keys/requests`)).json();
+    // Listed only to an app that asks a person before sealing to a replaced key.
+    const older = await (await call(s.owner, "GET", `/vaults/${s.vaultId}/keys/requests`)).json();
+    expect(older.requests).toEqual([]);
+    const reqs = await (await call(s.owner, "GET", `/vaults/${s.vaultId}/keys/requests?approveChanged=1`)).json();
+    expect(reqs.requests).toHaveLength(1);
     expect(reqs.requests[0].keyChangedAt).not.toBeNull();
 
     const fresh = b64(randomBytes(80));

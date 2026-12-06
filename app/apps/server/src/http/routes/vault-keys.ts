@@ -87,6 +87,12 @@ async function membership(vaultId: string, userId: string, db: Queryable = pool)
 }
 
 /** 403 body: keying (or converting) a vault is for owners and admins. */
+/** The caller's app shows "security key changed" and seals to a replaced
+ *  account key only after a person approves it (`?approveChanged=1`). */
+function approvesChangedKeys(c: { req: { query(name: string): string | undefined } }): boolean {
+  return c.req.query("approveChanged") === "1";
+}
+
 export const KEYING_REQUIRES_ADMIN = {
   error: "Only an owner or admin can encrypt this vault",
   code: "keying_requires_admin",
@@ -458,7 +464,11 @@ export function createVaultKeyRoutes(): Hono {
     if (!(await holdsWrap(vaultId, session.userId))) {
       return c.json({ error: "Only a member who holds the key can see requests", code: "key_holder_required" }, 403);
     }
-    // Current members only, and only those with a published public key.
+    // Current members only, and only those with a published public key. A
+    // person whose account key was REPLACED is listed only to apps that ask a
+    // human before sealing to it (`approvesChangedKeys`): older apps sealed to
+    // whatever key was listed, so someone holding only a member's sign-in could
+    // replace the key and collect the vault key from teammates' apps.
     // `request`: the person asked (keys/mine). `missing`: a current member with
     // an account key and no wrap for the vault's current generation who never
     // asked (e.g. their app was never opened on this vault) — sealed the same
@@ -476,11 +486,13 @@ export function createVaultKeyRoutes(): Hono {
            JOIN member m ON m."organizationId" = $2 AND m."userId" = r.user_id
            JOIN user_keys k ON k.user_id = r.user_id
           WHERE r.vault_id = $1
+            AND ($3::boolean OR k.key_changed_at IS NULL)
          UNION ALL
          SELECT m."userId", m."createdAt", k.public_key, k.key_changed_at, 'missing'
            FROM member m
            JOIN user_keys k ON k.user_id = m."userId"
           WHERE m."organizationId" = $2
+            AND ($3::boolean OR k.key_changed_at IS NULL)
             AND NOT EXISTS (
               SELECT 1 FROM vault_key_wraps w
                WHERE w.vault_id = $1 AND w.user_id = m."userId"
@@ -490,7 +502,7 @@ export function createVaultKeyRoutes(): Hono {
        ) q
        ORDER BY requested_at, user_id
        LIMIT ${MAX_KEY_REQUESTS_LISTED}`,
-      [vaultId, member.orgId],
+      [vaultId, member.orgId, approvesChangedKeys(c)],
     );
     return c.json({
       requests: rows.map((r) => ({

@@ -67,7 +67,14 @@ describe("pending key shares", () => {
   it("the claiming device shares with another admin, who finishes the conversion", async () => {
     const s = await setup();
     const targets = await (await api(s.owner, "GET", `/vaults/${s.vaultId}/keys/pending/shares`, undefined, s.vk)).json();
-    expect(targets).toEqual([{ userId: s.admin.userId, publicKey: expect.any(String), shared: false }]);
+    expect(targets).toEqual([{ userId: s.admin.userId, publicKey: expect.any(String), shared: false, keyChangedAt: null }]);
+
+    // A replaced account key is listed only to apps that ask a person first.
+    await pool.query("UPDATE user_keys SET key_changed_at = now() WHERE user_id = $1", [s.admin.userId]);
+    expect(await (await api(s.owner, "GET", `/vaults/${s.vaultId}/keys/pending/shares`, undefined, s.vk)).json()).toEqual([]);
+    const asking = await (await api(s.owner, "GET", `/vaults/${s.vaultId}/keys/pending/shares?approveChanged=1`, undefined, s.vk)).json();
+    expect(asking).toEqual([{ userId: s.admin.userId, publicKey: expect.any(String), shared: false, keyChangedAt: expect.any(String) }]);
+    await pool.query("UPDATE user_keys SET key_changed_at = NULL WHERE user_id = $1", [s.admin.userId]);
 
     const sealed = randomBytes(80);
     const put = await api(s.owner, "POST", `/vaults/${s.vaultId}/keys/pending/shares`, { userId: s.admin.userId, sealedVk: b64(sealed) }, s.vk);

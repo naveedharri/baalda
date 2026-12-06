@@ -1966,7 +1966,9 @@ export class ApiClient {
     // new member (they stayed "waiting for a teammate" forever).
     const { data } = await this.request<VaultKeyRequest[] | { requests?: VaultKeyRequest[] }>(
       "GET",
-      `/api/vaults/${encodeURIComponent(vaultId)}/keys/requests`,
+      // approveChanged: this app asks a person before sealing to a replaced
+      // account key, so the server lists those people too.
+      `/api/vaults/${encodeURIComponent(vaultId)}/keys/requests?approveChanged=1`,
     );
     const list = Array.isArray(data) ? data : data?.requests;
     return Array.isArray(list) ? list : [];
@@ -2069,10 +2071,10 @@ export class ApiClient {
   async listPendingShareTargets(
     vaultId: string,
     vkBase64: string,
-  ): Promise<Array<{ userId: string; publicKey: string; shared: boolean }>> {
-    const { data } = await this.request<Array<{ userId: string; publicKey: string; shared: boolean }>>(
+  ): Promise<Array<{ userId: string; publicKey: string; shared: boolean; keyChangedAt?: string | null }>> {
+    const { data } = await this.request<Array<{ userId: string; publicKey: string; shared: boolean; keyChangedAt?: string | null }>>(
       "GET",
-      `/api/vaults/${encodeURIComponent(vaultId)}/keys/pending/shares`,
+      `/api/vaults/${encodeURIComponent(vaultId)}/keys/pending/shares?approveChanged=1`,
       { headers: { [VAULT_KEY_HEADER]: vkBase64 } },
     );
     return (Array.isArray(data) ? data : []).filter(
