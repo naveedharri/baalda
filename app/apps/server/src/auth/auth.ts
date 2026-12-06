@@ -7,6 +7,7 @@ import pg from "pg";
 import { config } from "../config.js";
 import { pool as appPool, workMem } from "../db/pool.js";
 import { revokeUserOAuthGrants } from "../mcp/oauth-token-endpoint.js";
+import { dropMicrosoftAfterReset, dropUnprovenWaysIn } from "./address-proof.js";
 import { BRAND_NAME } from "../brand.js";
 import { canAddMember, canCreateOrganization } from "../billing/entitlements.js";
 import { checkInviteSeat, checkJoinSeat, seatRefusalBody, teamModel, type SeatRefusal } from "../billing/plan.js";
@@ -228,6 +229,9 @@ export const auth = betterAuth({
       await revokeUserOAuthGrants(appPool, user.id).catch((err: unknown) =>
         console.error(`[auth] disconnecting AI connectors after a reset failed: ${(err as Error).name}`),
       );
+      await dropMicrosoftAfterReset(appPool, user.id).catch((err: unknown) =>
+        console.error(`[auth] removing a Microsoft sign-in after a reset failed: ${(err as Error).name}`),
+      );
     },
   },
   ...(mailerOn
@@ -272,10 +276,10 @@ export const auth = betterAuth({
       // The check exists to stop this: with no verification at sign-up, someone
       // can register an address they don't own, and linking then joins the real
       // owner to the squatter's account instead of locking them out. We accept
-      // that here because the squat is already possible without linking, and
-      // because Google having verified the address is the strongest signal we
-      // have. The real fix is email verification at sign-up — until that ships,
-      // this is a knowingly-taken trade, not an oversight.
+      // that here because Google (or Microsoft vouching) having verified the
+      // address is the strongest signal we have, and the link no longer keeps
+      // the squatter in: joining an account whose address was never confirmed
+      // removes its other ways in first (databaseHooks.account, address-proof.ts).
       requireLocalEmailVerified: false,
     },
     // Desktop OAuth runs the Google consent in the system browser while the app
@@ -313,6 +317,15 @@ export const auth = betterAuth({
           if (await isAgent(session.userId)) {
             throw new APIError("FORBIDDEN", { message: "agent_account", error: "agent_account" });
           }
+        },
+      },
+    },
+    // A provider joined to an account whose address was never confirmed: the
+    // ways in whoever made that account set up go (auth/address-proof.ts).
+    account: {
+      create: {
+        before: async (account) => {
+          await dropUnprovenWaysIn(appPool, account.userId, account.providerId);
         },
       },
     },

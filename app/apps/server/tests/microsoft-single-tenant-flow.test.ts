@@ -158,7 +158,7 @@ describe("Microsoft sign-in on a server limited to one company", () => {
     landsOnFinish(loc);
     expect(errorOf(loc)).toBeNull();
     const rows = await accountsOf(email);
-    expect(rows.map((r) => r.providerId)).toEqual(["credential", "microsoft"]);
+    expect(rows.map((r) => r.providerId)).toEqual(["microsoft"]) // never-confirmed address: the password goes;
     expect(new Set(rows.map((r) => r.userId))).toEqual(new Set([id]));
   });
 
@@ -168,7 +168,7 @@ describe("Microsoft sign-in on a server limited to one company", () => {
     microsoftAnswers(work(COMPANY, email));
     const loc = await signInWithMicrosoft();
     expect(errorOf(loc)).toBeNull();
-    expect((await accountsOf(email)).map((r) => r.providerId)).toEqual(["credential", "microsoft"]);
+    expect((await accountsOf(email)).map((r) => r.providerId)).toEqual(["microsoft"]) // never-confirmed address: the password goes;
   });
 
   it("a GUEST in the company (someone from elsewhere) is refused", async () => {

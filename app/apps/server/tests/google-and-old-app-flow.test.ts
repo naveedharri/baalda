@@ -192,15 +192,46 @@ describe("Google after the change (new app)", () => {
     expect((await accountsOf(email)).map((r) => r.providerId)).toEqual(["google"]);
   });
 
-  it("Google still joins an existing password account (trusted, as before)", async () => {
+  it("Google joins an existing password account, and keeps its password when the address was confirmed", async () => {
     const email = `g-join-${run}@gmail.com`;
     const id = await passwordAccount(email);
+    await db.pool.query(`UPDATE "user" SET "emailVerified" = true WHERE id = $1`, [id]);
     googleAnswers(gUser(email));
     const loc = await googleRound({ callbackURL: finish, errorCallbackURL: finish });
     expect(errorOf(loc)).toBeNull();
     const rows = await accountsOf(email);
     expect(rows.map((r) => r.providerId)).toEqual(["credential", "google"]);
     expect(new Set(rows.map((r) => r.userId))).toEqual(new Set([id]));
+  });
+
+  it("Google joining an account whose address was never confirmed shuts out whoever made it", async () => {
+    const email = `g-squat-${run}@gmail.com`;
+    // Someone else signs up with the owner's address and a password of their own.
+    const id = await passwordAccount(email);
+    const signIn = () =>
+      authMod.auth.handler(
+        new Request(`${base}/api/auth/sign-in/email`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: base },
+          body: JSON.stringify({ email, password: "longenough123" }),
+        }),
+      );
+    expect((await signIn()).status).toBe(200);
+    const before = (await db.pool.query(`SELECT count(*)::int AS n FROM session WHERE "userId" = $1`, [id])).rows[0].n;
+    expect(before).toBeGreaterThan(0);
+    // The real owner signs in with Google.
+    googleAnswers(gUser(email));
+    const loc = await googleRound({ callbackURL: finish, errorCallbackURL: finish });
+    expect(errorOf(loc)).toBeNull();
+    const rows = await accountsOf(email);
+    expect(rows.map((r) => r.providerId)).toEqual(["google"]);
+    expect(rows[0]!.userId).toBe(id);
+    expect(rows[0]!.emailVerified).toBe(true);
+    // The other person's sessions are gone (only the owner's new one is left),
+    // and their password no longer opens it.
+    const left = (await db.pool.query(`SELECT count(*)::int AS n FROM session WHERE "userId" = $1`, [id])).rows[0].n;
+    expect(left).toBe(1);
+    expect((await signIn()).status).not.toBe(200);
   });
 
   it("someone who says No on Google's page: the app is told (new), state kept", async () => {
