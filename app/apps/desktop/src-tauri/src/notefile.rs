@@ -412,6 +412,9 @@ pub fn rename_path_opts(
 ) -> AppResult<String> {
     let old_abs = resolve_in_vault(vault, old_rel)?;
     let new_abs = resolve_in_vault(vault, new_rel)?;
+    // Never move anything out of, into or through a linked folder.
+    crate::vault::refuse_through_link(vault, old_rel)?;
+    crate::vault::refuse_through_link(vault, new_rel)?;
     if !old_abs.exists() {
         return Err(AppError::new("source path does not exist"));
     }
@@ -462,6 +465,11 @@ pub fn ensure_folder(vault: &Path, rel: &str) -> AppResult<bool> {
     crate::vault::refuse_excluded(vault, rel, true)?;
     let abs = resolve_in_vault(vault, rel)?;
     require_vault_root(vault)?;
+    // A linked folder (or one under it) is not the vault's: make nothing
+    // through it. Kept quiet, like a folder that is already there.
+    if crate::vault::vault_path_state(vault, rel) == PathState::Symlink {
+        return Ok(false);
+    }
     if abs.is_dir() {
         return Ok(false);
     }
@@ -634,6 +642,10 @@ pub fn delete_folder_if_empty_with(vault: &Path, rel: &str, allow_excluded: bool
         return Ok(false);
     }
     let abs = resolve_in_vault(vault, rel)?;
+    // A linked folder is kept, and nothing behind it is swept.
+    if crate::vault::vault_path_state(vault, rel) == PathState::Symlink {
+        return Ok(false);
+    }
     if !abs.exists() {
         // Already gone — the goal state, but NOT something this call did: the
         // caller counts `true` as a disk change the watcher will echo.
@@ -731,6 +743,9 @@ pub fn delete_file_with(vault: &Path, rel: &str, allow_excluded: bool) -> AppRes
         crate::vault::refuse_excluded(vault, rel, false)?;
     }
     let abs = resolve_in_vault(vault, rel)?;
+    // A teammate's delete never reaches through a linked folder to the file
+    // the link points at outside the vault.
+    crate::vault::refuse_through_link(vault, rel)?;
     if !abs.exists() {
         return Ok(());
     }
@@ -1087,6 +1102,40 @@ mod tests {
     }
 
     /// The #216 move-and-link: notes moved from `Old/` to `Business/Old/`, with
+    /// A teammate's delete, move or folder change never reaches through a linked
+    /// folder to what it points at outside the vault.
+    #[cfg(unix)]
+    #[test]
+    fn deletes_moves_and_folders_never_go_through_a_link() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let v = tmp.path();
+        let o = outside.path();
+        std::fs::create_dir_all(o.join("app")).unwrap();
+        std::fs::write(o.join("app/setup.pdf"), b"mine").unwrap();
+        std::fs::write(o.join("app/.DS_Store"), b"x").unwrap();
+        std::fs::write(v.join("local.pdf"), b"vault file").unwrap();
+        symlink(o, v.join("Projects")).unwrap();
+
+        let err = delete_file(v, "Projects/app/setup.pdf").unwrap_err();
+        assert!(err.0.contains("linked folder"), "{err}");
+        let err = rename_path(v, "Projects/app/setup.pdf", "moved.pdf").unwrap_err();
+        assert!(err.0.contains("linked folder"), "{err}");
+        let err = rename_path(v, "local.pdf", "Projects/app/local.pdf").unwrap_err();
+        assert!(err.0.contains("linked folder"), "{err}");
+        assert!(!ensure_folder(v, "Projects/new").unwrap());
+        assert!(!delete_folder_if_empty(v, "Projects/app").unwrap());
+        assert!(!delete_folder_if_empty(v, "Projects").unwrap());
+
+        assert_eq!(std::fs::read(o.join("app/setup.pdf")).unwrap(), b"mine");
+        assert!(o.join("app/.DS_Store").exists());
+        assert!(!o.join("new").exists());
+        assert!(!o.join("app/local.pdf").exists());
+        assert_eq!(std::fs::read(v.join("local.pdf")).unwrap(), b"vault file");
+        assert!(std::fs::symlink_metadata(v.join("Projects")).unwrap().file_type().is_symlink());
+    }
+
     /// `Old -> Business/Old` left behind. A write for the stale identity at
     /// `Old/n.md` used to resolve through the link and replace the REAL file.
     #[cfg(unix)]

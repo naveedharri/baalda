@@ -212,7 +212,10 @@ export function isPermanentDownloadFailure(e: unknown): boolean {
   return (
     /downloaded bytes hash to [0-9a-f]+, expected/i.test(msg) ||
     /not a syncable binary file type/i.test(msg) ||
-    /invalid tree binary path/i.test(msg)
+    /invalid tree binary path/i.test(msg) ||
+    // A linked folder on this computer sits at that path: the file is never
+    // written through it, until the bytes (sha) change.
+    /refusing to go through a linked folder/i.test(msg)
   );
 }
 
