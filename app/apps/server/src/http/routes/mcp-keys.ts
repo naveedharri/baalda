@@ -448,6 +448,9 @@ export function createMcpKeyRoutes(): Hono {
         excluded += 1;
       }
     }
+    // What an owner or admin unchecked in the review stays out: only another
+    // owner or admin may bring it back, never any member holding the key.
+    let manager: boolean | null = null;
     for (const e of entries) {
       const kind = KINDS[String(e.kind)];
       const id = typeof e.id === "string" ? e.id : "";
@@ -455,6 +458,17 @@ export function createMcpKeyRoutes(): Hono {
       if (!kind || !id || !mac) {
         rejected.push(id || "?");
         continue;
+      }
+      const { rowCount: wasExcluded } = await pool.query(
+        "SELECT 1 FROM vault_conversion_exclusions WHERE vault_id = $1 AND kind = $2 AND item_id = $3",
+        [m.vaultId, kind, id],
+      );
+      if (wasExcluded) {
+        manager ??= isManager(await orgRole(m.orgId, m.userId));
+        if (!manager) {
+          rejected.push(id);
+          continue;
+        }
       }
       // The server holds VK for this request, so it checks every MAC: an entry
       // it cannot verify is refused rather than stored.

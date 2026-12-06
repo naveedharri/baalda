@@ -101,6 +101,30 @@ describe("conversion review (owner unchecks connections)", () => {
     expect(bare).toEqual([{ kind: "mcp_token", id: row.id, hash: sha(token) }]);
   });
 
+  it("a plain member cannot bring back what an owner unchecked; an owner can", async () => {
+    const s = await setup();
+    const dropped = await createMcpToken({ userId: s.owner.userId, organizationId: s.orgId }, "dropped");
+    const other = await createMcpToken({ userId: s.member.userId, organizationId: s.orgId }, "member's own");
+    await api(s.owner, "POST", `/vaults/${s.vaultId}/keys/allowlist`, { excluded: [{ kind: "mcp_token", id: dropped.row.id }] }, s.vk);
+    const entry = (t: { row: { id: string }; token: string }) => ({
+      kind: "mcp_token",
+      id: t.row.id,
+      mac: b64(allowMac(s.vk, t.row.id, sha(t.token))),
+    });
+    const byMember = await (
+      await api(s.member, "POST", `/vaults/${s.vaultId}/keys/allowlist`, { entries: [entry(dropped), entry(other)] }, s.vk)
+    ).json();
+    expect(byMember).toMatchObject({ accepted: 1, rejected: [dropped.row.id] });
+    expect((await pool.query("SELECT 1 FROM vault_conversion_exclusions WHERE item_id = $1", [dropped.row.id])).rowCount).toBe(1);
+    expect((await pool.query("SELECT 1 FROM mcp_token_allow WHERE token_id = $1", [dropped.row.id])).rowCount).toBe(0);
+
+    const byOwner = await (
+      await api(s.owner, "POST", `/vaults/${s.vaultId}/keys/allowlist`, { entries: [entry(dropped)] }, s.vk)
+    ).json();
+    expect(byOwner).toMatchObject({ accepted: 1, rejected: [] });
+    expect((await pool.query("SELECT 1 FROM vault_conversion_exclusions WHERE item_id = $1", [dropped.row.id])).rowCount).toBe(0);
+  });
+
   it("an unchecked, recently used token no longer holds the vault pending, and needs reconnecting after", async () => {
     const s = await setup();
     const kept = await createMcpToken({ userId: s.owner.userId, organizationId: s.orgId }, "kept");
