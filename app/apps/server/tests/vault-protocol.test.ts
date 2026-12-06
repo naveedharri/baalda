@@ -190,6 +190,18 @@ describe("voice frame codec", () => {
     ).toBeNull();
   });
 
+  it("rejects an oversized header, overlong fields, and an empty chunk that does not close a transmission", () => {
+    expect(decodeVoiceFrame(encodeVoiceFrame({ s: "x".repeat(2000), n: 0 }, new Uint8Array([1])))).toBeNull();
+    expect(decodeVoiceFrame(encodeVoiceFrame({ s: "x".repeat(129), n: 0 }, new Uint8Array([1])))).toBeNull();
+    expect(decodeVoiceFrame(encodeVoiceFrame({ s: "tx", n: 0, fmt: "f".repeat(33) }, new Uint8Array([1])))).toBeNull();
+    expect(decodeVoiceFrame(encodeVoiceFrame({ s: "tx", n: 0 }, new Uint8Array()))).toBeNull();
+    expect(decodeVoiceFrame(encodeVoiceFrame({ s: "tx", n: 0, f: 1 }, new Uint8Array()))).not.toBeNull();
+    // A real stream id (a uuid) and format still pass.
+    expect(
+      decodeVoiceFrame(encodeVoiceFrame({ s: "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0", n: 0, fmt: "pcm16" }, new Uint8Array([1]))),
+    ).not.toBeNull();
+  });
+
   it("rejects a chunk over the per-chunk cap", () => {
     const ok = encodeVoiceFrame({ s: "tx", n: 0 }, new Uint8Array(MAX_VOICE_CHUNK_BYTES));
     expect(decodeVoiceFrame(ok)).not.toBeNull();

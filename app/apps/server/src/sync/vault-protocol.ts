@@ -480,9 +480,15 @@ export function encodeVoiceFrame(header: VoiceHeader, audio: Uint8Array): Uint8A
 
 /** Decode a voice frame; null for anything malformed or not a voice frame.
  *  Never throws — this parses bytes straight off a socket. */
+/** A voice header is a few short fields; anything longer is not one. */
+export const MAX_VOICE_HEADER_BYTES = 1024;
+const MAX_VOICE_STREAM_ID = 128;
+const MAX_VOICE_FORMAT = 32;
+
 export function decodeVoiceFrame(bytes: Uint8Array): VoiceFrame | null {
   if (bytes.length < 3 || bytes[0] !== VOICE_FRAME) return null;
   const hLen = (bytes[1] << 8) | bytes[2];
+  if (hLen > MAX_VOICE_HEADER_BYTES) return null;
   if (bytes.length < 3 + hLen) return null;
   let header: unknown;
   try {
@@ -494,10 +500,13 @@ export function decodeVoiceFrame(bytes: Uint8Array): VoiceFrame | null {
   const h = header as Record<string, unknown>;
   // `s` and `n` are the two fields the relay and the receiver both rely on;
   // everything else is optional metadata that may legitimately be absent.
-  if (typeof h.s !== "string" || !h.s) return null;
+  if (typeof h.s !== "string" || !h.s || h.s.length > MAX_VOICE_STREAM_ID) return null;
+  if (h.fmt !== undefined && (typeof h.fmt !== "string" || h.fmt.length > MAX_VOICE_FORMAT)) return null;
   if (typeof h.n !== "number" || !Number.isInteger(h.n) || h.n < 0) return null;
   const audio = bytes.subarray(3 + hLen);
   if (audio.length > MAX_VOICE_CHUNK_BYTES) return null;
+  // Only the closing frame of a transmission may carry no audio.
+  if (audio.length === 0 && h.f !== 1) return null;
   return {
     header: {
       s: h.s,

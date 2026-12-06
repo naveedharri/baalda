@@ -1080,7 +1080,8 @@ class VaultConnection {
     if (!this.helloSeen || !this.userId || !this.vaultId) return;
     const parsed = decodeVoiceFrame(bytes);
     if (!parsed) return; // malformed or over the per-chunk cap
-    if (!this.admitVoice(parsed.audio.length)) return;
+    // The whole frame is metered, header included: it is all relayed to everyone.
+    if (!this.admitVoice(bytes.length)) return;
     const { header, audio } = parsed;
     const speaker = this.myPresence;
     const out = encodeVoiceFrame(
