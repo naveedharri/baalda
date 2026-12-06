@@ -232,7 +232,10 @@ memberRoutes.get("/orgs/:orgId/members/overview", async (c) => {
         ? { access: { level: levels.get(m.user_id) ?? "none", own: ownVaultIds.has(m.user_id), ownLevel: ownVaultLevel.get(m.user_id) ?? null, personal: personalIds.has(m.user_id) } }
         : {}),
     })),
-    invitations: invitations.rows.map((i) => ({
+    // An invitation id is what the invite link carries (anyone may sign up
+    // under the address and accept), so only managers see pending ones, as
+    // with Better Auth's list-invitations (http/app.ts).
+    invitations: (canManage ? invitations.rows : []).map((i) => ({
       id: i.id,
       email: i.email,
       role: i.role ?? "member",

@@ -146,7 +146,8 @@ export async function listGroups(orgId: string, viewerId: string, db: Db = defau
       autoJoin: g.auto_join,
       createdAt: new Date(g.created_at).toISOString(),
       memberIds: members.rows.filter((m) => m.group_id === g.id).map((m) => m.user_id),
-      invited: invited.rows
+      // Invitation ids are a capability (see members/overview): managers only.
+      invited: (manager ? invited.rows : [])
         .filter((i) => i.group_id === g.id)
         .map((i) => ({ invitationId: i.invitation_id, email: i.email })),
       grants: grants ? grants.get(g.id) ?? [] : null,
