@@ -15,6 +15,7 @@
  */
 
 import { EXT_MIME, NEVER_INLINE_MIME, SAFE_INLINE_MIME, isAllowedMime } from "../blobs/formats.js";
+import { escapedInlineLinks, replaceLinks } from "../text/md-scan.js";
 
 export interface RenderOptions {
   /**
@@ -222,7 +223,9 @@ function renderInline(escaped: string, opts: RenderContext): string {
   // an outside image becomes a plain link; anything else stays literal text.
   // A destination may be wrapped in <…> (spaces allowed inside); the text here
   // is already escaped, so those brackets arrive as &#60; / &#62;.
-  s = s.replace(/!\[([^\]\n]*)\]\((&#60;[^\n]*?&#62;|[^)\s]+)(?:\s+[^)]*)?\)/g, (m, alt: string, srcEsc: string) => {
+  // (Scanned in one pass by md-scan.ts: the regex this replaced backtracked
+  // quadratically on lines of `](` with no closing `)`.)
+  s = replaceLinks(s, escapedInlineLinks(s, true), (m, alt, srcEsc) => {
     const src = unesc(srcEsc);
     if (!SAFE_LINK_RE.test(src)) {
       const html = vaultFileHtml(src, alt, true, opts);
@@ -236,7 +239,7 @@ function renderInline(escaped: string, opts: RenderContext): string {
   });
 
   // [text](url) — https/http/mailto only; other schemes stay literal text.
-  s = s.replace(/\[([^\]\n]+)\]\((&#60;[^\n]*?&#62;|[^)\s]+)(?:\s+[^)]*)?\)/g, (m, text: string, url: string) => {
+  s = replaceLinks(s, escapedInlineLinks(s, false), (m, text, url) => {
     if (!SAFE_LINK_RE.test(url)) {
       // A file the note links to (the app writes `[report.docx](/attachments/…)`
       // for anything it cannot show in place): a link that opens or downloads

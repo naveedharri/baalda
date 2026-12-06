@@ -25,6 +25,7 @@ import { cachedRefHeads, refText } from "../blobs/ref-windows.js";
 import { cosineSimilarity, EMBED_DIM, embed, tokenize } from "./embedder.js";
 import { loadPages, pageMatchCount, pageMatchCountWithPath, vocabMasks } from "./search-pages.js";
 import { keywordMatchCount, searchTokenSet, sealedTokenSet } from "./search-tokens.js";
+import { wikilinkTitles } from "../text/md-scan.js";
 
 /**
  * Note indexing engine (spec: links + vectors).
@@ -70,12 +71,13 @@ const inFlight = new Set<Promise<void>>();
 export const WIKILINK_TITLE_MAX = 255;
 
 export function parseWikilinks(text: string): string[] {
-  const re = /\[\[([^\]|#\r\n]+)(?=\]\]|\||#)/g;
+  // `wikilinkTitles` (text/md-scan.ts) gives exactly the matches of
+  // /\[\[([^\]|#\r\n]+)(?=\]\]|\||#)/g, in one pass: the regex backtracked
+  // quadratically on a line of `[`.
   const seen = new Set<string>();
   const out: string[] = [];
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) {
-    const title = m[1].trim();
+  for (const raw of wikilinkTitles(text)) {
+    const title = raw.trim();
     if (title && title.length <= WIKILINK_TITLE_MAX && !seen.has(title)) {
       seen.add(title);
       out.push(title);
