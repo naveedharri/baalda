@@ -16,6 +16,7 @@ import {
   consentNeedsDesktop,
   openConsent,
   readyConsent,
+  redirectHostOf,
   redirectHostsOf,
 } from "../../mcp/oauth-consent.js";
 
@@ -71,6 +72,26 @@ async function clientRedirectHosts(clientId: string | undefined): Promise<string
     [clientId],
   );
   return redirectHostsOf(rows[0]?.redirect_urls);
+}
+
+/**
+ * The one site this consent's code will be sent to: the redirect URI Better
+ * Auth bound to the consent code, for this user and client. Null when the code
+ * is unknown, expired or someone else's (the page then names every host the
+ * client registered, and the code itself would be refused anyway).
+ */
+async function consentDestination(consentCode: string, clientId: string, userId: string): Promise<string | null> {
+  if (!consentCode) return null;
+  try {
+    const ctx = await auth.$context;
+    const row = await ctx.internalAdapter.findVerificationValue(consentCode);
+    if (!row || new Date(row.expiresAt).getTime() < Date.now()) return null;
+    const value = JSON.parse(row.value) as { clientId?: unknown; userId?: unknown; redirectURI?: unknown };
+    if (value.clientId !== clientId || value.userId !== userId || typeof value.redirectURI !== "string") return null;
+    return redirectHostOf(value.redirectURI);
+  } catch {
+    return null;
+  }
 }
 
 /** A soft pastel tile (fill + deeper letter of the same hue) that stays the same for a vault. */
@@ -419,7 +440,10 @@ oauthConnectRoutes.get("/oauth/consent", async (c) => {
       clientId,
       vaults,
       preselect: session.activeOrganizationId ?? vaults[0].id,
-      redirectHosts: await clientRedirectHosts(clientId),
+      redirectHosts: await (async () => {
+        const dest = await consentDestination(consentCode, clientId, session.userId);
+        return dest ? [dest] : clientRedirectHosts(clientId);
+      })(),
     }),
   );
 });
@@ -460,7 +484,12 @@ oauthConnectRoutes.post("/oauth/consent", async (c) => {
     // re-submits this same form once the desktop finished.
     if (await consentNeedsDesktop(organizationId)) {
       if (!(await readyConsent(session.userId, clientId, organizationId))) {
-        const id = await openConsent(session.userId, clientId, organizationId);
+        const id = await openConsent(
+          session.userId,
+          clientId,
+          organizationId,
+          await consentDestination(consentCode, clientId, session.userId),
+        );
         return c.html(
           finishInAppPage({
             app: await clientName(clientId),

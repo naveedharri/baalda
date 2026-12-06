@@ -57,21 +57,25 @@ export async function openConsent(
   userId: string,
   clientId: string,
   orgId: string,
+  redirectHost: string | null = null,
   db: Queryable = defaultPool,
 ): Promise<string> {
+  // Reused only for the same destination: a consent opened for one site is
+  // never shown to the app as another's.
   const { rows } = await db.query<{ id: string }>(
     `SELECT id FROM oauth_consents
       WHERE user_id = $1 AND client_id = $2 AND organization_id = $3
         AND approved_at IS NULL AND expires_at > now()
+        AND redirect_host IS NOT DISTINCT FROM $4
       ORDER BY created_at DESC LIMIT 1`,
-    [userId, clientId, orgId],
+    [userId, clientId, orgId, redirectHost],
   );
   if (rows[0]) return rows[0].id;
   const id = randomBytes(18).toString("base64url");
   await db.query(
-    `INSERT INTO oauth_consents (id, user_id, client_id, organization_id, expires_at)
-     VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5))`,
-    [id, userId, clientId, orgId, CONSENT_TTL_MS / 1000],
+    `INSERT INTO oauth_consents (id, user_id, client_id, organization_id, expires_at, redirect_host)
+     VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5), $6)`,
+    [id, userId, clientId, orgId, CONSENT_TTL_MS / 1000, redirectHost],
   );
   return id;
 }
@@ -91,7 +95,20 @@ export interface ConsentView {
   redirectHosts: string[];
 }
 
-/** Hosts of a client's registered redirect URIs (comma-separated), deduped, at most 5. */
+/** The host a redirect URI points at (lowercase), or its scheme for a URI
+ *  with no host (an app's own `scheme:/path`), or null when it is no URL. */
+export function redirectHostOf(value: string): string | null {
+  try {
+    const u = new URL(value.trim());
+    return u.host ? u.host.toLowerCase() : u.protocol;
+  } catch {
+    return null;
+  }
+}
+
+/** Hosts of a client's registered redirect URIs (comma-separated), deduped.
+ *  Never cut short: a list that stopped at five hid a sixth host, the one a
+ *  look-alike client really sent the code to. */
 export function redirectHostsOf(raw: string | null | undefined): string[] {
   const out: string[] = [];
   for (const part of (raw ?? "").split(",")) {
@@ -105,7 +122,6 @@ export function redirectHostsOf(raw: string | null | undefined): string[] {
       continue;
     }
     if (!out.includes(label)) out.push(label);
-    if (out.length >= 5) break;
   }
   return out;
 }
@@ -121,9 +137,10 @@ export async function consentFor(id: string, userId: string, db: Queryable = def
     vault_name: string | null;
     vault_ids: string[] | null;
     redirect_urls: string | null;
+    redirect_host: string | null;
   }>(
     `SELECT c.id, c.client_id, c.organization_id, c.approved_at, a.name AS app, o.name AS vault_name,
-            a."redirectUrls" AS redirect_urls,
+            a."redirectUrls" AS redirect_urls, c.redirect_host,
             (SELECT array_agg(v.id ORDER BY v.id) FROM vaults v WHERE v.organization_id = c.organization_id) AS vault_ids
        FROM oauth_consents c
        LEFT JOIN "oauthApplication" a ON a."clientId" = c.client_id
@@ -143,7 +160,9 @@ export async function consentFor(id: string, userId: string, db: Queryable = def
     vaultName: r.vault_name ?? "",
     vaultIds: r.vault_ids ?? [],
     approved: !!r.approved_at && hasConsentKeys(r.id),
-    redirectHosts: redirectHostsOf(r.redirect_urls),
+    // Where THIS consent's code goes; a consent from before that was recorded
+    // shows every host the client registered.
+    redirectHosts: r.redirect_host ? [r.redirect_host] : redirectHostsOf(r.redirect_urls),
   };
 }
 

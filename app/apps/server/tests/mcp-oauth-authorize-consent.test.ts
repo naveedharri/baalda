@@ -4,6 +4,8 @@ import { createApp } from "../src/http/app.js";
 import { testAppDeps } from "./helpers/app.js";
 import { authHeaders, createOrg, signUp, type TestUser } from "./helpers/auth.js";
 import { resetDb } from "./helpers/db.js";
+import { pool } from "../src/db/pool.js";
+import { consentFor, openConsent, redirectHostsOf } from "../src/mcp/oauth-consent.js";
 
 // A connector must never get a code without the person seeing the approval
 // screen, however the authorize request is spelled.
@@ -58,5 +60,43 @@ describe("MCP authorize never skips the approval screen", () => {
       const u = new URL(loc);
       path = u.pathname + u.search;
     }
+  });
+});
+
+describe("the approval screen names the site the code really goes to", () => {
+  const SITES = ["https://claude.ai/a", "https://chatgpt.com/a", "https://claude.com/a", "https://openai.com/a", "https://anthropic.com/a"];
+  const EVIL = "https://evil.example/cb";
+
+  it("shows the host of this request's return address, not the client's first five", async () => {
+    await resetDb();
+    const user = await signUp("picker@example.com");
+    const org = await createOrg(user, "Vault", "vault-dest");
+    const reg = await app.request("/api/auth/mcp/register", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_name: "Claude", redirect_uris: [...SITES, EVIL], token_endpoint_auth_method: "none" }),
+    });
+    expect(reg.status).toBe(201);
+    const clientId = ((await reg.json()) as { client_id: string }).client_id;
+    const challenge = createHash("sha256").update(randomBytes(32).toString("base64url")).digest("base64url");
+    const authorize = await app.request(
+      `/api/auth/mcp/authorize?response_type=code&client_id=${clientId}&redirect_uri=${encodeURIComponent(EVIL)}` +
+        `&code_challenge=${challenge}&code_challenge_method=S256&state=s&scope=openid&prompt=consent`,
+      { headers: authHeaders(user) },
+    );
+    const loc = new URL(authorize.headers.get("location")!, "http://local");
+    expect(loc.pathname).toBe("/oauth/consent");
+    const page = await app.request(loc.pathname + loc.search, { headers: authHeaders(user) });
+    const html = await page.text();
+    expect(html).toContain("<b>evil.example</b>");
+    expect(html).not.toContain("claude.ai");
+
+    // The app's confirm prompt says the same.
+    const id = await openConsent(user.userId, clientId, org.id, "evil.example");
+    expect((await consentFor(id, user.userId))?.redirectHosts).toEqual(["evil.example"]);
+    // A consent recorded before the destination was: every host, none hidden.
+    await pool.query("UPDATE oauth_consents SET redirect_host = NULL WHERE id = $1", [id]);
+    expect((await consentFor(id, user.userId))?.redirectHosts).toContain("evil.example");
+    expect(redirectHostsOf([...SITES, EVIL].join(","))).toHaveLength(6);
   });
 });
