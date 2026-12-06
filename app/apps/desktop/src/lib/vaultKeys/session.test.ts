@@ -322,6 +322,25 @@ describe("vault key session", () => {
     expect(memberKeys.vks.get("v1")).toEqual(ownerKeys.vks.get("v1"));
   });
 
+  it("a copy sent to this account that does not open is set aside and asked for again", async () => {
+    const srv = fakeServer();
+    const keys = fakeKeys();
+    const pair = generateAccountKeypair();
+    await keys.setAccountPrivateKey(pair.privateKey);
+    const real = generateVaultKey();
+    srv.vaults.set("v1", {
+      vkCheck: toBase64(await makeVkCheck(real, "v1", 1)),
+      generation: 1,
+      // Garbage a teammate posted as this account's copy.
+      wraps: new Map([["u1", toBase64(new Uint8Array(80).fill(7))]]),
+    });
+    const report = vi.fn(async () => {});
+    const s = session({ api: { ...srv.api, reportUnusableVaultKeyWrap: report }, keys });
+    expect(await s.ensureVaultKey("v1")).toEqual({ state: "waiting-for-teammate" });
+    expect(report).toHaveBeenCalledWith("v1", 1);
+    expect(keys.setVaultKey).not.toHaveBeenCalled();
+  });
+
   it("refuses a key that does not open vk_check", async () => {
     const srv = fakeServer();
     const keys = fakeKeys();

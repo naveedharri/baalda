@@ -64,6 +64,8 @@ export interface VaultKeysApi {
   getMyVaultKeys(vaultId: string): Promise<MyVaultKeys>;
   listVaultKeyRequests(vaultId: string): Promise<VaultKeyRequest[]>;
   postVaultKeyWrap(vaultId: string, wrap: VaultKeyWrapPost, vkBase64: string): Promise<void>;
+  /** Optional (older fakes omit it ⇒ a key that does not open stays a mismatch). */
+  reportUnusableVaultKeyWrap?(vaultId: string, generation: number): Promise<void>;
   putMyKeys(body: AccountKeysBody): Promise<void>;
   getMyKeys(): Promise<AccountKeysBody | null>;
   registerPendingDevice(deviceId: string, publicKey: string): Promise<void>;
@@ -732,13 +734,26 @@ export function createVaultKeySession(deps: VaultKeySessionDeps) {
     if (!wrap) return { state: "waiting-for-teammate" };
     const priv = await keys.getAccountPrivateKey();
     if (!priv) return { state: "needs-account-key" };
-    let vk: Uint8Array;
+    let vk: Uint8Array | null = null;
     try {
       vk = openSealedVk(priv, fromBase64(wrap.sealedVk));
     } catch {
+      vk = null;
+    }
+    if (!vk || !(await verifyVk(vk, vaultId, vkCheck))) {
+      // The copy sent to this account does not open (sealed wrong, or to an
+      // older account key). Set it aside and ask teammates for another, or
+      // this account would wait on a copy that never works.
+      if (api.reportUnusableVaultKeyWrap) {
+        try {
+          await api.reportUnusableVaultKeyWrap(vaultId, mine.generation);
+          return { state: "waiting-for-teammate" };
+        } catch (e) {
+          console.warn("[vault-keys] could not report a key that does not open:", e);
+        }
+      }
       return { state: "key-mismatch" };
     }
-    if (!(await verifyVk(vk, vaultId, vkCheck))) return { state: "key-mismatch" };
     await keys.setVaultKey(vaultId, vk);
     await confirmed(vaultId);
     return accept(vaultId, vk, mine.generation);

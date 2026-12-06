@@ -517,6 +517,49 @@ export function createVaultKeyRoutes(): Hono {
     });
   });
 
+  // The key sealed to me does not open (a bad or stale wrap): set it aside and
+  // ask my teammates again. Only ever the caller's own wraps; the worst a false
+  // report does is make that person wait for another copy.
+  routes.post("/vaults/:vaultId/keys/mine/unusable", async (c) => {
+    const session = await getSession(c);
+    if (!session) return c.json({ error: "Authentication required" }, 401);
+    const vaultId = c.req.param("vaultId");
+    if (!(await membership(vaultId, session.userId))) return c.json({ error: "Unknown vault" }, 404);
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!generationOk(body?.generation)) {
+      return c.json({ error: "generation is required", code: "invalid_argument" }, 400);
+    }
+    const client = await pool.connect();
+    let moved = 0;
+    try {
+      await client.query("BEGIN");
+      const res = await client.query(
+        `WITH gone AS (
+           DELETE FROM vault_key_wraps
+            WHERE vault_id = $1 AND user_id = $2 AND generation = $3
+           RETURNING *
+         )
+         INSERT INTO vault_key_wrap_history
+           (vault_id, user_id, generation, sealed_vk, sealed_by_user_id, created_at, reported_unusable_at)
+         SELECT vault_id, user_id, generation, sealed_vk, sealed_by_user_id, created_at, now() FROM gone`,
+        [vaultId, session.userId, body!.generation],
+      );
+      moved = res.rowCount ?? 0;
+      await client.query(
+        `INSERT INTO vault_key_requests (vault_id, user_id) VALUES ($1, $2)
+         ON CONFLICT (vault_id, user_id) DO NOTHING`,
+        [vaultId, session.userId],
+      );
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+    return c.json({ ok: true, setAside: moved });
+  });
+
   routes.post("/vaults/:vaultId/keys/wraps", async (c) => {
     const session = await getSession(c);
     if (!session) return c.json({ error: "Authentication required" }, 401);
@@ -541,6 +584,19 @@ export function createVaultKeyRoutes(): Hono {
     if (!key.keyed) return c.json({ error: "This vault has no key yet", code: "not_keyed" }, 409);
     if (!(await orgRole(member.orgId, userId))) {
       return c.json({ error: "That person isn't a member of this vault", code: "not_member" }, 404);
+    }
+    // That person reported a key this caller sealed for them as not opening:
+    // someone else sends it now.
+    if (!selfWrap) {
+      const { rowCount: reported } = await pool.query(
+        `SELECT 1 FROM vault_key_wrap_history
+          WHERE vault_id = $1 AND user_id = $2 AND generation = $3 AND sealed_by_user_id = $4
+            AND reported_unusable_at IS NOT NULL`,
+        [vaultId, userId, body.generation, session.userId],
+      );
+      if (reported) {
+        return c.json({ error: "That person could not open the key you sent", code: "wrap_reported_unusable" }, 409);
+      }
     }
     const client = await pool.connect();
     try {

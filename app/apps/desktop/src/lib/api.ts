@@ -1982,6 +1982,13 @@ export class ApiClient {
     });
   }
 
+  /** The vault key sealed to this account does not open: set it aside and ask teammates again. */
+  async reportUnusableVaultKeyWrap(vaultId: string, generation: number): Promise<void> {
+    await this.request("POST", `/api/vaults/${encodeURIComponent(vaultId)}/keys/mine/unusable`, {
+      body: { generation },
+    });
+  }
+
   async putMyKeys(body: AccountKeysBody): Promise<void> {
     await this.request("PUT", "/api/me/keys", { body });
   }
