@@ -132,8 +132,14 @@ async function gate(
   if (!isAdmin && !isCreator) {
     return { ok: false, status: 403, error: "Not allowed to manage sharing here" };
   }
-  if ((await effectivePermission(userId, docId)) === "none") {
+  const level = await effectivePermission(userId, docId);
+  if (level === "none") {
     return { ok: false, status: 403, error: "No access to this note" };
+  }
+  // A creator held to Can view on their own note may not publish it: that
+  // would undo the restriction for the widest possible audience.
+  if (!isAdmin && level !== "edit") {
+    return { ok: false, status: 403, error: "You can only view this note" };
   }
   return { ok: true, note };
 }

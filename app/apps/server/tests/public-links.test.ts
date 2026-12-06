@@ -5,7 +5,7 @@ import { pool } from "../src/db/pool.js";
 import { resetDb } from "./helpers/db.js";
 import { testAppDeps, memoryDocWriter } from "./helpers/app.js";
 import { authHeaders, createOrg, signUp, type TestUser } from "./helpers/auth.js";
-import { seedFolder, seedMember, seedNote, seedVault, seedVaultGrant } from "./helpers/seed.js";
+import { seedFolder, seedMember, seedNote, seedUserVaultGrant, seedVault, seedVaultGrant } from "./helpers/seed.js";
 import { bucketImageOrigins, noteTitle } from "../src/http/routes/public-links.js";
 import type { S3Config } from "../src/blobs/config.js";
 
@@ -135,6 +135,19 @@ describe("public note links", () => {
     expect((await mint(owner, randomUUID())).status).toBe(404);
     await pool.query("UPDATE notes SET deleted_at = now() WHERE id = $1", [ownDoc]);
     expect((await mint(creator, ownDoc)).status).toBe(404);
+  });
+
+  it("a creator held to Can view on their own note cannot publish it", async () => {
+    const creator = await signUp(`viewer-${randomUUID().slice(0, 8)}@pl.test`);
+    await seedMember(orgId, creator.userId, "member");
+    const ownDoc = await seedNote(vault, null, "held.md", creator.userId);
+    expect((await mint(creator, ownDoc)).status).toBe(201);
+    await app.fetch(new Request(`http://local/api/notes/${ownDoc}/public-link`, { method: "DELETE", headers: authHeaders(creator) }));
+    // The owner holds this person to Can view everything.
+    await seedUserVaultGrant(orgId, creator.userId, "view");
+    expect((await mint(creator, ownDoc)).status).toBe(403);
+    // An owner still may.
+    expect((await mint(owner, ownDoc)).status).toBe(201);
   });
 
   it("GET /p/:token renders the note read-only for anyone, with the safety headers", async () => {
