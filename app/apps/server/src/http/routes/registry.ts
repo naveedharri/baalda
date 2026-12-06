@@ -1366,7 +1366,7 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
       if (out.code === "path_folder_mismatch") return c.json({ error: out.message, code: out.code }, 400);
       if (out.code === "transient_file") return c.json({ error: out.message, code: out.code }, 400);
       if (out.code === "root_frozen") return c.json(ROOT_FROZEN_ERROR, 403);
-      if (out.code === "not_readable") return c.json({ error: out.message, code: out.code }, 409);
+      if (out.code === "not_readable" || out.code === "doc_id_conflict") return c.json({ error: out.message, code: out.code }, 409);
       if (out.code === "rename_not_creator") return c.json({ error: out.message, code: out.code }, 403);
       if (await refusedForBilling(org)) return c.json(ACCOUNT_READ_ONLY_BODY, 402);
       return c.json(NO_WRITE_ACCESS_ERROR("file"), 403);

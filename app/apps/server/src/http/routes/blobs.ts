@@ -40,7 +40,7 @@ import {
   registerCtx,
   registerFile,
   type FileRow,
-  type StructResult,
+  type FileResult,
 } from "../../registry/batch-ops.js";
 import {
   categoryForMime,
@@ -179,7 +179,7 @@ function storedRegister(raw: unknown): PendingRegister | null {
  */
 async function registerRefusal(
   c: Context,
-  out: Extract<StructResult<FileRow>, { status: "error" }>,
+  out: Extract<FileResult, { status: "error" }>,
   vaultId?: string | null,
 ): Promise<Response> {
   if (out.code === "no_write_access" && vaultId && (await refusedForBilling(await vaultOrg(vaultId)))) {
@@ -197,6 +197,7 @@ async function registerRefusal(
         403,
       );
     case "not_readable":
+    case "doc_id_conflict":
       return c.json({ error: out.message, code: out.code }, 409);
     default:
       return c.json(
@@ -222,7 +223,7 @@ async function withRegistration<T>(
   reg: PendingRegister,
   commit: boolean,
   inTx: (
-    out: StructResult<FileRow>,
+    out: FileResult,
     client: import("pg").PoolClient,
   ) => Promise<T>,
 ): Promise<T> {
@@ -1608,8 +1609,8 @@ async function completeWithRegistration(
   size: number,
 ): Promise<Response> {
   type Done =
-    | { kind: "refused"; out: Extract<StructResult<FileRow>, { status: "error" }> }
-    | { kind: "ready"; out: Exclude<StructResult<FileRow>, { status: "error" }>; blob: BlobRow };
+    | { kind: "refused"; out: Extract<FileResult, { status: "error" }> }
+    | { kind: "ready"; out: Exclude<FileResult, { status: "error" }>; blob: BlobRow };
   const done = await withRegistration<Done>(vaultId, userId, reg, true, async (out, client) => {
     if (out.status === "error") return { kind: "refused", out };
     await client.query("SAVEPOINT mark_ready");
