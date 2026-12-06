@@ -17,6 +17,7 @@ import { forgetMemberKeys } from "../crypto/member-keys.js";
 import { announceMemberJoined, announceMemberRemoved, announceOrgChanged } from "../sync/member-events.js";
 import { dispatchMail, emailEnabled } from "../email/mailer.js";
 import { verifyEmailEmail } from "../email/templates.js";
+import { verificationMailThrottle } from "../email/send-throttle.js";
 import { clearThrottle } from "./signin-throttle.js";
 import { isAgent } from "../agents/identity.js";
 import { isValidVaultIcon } from "./vault-icon.js";
@@ -245,6 +246,11 @@ export const auth = betterAuth({
             const url = `${config.betterAuthUrl}/api/auth/verify-email?token=${encodeURIComponent(
               token,
             )}&callbackURL=${encodeURIComponent(callback)}`;
+            // A few a day per address: the resend route needs no sign-in.
+            if (!verificationMailThrottle.take(user.email.trim().toLowerCase())) {
+              console.warn("[email] verification mail skipped: too many for one address today");
+              return;
+            }
             dispatchMail("email verification", verifyEmailEmail({ to: user.email, url }));
           },
         },

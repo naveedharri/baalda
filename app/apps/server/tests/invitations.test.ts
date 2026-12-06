@@ -161,6 +161,36 @@ describe("invitation emails + landing page", () => {
     expect(memoryOutbox.filter((m) => m.to === "again@inv4.io")).toHaveLength(1);
   });
 
+  it("one address gets a few invitation emails a day, however many invitations are made", async () => {
+    const owner = await signUp("owner@inv9.io");
+    const org = await createOrg(owner, "Acme", "acme-inv9");
+    for (let i = 0; i < 5; i++) {
+      const inv = await invite(owner, org.id, "flood@inv9.io");
+      expect((await send(owner, inv.id)).status).toBe(200);
+    }
+    const inv = await invite(owner, org.id, "flood@inv9.io");
+    const res = await send(owner, inv.id);
+    expect(res.status).toBe(429);
+    expect(await res.json()).toMatchObject({ error: "rate_limited" });
+    expect(memoryOutbox.filter((m) => m.to === "flood@inv9.io")).toHaveLength(5);
+    // Someone else is not held back by it.
+    const other = await invite(owner, org.id, "other@inv9.io");
+    expect((await send(owner, other.id)).status).toBe(200);
+  });
+
+  it("verification mail to one address stops after a few", async () => {
+    await signUp("verify-me@inv9.io"); // the first, at sign-up
+    for (let i = 0; i < 5; i++) {
+      await app.request("/api/auth/send-verification-email", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email: "verify-me@inv9.io", callbackURL: "/email-verified" }),
+      });
+    }
+    await new Promise((r) => setTimeout(r, 50)); // dispatchMail sends in the background
+    expect(memoryOutbox.filter((m) => m.to === "verify-me@inv9.io").length).toBe(3);
+  });
+
   it("send is owner/admin only and reports provider failures", async () => {
     const owner = await signUp("owner@inv8.io");
     const org = await createOrg(owner, "Acme", "acme-inv8");

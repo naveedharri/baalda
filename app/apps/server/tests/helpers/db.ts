@@ -1,6 +1,11 @@
 import { pool } from "../../src/db/pool.js";
 import { runMigrations } from "../../src/db/migrate.js";
 import { flushIndexQueue } from "../../src/index/indexer.js";
+import {
+  invitationRecipientThrottle,
+  invitationSenderThrottle,
+  verificationMailThrottle,
+} from "../../src/email/send-throttle.js";
 
 let migrated = false;
 
@@ -89,6 +94,10 @@ export async function resetDb(): Promise<void> {
   // deadlocks. Let it finish first.
   await flushIndexQueue();
   await pool.query(`TRUNCATE ${TABLES.join(", ")} RESTART IDENTITY CASCADE`);
+  // Mail counters are per address; a fresh database reuses the same addresses.
+  verificationMailThrottle.clear();
+  invitationRecipientThrottle.clear();
+  invitationSenderThrottle.clear();
 }
 
 export { pool };
