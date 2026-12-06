@@ -429,6 +429,29 @@ describe("group access through bulk access", () => {
     expect(rows).toEqual([{ permission: "view" }]);
   });
 
+  it("an admin's Everyone write leaves the owner's own rows; the owner's clears everyone's", async () => {
+    const f = await buildFixture("keep-owner", "sealed", false);
+    const res = [{ resourceType: "folder" as const, resourceId: f.folders.team }];
+    const rowsOn = async () =>
+      (
+        await pool.query<{ principal_id: string }>(
+          "SELECT principal_id FROM shares WHERE principal_type = 'user' AND resource_id = $1 ORDER BY principal_id",
+          [f.folders.team],
+        )
+      ).rows.map((r) => r.principal_id);
+    await seedShare(f.org, "folder", f.folders.team, f.users.owner, "edit");
+    await seedShare(f.org, "folder", f.folders.team, f.users.member, "view");
+    await applyBulkAccess({
+      organizationId: f.org, actorUserId: f.users.admin, resources: res, audience: { type: "org" }, mode: "readonly",
+    });
+    expect(await rowsOn()).toContain(f.users.owner);
+    expect(await rowsOn()).not.toContain(f.users.member);
+    await applyBulkAccess({
+      organizationId: f.org, actorUserId: f.users.owner, resources: res, audience: { type: "org" }, mode: "readonly",
+    });
+    expect(await rowsOn()).not.toContain(f.users.owner);
+  });
+
   it("a group write kicks open docs only when it narrows what the group gave", async () => {
     const f = await buildFixture("kick", "never-shared", false);
     const sales = (await createGroup(f.org, f.users.owner, { name: "Sales", memberIds: [f.users.member] })).id;

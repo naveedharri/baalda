@@ -235,6 +235,18 @@ async function validateAudience(
   return ids;
 }
 
+/** Members whose access this actor may not change (`canManageMemberAccess`). */
+async function unmanageableMembers(db: Queryable, organizationId: string, actorUserId: string): Promise<string[]> {
+  const actorRole = await orgRole(organizationId, actorUserId, db);
+  const { rows } = await db.query<{ user_id: string; role: string }>(
+    `SELECT "userId" AS user_id, role FROM member WHERE "organizationId" = $1`,
+    [organizationId],
+  );
+  return rows
+    .filter((r) => !canManageMemberAccess(actorRole, r.role, r.user_id === actorUserId))
+    .map((r) => r.user_id);
+}
+
 async function clearResourceOverrides(
   db: Queryable,
   organizationId: string,
@@ -244,6 +256,8 @@ async function clearResourceOverrides(
   groupId: string | null = null,
   /** Receives the permission of every row removed (lets a group write tell a narrowing apart). */
   removed?: string[],
+  /** People whose own rows an Everyone write must leave alone (the owner, written by an admin). */
+  keepUsers: string[] = [],
 ): Promise<number> {
   // The vault branch has no `$2` (the resource IS the org), so its audience is
   // `$2`; a gap in the numbering leaves Postgres unable to type the unused slot.
@@ -255,13 +269,21 @@ async function clearResourceOverrides(
     userIds.length
       ? `AND principal_type = '${principal}' AND principal_id = ANY($${n}::text[])`
       : "AND principal_type <> 'group'";
-  const audience = audienceAt(3);
+  const keeping = !userIds.length && groupId === null && keepUsers.length > 0;
+  const audience = keeping
+    ? "AND principal_type <> 'group' AND NOT (principal_type = 'user' AND principal_id = ANY($3::text[]))"
+    : audienceAt(3);
+  const itemParams = userIds.length
+    ? [organizationId, resource.resourceId, userIds]
+    : keeping
+      ? [organizationId, resource.resourceId, keepUsers]
+      : [organizationId, resource.resourceId];
   if (resource.resourceType === "file") {
     const result = await db.query(
       `DELETE FROM shares
         WHERE org_id = $1 AND resource_type = 'file' AND resource_id = $2 ${audience}
        RETURNING permission`,
-      userIds.length ? [organizationId, resource.resourceId, userIds] : [organizationId, resource.resourceId],
+      itemParams,
     );
     for (const row of result.rows as Array<{ permission: string }>) removed?.push(row.permission);
     return result.rowCount ?? 0;
@@ -282,7 +304,7 @@ async function clearResourceOverrides(
             OR (resource_type = 'file' AND resource_id IN (SELECT id FROM target_files)))
           ${audience}
        RETURNING permission`,
-      userIds.length ? [organizationId, resource.resourceId, userIds] : [organizationId, resource.resourceId],
+      itemParams,
     );
     for (const row of result.rows as Array<{ permission: string }>) removed?.push(row.permission);
     return result.rowCount ?? 0;
@@ -417,6 +439,9 @@ export async function applyBulkAccess(
       if (!rowCount) throw new AccessManagementError("Unknown group", 404, "group_not_found");
     }
     const revision = await nextAccessRevision(client, input.organizationId);
+    // An Everyone write clears the per-person rows under it; never those of
+    // someone this actor may not manage (an admin never touches the owner's).
+    const keepUsers = input.audience.type === "org" ? await unmanageableMembers(client, input.organizationId, input.actorUserId) : [];
     for (const resource of resources) {
       cleared += await clearResourceOverrides(
         client,
@@ -425,6 +450,7 @@ export async function applyBulkAccess(
         selectedUsers,
         input.audience.type === "group" ? input.audience.groupId : null,
         removedPermissions,
+        keepUsers,
       );
       if (input.audience.type === "users") {
         await clearRaiseMarks(client, input.organizationId, resource, selectedUsers);
