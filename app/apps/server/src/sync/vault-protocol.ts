@@ -301,7 +301,24 @@ export interface PresenceFrame {
 /** A moment id is a short lowercase word; anything else is dropped, never relayed. */
 const MOMENT_RE = /^[a-z]{1,16}$/;
 
-/** Parse a client presence text frame; null if it isn't one. */
+/** Longest presence name relayed (a display name or an email address). */
+export const PRESENCE_NAME_MAX = 256;
+/** Longest colour, status or doc id a real client sends; longer frames are dropped. */
+const PRESENCE_FIELD_MAX = 256;
+
+/** At most `max` UTF-16 units, never ending on half a surrogate pair. */
+function clip(s: string, max: number): string {
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max);
+  const last = cut.charCodeAt(cut.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
+}
+
+/**
+ * Parse a client presence text frame; null if it isn't one. Every field is
+ * bounded: a presence is copied to every socket in the vault, so one huge
+ * field would be multiplied by the number of people connected.
+ */
 export function parsePresence(text: string): PresenceFrame | null {
   let v: unknown;
   try {
@@ -316,10 +333,17 @@ export function parsePresence(text: string): PresenceFrame | null {
   if (typeof o.name !== "string" || typeof o.color !== "string" || typeof o.status !== "string") {
     return null;
   }
+  if (
+    o.color.length > PRESENCE_FIELD_MAX ||
+    o.status.length > PRESENCE_FIELD_MAX ||
+    (typeof o.docId === "string" && o.docId.length > PRESENCE_FIELD_MAX)
+  ) {
+    return null;
+  }
   return {
     t: "presence",
     docId: (o.docId as string | null) ?? null,
-    name: o.name,
+    name: clip(o.name, PRESENCE_NAME_MAX),
     color: o.color,
     status: o.status,
     ...(typeof o.moment === "string" && MOMENT_RE.test(o.moment) ? { moment: o.moment } : {}),

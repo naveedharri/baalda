@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   parseHello,
   parsePresence,
+  PRESENCE_NAME_MAX,
   encodeWsUpdate,
   decodeWsUpdate,
   encodePubsubUpdate,
@@ -111,6 +112,24 @@ describe("vault channel framing", () => {
     expect(parsePresence(JSON.stringify({ t: "hello", token: "x", manifest: {} }))).toBeNull();
     expect(parsePresence(JSON.stringify({ t: "presence", name: "A", color: "c" }))).toBeNull(); // no status
     expect(parsePresence("not json")).toBeNull();
+  });
+
+  it("bounds every presence field, since a presence is copied to every socket in the vault", () => {
+    const frame = (o: Record<string, unknown>) =>
+      parsePresence(JSON.stringify({ t: "presence", docId: "d1", name: "Ada", color: "#fff", status: "online", ...o }));
+    // A huge name is cut, not refused: the person still shows up.
+    expect(frame({ name: "A".repeat(5 * 1024 * 1024) })?.name).toBe("A".repeat(PRESENCE_NAME_MAX));
+    // Never left ending on half of an emoji.
+    const emoji = frame({ name: "a".repeat(PRESENCE_NAME_MAX - 1) + "😀😀" })?.name ?? "";
+    expect(emoji).toBe("a".repeat(PRESENCE_NAME_MAX - 1));
+    // A long real name or address is kept whole.
+    const addr = "someone.with.a.long.name@example-company-with-long-domain.co.uk";
+    expect(frame({ name: addr })?.name).toBe(addr);
+    // Fields no real client fills with more than a few characters drop the frame.
+    expect(frame({ color: "c".repeat(1024 * 1024) })).toBeNull();
+    expect(frame({ status: "s".repeat(1024 * 1024) })).toBeNull();
+    expect(frame({ docId: "d".repeat(1024 * 1024) })).toBeNull();
+    expect(frame({ status: "busy", color: "#a1b2c3", docId: "0b6f3c1e-2d4a-4f5b-9c8d-7e6f5a4b3c2d" })).not.toBeNull();
   });
 
   it("returns null for a truncated frame and an unknown pubsub type", () => {
