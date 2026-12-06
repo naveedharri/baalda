@@ -196,6 +196,15 @@ export async function revokeMembership(
     // Client-held vault keys (W3): the departed member's sealed keys and
     // pending requests go with the membership (no-op when none exist).
     await forgetMemberKeys(orgId, userId, client);
+    // An invitation still pending for their address (they joined another way)
+    // would let a removed person walk straight back in, with whatever level or
+    // role it carried. Withdrawn with the membership; an owner can invite again.
+    await client.query(
+      `UPDATE invitation SET status = 'canceled'
+        WHERE "organizationId" = $1 AND status = 'pending'
+          AND lower(email) = (SELECT lower(email) FROM "user" WHERE id = $2)`,
+      [orgId, userId],
+    );
     await client.query(
       `UPDATE session SET "activeOrganizationId" = NULL
         WHERE "userId" = $1 AND "activeOrganizationId" = $2`,

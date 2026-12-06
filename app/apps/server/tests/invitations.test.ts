@@ -391,6 +391,31 @@ describe("invitation emails + landing page", () => {
     expect(callerAddress(new Headers())).toBeNull();
   });
 
+  it("a removed member cannot come back through an invitation still pending for them", async () => {
+    const owner = await signUp("owner@inv11.io");
+    const org = await createOrg(owner, "Acme", "acme-inv11");
+    const inv = await invite(owner, org.id, "bob@inv11.io", "admin");
+    const code = await joinCode(owner);
+    const bob = await signUp("bob@inv11.io"); // address not confirmed: the invitation stays pending
+    expect((await join(bob, code)).status).toBe(200);
+    const removed = await app.request(`/api/orgs/${org.id}/members/${bob.userId}`, {
+      method: "DELETE",
+      headers: authHeaders(owner),
+    });
+    expect(removed.status).toBe(200);
+    const back = await app.request("/api/auth/organization/accept-invitation", {
+      method: "POST",
+      headers: authHeaders(bob),
+      body: JSON.stringify({ invitationId: inv.id }),
+    });
+    expect(back.status).not.toBe(200);
+    const { rowCount } = await pool.query(
+      `SELECT 1 FROM member WHERE "organizationId" = $1 AND "userId" = $2`,
+      [org.id, bob.userId],
+    );
+    expect(rowCount).toBe(0);
+  });
+
   it("join code without an invitation still yields a plain member", async () => {
     const owner = await signUp("owner@inv6.io");
     await createOrg(owner, "Acme", "acme-inv6");
