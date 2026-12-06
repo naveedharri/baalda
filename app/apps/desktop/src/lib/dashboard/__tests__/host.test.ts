@@ -20,8 +20,11 @@ vi.mock("../../sync/docSession", () => ({ syncManager: mocks.sync }));
 vi.mock("../../ipc", () => mocks.ipc);
 vi.mock("../queries", () => ({ queryNotes: mocks.queryNotes }));
 
-import { DASHBOARD_LISTING_TIMEOUT_MS, DASHBOARD_READABLE_REUSE_LIVE_MS, DASHBOARD_READABLE_REUSE_MS, dashboardHost } from "../host";
+import { DASHBOARD_LISTING_TIMEOUT_MS, DASHBOARD_READ_METHODS, DASHBOARD_READABLE_REUSE_LIVE_MS, DASHBOARD_READABLE_REUSE_MS, dashboardHost } from "../host";
 
+const allow = async () => {};
+/** Lets reads get past the page's permission check and start their work. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 /** Past the window a listing answer is reused for, so the next read asks again. */
 const later = () => vi.setSystemTime(Date.now() + DASHBOARD_READABLE_REUSE_MS);
 
@@ -56,9 +59,26 @@ function synced() {
   mocks.state.docIdByPath = { "Home.html": "home", "Notes/A.md": "note", "Private.md": "secret" };
 }
 
+describe("dashboard host asks before reading notes", () => {
+  it("every read of other notes waits for the page to be allowed; its own state and theme do not", async () => {
+    const refuse = vi.fn(async () => { throw new Error("This page is not allowed to read your notes"); });
+    const host = dashboardHost(7, "home", () => {}, refuse);
+    for (const name of DASHBOARD_READ_METHODS) {
+      await expect(host[name]({ q: "x", key: "status", docId: "note", path: "Notes/A.md" })).rejects.toThrow("not allowed");
+    }
+    expect(refuse).toHaveBeenCalledTimes(DASHBOARD_READ_METHODS.length);
+    expect(mocks.invoke).not.toHaveBeenCalled();
+    expect(mocks.queryNotes).not.toHaveBeenCalled();
+    expect(mocks.ipc.searchNotes).not.toHaveBeenCalled();
+    expect(mocks.state.openNoteByPath).not.toHaveBeenCalled();
+    await host["state.get"]({ key: "k" });
+    expect(refuse).toHaveBeenCalledTimes(DASHBOARD_READ_METHODS.length);
+  });
+});
+
 describe("dashboard host reads", () => {
   it("uses the guarded epoch reader and rejects private paths even if indexed", async () => {
-    const host = dashboardHost(7, "home", () => {});
+    const host = dashboardHost(7, "home", () => {}, allow);
     expect(await host["notes.read"]("note")).toBe("safe note");
     expect(mocks.invoke).toHaveBeenCalledWith("dashboard_read_note", { path: "Notes/A.md", epoch: 7 });
     mocks.state.titles.push({ id: "hidden", path: ".context/secret.md", title: "Secret" });
@@ -67,7 +87,7 @@ describe("dashboard host reads", () => {
   });
   it("filters stale indexed notes against a fresh server answer", async () => {
     synced();
-    const host = dashboardHost(7, "home", () => {});
+    const host = dashboardHost(7, "home", () => {}, allow);
     expect(await host["notes.list"]({})).toEqual([home, note]);
     expect(await host["notes.search"]({ q: "project" })).toEqual([note]);
     await expect(host["notes.read"]("secret")).rejects.toThrow("Note unavailable");
@@ -79,7 +99,7 @@ describe("dashboard host reads", () => {
   });
   it("fails closed when the server cannot confirm access and rejects mismatched mappings", async () => {
     synced();
-    const host = dashboardHost(7, "home", () => {});
+    const host = dashboardHost(7, "home", () => {}, allow);
     mocks.state.docIdByPath["Notes/A.md"] = "another-id";
     expect(await host["notes.list"]({})).toEqual([home]);
     mocks.listNotes.mockRejectedValue(new Error("offline"));
@@ -90,7 +110,7 @@ describe("dashboard host reads", () => {
   });
   it("only aggregates readable metadata and hides Health's private census", async () => {
     synced();
-    const host = dashboardHost(7, "home", () => {});
+    const host = dashboardHost(7, "home", () => {}, allow);
     expect(await host["tags.list"](undefined)).toEqual([{ name: "project", count: 1 }]);
     expect(await host["properties.keys"](undefined)).toEqual([{ key: "status", count: 1 }]);
     expect(await host["properties.values"]({ key: "status" })).toEqual(["active"]);
@@ -101,12 +121,12 @@ describe("dashboard host reads", () => {
   });
   it("passes the inverted registry and epoch to local stats", async () => {
     mocks.state.docIdByPath = { "Notes/A.md": "note" };
-    const host = dashboardHost(7, "home", () => {});
+    const host = dashboardHost(7, "home", () => {}, allow);
     await host["vault.stats"](undefined);
     expect(mocks.ipc.vaultStats).toHaveBeenCalledWith({ note: "Notes/A.md" }, 7);
   });
   it("rejects untrusted shortcut modifiers before dispatch", () => {
-    const host = dashboardHost(7, "home", () => {});
+    const host = dashboardHost(7, "home", () => {}, allow);
     expect(() => host["app.keydown"]({ key: "k", ctrlKey: "yes" })).toThrow("Unsupported shortcut");
     expect(() => host["app.keydown"]({ key: "r", ctrlKey: true })).toThrow("Unsupported shortcut");
   });
@@ -114,8 +134,9 @@ describe("dashboard host reads", () => {
     synced();
     let finish!: (notes: { id: string }[]) => void;
     mocks.listNotes.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
-    const host = dashboardHost(7, "home", () => {});
+    const host = dashboardHost(7, "home", () => {}, allow);
     const list = host["notes.list"]({}), search = host["notes.search"]({ q: "A" });
+    await settle();
     expect(mocks.listNotes).toHaveBeenCalledTimes(1);
     finish([{ id: "home" }, { id: "note" }]); await Promise.all([list, search]);
     mocks.listNotes.mockResolvedValue([{ id: "home" }]);
@@ -126,7 +147,7 @@ describe("dashboard host reads", () => {
   it("bounds the shared permission listing and retries after a failure", async () => {
     synced();
     mocks.listNotes.mockRejectedValueOnce(new Error("The operation was aborted."));
-    const host = dashboardHost(7, "home", () => {});
+    const host = dashboardHost(7, "home", () => {}, allow);
     await expect(host["notes.read"]("note")).rejects.toThrow("aborted");
     expect(mocks.listNotes).toHaveBeenCalledWith("server-vault", { timeoutMs: DASHBOARD_LISTING_TIMEOUT_MS });
     expect(await host["notes.read"]("note")).toBe("safe note");
@@ -135,7 +156,7 @@ describe("dashboard host reads", () => {
   });
   it("reads one after another inside two seconds share one listing; a failure is never reused", async () => {
     synced();
-    const host = dashboardHost(7, "home", () => {});
+    const host = dashboardHost(7, "home", () => {}, allow);
     for (let i = 0; i < 50; i++) expect(await host["notes.read"]("note")).toBe("safe note");
     expect(mocks.listNotes).toHaveBeenCalledTimes(1);
     // Aged from when it was ASKED: just under the window still reuses, at it asks again.
@@ -152,7 +173,7 @@ describe("dashboard host reads", () => {
   it("with the vault channel live the answer is kept 15 s, and an access change drops it at once", async () => {
     synced();
     mocks.sync.live = true;
-    const host = dashboardHost(7, "home", () => {});
+    const host = dashboardHost(7, "home", () => {}, allow);
     expect(await host["notes.read"]("note")).toBe("safe note");
     const askedAt = Date.now();
     vi.setSystemTime(askedAt + DASHBOARD_READABLE_REUSE_LIVE_MS - 1);
@@ -171,8 +192,9 @@ describe("dashboard host reads", () => {
     mocks.sync.live = true;
     let finish!: (notes: { id: string }[]) => void;
     mocks.listNotes.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
-    const host = dashboardHost(7, "home", () => {});
+    const host = dashboardHost(7, "home", () => {}, allow);
     const first = host["notes.read"]("note");
+    await settle();
     vi.setSystemTime(Date.now() + 5);
     mocks.sync.signalAt = Date.now();
     // The access change took this note away; a listing asked after it says so.
@@ -187,7 +209,7 @@ describe("dashboard host reads", () => {
   it("with the channel down the answer is kept only 2 s", async () => {
     synced();
     mocks.sync.live = true;
-    const host = dashboardHost(7, "home", () => {});
+    const host = dashboardHost(7, "home", () => {}, allow);
     await host["notes.read"]("note");
     mocks.sync.live = false;
     later();
@@ -196,7 +218,7 @@ describe("dashboard host reads", () => {
   });
   it("a revocation reaches the page within the window: a note gone from the listing is refused", async () => {
     synced();
-    const host = dashboardHost(7, "home", () => {});
+    const host = dashboardHost(7, "home", () => {}, allow);
     expect(await host["notes.read"]("note")).toBe("safe note");
     mocks.listNotes.mockResolvedValue([{ id: "home" }]);
     later();
@@ -204,7 +226,7 @@ describe("dashboard host reads", () => {
   });
   it("a note marked no-access on this computer is refused at once, even inside the window", async () => {
     synced();
-    const host = dashboardHost(7, "home", () => {});
+    const host = dashboardHost(7, "home", () => {}, allow);
     expect(await host["notes.read"]("note")).toBe("safe note");
     mocks.state.docSyncState = { note: "no-access" };
     await expect(host["notes.read"]("note")).rejects.toThrow("Note unavailable");
@@ -212,7 +234,7 @@ describe("dashboard host reads", () => {
   });
   it("tags, properties and stats asked together read the notes' metadata once", async () => {
     synced();
-    const host = dashboardHost(7, "home", () => {});
+    const host = dashboardHost(7, "home", () => {}, allow);
     await Promise.all([host["tags.list"](undefined), host["properties.keys"](undefined), host["properties.values"]({ key: "status" }), host["vault.stats"](undefined)]);
     expect(mocks.queryNotes).toHaveBeenCalledTimes(1);
     await host["tags.list"](undefined);
@@ -224,7 +246,7 @@ describe("dashboard host reads", () => {
   });
   it("reused metadata is filtered again: a note revoked meanwhile is left out", async () => {
     synced();
-    const host = dashboardHost(7, "home", () => {});
+    const host = dashboardHost(7, "home", () => {}, allow);
     expect(await host["tags.list"](undefined)).toEqual([{ name: "project", count: 1 }]);
     mocks.listNotes.mockResolvedValue([{ id: "home" }]);
     later();
@@ -233,13 +255,13 @@ describe("dashboard host reads", () => {
   it("a note listed under another path than the index's is not visible", async () => {
     synced();
     mocks.state.titles = [home, { ...note, path: "Notes/B.md" }, secret];
-    const host = dashboardHost(7, "home", () => {});
+    const host = dashboardHost(7, "home", () => {}, allow);
     await expect(host["notes.read"]("Notes/A.md")).rejects.toThrow("Note unavailable");
   });
   it("refuses an in-flight read after the vault switches", async () => {
     let done!: (value: string) => void;
     mocks.invoke.mockImplementation(() => new Promise<string>((resolve) => { done = resolve; }));
-    const host = dashboardHost(7, "home", () => {});
+    const host = dashboardHost(7, "home", () => {}, allow);
     const work = host["notes.read"]("note");
     await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalled());
     mocks.state.vault.epoch = 8; done("old value");
@@ -253,7 +275,7 @@ describe("dashboard UI state", () => {
     let saved: string | null = null;
     mocks.ipc.getNoteUiState.mockImplementation(async () => saved);
     mocks.ipc.setNoteUiState.mockImplementation(async (_id: string, value: string) => { saved = value; });
-    const host = dashboardHost(7, "home", () => {});
+    const host = dashboardHost(7, "home", () => {}, allow);
     for (let i = 0; i < 30; i++) {
       await host["state.set"]({ key: "__scroll", value: [0, i] });
       later();
@@ -266,7 +288,7 @@ describe("dashboard UI state", () => {
   });
   it("preserves editor fields and repairs only a malformed dashboard namespace", async () => {
     mocks.ipc.getNoteUiState.mockResolvedValue('{"v":1,"folds":[{"line":4}],"dashboard":"old-invalid"}');
-    const host = dashboardHost(7, "home", () => {});
+    const host = dashboardHost(7, "home", () => {}, allow);
     await host["state.set"]({ key: "widget", value: { collapsed: true } });
     const [, serialized, epoch] = mocks.ipc.setNoteUiState.mock.calls[0];
     expect(JSON.parse(serialized)).toEqual({ v: 1, folds: [{ line: 4 }], dashboard: { widget: { collapsed: true } } });
@@ -277,10 +299,10 @@ describe("dashboard UI state", () => {
     let finish!: () => void, saved: string | null = null;
     mocks.ipc.getNoteUiState.mockImplementation(async () => saved);
     mocks.ipc.setNoteUiState.mockImplementation((_, value) => new Promise<void>((resolve) => { finish = () => { saved = value; resolve(); }; }));
-    const old = dashboardHost(7, "home", () => {});
+    const old = dashboardHost(7, "home", () => {}, allow);
     const write = old["state.set"]({ key: "__scroll", value: [0, 450] });
     await vi.waitFor(() => expect(mocks.ipc.setNoteUiState).toHaveBeenCalled());
-    const replacement = dashboardHost(7, "home", () => {});
+    const replacement = dashboardHost(7, "home", () => {}, allow);
     const restore = replacement["state.get"]({ key: "__scroll" });
     finish(); await write;
     expect(await restore).toEqual([0, 450]);

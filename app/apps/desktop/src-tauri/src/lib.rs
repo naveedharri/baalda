@@ -260,6 +260,7 @@ pub fn run() {
             dashboard::dashboard_read_note,
             dashboard::dashboard_mount_view,
             dashboard::dashboard_unmount_view,
+            dashboard::dashboard_view_served,
             dashboard_remote::mount_dashboard_link,
             dashboard_remote::update_dashboard_link,
             dashboard_remote::unmount_dashboard_link,
