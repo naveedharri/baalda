@@ -355,6 +355,19 @@ describe("docs batch push", () => {
     expect(await contentOf(ok)).toBe("fine");
   });
 
+  it("a note already past the size limit takes no more pushes, whatever each push weighs", async () => {
+    const grow = await seedNote(vault, null, "grow.md", owner.userId);
+    const chunk = Math.floor(3.5 * 1024 * 1024);
+    const statuses: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const { body } = await push(owner, [{ docId: grow, update: updateForClient("x".repeat(chunk), 9000 + i) }]);
+      statuses.push(body.results[0].status);
+    }
+    // 3 x 3.5 MB lands it past 10 MB; the fourth is refused like an oversized update.
+    expect(statuses).toEqual(["applied", "applied", "applied", "too_large"]);
+    expect((await contentOf(grow))!.length).toBe(3 * chunk);
+  });
+
   it("refuses a batch over the item cap and over the decoded-byte cap", async () => {
     const a = await seedNote(vault, null, "a.md", owner.userId);
     const tooMany = await push(

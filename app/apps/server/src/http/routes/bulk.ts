@@ -819,7 +819,10 @@ export function createBulkRoutes(deps: BulkDeps = {}): Hono {
         const index = permitted[i].index;
         results[index] =
           out.outcome === "error"
-            ? { docId: out.docId, status: "error", code: out.code ?? null, error: out.error ?? null }
+            ? out.code === "note_too_large"
+              ? // Answered like an oversized update: the client stops retrying it.
+                { docId: out.docId, status: "too_large", code: "note_too_large", error: null }
+              : { docId: out.docId, status: "error", code: out.code ?? null, error: out.error ?? null }
             : { docId: out.docId, status: out.outcome, code: null, error: null };
       });
 
