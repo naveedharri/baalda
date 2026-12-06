@@ -104,7 +104,10 @@ export async function sweepPendingOnce(pool: pg.Pool = defaultPool): Promise<num
          WHERE id IN (
            SELECT id FROM blobs
             WHERE status = 'pending'
-              AND updated_at < now() - ($1 || ' minutes')::interval
+              AND (updated_at < now() - ($1 || ' minutes')::interval
+                   -- A hard cap no re-intent can push back: one upload never
+                   -- keeps its unfinished parts in the bucket past a day.
+                   OR created_at < now() - interval '24 hours')
             ORDER BY updated_at
             LIMIT $2
          )

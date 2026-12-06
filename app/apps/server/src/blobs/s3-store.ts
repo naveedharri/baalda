@@ -323,7 +323,7 @@ export class S3BlobStore implements BlobStore {
       throw new BlobStoreError("not_supported", "the bucket returned no multipart upload id");
     }
     const numbers = Array.from({ length: partCount }, (_, i) => i + 1);
-    const { parts, expiresAt } = await this.presignParts(input.key, uploadId, numbers);
+    const { parts, expiresAt } = await this.signParts(input.key, uploadId, numbers, input.size, partBytes);
     return { uploadId, partBytes, parts, expiresAt, direct: true };
   }
 
@@ -331,24 +331,55 @@ export class S3BlobStore implements BlobStore {
     key: string,
     uploadId: string,
     partNumbers: number[],
+    totalSize?: number,
+  ): Promise<{ parts: PresignedPart[]; expiresAt: number }> {
+    if (totalSize === undefined) return this.signParts(key, uploadId, partNumbers, null, null);
+    return this.signParts(key, uploadId, partNumbers, totalSize, this.partSize(totalSize));
+  }
+
+  /**
+   * Sign part URLs. Knowing the upload's size, only parts 1..ceil(size/part)
+   * are signed, each with its exact `content-length` signed in: unbounded part
+   * URLs let a client park up to 10 000 parts of 5 GiB that no quota counts
+   * (the size is checked only at `complete`, which such a client never calls).
+   */
+  private async signParts(
+    key: string,
+    uploadId: string,
+    partNumbers: number[],
+    totalSize: number | null,
+    partBytes: number | null,
   ): Promise<{ parts: PresignedPart[]; expiresAt: number }> {
     const expiresIn = this.cfg.presignUploadTtlSeconds;
+    let lengthOf: ((n: number) => number) | null = null;
+    if (totalSize !== null && partBytes !== null) {
+      const count = Math.max(1, Math.ceil(totalSize / partBytes));
+      const beyond = partNumbers.filter((n) => n > count);
+      if (beyond.length > 0) {
+        throw new BlobStoreError("invalid_parts", `this upload has ${count} parts`);
+      }
+      lengthOf = (n) => (n < count ? partBytes : totalSize - (count - 1) * partBytes);
+    }
     // Sequential would be N round trips of signing work; these are pure local
     // crypto, so they cost nothing to do at once.
     const parts = await Promise.all(
-      partNumbers.map(async (partNumber) => ({
-        partNumber,
-        url: await getSignedUrl(
-          this.client,
-          new UploadPartCommand({
-            Bucket: this.bucket,
-            Key: key,
-            UploadId: uploadId,
-            PartNumber: partNumber,
-          }),
-          { expiresIn },
-        ),
-      })),
+      partNumbers.map(async (partNumber) => {
+        const length = lengthOf ? lengthOf(partNumber) : null;
+        return {
+          partNumber,
+          url: await getSignedUrl(
+            this.client,
+            new UploadPartCommand({
+              Bucket: this.bucket,
+              Key: key,
+              UploadId: uploadId,
+              PartNumber: partNumber,
+              ...(length !== null ? { ContentLength: length } : {}),
+            }),
+            length !== null ? { expiresIn, signableHeaders: new Set(["content-length"]) } : { expiresIn },
+          ),
+        };
+      }),
     );
     return { parts, expiresAt: Date.now() + expiresIn * 1000 };
   }

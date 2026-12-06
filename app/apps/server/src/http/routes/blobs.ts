@@ -1596,6 +1596,9 @@ blobRoutes.post("/blobs/:id/parts", async (c) => {
       storageKeyForRow(row),
       claims.uploadId,
       partNumbers,
+      // The size the intent declared (signed into the token): only the parts it
+      // needs, each bound to its length.
+      claims.size,
     );
     return c.json(presigned, 200);
   } catch (e) {
@@ -2538,6 +2541,7 @@ blobRoutes.get("/vaults/:vaultId/storage", async (c) => {
 function storeError(c: Context, e: unknown) {
   if (e instanceof BlobStoreError) {
     if (e.code === "not_found") return c.json({ error: "Blob not found" }, 404);
+    if (e.code === "invalid_parts") return c.json({ error: e.message, code: "invalid_parts" }, 400);
     return c.json(
       { error: "Attachment storage is unavailable", code: "storage_unavailable" },
       503,

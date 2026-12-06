@@ -89,6 +89,15 @@ describe("pending blob sweep", () => {
     expect(await exists(published)).toBe(true);
   });
 
+  it("an upload kept alive by re-asking is still swept after a day", async () => {
+    const kept = await seedBlob("pending", 1);
+    await pool.query("UPDATE blobs SET created_at = now() - interval '25 hours' WHERE id = $1", [kept]);
+    const young = await seedBlob("pending", 1);
+    await sweepPendingOnce();
+    expect(await exists(kept)).toBe(false);
+    expect(await exists(young)).toBe(true);
+  });
+
   it("frees the dedupe slot so the same content can be uploaded again", async () => {
     const stale = await seedBlob("pending", BLOB_PENDING_TTL_MINUTES + 5);
     const { rows } = await pool.query<{ sha256: string }>(
