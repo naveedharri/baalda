@@ -5,7 +5,8 @@ import { bearer, mcp, organization } from "better-auth/plugins";
 import { clearPasswordWrap, hashPassword, verifyPassword } from "./login-pepper.js";
 import pg from "pg";
 import { config } from "../config.js";
-import { workMem } from "../db/pool.js";
+import { pool as appPool, workMem } from "../db/pool.js";
+import { revokeUserOAuthGrants } from "../mcp/oauth-token-endpoint.js";
 import { BRAND_NAME } from "../brand.js";
 import { canAddMember, canCreateOrganization } from "../billing/entitlements.js";
 import { checkInviteSeat, checkJoinSeat, seatRefusalBody, teamModel, type SeatRefusal } from "../billing/plan.js";
@@ -222,6 +223,10 @@ export const auth = betterAuth({
       // The account key's password wrap is under the old password: now dead.
       await clearPasswordWrap(user.id).catch((err: unknown) =>
         console.error(`[auth] clearing the password wrap after a reset failed: ${(err as Error).name}`),
+      );
+      // AI connectors set up with the old password stop too.
+      await revokeUserOAuthGrants(appPool, user.id).catch((err: unknown) =>
+        console.error(`[auth] disconnecting AI connectors after a reset failed: ${(err as Error).name}`),
       );
     },
   },

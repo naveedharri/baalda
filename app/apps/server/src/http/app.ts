@@ -73,7 +73,7 @@ import { BRAND_NAME } from "../brand.js";
 import type { BillingProvider } from "../billing/provider.js";
 import type { DocWriter } from "../mcp/doc-writer.js";
 import { pool } from "../db/pool.js";
-import { handleMcpToken, isMcpGetSessionPath, isMcpTokenPath } from "../mcp/oauth-token-endpoint.js";
+import { handleMcpToken, isMcpGetSessionPath, isMcpTokenPath, revokeUserOAuthGrants } from "../mcp/oauth-token-endpoint.js";
 import { rewrapOnIssue } from "../mcp/oauth-grant-keys.js";
 import { desktopReleaseStatus } from "../sync/release-watch.js";
 
@@ -515,6 +515,9 @@ export function createApp(deps: AppDeps): Hono {
     if (res.ok && session) {
       await clearPasswordWrap(session.userId).catch((err: unknown) =>
         console.error(`[auth] clearing the password wrap after a change failed: ${(err as Error).name}`),
+      );
+      await revokeUserOAuthGrants(pool, session.userId).catch((err: unknown) =>
+        console.error(`[auth] disconnecting AI connectors after a change failed: ${(err as Error).name}`),
       );
     }
     return res;
