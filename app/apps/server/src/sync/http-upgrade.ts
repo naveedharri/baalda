@@ -3,6 +3,7 @@ import type { IncomingMessage, Server as HttpServer } from "node:http";
 import type { Socket } from "node:net";
 import type { Server as HocuspocusServer } from "@hocuspocus/server";
 import type { SyncContext } from "./hocuspocus.js";
+import { syncWsMaxPayload } from "./ws-limits.js";
 
 /**
  * Single-port deployments (Docker/Railway) expose exactly one port, so the
@@ -25,7 +26,7 @@ export function attachSyncUpgrade(
   // of destroying the socket, so multiple channels can share one http.Server.
   reservedPaths: string[] = [],
 ): WebSocketServer {
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: syncWsMaxPayload() });
   const reserved = new Set(reservedPaths.flatMap((p) => [p, `${p}/`]));
 
   httpServer.on("upgrade", (request: IncomingMessage, socket: Socket, head: Buffer) => {

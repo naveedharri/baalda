@@ -14,6 +14,7 @@ import { vaultKeysEnabled } from "../crypto/config.js";
 import { KeyRequiredError, loadVkCheck, redactToken, splitSyncToken } from "../crypto/transport.js";
 import type { DocCrypto } from "../crypto/doc-crypto.js";
 import { verifyVk } from "../crypto/vk-check.js";
+import { syncWsMaxPayload } from "./ws-limits.js";
 
 /**
  * Hocuspocus sync server (spec 03 §3, 04 §4).
@@ -194,6 +195,8 @@ export function createSyncServer(
     name: "context-sync",
     port,
     quiet: true,
+    // The dedicated port's sockets get the same message cap as /sync.
+    websocketOptions: { maxPayload: syncWsMaxPayload() },
     // HA: mirror doc updates + awareness across instances when REDIS_URL is set
     // (spec 05 §5). Empty (single-instance) otherwise — no behaviour change.
     extensions: redisExtensions(config.redisUrl),
