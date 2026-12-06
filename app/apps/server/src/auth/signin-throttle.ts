@@ -108,6 +108,28 @@ export function throttledResponse(retryAfterSeconds: number): Response {
   );
 }
 
+const JSON_TYPE = /^application\/([a-z0-9.+-]*\+)?json/i;
+
+/**
+ * The email Better Auth's sign-in will use. Its body parser (better-call
+ * `getBody`) reads JSON for a JSON content type, else a form post, where the
+ * last of a repeated field wins; this reads the same one, or null.
+ */
+async function signInEmailOf(req: Request): Promise<string | null> {
+  const type = (req.headers.get("content-type") ?? "").toLowerCase();
+  let value: unknown = null;
+  try {
+    if (JSON_TYPE.test(type)) {
+      value = ((await req.clone().json()) as { email?: unknown } | null)?.email;
+    } else if (type.includes("application/x-www-form-urlencoded")) {
+      value = (await req.clone().formData()).getAll("email").at(-1);
+    }
+  } catch {
+    return null;
+  }
+  return typeof value === "string" && value.trim() ? value : null;
+}
+
 /**
  * Wraps Better Auth's handler for `POST /api/auth/sign-in/email`: refuses a
  * locked account before any password check (from any IP), counts a 401 as a
@@ -118,14 +140,15 @@ export async function throttledSignIn(
   req: Request,
   handler: (req: Request) => Promise<Response>,
 ): Promise<Response> {
-  let email: string | null = null;
-  try {
-    const body = (await req.clone().json()) as { email?: unknown };
-    if (typeof body?.email === "string" && body.email.trim()) email = body.email;
-  } catch {
-    // Not JSON — let Better Auth produce its own validation error.
+  const email = await signInEmailOf(req);
+  // No email we can read means no throttle to apply: refuse rather than let
+  // Better Auth read a body we could not (a form post once skipped the lock).
+  if (!email) {
+    return new Response(JSON.stringify({ code: "INVALID_EMAIL", message: "Sign in with an email and password" }), {
+      status: 400,
+      headers: { "content-type": "application/json" },
+    });
   }
-  if (!email) return handler(req);
 
   const out = await withPasswordSlot(email, async () => {
     const wait = await lockedForSeconds(email!);
