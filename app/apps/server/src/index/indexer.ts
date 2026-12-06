@@ -540,6 +540,11 @@ function extOf(relPath: string): string {
  * (e.g. U+212A KELVIN SIGN) can disagree; both affect only the small
  * keyword-boost term.
  */
+/** The most of a search query that is read; the rest is ignored. */
+export const SEARCH_QUERY_MAX_CHARS = 1000;
+/** The most distinct words of a query matched one by one. */
+export const SEARCH_QUERY_MAX_TOKENS = 64;
+
 export async function searchNoteIndex(opts: {
   vaultId: string;
   query: string;
@@ -587,9 +592,12 @@ export async function searchNoteIndex(opts: {
   // vault-wide reader with an empty note set can still match an attachment.)
   if (docIds.length === 0 && !(includeFiles && opts.vaultWideReader)) return [];
 
+  // A search is a few words. Each distinct word can cost one substring scan
+  // per note not yet re-indexed, so a long query is cut before it is scored.
+  const text = opts.query.slice(0, SEARCH_QUERY_MAX_CHARS);
   const query: PassQuery = {
-    qVec: embed(opts.query),
-    qTokens: Array.from(new Set(tokenize(opts.query))),
+    qVec: embed(text),
+    qTokens: Array.from(new Set(tokenize(text))).slice(0, SEARCH_QUERY_MAX_TOKENS),
     k: opts.k,
   };
   const scope: PassScope = {
