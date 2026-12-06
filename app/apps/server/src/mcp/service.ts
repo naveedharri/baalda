@@ -713,6 +713,12 @@ export async function moveNoteTool(
 export const LIST_NOTES_DEFAULT_PAGE = 500;
 /** Largest page `list_notes` hands back in one call. */
 export const LIST_NOTES_MAX_PAGE = 5000;
+/**
+ * Rows read per query while a page fills. Never fewer: a small page in a vault
+ * where most notes are hidden from the caller read the whole vault two rows a
+ * query, thousands of queries for one cheap call.
+ */
+export const LIST_NOTES_SCAN_CHUNK = 1000;
 
 export interface ListedNote {
   docId: string;
@@ -794,7 +800,7 @@ export async function listNotes(
     }
     // Paged: fetch one past what the page still needs, so a full page knows
     // whether a readable note follows it.
-    const want = paged ? pageSize - out.length + 1 : 0;
+    const want = paged ? Math.max(pageSize - out.length + 1, LIST_NOTES_SCAN_CHUNK) : 0;
     if (paged) params.push(want);
     const { rows } = await pool.query<{
       id: string;
