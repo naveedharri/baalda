@@ -410,6 +410,40 @@ describe("vault checkpoints", () => {
     expect(rec.docWriter.store.get(kept)).toBe("original body");
   });
 
+  it("skips a note whose id a file now uses, and still reverts the rest", async () => {
+    const owner = await signUp("rv-shared@t.com");
+    const org = await seedOrg("Acme", "acme-shared-id");
+    await seedMember(org, owner.userId, "owner");
+    const vault = await seedVault(org);
+    await seedVaultGrant(org, "edit");
+    const kept = await seedNote(vault, null, "kept.md", owner.userId);
+    const gone = await seedNote(vault, null, "gone.md", owner.userId);
+    rec.docWriter.store.set(kept, "original body");
+    rec.docWriter.store.set(gone, "old text");
+    const create = await api(owner, `/api/vaults/${vault}/checkpoints`, {
+      method: "POST",
+      body: JSON.stringify({ label: "before" }),
+    });
+    const checkpoint = (await create.json()) as { id: string };
+
+    // The note row is gone entirely, and a file now has its id.
+    rec.docWriter.store.set(kept, "a bad rewrite");
+    await pool.query("DELETE FROM notes WHERE id = $1", [gone]);
+    await pool.query("INSERT INTO files (id, vault_id, path, created_by) VALUES ($1, $2, 'report.pdf', $3)", [
+      gone,
+      vault,
+      owner.userId,
+    ]);
+
+    const res = await api(owner, `/api/vaults/${vault}/checkpoints/${checkpoint.id}/revert`, {
+      method: "POST",
+    });
+    expect(res.status).toBe(200);
+    expect(rec.docWriter.store.get(kept)).toBe("original body");
+    expect((await pool.query("SELECT 1 FROM notes WHERE id = $1", [gone])).rows).toHaveLength(0);
+    expect((await pool.query("SELECT path FROM files WHERE id = $1", [gone])).rows[0]?.path).toBe("report.pdf");
+  });
+
   it("brings back a note that was deleted and purged (checkpoint text outlives the purge)", async () => {
     const owner = await signUp("rv-purged@t.com");
     const org = await seedOrg("Acme", "acme-purged");
