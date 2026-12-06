@@ -22,6 +22,7 @@ import { clearThrottle } from "./signin-throttle.js";
 import { isAgent } from "../agents/identity.js";
 import { isValidVaultIcon } from "./vault-icon.js";
 import { isValidProfileImage } from "./profile-image.js";
+import { cleanName, isValidName } from "./names.js";
 import { microsoftUserFields, type MicrosoftClaims } from "./microsoft-profile.js";
 import { hasExpiryNotice } from "../invitations/expiries.js";
 import { invitationActivityChanged } from "../invitations/sweep.js";
@@ -336,6 +337,17 @@ export const auth = betterAuth({
       },
     },
     user: {
+      // Sign-up (by password or a provider) is checked like an update, but a
+      // bad picture or name is cleaned rather than refused: a provider's photo
+      // must never stop someone signing in.
+      create: {
+        before: async (user) => {
+          const image = isValidProfileImage(user.image) ? user.image : null;
+          const name = isValidName(user.name) ? user.name : cleanName(user.name);
+          if (image === user.image && name === user.name) return;
+          return { data: { ...user, image, name } };
+        },
+      },
       update: {
         before: async (user) => {
           if ("image" in user && !isValidProfileImage(user.image)) {
@@ -343,6 +355,9 @@ export const auth = betterAuth({
               message: "invalid_profile_image",
               error: "invalid_profile_image",
             });
+          }
+          if ("name" in user && !isValidName(user.name)) {
+            throw new APIError("BAD_REQUEST", { message: "invalid_name", error: "invalid_name" });
           }
         },
       },
@@ -389,6 +404,9 @@ export const auth = betterAuth({
               error: "invalid_vault_icon",
             });
           }
+          if ("name" in organization && !isValidName(organization.name)) {
+            throw new APIError("BAD_REQUEST", { message: "invalid_vault_name", error: "invalid_vault_name" });
+          }
         },
         // Publish the new name/icon on the vault channel so other members'
         // switchers update live instead of on their next re-list (#306).
@@ -405,6 +423,9 @@ export const auth = betterAuth({
               message: "invalid_vault_icon",
               error: "invalid_vault_icon",
             });
+          }
+          if (!isValidName(data.organization.name)) {
+            throw new APIError("BAD_REQUEST", { message: "invalid_vault_name", error: "invalid_vault_name" });
           }
           const { allowed, limit } = await canCreateOrganization(data.user.id);
           if (!allowed) {
