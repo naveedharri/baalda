@@ -6,7 +6,7 @@ import { orgRole } from "../../permissions/lookup.js";
 import { nextAccessRevision } from "../../permissions/access-management.js";
 import { forgetMemberKeys } from "../../crypto/member-keys.js";
 import { getSession, emailConfirmed } from "../session.js";
-import { callerAddress, joinCodeWaitSeconds, recordWrongJoinCode } from "../../members/join-code-guard.js";
+import { callerAddress, joinCodeWaitSeconds, reserveJoinCodeAttempt } from "../../members/join-code-guard.js";
 import { canAddMember } from "../../billing/entitlements.js";
 import { checkJoinSeat, seatRefusalBody, teamModel } from "../../billing/plan.js";
 import {
@@ -693,6 +693,8 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
       const message = "Too many wrong codes. Please wait a few minutes and try again.";
       return c.json({ error: message, message, code: "rate_limited", retryAfter: wait }, 429);
     }
+    // Counted as wrong before the lookup; a right code takes it back.
+    const forgive = reserveJoinCodeAttempt(session.userId, ip);
 
     const { rows } = await pool.query<{ organization_id: string; name: string }>(
       `SELECT j.organization_id, o.name
@@ -701,10 +703,8 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
       [code],
     );
     const target = rows[0];
-    if (!target) {
-      recordWrongJoinCode(session.userId, ip);
-      return c.json({ error: "Unknown join code" }, 404);
-    }
+    if (!target) return c.json({ error: "Unknown join code" }, 404);
+    forgive();
 
     const organizationId = target.organization_id;
     if (await orgRole(organizationId, session.userId)) {

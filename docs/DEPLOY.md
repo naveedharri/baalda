@@ -894,6 +894,11 @@ separate from the backups. A restored database is useless without the `JWT_SECRE
 - **TLS is required.** Serve the server only over HTTPS (and `wss://` for sync). Put it behind a
   reverse proxy or platform edge that terminates TLS, and redirect or refuse plain HTTP. Session
   tokens and note content travel on every request.
+- **The proxy names the caller.** The per-address limits on sign-in, sign-up and join codes read
+  `X-Real-IP` (else the last `X-Forwarded-For` entry). Have your proxy SET `X-Real-IP` to the
+  client's address, replacing any value the client sent (nginx: `proxy_set_header X-Real-IP
+  $remote_addr;`, Caddy: `header_up X-Real-IP {remote_host}`), and never expose port 3010 directly:
+  otherwise a caller can name any address, skip those limits, or lock out someone else's.
 - **A strong `JWT_SECRET`.** At least 32 random bytes (`openssl rand -base64 48`), never the
   `.env.example` value, never committed. It signs sync tokens and Better Auth state. Rotating it
   signs everyone out and invalidates outstanding sync tokens, so rotate on a schedule you choose and

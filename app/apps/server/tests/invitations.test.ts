@@ -5,7 +5,7 @@ import { testAppDeps } from "./helpers/app.js";
 import { pool } from "../src/db/pool.js";
 import { resetDb } from "./helpers/db.js";
 import { authHeaders, bearerHeaders, createOrg, signUp, type TestUser, signUpConfirmed, confirmEmail } from "./helpers/auth.js";
-import { __resetJoinCodeGuard, WRONG_PER_ACCOUNT } from "../src/members/join-code-guard.js";
+import { __resetJoinCodeGuard, callerAddress, WRONG_PER_ACCOUNT } from "../src/members/join-code-guard.js";
 import { __setMailerForTests, memoryOutbox } from "../src/email/mailer.js";
 
 /**
@@ -361,6 +361,34 @@ describe("invitation emails + landing page", () => {
     } finally {
       __resetJoinCodeGuard();
     }
+  });
+
+  it("guesses sent all at once are limited the same, and a right code is not counted", async () => {
+    __resetJoinCodeGuard();
+    try {
+      const owner = await signUp("owner@inv10.io");
+      await createOrg(owner, "Acme", "acme-inv10");
+      const code = await joinCode(owner);
+      const guesser = await signUp("guess@inv10.io");
+      const statuses = await Promise.all(
+        Array.from({ length: 30 }, (_, i) => join(guesser, "YYYYYY" + String(i).padStart(2, "0")).then((r) => r.status)),
+      );
+      expect(statuses.filter((s) => s === 404)).toHaveLength(WRONG_PER_ACCOUNT);
+      expect(statuses.filter((s) => s === 429)).toHaveLength(30 - WRONG_PER_ACCOUNT);
+      // Right codes take their count back: a member joining by code many times
+      // (already a member) never runs into the limit.
+      __resetJoinCodeGuard();
+      const member = await signUp("member@inv10.io");
+      for (let i = 0; i < WRONG_PER_ACCOUNT + 2; i++) expect((await join(member, code)).status).toBe(200);
+    } finally {
+      __resetJoinCodeGuard();
+    }
+  });
+
+  it("the address used for limits is the one the nearest proxy added, not what the caller wrote", () => {
+    expect(callerAddress(new Headers({ "x-forwarded-for": "6.6.6.6, 203.0.113.9" }))).toBe("203.0.113.9");
+    expect(callerAddress(new Headers({ "x-real-ip": "198.51.100.4", "x-forwarded-for": "6.6.6.6" }))).toBe("198.51.100.4");
+    expect(callerAddress(new Headers())).toBeNull();
   });
 
   it("join code without an invitation still yields a plain member", async () => {
