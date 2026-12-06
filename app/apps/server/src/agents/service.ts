@@ -6,7 +6,7 @@ import { orgRole } from "../permissions/lookup.js";
 import { applyBulkAccess, type AccessChangeDeps } from "../permissions/access-management.js";
 import { addGroupMembers, validGroupIds } from "../groups/service.js";
 import { accountIdForOrg } from "../billing/accounts.js";
-import { agentRefusalBody, checkAgentSeat, resolveAccountPlan } from "../billing/plan.js";
+import { agentRefusalBody, agentRefusalStatus, checkAgentSeat, resolveAccountPlan } from "../billing/plan.js";
 import { vaultKeysEnabled } from "../crypto/config.js";
 import { agentEmail } from "./address.js";
 
@@ -119,8 +119,9 @@ export async function listAgents(orgId: string, db: Db = defaultPool, opts: { dr
 /**
  * Create an agent. `access`: its own whole-vault level (none = Only what's
  * shared); `groupIds`: groups it joins. One or the other, like an invite.
- * Seat gate (Team: a seat; Free: one agent) inside the transaction, under an
- * advisory lock on the account so two at once can't both take the last seat.
+ * Agent gate (Free: one agent; Team: the hidden ceiling; never a seat) inside
+ * the transaction, under an advisory lock on the account so two at once can't
+ * both take the last place.
  */
 export async function createAgent(
   input: { orgId: string; actorId: string; name: unknown; access?: unknown; groupIds?: unknown; draft?: boolean },
@@ -174,7 +175,7 @@ export async function createAgent(
     const refused = await checkAgentSeat(client, input.orgId, plan);
     if (refused) {
       const body = agentRefusalBody(refused);
-      throw new AgentError(String(body.message ?? body.error), 402, String(body.code ?? body.error), body);
+      throw new AgentError(String(body.message ?? body.error), agentRefusalStatus(refused), String(body.code ?? body.error), body);
     }
     await client.query(
       `INSERT INTO "user" (id, name, email, "emailVerified", image, "createdAt", "updatedAt")
@@ -239,9 +240,9 @@ export async function finishAgent(
   await requireAgentManager(input.orgId, input.actorId, db);
   const { draft } = await requireAgent(input.orgId, input.agentId, db);
   if (draft) {
-    // An unfinished agent holds no seat, so the seat is checked again here,
+    // An unfinished agent isn't counted, so the cap is checked again here,
     // under the same lock as creating one (two finishing at once can't both
-    // take the last seat).
+    // take the last place).
     const accountId = await accountIdForOrg(db, input.orgId);
     const client = await db.connect();
     try {
@@ -251,7 +252,7 @@ export async function finishAgent(
       const refused = await checkAgentSeat(client, input.orgId, plan);
       if (refused) {
         const body = agentRefusalBody(refused);
-        throw new AgentError(String(body.message ?? body.error), 402, String(body.code ?? body.error), body);
+        throw new AgentError(String(body.message ?? body.error), agentRefusalStatus(refused), String(body.code ?? body.error), body);
       }
       const done = await client.query(
         "UPDATE agent_accounts SET draft_since = NULL WHERE user_id = $1 AND organization_id = $2 AND removed_at IS NULL",

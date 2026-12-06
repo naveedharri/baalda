@@ -2,8 +2,8 @@
 //
 // Agent accounts (#435): a vault member that is not a person. Owners and
 // admins create it, give it access like anyone, and make MCP keys for it. It
-// never signs in, never gets mail, never manages anything, and on Free one
-// comes on top of the 2 people while on Team each takes a seat.
+// never signs in, never gets mail, never manages anything, and never takes a
+// seat: Free includes one on top of the 2 people, Team up to a hidden ceiling.
 import { randomBytes, randomUUID } from "node:crypto";
 import type { Server } from "@hocuspocus/server";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -494,7 +494,7 @@ describe("agent accounts: seats", () => {
     }
   });
 
-  it("Team and the older per-vault plan: an agent being set up takes no seat and blocks no invite", async () => {
+  it("Team and the older per-vault plan: an agent takes no seat, set up or finished, and blocks no invite", async () => {
     const account = (await pool.query("SELECT billing_account_id FROM billing_account_orgs WHERE organization_id = $1", [org])).rows[0].billing_account_id;
     await pool.query(
       `INSERT INTO subscriptions (organization_id, billing_account_id, provider, provider_customer_id,
@@ -511,17 +511,19 @@ describe("agent accounts: seats", () => {
     expect(mid.seatsUsed).toBe(before.seatsUsed);
     const usage = (await (await api(owner, "GET", "/billing/account/usage")).json()) as any;
     expect(JSON.stringify(usage)).not.toContain(d.body.agent.userId);
-    // The last seat goes to an invite; the agent being set up can't then finish.
-    const invite = await api(owner, "POST", `/orgs/${org}/invitations`, { emails: ["third@agents.test"] });
-    expect(invite.status).toBeLessThan(300);
-    const late = await api(owner, "POST", `/orgs/${org}/agents/${d.body.agent.userId}/finish`, {});
-    expect(late.status).toBe(402);
-    expect(((await late.json()) as any).code).toBe("seat_limit_reached");
     // The older per-vault plan counts members; one being set up is not one.
     expect((await seatCount(org)).members).toBe(before.seatsUsed);
+    // The last seat goes to an invite; the agent still finishes (no seat).
+    const invite = await api(owner, "POST", `/orgs/${org}/invitations`, { emails: ["third@agents.test"] });
+    expect(invite.status).toBeLessThan(300);
+    const done = await api(owner, "POST", `/orgs/${org}/agents/${d.body.agent.userId}/finish`, {});
+    expect(done.status).toBe(200);
+    const afterFinish = await resolveAccountPlan(pool, { orgId: org });
+    expect(afterFinish.seatsUsed).toBe(before.seatsUsed);
+    expect(afterFinish.agentsUsed).toBe(1);
   });
 
-  it("Team: an agent takes a seat, and a full account refuses both agents and invites", async () => {
+  it("Team: agents take no seat; a full account still refuses invites but not agents", async () => {
     const account = (await pool.query("SELECT billing_account_id FROM billing_account_orgs WHERE organization_id = $1", [org])).rows[0].billing_account_id;
     await pool.query(
       `INSERT INTO subscriptions (organization_id, billing_account_id, provider, provider_customer_id,
@@ -531,15 +533,55 @@ describe("agent accounts: seats", () => {
          'month', 3000, 'usd', 3, 3000)`,
       [org, account],
     );
-    expect((await makeAgent(owner, { name: "Seat 3" })).status).toBe(201);
+    const third = await signUp("third-person@agents.test");
+    await seedMember(org, third.userId, "member");
     const plan = await resolveAccountPlan(pool, { orgId: org });
     expect(plan.plan).toBe("team");
-    expect(plan.seatsUsed).toBe(3);
-    const full = await makeAgent(owner, { name: "Seat 4" });
-    expect(full.status).toBe(402);
-    expect(full.body.code).toBe("seat_limit_reached");
+    expect(plan.seatsUsed).toBe(3); // every seat is a person's
+    for (let i = 0; i < 4; i++) expect((await makeAgent(owner, { name: `Helper ${i}` })).status).toBe(201);
+    const after = await resolveAccountPlan(pool, { orgId: org });
+    expect(after.seatsUsed).toBe(3);
+    expect(after.agentsUsed).toBe(4);
+    expect(after.lapsed).toBe(false);
     const invite = await api(owner, "POST", `/orgs/${org}/invitations`, { emails: ["newperson@agents.test"] });
     expect(invite.status).toBe(402);
+  });
+
+  it("Team: the hidden ceiling (TEAM_MAX_AGENTS) refuses without naming a number, finishing included", async () => {
+    const account = (await pool.query("SELECT billing_account_id FROM billing_account_orgs WHERE organization_id = $1", [org])).rows[0].billing_account_id;
+    await pool.query(
+      `INSERT INTO subscriptions (organization_id, billing_account_id, provider, provider_customer_id,
+         provider_subscription_id, plan, status, current_period_end, cancel_at_period_end,
+         interval, amount, currency, seats, list_amount)
+       VALUES ($1, $2, 'polar', 'cus_cap', 'sub_cap', 'team', 'active', now() + interval '30 days', false,
+         'month', 3000, 'usd', 3, 3000)`,
+      [org, account],
+    );
+    expect(config.teamMaxAgents).toBe(20); // the default
+    const cfg = config as unknown as { teamMaxAgents: number };
+    cfg.teamMaxAgents = 2;
+    try {
+      expect((await makeAgent(owner, { name: "One" })).status).toBe(201);
+      const draft = await makeAgent(owner, { name: "Two", draft: true });
+      expect(draft.status).toBe(201);
+      expect((await makeAgent(owner, { name: "Three" })).status).toBe(201);
+      // An unfinished one isn't counted, so the cap is checked when it finishes.
+      const late = await api(owner, "POST", `/orgs/${org}/agents/${draft.body.agent.userId}/finish`, {});
+      expect(late.status).toBe(409);
+      const lateBody = (await late.json()) as any;
+      expect(lateBody.code).toBe("too_many_agents");
+      const over = await makeAgent(owner, { name: "Four" });
+      expect(over.status).toBe(409);
+      expect(over.body.code).toBe("too_many_agents");
+      for (const b of [lateBody, over.body]) {
+        expect(JSON.stringify(b)).not.toMatch(/\d/); // the ceiling is never named
+        expect(JSON.stringify(b)).not.toMatch(/seat|upgrade/i);
+      }
+      cfg.teamMaxAgents = 3;
+      expect((await makeAgent(owner, { name: "Raised" })).status).toBe(201);
+    } finally {
+      cfg.teamMaxAgents = 20;
+    }
   });
 
   it("a lapsed account can't add agents; a self-hosted server has no cap", async () => {

@@ -24,6 +24,7 @@ pub mod text_export;
 pub mod notefile;
 pub mod oauth;
 pub mod parse;
+mod nav_guard;
 mod relaunch;
 pub mod skills_sync;
 mod state;
@@ -158,6 +159,9 @@ pub fn run() {
         .manage(agent_runner::AgentRunnerState::default())
         .register_asynchronous_uri_scheme_protocol("baalda-view", dashboard::handle_request)
         .plugin(tauri_plugin_opener::init())
+        // Keeps the main window on the app (no address bar: a web page there
+        // would look like Baalda).
+        .plugin(nav_guard::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_process::init())

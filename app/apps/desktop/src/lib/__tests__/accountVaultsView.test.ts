@@ -162,10 +162,10 @@ describe("vault cards (2026-11-20)", () => {
   it("builds the second line only from what is known", () => {
     const base = { isOpen: false, role: null, onDevice: true, folderMissing: false, usage: null, ownerName: null };
     expect(syncedCardMeta(base)).toEqual([]);
-    expect(syncedCardMeta({ ...base, isOpen: true, role: "owner", usage: { people: 4, notes: 1 } })).toEqual([
+    expect(syncedCardMeta({ ...base, isOpen: true, role: "owner", usage: { people: 4 } })).toEqual([
       { text: "Current", tone: "open" },
       { text: "Owner" },
-      { text: "4 people · 1 note" },
+      { text: "4 people" },
     ]);
     expect(syncedCardMeta({ ...base, role: "member", onDevice: false })).toEqual([
       { text: "Member" },

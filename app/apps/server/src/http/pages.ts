@@ -80,6 +80,7 @@ ${FONT_FACE_CSS}
     display:flex; align-items:center; justify-content:center; gap:9px; margin-top: 4px; text-decoration:none;
   }
   .ghost:hover { box-shadow: inset 0 0 0 1px rgba(3,3,2,0.35); }
+  .ghost + .ghost { margin-top: 10px; }
   .divider { display:flex; align-items:center; gap:12px; color: var(--faint); font-size:12px; margin: 18px 0; }
   .divider::before, .divider::after { content:""; height:1px; flex:1; background: var(--line); }
   .err { background: #fdf0f0; border:1px solid #f4cccc; color:#a32020;

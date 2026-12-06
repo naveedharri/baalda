@@ -332,7 +332,9 @@ export async function previewFetch(
   if (p === "/api/auth-methods")
     return ok({
       emailPassword: true,
+      passwordSignUp: true,
       google: true,
+      microsoft: true,
       passwordReset: false,
       invitationEmail: false,
       bugReport: true,

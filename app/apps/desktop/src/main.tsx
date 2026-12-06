@@ -38,6 +38,8 @@ import { initPageFocus } from "./lib/pageFocus";
 import { initTheme } from "./lib/theme";
 import { mirrorConsoleToTerminal } from "./lib/devConsole";
 import * as perf from "./lib/perf";
+import { installLinkGuard } from "./lib/linkGuard";
+import { openExternal } from "./lib/ipc";
 
 // The launch timeline starts here: the first line of our own JS to run.
 perf.mark("script");
@@ -50,6 +52,8 @@ initPlatform();
 initAppZoom(document.documentElement.dataset.platform === "macos");
 // Shortcuts work as soon as the window is in front, without a first click.
 initPageFocus();
+// Links never take the window off the app: a web link opens in the browser.
+installLinkGuard(window, (url) => void openExternal(url).catch(() => {}));
 // Dev builds only: webview console → `tauri dev` terminal, for sync diagnostics.
 mirrorConsoleToTerminal();
 

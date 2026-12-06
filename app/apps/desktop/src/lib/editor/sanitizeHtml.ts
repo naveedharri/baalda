@@ -28,6 +28,13 @@ export const BLOCKED_HTML_TAGS = new Set([
   "FRAMESET",
   "PORTAL",
   "FENCEDFRAME",
+  // SVG animation can set an attribute after this pass has run: an <a> with no
+  // href here could be given a live one when the note is shown.
+  "ANIMATE",
+  "SET",
+  "ANIMATEMOTION",
+  "ANIMATETRANSFORM",
+  "DISCARD",
 ]);
 
 const MATHML_NS = "http://www.w3.org/1998/Math/MathML";

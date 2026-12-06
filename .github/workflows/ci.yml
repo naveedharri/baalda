@@ -13,7 +13,7 @@ jobs:
   compose-config:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Check default and optional MinIO Compose configurations
         run: python3 scripts/test-compose-config.py
 
@@ -45,14 +45,14 @@ jobs:
       BETTER_AUTH_URL: http://localhost:3010
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # pnpm must be installed before setup-node: its pnpm cache support
       # shells out to the pnpm binary. The version comes from the
       # packageManager pin in app/package.json.
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           package_json_file: app/package.json
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: pnpm

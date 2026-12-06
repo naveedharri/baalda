@@ -6,6 +6,7 @@ import {
   billingModel,
   abuseMaxNotes,
   abuseMaxStorageBytes,
+  teamMaxAgents,
 } from "../config.js";
 import { requiresCloudPlan } from "../deployment-policy.js";
 import { ACCOUNT_READ_ONLY_BODY } from "../permissions/http-gates.js";
@@ -44,8 +45,8 @@ export interface PlanLimits {
   /** Live notes per vault; null = no cap. */
   notesPerVault: number | null;
   fileSync: boolean;
-  /** Agent accounts (#435) on top of people: Free allows one; on Team each
-   *  agent takes a seat instead (counted in `seatsUsed`), so null. */
+  /** Agent accounts (#435), never a seat: Free allows one; Team has a hidden
+   *  ceiling (`TEAM_MAX_AGENTS`); null = no cap. */
   agents: number | null;
 }
 
@@ -54,7 +55,7 @@ export interface AccountPlan {
   plan: PlanName;
   status: PlanStatus;
   seatsPurchased: number | null;
-  /** Seats in use: people, plus agents on Team (an agent takes a seat there). */
+  /** Seats in use: people only (an agent never takes a seat). */
   seatsUsed: number;
   seatsReserved: number;
   /** Agent accounts on the account (#435), whatever the plan. */
@@ -152,7 +153,7 @@ async function loadAccount(db: Queryable, accountId: string): Promise<AccountRow
               EXISTS (SELECT 1 FROM agent_accounts a WHERE a.user_id = m."userId") AS agent
          FROM member m JOIN orgs o ON o.organization_id = m."organizationId"
          JOIN "user" u ON u.id = m."userId"
-        -- An agent still being set up holds no seat; finishing it checks one.
+        -- An agent still being set up isn't counted; finishing it checks the cap.
         WHERE NOT EXISTS (SELECT 1 FROM agent_accounts d WHERE d.user_id = m."userId" AND d.draft_since IS NOT NULL)
      ), people AS (
        SELECT user_id, email FROM everyone WHERE NOT agent
@@ -200,9 +201,9 @@ export function planFromRow(
     row?.plan_override === "team" &&
     (row.complimentary_until === null || new Date(row.complimentary_until) > now);
   const plan: PlanName = subscribed || complimentary ? "team" : "free";
-  // On Team an agent takes a seat; on Free it is counted on its own (one is
-  // included on top of the people), never in a person's place (#435).
-  const seatsUsed = plan === "team" ? people + agentsUsed : people;
+  // Agents are counted on their own, never in a person's seat (#435): Free
+  // includes one, Team up to a hidden ceiling (decided 2026-12-05).
+  const seatsUsed = people;
   const seatsPurchased = subscribed && row?.sub_seats != null ? Number(row.sub_seats) : null;
   const freePeople = row?.free_people_limit ?? FREE_PEOPLE_DEFAULT;
   const freeVaults = row?.free_synced_vaults ?? FREE_VAULTS_DEFAULT;
@@ -216,7 +217,7 @@ export function planFromRow(
   let limits: PlanLimits;
   if (!enforced) limits = UNLIMITED;
   else if (plan === "team") {
-    limits = { ...UNLIMITED, people: seatsPurchased };
+    limits = { ...UNLIMITED, people: seatsPurchased, agents: teamMaxAgents() };
   } else {
     limits = {
       people: freePeople,
@@ -412,11 +413,13 @@ export async function checkJoinSeat(
 }
 
 /**
- * Agent creation (#435). Team: an agent takes a seat, and pending invitations
- * keep theirs (members + reserved + 1 must fit, like an invite). Free: one
- * agent on top of the people. Lapsed: read-only. Unenforced/legacy: no cap.
+ * Agent creation (#435). An agent never takes a seat. Free: one agent on top
+ * of the people (402 `agent_limit_reached`). Team: up to `TEAM_MAX_AGENTS`,
+ * a ceiling the app never names (409 `too_many_agents`, the same answer as
+ * the per-vault ceiling, so older apps word it too). Lapsed: read-only.
+ * Unenforced/legacy: no cap.
  */
-export type AgentRefusal = SeatRefusal | { code: "agent_limit_reached"; limit: number };
+export type AgentRefusal = SeatRefusal | { code: "agent_limit_reached"; limit: number } | { code: "too_many_agents" };
 
 export async function checkAgentSeat(
   db: Queryable,
@@ -425,18 +428,23 @@ export async function checkAgentSeat(
 ): Promise<AgentRefusal | null> {
   const p = plan ?? (await resolveAccountPlan(db, { orgId }));
   if (p.lapsed) return { code: "account_read_only" };
-  if (p.plan === "team") {
-    const cap = p.limits.people;
-    if (cap === null) return null;
-    return p.seatsUsed + p.seatsReserved + 1 > cap ? refusal(p, cap) : null;
-  }
   const cap = p.limits.agents;
   if (cap === null) return null;
-  return p.agentsUsed + 1 > cap ? { code: "agent_limit_reached", limit: cap } : null;
+  if (p.agentsUsed + 1 <= cap) return null;
+  return p.plan === "team" ? { code: "too_many_agents" } : { code: "agent_limit_reached", limit: cap };
+}
+
+/** HTTP status for an agent refusal: the hidden Team ceiling is a 409 like
+ *  the per-vault one; the rest are plan refusals (402). */
+export function agentRefusalStatus(r: AgentRefusal): 402 | 409 {
+  return r.code === "too_many_agents" ? 409 : 402;
 }
 
 /** JSON body for an agent refusal (402). */
 export function agentRefusalBody(r: AgentRefusal): Record<string, unknown> {
+  if (r.code === "too_many_agents") {
+    return { error: "too_many_agents", code: "too_many_agents", message: "You can't add more agents. Remove one to add another." };
+  }
   if (r.code === "agent_limit_reached") {
     return {
       error: "agent_limit_reached",

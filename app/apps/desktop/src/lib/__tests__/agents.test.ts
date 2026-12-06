@@ -34,8 +34,10 @@ describe("agent accounts (#435)", () => {
     expect(agentErrorMessage(err(409, "agent_not_finished"), true)).toBe("Finish adding this agent first.");
     expect(agentErrorMessage(err(402, "agent_limit_reached"), true)).toBe("Free includes one agent. Upgrade to Team to add more.");
     expect(agentErrorMessage(err(402, "agent_limit_reached"), false)).toMatch(/Ask the vault owner/);
-    expect(agentErrorMessage(err(402, "seat_limit_reached"), true)).toMatch(/Each agent takes a seat/);
-    expect(agentErrorMessage(err(402, "seat_limit_reached"), false)).toMatch(/ask the vault owner/);
+    expect(agentErrorMessage(err(402, "seat_limit_reached"), true)).toBe("Every seat is in use. Add a seat in Billing first.");
+    expect(agentErrorMessage(err(402, "seat_limit_reached"), false)).toBe("Every seat is in use. Ask the vault owner to add one.");
+    // Team's hidden ceiling: no number, nothing about seats.
+    expect(agentErrorMessage(err(409, "too_many_agents"), true)).toBe("You can't add more agents. Remove one to add another.");
     expect(agentErrorMessage(err(402, "account_read_only"), true)).toMatch(/read-only/);
     expect(agentErrorMessage(err(409, "key_required"), true)).toMatch(/Open this vault/);
     expect(agentErrorMessage(err(404, "agent_not_found"), true)).toMatch(/no longer/);

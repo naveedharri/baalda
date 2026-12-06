@@ -63,4 +63,9 @@ EXPOSE 3010
 # keeping resident memory low. Pair with a container memory limit for a hard cap.
 ENV NODE_OPTIONS="--max-old-space-size=512"
 
+# Not root: the server only reads its own files (dist, migrations, fonts) and
+# keeps everything else in Postgres or the blob store. `node` comes with the
+# image; the files stay root-owned, so the process cannot change them.
+USER node
+
 CMD ["node", "dist/index.js"]

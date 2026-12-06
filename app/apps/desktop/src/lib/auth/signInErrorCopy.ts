@@ -1,9 +1,10 @@
 /**
  * What the sign-in form's error box says. The server answers "Invalid email or
- * password" for a wrong password AND for an account created through Google
- * (which has no password at all) and gives no signal telling them apart, so the
- * Google hint is held back until it can plausibly be the cause: Google sign-in
- * is offered on this server and the same email has failed at least twice.
+ * password" for a wrong password AND for an account created through Google or
+ * Microsoft (which has no password at all) and gives no signal telling them
+ * apart, so that hint is held back until it can plausibly be the cause: such a
+ * sign-in is offered on this server and the same email has failed at least
+ * twice.
  */
 export interface SignInErrorCopy {
   message: string;
@@ -12,8 +13,16 @@ export interface SignInErrorCopy {
 
 const INVALID_CREDENTIALS = /invalid email or password/i;
 
-export const GOOGLE_NO_PASSWORD_HINT =
-  "Signed up with Google? Use Continue with Google, or reset your password.";
+/** The button labels, in the order the sign-in card shows them. */
+export type SocialLabel = "Google" | "Microsoft";
+
+/** "Signed up with Google? …", naming only the sign-ins this server offers. */
+export function noPasswordHint(labels: readonly SocialLabel[]): string | null {
+  if (labels.length === 0) return null;
+  const names = labels.join(" or ");
+  const button = labels.length === 1 ? `Continue with ${labels[0]}` : "that button";
+  return `Signed up with ${names}? Use ${button}, or reset your password.`;
+}
 
 export function isInvalidCredentials(error: string): boolean {
   return INVALID_CREDENTIALS.test(error);
@@ -21,11 +30,37 @@ export function isInvalidCredentials(error: string): boolean {
 
 export function signInErrorCopy(
   error: string,
-  opts: { googleEnabled: boolean; attempts: number },
+  opts: { socialLabels: readonly SocialLabel[]; attempts: number },
 ): SignInErrorCopy {
   if (!isInvalidCredentials(error)) return { message: error, hint: null };
   return {
     message: "Invalid email or password.",
-    hint: opts.googleEnabled && opts.attempts >= 2 ? GOOGLE_NO_PASSWORD_HINT : null,
+    hint: opts.attempts >= 2 ? noPasswordHint(opts.socialLabels) : null,
   };
+}
+
+/**
+ * What to say when a Google/Microsoft sign-in didn't finish. The Rust loopback
+ * rejects with "Sign-in failed: <code>" (the code Better Auth or the provider
+ * gave, forwarded by the server's /api/desktop-auth/finish), "Sign-in timed out"
+ * or "Sign-in was interrupted". Plain words for people who never saw an OAuth
+ * error; anything unknown gets the generic sentence.
+ */
+export function socialSignInErrorMessage(raw: string, label: SocialLabel): string {
+  const code = /sign-in failed:\s*([a-z_']+)/i.exec(raw)?.[1]?.toLowerCase();
+  switch (code) {
+    case "account_not_linked":
+      return "This email already has a Baalda account. Sign in the way you did before.";
+    case "signup_disabled":
+      return "New accounts are turned off here. Ask the person who runs your Baalda.";
+    case "email_not_found":
+      return `${label} didn't share your email address. Ask your IT team, or sign in another way.`;
+    case "access_denied":
+      return "Sign-in was cancelled in the browser. Try again when you're ready.";
+    case "consent_required":
+    case "interaction_required":
+      return "Your company needs to allow Baalda first. Ask your IT team.";
+  }
+  if (/timed out/i.test(raw)) return "The browser didn't finish signing in. Try again.";
+  return "Sign-in didn't go through. Try again.";
 }

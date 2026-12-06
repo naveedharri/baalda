@@ -45,7 +45,7 @@
     "nodemailer": "^10.2.1",
     "pg": "^8.22.0",
     "standardwebhooks": "^1.0.0",
-    "ws": "^8.21.0",
+    "ws": "^8.23.0",
     "yaml": "^2.9.1",
     "yjs": "catalog:"
   },

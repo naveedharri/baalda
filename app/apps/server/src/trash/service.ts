@@ -52,6 +52,33 @@ export class TrashError extends Error {
  * note the caller could not have opened. Notes past `purge_after` (awaiting the
  * purge job) are left out.
  */
+/** A note whose folder was deleted lost that folder's sharing rows with it. */
+function folderGone(note: { folder_id: string | null; rel_path: string }): boolean {
+  return note.folder_id === null && note.rel_path.includes("/");
+}
+
+/**
+ * Who may read or restore a deleted note: the same access as the live note,
+ * with no owner/admin shortcut (an owner or admin set to No access somewhere
+ * stays out of it here too). A note whose folder was deleted is the deleter's alone: the
+ * folder's No access rows went with the folder, so nothing else could tell
+ * who was kept out of it.
+ */
+async function assertTrashAccess(
+  userId: string,
+  docId: string,
+  note: { folder_id: string | null; rel_path: string; deleted_by: string | null },
+  need: "view" | "edit",
+): Promise<void> {
+  const refuse = () =>
+    need === "edit"
+      ? new TrashError(403, "no_edit_permission", "You cannot restore this note")
+      : new TrashError(403, "no_access", "No access to this note");
+  if (folderGone(note) && note.deleted_by !== userId) throw refuse();
+  const perm = await trashedNotePermission(userId, docId);
+  if (perm === "none" || (need === "edit" && perm !== "edit")) throw refuse();
+}
+
 export async function listTrash(
   userId: string,
   vaultId: string,
@@ -68,8 +95,11 @@ export async function listTrash(
   const { rows: candidates } = await db.query<{ id: string }>(
     `SELECT id FROM notes
       WHERE vault_id = $1 AND deleted_at IS NOT NULL AND purged_at IS NULL
-        AND (purge_after IS NULL OR purge_after > now())`,
-    [vaultId],
+        AND (purge_after IS NULL OR purge_after > now())
+        -- A note whose folder was deleted is listed only for whoever deleted it
+        -- (see \`assertTrashAccess\`).
+        AND NOT (folder_id IS NULL AND position('/' in rel_path) > 0 AND deleted_by IS DISTINCT FROM $2)`,
+    [vaultId, userId],
   );
   if (candidates.length === 0) return { items: [], truncated: false };
   // The deleted-readable set is the display-only cached one: this listing
@@ -122,7 +152,7 @@ export async function listTrash(
 /**
  * The current text of a note in Trash, from its stored CRDT (the indexer's
  * `extractDocText`, so it matches what search and reads derive). Readable by
- * anyone with read on the tombstoned doc, or owner/admin. Like restore, it is
+ * anyone with read on the tombstoned doc. Like restore, it is
  * available until the purge has actually run (`purged_at`), not merely until
  * `purge_after`: the content is intact until then.
  */
@@ -141,16 +171,14 @@ export async function trashContent(
     rel_path: string;
     deleted_at: Date | null;
     purged_at: Date | null;
-  }>("SELECT vault_id, rel_path, deleted_at, purged_at FROM notes WHERE id = $1", [docId]);
+    purge_after: Date | null;
+    folder_id: string | null;
+    deleted_by: string | null;
+  }>("SELECT vault_id, rel_path, deleted_at, purged_at, purge_after, folder_id, deleted_by FROM notes WHERE id = $1", [docId]);
   const note = rows[0];
   if (!note || !note.deleted_at) throw new TrashError(404, "not_in_trash", "Unknown or not deleted note");
   if (note.purged_at) throw new TrashError(410, "purged", "This note was permanently removed from Trash");
-  const org = await vaultOrg(note.vault_id);
-  const role = org ? await orgRole(org, userId) : null;
-  const manager = role === "owner" || role === "admin";
-  if (!manager && (await trashedNotePermission(userId, docId)) === "none") {
-    throw new TrashError(403, "no_access", "No access to this note");
-  }
+  await assertTrashAccess(userId, docId, note, "view");
   const crypto = cryptoFor ? await cryptoFor(note.vault_id) : undefined;
   return {
     docId,
@@ -227,7 +255,7 @@ async function ensureFolderChain(
 }
 
 /**
- * Undelete a note. Caller needs `edit` on the tombstoned doc, or owner/admin.
+ * Undelete a note. Caller needs `edit` on the tombstoned doc.
  * The row keeps its doc_id and CRDT, so the restored note carries every edit
  * pushed into it while it sat in Trash.
  */
@@ -241,21 +269,21 @@ export async function restoreNote(
     rel_path: string;
     deleted_at: Date | null;
     purged_at: Date | null;
-  }>("SELECT vault_id, rel_path, deleted_at, purged_at FROM notes WHERE id = $1", [docId]);
+    purge_after: Date | null;
+    folder_id: string | null;
+    deleted_by: string | null;
+  }>("SELECT vault_id, rel_path, deleted_at, purged_at, purge_after, folder_id, deleted_by FROM notes WHERE id = $1", [docId]);
   const note = rows[0];
   if (!note || !note.deleted_at) throw new TrashError(404, "not_in_trash", "Unknown or not deleted note");
   if (note.purged_at) throw new TrashError(410, "purged", "This note was permanently removed from Trash");
   const org = await vaultOrg(note.vault_id);
   const role = org ? await orgRole(org, userId) : null;
-  const manager = role === "owner" || role === "admin";
   // A lapsed Team account is read-only for everyone, owners and admins
   // included: a restore re-adds a live note, so it is a content write.
   if (role && (await refusedForBilling(org))) {
     throw new TrashError(402, "account_read_only", ACCOUNT_READ_ONLY_MESSAGE);
   }
-  if (!manager && (await trashedNotePermission(userId, docId)) !== "edit") {
-    throw new TrashError(403, "no_edit_permission", "You cannot restore this note");
-  }
+  await assertTrashAccess(userId, docId, note, "edit");
 
   const client = await defaultPool.connect();
   try {

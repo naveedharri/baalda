@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { pool } from "../../db/pool.js";
-import { auth, googleEnabled } from "../../auth/auth.js";
+import { auth, googleEnabled, microsoftEnabled } from "../../auth/auth.js";
 import { config } from "../../config.js";
 import { orgRole } from "../../permissions/lookup.js";
 import { getSession } from "../session.js";
@@ -8,6 +8,7 @@ import { setVaultBinding } from "../../mcp/oauth.js";
 import { BRAND_NAME } from "../../brand.js";
 import { emailEnabled } from "../../email/mailer.js";
 import { esc, page } from "../pages.js";
+import { safeErrorCode } from "./desktop-oauth.js";
 import { VK_HEADER } from "../../crypto/transport.js";
 import {
   completeConsent,
@@ -33,6 +34,25 @@ import {
  */
 
 const AUTHORIZE_PATH = "/api/auth/mcp/authorize";
+
+/** Why a Google/Microsoft sign-in on /oauth/login didn't go through, in plain
+ *  words. Better Auth sends the browser back here with `?error=<code>` (the
+ *  page passes itself as `errorCallbackURL`); before, a refusal ended on
+ *  Better Auth's bare error page with no way back. */
+export function socialRefusalMessage(code: string): string {
+  switch (code) {
+    case "account_not_linked":
+      return "This email already has an account. Sign in the way you did before.";
+    case "signup_disabled":
+      return "New accounts are turned off here. Ask the person who runs this server.";
+    case "email_not_found":
+      return "That account didn't share an email address. Sign in another way.";
+    case "access_denied":
+      return "Sign-in was cancelled.";
+    default:
+      return "That sign-in didn't work. Try again, or sign in another way.";
+  }
+}
 
 async function clientName(clientId: string | undefined): Promise<string> {
   if (!clientId) return "An application";
@@ -247,15 +267,30 @@ oauthConnectRoutes.get("/oauth/login", async (c) => {
   // we add it ourselves here (the one point in the flow we control).
   const authorizeParams = new URLSearchParams(url.search);
   authorizeParams.set("prompt", "consent");
+  // A refused Google/Microsoft sign-in comes back here with `error` (and
+  // sometimes `error_description`): say why, and keep both out of authorize.
+  const refused = url.searchParams.get("error");
+  authorizeParams.delete("error");
+  authorizeParams.delete("error_description");
+  const retryUrl = new URL(url.pathname, config.betterAuthUrl);
+  retryUrl.search = new URLSearchParams(
+    [...url.searchParams].filter(([k]) => k !== "error" && k !== "error_description"),
+  ).toString();
   const authorizeUrl = `${config.betterAuthUrl}${AUTHORIZE_PATH}?${authorizeParams.toString()}`;
 
   const google = googleEnabled
-    ? `<div class="divider">or</div>
-       <button type="button" id="google" class="btn ghost">
+    ? `<button type="button" data-provider="google" data-label="Google" class="btn ghost">
          <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><path fill="#EA4335" d="M12 10.2v3.9h5.5c-.24 1.4-1.6 4.1-5.5 4.1-3.3 0-6-2.7-6-6.1s2.7-6.1 6-6.1c1.9 0 3.1.8 3.8 1.5l2.6-2.5C17.1 2.9 14.8 2 12 2 6.9 2 2.8 6.1 2.8 11.2S6.9 20.4 12 20.4c6 0 7.9-4.2 7.9-7.5 0-.5-.1-.9-.2-1.3H12z"/></svg>
          Continue with Google
        </button>`
     : "";
+  const microsoft = microsoftEnabled
+    ? `<button type="button" data-provider="microsoft" data-label="Microsoft" class="btn ghost">
+         <svg width="17" height="17" viewBox="0 0 21 21" aria-hidden="true"><path fill="#F25022" d="M1 1h9v9H1z"/><path fill="#7FBA00" d="M11 1h9v9h-9z"/><path fill="#00A4EF" d="M1 11h9v9H1z"/><path fill="#FFB900" d="M11 11h9v9h-9z"/></svg>
+         Continue with Microsoft
+       </button>`
+    : "";
+  const social = google || microsoft ? `<div class="divider">or</div>${google}${microsoft}` : "";
 
   // Only when this server can actually send the email (issue #99); a link to a
   // reset flow that never delivers is worse than none.
@@ -266,7 +301,9 @@ oauthConnectRoutes.get("/oauth/login", async (c) => {
   const body = `
     <h1>Sign in to ${esc(BRAND_NAME)}</h1>
     <p class="sub">to connect <b>${esc(app)}</b></p>
-    <div id="err" class="err" style="display:none"></div>
+    <div id="err" class="err"${refused ? "" : ' style="display:none"'}>${
+      refused ? esc(socialRefusalMessage(safeErrorCode(refused))) : ""
+    }</div>
     <form id="f" autocomplete="on">
       <label for="email">Email</label>
       <input id="email" type="email" required autocomplete="username" autofocus />
@@ -275,10 +312,11 @@ oauthConnectRoutes.get("/oauth/login", async (c) => {
       ${forgot}
       <button type="submit" class="primary">Sign in</button>
     </form>
-    ${google}
+    ${social}
     <p class="foot">Authorizing access for <b>${esc(app)}</b> to your ${esc(BRAND_NAME)} account.</p>
     <script>
       const AUTHORIZE_URL = ${JSON.stringify(authorizeUrl)};
+      const RETRY_URL = ${JSON.stringify(retryUrl.toString())};
       const errEl = document.getElementById('err');
       function showErr(m){ errEl.textContent = m; errEl.style.display='block'; }
       document.getElementById('f').addEventListener('submit', async (e) => {
@@ -305,19 +343,19 @@ oauthConnectRoutes.get("/oauth/login", async (c) => {
           showErr(err.message || 'Sign in failed'); btn.disabled=false; btn.textContent='Sign in';
         }
       });
-      const g = document.getElementById('google');
-      if (g) g.addEventListener('click', async () => {
+      document.querySelectorAll('[data-provider]').forEach((g) => g.addEventListener('click', async () => {
+        const label = g.getAttribute('data-label');
         g.disabled = true;
         try {
           const res = await fetch('/api/auth/sign-in/social', {
             method:'POST', credentials:'include',
             headers:{'Content-Type':'application/json'},
-            body: JSON.stringify({ provider:'google', callbackURL: AUTHORIZE_URL })
+            body: JSON.stringify({ provider: g.getAttribute('data-provider'), callbackURL: AUTHORIZE_URL, errorCallbackURL: RETRY_URL })
           });
           const j = await res.json();
-          if (j.url) window.location.assign(j.url); else throw new Error('Could not start Google sign-in');
-        } catch (err) { showErr(err.message || 'Google sign-in failed'); g.disabled=false; }
-      });
+          if (j.url) window.location.assign(j.url); else throw new Error('Could not start ' + label + ' sign-in');
+        } catch (err) { showErr(err.message || (label + ' sign-in failed')); g.disabled=false; }
+      }));
     </script>`;
   return c.html(page({ title: "Sign in", body }));
 });

@@ -11,6 +11,7 @@ import {
   resolveServerUrl,
   type AuthUser,
   type SessionInfo,
+  type SocialProvider,
 } from "../api";
 import * as ipc from "../ipc";
 import { rememberServer } from "./recentServers";
@@ -139,12 +140,12 @@ export class AuthManager {
   }
 
   /**
-   * Google sign-in via the system browser + a loopback handoff (spec 04 §7).
+   * Google or Microsoft sign-in via the system browser + a loopback handoff (spec 04 §7).
    * The Rust core owns the 127.0.0.1 listener; we bridge it to the server's
    * social flow and the one-time-code exchange, then persist the token exactly
    * like an email/password sign-in.
    */
-  async signInWithGoogle(): Promise<AuthUser> {
+  async signInWithProvider(provider: SocialProvider): Promise<AuthUser> {
     const { port, state } = await ipc.googleOauthListen();
     // Embed the loopback listener's single-use nonce in the callback URL. The
     // server's `finish` only sets `code`/`error`, so this `state` survives the
@@ -154,7 +155,10 @@ export class AuthManager {
     const callbackURL = `${this.serverUrl}/api/desktop-auth/finish?redirect=${encodeURIComponent(
       redirect,
     )}`;
-    const authorizeUrl = await this.api.socialSignInUrl("google", callbackURL);
+    // A refused sign-in (no account link, sign-up off, no email…) comes back
+    // through the same handoff with `?error=<code>`, which the loopback turns
+    // into a rejected await below instead of a silent wait until the timeout.
+    const authorizeUrl = await this.api.socialSignInUrl(provider, callbackURL, callbackURL);
     await ipc.openExternal(authorizeUrl);
     const code = await ipc.googleOauthAwait();
     const { user, token } = await this.api.exchangeDesktopCode(code);

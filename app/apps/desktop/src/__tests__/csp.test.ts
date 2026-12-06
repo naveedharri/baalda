@@ -75,6 +75,10 @@ describe("packaged CSP", () => {
     expect(directives.get("frame-src")).not.toContain("*");
   });
 
+  it("lets no form submit leave the app (a note's HTML must never move the window)", () => {
+    expect(directives.get("form-action")).toEqual(["'none'"]);
+  });
+
   it("declares media-src so <video>/<audio> can read the asset protocol", () => {
     const media = directives.get("media-src");
     expect(media).toBeDefined();

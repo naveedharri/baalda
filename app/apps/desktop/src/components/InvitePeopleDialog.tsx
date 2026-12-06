@@ -13,6 +13,11 @@ import { LimitNudge } from "./LimitNudge";
 import { PeopleLimitNotice, inviteLimitError, peopleLimitKind } from "./PeopleLimitNotice";
 import { MenuSelect } from "./MenuSelect";
 import { toast } from "../lib/toast";
+import { serverFeatures } from "../lib/serverFeatures";
+import { ConfirmDialog } from "./ConfirmDialog";
+
+/** The server can replace the join code (`POST /api/orgs/:orgId/join-code/rotate`). */
+const JOIN_CODE_ROTATE_FEATURE = "join-code-rotate";
 import { UpgradeDialog } from "./UpgradeDialog";
 
 /** `default` = no level of their own: only what is shared with them or their groups. */
@@ -179,6 +184,27 @@ export function InvitePeopleDialog({ orgId, vaultName = "this vault", newMembers
   // Redesign: email and join code each get a tab of their own.
   const [tab, setTab] = useState<"email" | "code">("email");
   const [copied, setCopied] = useState(false);
+  // "Make a new code" (owners/admins, on a server that can): the old code stops.
+  const [canRenewCode, setCanRenewCode] = useState(false);
+  const [renewing, setRenewing] = useState(false);
+  useEffect(() => {
+    if (!canManageCode) return;
+    let live = true;
+    void serverFeatures(serverUrl, () => authManager.api.getHealth(serverUrl)).then((f) => {
+      if (live) setCanRenewCode(f.has(JOIN_CODE_ROTATE_FEATURE));
+    });
+    return () => { live = false; };
+  }, [serverUrl, canManageCode]);
+  const renewCode = async () => {
+    try {
+      const fresh = await authManager.api.rotateJoinCode(orgId);
+      setCode(await vaultKeysJoinCode(orgId, fresh));
+      setRenewing(false);
+      toast("New join code made. The old one no longer works.");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Couldn't make a new join code.", "error");
+    }
+  };
 
   // The access groups the join code adds people to; null until known, and on
   // a server that cannot set them (no groups section then).
@@ -201,8 +227,11 @@ export function InvitePeopleDialog({ orgId, vaultName = "this vault", newMembers
   const codeGroupIds = (codeGroups ?? []).filter((id) => groups.some((g) => g.id === id));
   const toggleCodeGroup = (id: string) => {
     if (codeGroups === null) return;
+    replaceCodeGroups(codeGroups.includes(id) ? codeGroups.filter((x) => x !== id) : [...codeGroups, id]);
+  };
+  const replaceCodeGroups = (next: string[]) => {
+    if (codeGroups === null) return;
     const prev = codeGroups;
-    const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
     setCodeGroups(next);
     // Groups or a level, never both: the server clears the level.
     if (next.length && codeLevel) setCodeLevel(null);
@@ -227,14 +256,49 @@ export function InvitePeopleDialog({ orgId, vaultName = "this vault", newMembers
         toast(e instanceof Error ? e.message : "Couldn't change the join code's access.", "error");
       });
   };
-  type CodeChoice = `group:${string}` | "groups";
-  const canSetCodeGroups = canManageCode && codeGroups !== null && groups.length > 0;
-  const codeOptions: ReadonlyArray<{ value: CodeChoice; label: string; hint?: string; checked?: boolean }> = groups.map((g, i) => ({
-    value: `${GROUP_OPTION}${g.id}` as const,
-    label: g.name,
-    hint: g.autoJoin ? "Takes new members automatically" : i === 0 ? "Joins the group and gets what it can open" : undefined,
-    checked: g.autoJoin || codeGroupIds.includes(g.id),
-  }));
+  const legacyNewMembers = legacyNewMembersLine(newMembersAccess);
+  // One menu, like the email tab's Access: a level of their own, or groups
+  // to join (never both; the server clears the other).
+  type CodeChoice = "edit" | "view" | "shared" | `group:${string}` | "groups";
+  const codeLevelsKnown = codeLevel !== undefined;
+  const codeGroupsShown = codeGroups !== null && groups.length > 0;
+  const codeOptions: ReadonlyArray<{ value: CodeChoice; label: string; hint?: string; section?: string; checked?: boolean }> = [
+    ...(codeLevelsKnown
+      ? [
+          { value: "edit" as const, label: "Can edit everything" },
+          { value: "view" as const, label: "Can view everything" },
+          legacyNewMembers
+            ? { value: "shared" as const, label: "Vault default", hint: legacyNewMembers }
+            : { value: "shared" as const, label: "No access", hint: "Nothing until you share something with them or add them to a group" },
+        ]
+      : []),
+    ...(codeGroupsShown
+      ? groups.map((g, i) => ({
+          value: `${GROUP_OPTION}${g.id}` as const,
+          label: g.name,
+          hint: g.autoJoin ? "Takes new members automatically" : i === 0 ? "Joins the group and gets what it can open" : undefined,
+          section: i === 0 && codeLevelsKnown ? "Or add to access groups" : undefined,
+          // A code level takes joiners out of the groups that take everyone.
+          checked: (g.autoJoin && !codeLevel) || codeGroupIds.includes(g.id),
+        }))
+      : []),
+  ];
+  const codeValue: CodeChoice = codeGroupIds.length ? "groups" : codeLevel ?? "shared";
+  const chooseCode = (v: CodeChoice) => {
+    if (v === "groups") return;
+    if (isGroupOption(v)) {
+      const id = groupOptionId(v);
+      if (groups.find((g) => g.id === id)?.autoJoin) return;
+      toggleCodeGroup(id);
+      return;
+    }
+    if (v === "shared") {
+      if (codeGroupIds.length) replaceCodeGroups([]);
+      if (codeLevel) chooseCodeLevel(null);
+      return;
+    }
+    chooseCodeLevel(v as "edit" | "view");
+  };
   // Groups that take every new member are joined anyway; the code adds its own.
   const autoJoinNames = groups.filter((g) => g.autoJoin).map((g) => g.name);
   const joinedByCode = [...new Set([...autoJoinNames, ...codeGroupIds.map((id) => groups.find((g) => g.id === id)?.name ?? "Group")])];
@@ -243,10 +307,10 @@ export function InvitePeopleDialog({ orgId, vaultName = "this vault", newMembers
     : "No group";
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !upgradeOpen) onClose(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !upgradeOpen && !renewing) onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, upgradeOpen]);
+  }, [onClose, upgradeOpen, renewing]);
 
   const commitDraft = () => {
     if (!draft.trim()) return;
@@ -287,7 +351,6 @@ export function InvitePeopleDialog({ orgId, vaultName = "this vault", newMembers
 
   // Nothing to open yet: they'd land on an empty sidebar (unless a group
   // takes every new member).
-  const legacyNewMembers = legacyNewMembersLine(newMembersAccess);
   const emailWarning = role === "member" && !groupIds.length && access === "default" && autoJoinNames.length === 0 && !legacyNewMembers && defaultKnown
     ? SEES_NOTHING
     : null;
@@ -340,54 +403,55 @@ export function InvitePeopleDialog({ orgId, vaultName = "this vault", newMembers
               ) : (
                 <p className="invite-code-lead">Loading the code…</p>
               )}
-              <button type="button" className={`primary invite-copy${copied ? " is-copied" : ""}`} disabled={!code} onClick={() => void copyCode()}>
-                {copied ? "Copied" : "Copy code"}
-              </button>
+              <div className="invite-code-actions">
+                <button type="button" className={`primary invite-copy${copied ? " is-copied" : ""}`} disabled={!code} onClick={() => void copyCode()}>
+                  {copied ? "Copied" : "Copy code"}
+                </button>
+                {canRenewCode && code && (
+                  <button type="button" className="ghost-pill invite-renew" onClick={() => setRenewing(true)}>
+                    Make a new code
+                  </button>
+                )}
+              </div>
             </div>
-            <div className="invite-code-row">
-              <span>
-                People who join are added to
-                <small>{legacyNewMembers ? `${legacyNewMembers}${groups.length ? ", plus what these groups open" : ""}` : groups.length ? "They get what these groups open, and anything shared with them" : "They start on No access until you share something with them"}</small>
-              </span>
-              {canSetCodeGroups ? (
-                <MenuSelect<CodeChoice>
-                  value="groups"
-                  options={codeOptions}
-                  onSelect={(v) => {
-                    if (!isGroupOption(v)) return;
-                    const id = groupOptionId(v);
-                    if (groups.find((g) => g.id === id)?.autoJoin) return;
-                    toggleCodeGroup(id);
-                  }}
-                  ariaLabel="People who join are added to"
-                  triggerClassName="invite-field-trigger"
-                  menuClassName="access-menu"
-                  triggerContent={<span className="role-trigger-label">{codeGroupsLabel}</span>}
-                />
-              ) : (
-                <span className="muted">{codeGroupsLabel}</span>
-              )}
-            </div>
-            {canManageCode && codeLevel !== undefined && (
-              <div className="invite-code-row">
-                <span>
-                  People who join get
-                  <small>{codeLevel ? "Their own level; groups picked above are cleared" : "Nothing until you share something with them, plus what their groups open"}</small>
-                </span>
-                <MenuSelect<"shared" | "edit" | "view">
-                  value={codeLevel ?? "shared"}
-                  options={[
-                    { value: "edit", label: "Can edit everything" },
-                    { value: "view", label: "Can view everything" },
-                    { value: "shared", label: "No access" },
-                  ]}
-                  onSelect={(v) => chooseCodeLevel(v === "shared" ? null : v)}
-                  ariaLabel="People who join get"
-                  triggerClassName="invite-field-trigger"
-                  menuClassName="access-menu"
-                />
+            {(codeLevelsKnown || codeGroupsShown) && (
+              <div className="invite-people-fields is-single">
+                <label className="invite-field">
+                  <span className="invite-field-label">People who join get</span>
+                  <MenuSelect<CodeChoice>
+                    value={codeValue}
+                    options={codeOptions}
+                    onSelect={chooseCode}
+                    ariaLabel="People who join get"
+                    triggerClassName="invite-field-trigger"
+                    menuClassName="access-menu"
+                    anchorClosest=".invite-field"
+                    disabled={!canManageCode}
+                    triggerContent={codeGroupIds.length || !codeLevelsKnown ? <span className="role-trigger-label">{codeGroupsLabel}</span> : undefined}
+                  />
+                </label>
               </div>
             )}
+            {(() => {
+              if (!(codeLevelsKnown || codeGroupsShown)) return null;
+              // With a level of their own they leave the groups that take
+              // everyone (as with an invite's level), so only on No access.
+              const onLevel = codeLevelsKnown && !codeGroupIds.length && !codeLevel;
+              const line = onLevel && autoJoinNames.length
+                ? `They also join ${autoJoinNames.join(", ")}, which ${autoJoinNames.length === 1 ? "takes" : "take"} every new member.`
+                : !codeGroupIds.length && !codeLevel && !autoJoinNames.length && !legacyNewMembers && canManageCode
+                  ? SEES_NOTHING
+                  : null;
+              return line ? (
+                <p className="invite-access-note" role="note">
+                  <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                    <circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                    <path d="M8 7.2v3.6M8 5.1v.1" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                  </svg>
+                  <span>{line}</span>
+                </p>
+              ) : null;
+            })()}
           </>
         ) : (<>
         <div className="invite-chips" onClick={(e) => (e.currentTarget.querySelector("input") as HTMLInputElement | null)?.focus()}>
@@ -529,6 +593,18 @@ export function InvitePeopleDialog({ orgId, vaultName = "this vault", newMembers
         </div>
         </>)}
         {upgradeOpen && <UpgradeDialog onClose={() => setUpgradeOpen(false)} />}
+        {renewing && (
+          <ConfirmDialog
+            title="Make a new join code?"
+            subtitle={vaultName}
+            confirmLabel="Make a new code"
+            onConfirm={renewCode}
+            onCancel={() => setRenewing(false)}
+          >
+            <p>The code you have now will stop working right away. People who already joined keep their access.</p>
+            <p>Anyone you gave the old code to will need the new one. This can't be undone.</p>
+          </ConfirmDialog>
+        )}
       </div>
     </div>,
     document.body,
