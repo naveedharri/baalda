@@ -8,7 +8,7 @@ import { forgetMemberKeys } from "../../crypto/member-keys.js";
 import { getSession, emailConfirmed } from "../session.js";
 import { callerAddress, joinCodeWaitSeconds, reserveJoinCodeAttempt } from "../../members/join-code-guard.js";
 import { canAddMember } from "../../billing/entitlements.js";
-import { checkJoinSeat, seatRefusalBody, teamModel } from "../../billing/plan.js";
+import { checkJoinSeat, lockAccountSeats, overSeatCapAfterJoin, seatRefusalBody, teamModel } from "../../billing/plan.js";
 import {
   applySubscriptionState,
   findByOrg,
@@ -751,11 +751,20 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
     try {
       await client.query("BEGIN");
       await setAuditActor(client, session.userId);
+      // The check above ran before this transaction: asked again under the
+      // account's lock, with this member counted, so two people can't both
+      // take the last seat.
+      if (teamModel()) await lockAccountSeats(client, organizationId);
       await client.query(
         `INSERT INTO member (id, "organizationId", "userId", role, "createdAt")
          VALUES ($1, $2, $3, $4, now())`,
         [randomUUID(), organizationId, session.userId, role],
       );
+      const over = teamModel() ? await overSeatCapAfterJoin(client, organizationId, session.userId) : null;
+      if (over) {
+        await client.query("ROLLBACK");
+        return c.json(seatRefusalBody(over), 402);
+      }
       if (invited.rows.length) {
         await client.query(
           `UPDATE invitation SET status = 'accepted' WHERE id = ANY($1)`,

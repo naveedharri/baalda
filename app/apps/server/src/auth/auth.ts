@@ -10,7 +10,7 @@ import { revokeUserOAuthGrants } from "../mcp/oauth-token-endpoint.js";
 import { dropMicrosoftAfterReset, dropUnprovenWaysIn } from "./address-proof.js";
 import { BRAND_NAME } from "../brand.js";
 import { canAddMember, canCreateOrganization } from "../billing/entitlements.js";
-import { checkInviteSeat, checkJoinSeat, seatRefusalBody, teamModel, type SeatRefusal } from "../billing/plan.js";
+import { checkInviteSeat, checkJoinSeat, seatRefusalBody, teamModel, undoJoinOverSeatCap, type SeatRefusal } from "../billing/plan.js";
 import { ensureAccountForOrg } from "../billing/accounts.js";
 import { onMembershipTrimmed } from "../billing/lapse.js";
 import { forgetMemberKeys } from "../crypto/member-keys.js";
@@ -531,6 +531,10 @@ export const auth = betterAuth({
         },
         afterAcceptInvitation: async (data) => {
           await attributeMembershipEvent(data.member.id, "insert", data.user.id);
+          // People accepting at the same moment each passed the check before
+          // the insert: asked again now, under the account's lock.
+          const over = await undoJoinOverSeatCap(authPool, data.organization.id, data.user.id, data.invitation.id);
+          if (over) throw seatError(over);
           // Accepting does NOT confirm the address: whoever owns a vault holds
           // its invitation ids, so anyone could invite an address they typed
           // and accept it. The vault key the link carries is reached through
