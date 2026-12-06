@@ -130,6 +130,24 @@ export interface VaultChannelDeps {
  * Mirrored in `desktop/src/lib/sync/vaultSyncEngine.ts` as `WS_CLOSE_*`.
  */
 export const WS_CLOSE_UNAUTHORIZED = 4401;
+
+/**
+ * The vault token, and that its holder is STILL a member of the vault. A token
+ * lives up to 10 minutes and removal closes only the sockets open at that
+ * moment, so without this a removed member could open a fresh channel with a
+ * token minted just before, and keep it (voice, roster and settings frames).
+ */
+export async function verifyVaultMember(token: string): Promise<{ userId: string; vaultId: string }> {
+  const claims = await verifyVaultToken(token);
+  const { rows } = await pool.query(
+    `SELECT 1 FROM vaults v
+       JOIN member m ON m."organizationId" = v.organization_id AND m."userId" = $2
+      WHERE v.id = $1`,
+    [claims.vaultId, claims.userId],
+  );
+  if (!rows[0]) throw new Error("not a member of this vault");
+  return claims;
+}
 /** Live updates held per connection while its first ACL read is in flight. */
 export const PRE_ACL_UPDATES_MAX = 256;
 export const WS_CLOSE_PROTOCOL = 4400;
@@ -206,7 +224,7 @@ export class VaultChannel {
     this.loadDiff = deps.loadDiff ?? loadDocDiff;
     this.listEmpty = deps.listEmpty ?? listEmptyDocs;
     this.listDeletedAmong = deps.listDeletedAmong ?? deletedNotesAmong;
-    this.verifyToken = deps.verifyToken ?? verifyVaultToken;
+    this.verifyToken = deps.verifyToken ?? verifyVaultMember;
     this.concurrency = deps.backfillConcurrency ?? config.backfillConcurrency;
     this.sendCapBytes = deps.sendCapBytes ?? config.vaultSendCapBytes;
     this.sendStallMs = deps.sendStallMs ?? config.vaultSendStallMs;
