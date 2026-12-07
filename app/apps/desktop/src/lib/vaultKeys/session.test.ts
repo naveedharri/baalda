@@ -336,6 +336,11 @@ describe("vault key session", () => {
     });
     const report = vi.fn(async () => {});
     const s = session({ api: { ...srv.api, reportUnusableVaultKeyWrap: report }, keys });
+    // A computer holding an older account key never sets copies aside.
+    srv.setMe({ publicKey: toBase64(generateAccountKeypair().publicKey) });
+    expect(await s.ensureVaultKey("v1")).toEqual({ state: "key-mismatch" });
+    expect(report).not.toHaveBeenCalled();
+    srv.setMe({ publicKey: toBase64(pair.publicKey) });
     expect(await s.ensureVaultKey("v1")).toEqual({ state: "waiting-for-teammate" });
     expect(report).toHaveBeenCalledWith("v1", 1);
     expect(keys.setVaultKey).not.toHaveBeenCalled();

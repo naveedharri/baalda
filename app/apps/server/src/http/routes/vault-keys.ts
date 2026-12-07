@@ -586,12 +586,17 @@ export function createVaultKeyRoutes(): Hono {
       return c.json({ error: "That person isn't a member of this vault", code: "not_member" }, 404);
     }
     // That person reported a key this caller sealed for them as not opening:
-    // someone else sends it now.
-    if (!selfWrap) {
+    // someone else sends it now. Owners and admins are never held back (in a
+    // two-person vault they may be the only ones who can send it), and a report
+    // made before that person last replaced their account key no longer counts.
+    const callerRole = selfWrap ? null : await orgRole(member.orgId, session.userId);
+    if (!selfWrap && callerRole !== "owner" && callerRole !== "admin") {
       const { rowCount: reported } = await pool.query(
-        `SELECT 1 FROM vault_key_wrap_history
-          WHERE vault_id = $1 AND user_id = $2 AND generation = $3 AND sealed_by_user_id = $4
-            AND reported_unusable_at IS NOT NULL`,
+        `SELECT 1 FROM vault_key_wrap_history h
+           LEFT JOIN user_keys k ON k.user_id = h.user_id
+          WHERE h.vault_id = $1 AND h.user_id = $2 AND h.generation = $3 AND h.sealed_by_user_id = $4
+            AND h.reported_unusable_at IS NOT NULL
+            AND (k.key_changed_at IS NULL OR h.reported_unusable_at >= k.key_changed_at)`,
         [vaultId, userId, body.generation, session.userId],
       );
       if (reported) {

@@ -149,6 +149,9 @@ describe("vault key routes", () => {
     expect((await call(s.owner, "POST", path, { userId: victim.userId, generation: 1, sealedVk: good }, s.vk)).status).toBe(201);
     const mine = await (await call(victim, "GET", `/vaults/${s.vaultId}/keys/mine`)).json();
     expect(mine.wraps[0].sealedVk).toBe(good);
+    // An owner or admin is never held back: in a two-person vault they may be the only sender.
+    await call(victim, "POST", `/vaults/${s.vaultId}/keys/mine/unusable`, { generation: 1 });
+    expect((await call(s.owner, "POST", path, { userId: victim.userId, generation: 1, sealedVk: b64(randomBytes(80)) }, s.vk)).status).toBe(201);
     // Only one's own copies can be set aside.
     expect((await call(s.outsider, "POST", `/vaults/${s.vaultId}/keys/mine/unusable`, { generation: 1 })).status).toBe(404);
   });

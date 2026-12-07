@@ -744,7 +744,11 @@ export function createVaultKeySession(deps: VaultKeySessionDeps) {
       // The copy sent to this account does not open (sealed wrong, or to an
       // older account key). Set it aside and ask teammates for another, or
       // this account would wait on a copy that never works.
-      if (api.reportUnusableVaultKeyWrap) {
+      // Only when this computer's account key is the one the server has: a
+      // computer holding an older key cannot open copies sealed for the new
+      // one, and must not have them set aside for the account's other computers.
+      const remote = api.reportUnusableVaultKeyWrap ? await api.getMyKeys().catch(() => null) : null;
+      if (api.reportUnusableVaultKeyWrap && remote && sameKey(publicKeyFromPrivate(priv), remote.publicKey)) {
         try {
           await api.reportUnusableVaultKeyWrap(vaultId, mine.generation);
           return { state: "waiting-for-teammate" };
