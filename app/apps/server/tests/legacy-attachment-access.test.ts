@@ -75,7 +75,13 @@ it("repairs a solo legacy owner through authorship only: no share, no audit row,
 
 it("preserves the live note's identity when a legacy file row uses the same id", async () => {
   const { owner, vault, file } = await setup();
-  await pool.query("INSERT INTO notes (id, doc_id, vault_id, rel_path) VALUES ($1,$1,$2,'legacy.md')", [file, vault]);
+  // Data from before migration 107, which refuses this shape for new rows.
+  await pool.query("ALTER TABLE notes DISABLE TRIGGER notes_doc_id_one_kind");
+  try {
+    await pool.query("INSERT INTO notes (id, doc_id, vault_id, rel_path) VALUES ($1,$1,$2,'legacy.md')", [file, vault]);
+  } finally {
+    await pool.query("ALTER TABLE notes ENABLE TRIGGER notes_doc_id_one_kind");
+  }
   expect(await effectivePermission(owner, file)).toBe("none");
   expect(await listReadableDocsInVault(owner, vault)).toEqual(new Set());
 });

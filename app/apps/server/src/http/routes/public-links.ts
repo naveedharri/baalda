@@ -132,8 +132,14 @@ async function gate(
   if (!isAdmin && !isCreator) {
     return { ok: false, status: 403, error: "Not allowed to manage sharing here" };
   }
-  if ((await effectivePermission(userId, docId)) === "none") {
+  const level = await effectivePermission(userId, docId);
+  if (level === "none") {
     return { ok: false, status: 403, error: "No access to this note" };
+  }
+  // A creator held to Can view on their own note may not publish it: that
+  // would undo the restriction for the widest possible audience.
+  if (!isAdmin && level !== "edit") {
+    return { ok: false, status: 403, error: "You can only view this note" };
   }
   return { ok: true, note };
 }
@@ -609,6 +615,17 @@ function parseRange(header: string | undefined): { start: number; end?: number }
   return end === undefined ? { start } : { start, end };
 }
 
+/**
+ * A link publishes the note only while the person who made it may still read
+ * it: someone removed from the vault, set to No access, or whose account is
+ * gone (`created_by` NULL) no longer keeps a live window into what the team
+ * writes there. The link answers again if their access comes back.
+ */
+async function publisherStillReads(row: { created_by: string | null; doc_id: string }): Promise<boolean> {
+  if (!row.created_by) return false;
+  return (await effectivePermission(row.created_by, row.doc_id)) !== "none";
+}
+
 export function createPublicPageRoutes(deps: PublicPageDeps): Hono {
   const app = new Hono();
 
@@ -617,7 +634,7 @@ export function createPublicPageRoutes(deps: PublicPageDeps): Hono {
   app.get("/p/:token", async (c) => {
     const token = c.req.param("token");
     const row = await noteForToken(token);
-    if (!row) return miss(c);
+    if (!row || !(await publisherStillReads(row))) return miss(c);
 
     // null = content never reached this server; render as empty, not a miss —
     // the link is real and the note exists.
@@ -648,7 +665,7 @@ export function createPublicPageRoutes(deps: PublicPageDeps): Hono {
   app.get("/p/:token/a/*", async (c) => {
     const token = c.req.param("token");
     const row = await noteForToken(token);
-    if (!row) return miss(c);
+    if (!row || !(await publisherStillReads(row))) return miss(c);
 
     const prefix = `/p/${token}/a/`;
     let relPath: string;

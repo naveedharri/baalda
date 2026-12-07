@@ -104,7 +104,10 @@ export async function sweepPendingOnce(pool: pg.Pool = defaultPool): Promise<num
          WHERE id IN (
            SELECT id FROM blobs
             WHERE status = 'pending'
-              AND updated_at < now() - ($1 || ' minutes')::interval
+              AND (updated_at < now() - ($1 || ' minutes')::interval
+                   -- A hard cap no re-intent can push back: one upload never
+                   -- keeps its unfinished parts in the bucket past a day.
+                   OR created_at < now() - interval '24 hours')
             ORDER BY updated_at
             LIMIT $2
          )
@@ -161,10 +164,12 @@ export async function sweepPendingOnce(pool: pg.Pool = defaultPool): Promise<num
  * Asked immediately before every `store.delete`, never once at claim time: the
  * re-upload is exactly the thing that can happen in between.
  */
-async function objectStillReferenced(
+export async function objectStillReferenced(
   db: Pick<pg.Pool, "query">,
   provider: string | null | undefined,
   storageKey: string,
+  /** A row that does not count (the one whose own upload is being dropped). */
+  exceptBlobId: string | null = null,
 ): Promise<boolean> {
   // A vault checkpoint that pins these bytes (migration 047) counts as a live
   // reference too: a deleted file's object is RETIRED while a checkpoint can
@@ -175,12 +180,13 @@ async function objectStillReferenced(
        SELECT 1 FROM blobs
         WHERE storage_key = $1
           AND lower(coalesce(storage_provider, 'postgres')) = lower($2)
+          AND ($3::text IS NULL OR id <> $3)
      ) OR EXISTS (
        SELECT 1 FROM vault_checkpoint_blobs
         WHERE storage_key = $1
           AND lower(storage_provider) = lower($2)
      ) AS live`,
-    [storageKey, provider ?? "postgres"],
+    [storageKey, provider ?? "postgres", exceptBlobId],
   );
   return rows[0]?.live === true;
 }

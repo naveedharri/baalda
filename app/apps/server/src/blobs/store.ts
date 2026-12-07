@@ -28,6 +28,8 @@ import type { FormatCategory } from "./formats.js";
 export type BlobStoreErrorCode =
   /** No object at this key. Routes answer 404. */
   | "not_found"
+  /** Part numbers beyond what the upload's declared size needs. Routes answer 400. */
+  | "invalid_parts"
   /** The provider exists but cannot do this (e.g. postgres presign). Routes answer 501/503. */
   | "not_supported"
   /** The row names a provider this build has no working config for. Routes answer 503. */
@@ -221,11 +223,16 @@ export interface BlobStore {
    */
   presignMultipart(input: PresignMultipartInput): Promise<PresignedMultipart>;
 
-  /** Presign more parts of an upload already in progress. */
+  /**
+   * Presign more parts of an upload already in progress. With `totalSize`
+   * (the size the intent declared) only the parts that size needs are signed,
+   * each bound to its exact length, so the bucket refuses anything more.
+   */
   presignParts(
     key: string,
     uploadId: string,
     partNumbers: number[],
+    totalSize?: number,
   ): Promise<{ parts: PresignedPart[]; expiresAt: number }>;
 
   /** Assemble the parts into the final object. Returns its size. */

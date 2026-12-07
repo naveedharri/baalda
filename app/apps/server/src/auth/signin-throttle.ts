@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import { pool } from "../db/pool.js";
 
 /**
@@ -108,6 +109,28 @@ export function throttledResponse(retryAfterSeconds: number): Response {
   );
 }
 
+const JSON_TYPE = /^application\/([a-z0-9.+-]*\+)?json/i;
+
+/**
+ * The email Better Auth's sign-in will use. Its body parser (better-call
+ * `getBody`) reads JSON for a JSON content type, else a form post, where the
+ * last of a repeated field wins; this reads the same one, or null.
+ */
+async function signInEmailOf(req: Request): Promise<string | null> {
+  const type = (req.headers.get("content-type") ?? "").toLowerCase();
+  let value: unknown = null;
+  try {
+    if (JSON_TYPE.test(type)) {
+      value = ((await req.clone().json()) as { email?: unknown } | null)?.email;
+    } else if (type.includes("application/x-www-form-urlencoded")) {
+      value = (await req.clone().formData()).getAll("email").at(-1);
+    }
+  } catch {
+    return null;
+  }
+  return typeof value === "string" && value.trim() ? value : null;
+}
+
 /**
  * Wraps Better Auth's handler for `POST /api/auth/sign-in/email`: refuses a
  * locked account before any password check (from any IP), counts a 401 as a
@@ -118,14 +141,15 @@ export async function throttledSignIn(
   req: Request,
   handler: (req: Request) => Promise<Response>,
 ): Promise<Response> {
-  let email: string | null = null;
-  try {
-    const body = (await req.clone().json()) as { email?: unknown };
-    if (typeof body?.email === "string" && body.email.trim()) email = body.email;
-  } catch {
-    // Not JSON — let Better Auth produce its own validation error.
+  const email = await signInEmailOf(req);
+  // No email we can read means no throttle to apply: refuse rather than let
+  // Better Auth read a body we could not (a form post once skipped the lock).
+  if (!email) {
+    return new Response(JSON.stringify({ code: "INVALID_EMAIL", message: "Sign in with an email and password" }), {
+      status: 400,
+      headers: { "content-type": "application/json" },
+    });
   }
-  if (!email) return handler(req);
 
   const out = await withPasswordSlot(email, async () => {
     const wait = await lockedForSeconds(email!);
@@ -141,34 +165,41 @@ export async function throttledSignIn(
 /** How long an attempt waits for the account's password slot before 429. */
 export const PASSWORD_SLOT_WAIT_MS = 5_000;
 const SLOT_POLL_MS = 20;
+/** A slot left behind by a crash is free again after this long. */
+export const PASSWORD_SLOT_LEASE_S = 30;
 
 /**
  * Serialize check → password verify → failure record per account, across
- * instances: a transaction-scoped advisory lock on the lowercased email. Without
- * it, N simultaneous wrong attempts all pass the lock check before any failure
- * is recorded (50 at once = 50 guesses instead of 5). `pg_try_` + a short poll
- * that releases the connection between tries, so waiting attempts never pin
- * pool connections (a burst on one email cannot starve the server). Null when
- * the slot stayed busy for {@link PASSWORD_SLOT_WAIT_MS}.
+ * instances: without it, N simultaneous wrong attempts all pass the lock check
+ * before any failure is recorded (50 at once = 50 guesses instead of 5).
+ *
+ * The slot is a lease row (`signin_slots`, migration 106) taken and given back
+ * with one short query each, so NO pool connection is held while `fn` runs.
+ * An advisory lock did hold one, for the whole password hash, while `fn`
+ * needed a second: ~30 sign-ins at once (any addresses) used up the pool and
+ * every request on the server waited. Null when the slot stayed busy for
+ * {@link PASSWORD_SLOT_WAIT_MS}.
  */
 export async function withPasswordSlot<T>(email: string, fn: () => Promise<T>): Promise<T | null> {
-  const key = `signin:${throttleKey(email)}`;
+  const key = createHash("sha256").update(`signin:${throttleKey(email)}`).digest("hex");
+  const holder = randomUUID();
   const deadline = Date.now() + PASSWORD_SLOT_WAIT_MS;
   for (;;) {
-    const client = await pool.connect();
-    let held = false;
-    try {
-      await client.query("BEGIN");
-      const { rows } = await client.query<{ ok: boolean }>(
-        "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS ok",
-        [key],
-      );
-      held = rows[0]?.ok === true;
-      if (held) return await fn();
-    } finally {
-      // COMMIT/ROLLBACK both end the transaction and free the lock.
-      await client.query(held ? "COMMIT" : "ROLLBACK").catch(() => {});
-      client.release();
+    const { rowCount } = await pool.query(
+      `INSERT INTO signin_slots (key, holder, until)
+         VALUES ($1, $2, now() + make_interval(secs => $3))
+       ON CONFLICT (key) DO UPDATE SET holder = EXCLUDED.holder, until = EXCLUDED.until
+         WHERE signin_slots.until < now()`,
+      [key, holder, PASSWORD_SLOT_LEASE_S],
+    );
+    if (rowCount === 1) {
+      try {
+        return await fn();
+      } finally {
+        await pool
+          .query(`DELETE FROM signin_slots WHERE key = $1 AND holder = $2`, [key, holder])
+          .catch(() => {});
+      }
     }
     if (Date.now() >= deadline) return null;
     await new Promise((r) => setTimeout(r, SLOT_POLL_MS + Math.floor(Math.random() * SLOT_POLL_MS)));

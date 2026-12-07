@@ -183,6 +183,37 @@ function readPage(c: { req: { query: (k: string) => string | undefined } }): Pag
   return { limit, after: after === undefined || after === "" ? null : after };
 }
 
+/**
+ * One page of READABLE rows. The window is cut after the readable filter, so
+ * the cursor (`nextAfter`) is always the path of a row the caller may see:
+ * cut before it, the cursor handed out the path of the next hidden note, and
+ * `limit=1` walked a member through every private path in the vault. Rows are
+ * read in chunks of at least 1000, so a tiny limit never costs a query per row.
+ */
+async function readablePage<T extends Record<string, unknown>>(
+  fetchRows: (after: string | null, n: number) => Promise<T[]>,
+  key: (row: T) => string,
+  isReadable: (row: T) => boolean,
+  page: PageRequest,
+): Promise<{ rows: T[]; nextAfter: string | null }> {
+  const out: T[] = [];
+  const chunk = Math.max(page.limit + 1, 1000);
+  let cursor = page.after;
+  for (;;) {
+    const rows = await fetchRows(cursor, chunk);
+    for (const r of rows) {
+      if (!isReadable(r)) continue;
+      out.push(r);
+      if (out.length > page.limit) {
+        const shown = out.slice(0, page.limit);
+        return { rows: shown, nextAfter: key(shown[shown.length - 1]) };
+      }
+    }
+    if (rows.length < chunk) return { rows: out, nextAfter: null };
+    cursor = key(rows[rows.length - 1]);
+  }
+}
+
 /** Byte-wise string order — the JS twin of `COLLATE "C"`, used where a page is
  *  cut in memory (folders) so it matches the SQL-side cut (notes, files). A
  *  locale collation is not a stable total order across libc versions, and a
@@ -736,21 +767,27 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
     }
     const SELECT = `SELECT id, vault_id, folder_id, path, created_by, created_at
          FROM files WHERE vault_id = $1`;
-    const { rows } = page
-      ? await pool.query(
-          `${SELECT} AND ($3::text IS NULL OR path COLLATE "C" > $3::text)
-            ORDER BY path COLLATE "C" LIMIT $2`,
-          [vaultId, page.limit + 1, page.after],
-        )
-      : await pool.query(`${SELECT} ORDER BY path`, [vaultId]);
-    const more = page !== null && rows.length > page.limit;
-    const window = more ? rows.slice(0, page!.limit) : rows;
     // The SAME readable set the notes listing uses: a `files` id IS a doc id, so
     // a folder share reaches the binaries in it exactly as it reaches the notes.
     const readable = await listReadableDocsInVault(session.userId, vaultId);
-    const files = window.filter((f) => readable.has(f.id));
-    if (more) return c.json({ files, nextAfter: window[window.length - 1].path as string });
-    return c.json({ files, ...(page ? { nextAfter: null } : {}) });
+    if (page) {
+      const { rows: files, nextAfter } = await readablePage(
+        async (after, n) =>
+          (
+            await pool.query(
+              `${SELECT} AND ($3::text IS NULL OR path COLLATE "C" > $3::text)
+                ORDER BY path COLLATE "C" LIMIT $2`,
+              [vaultId, n, after],
+            )
+          ).rows,
+        (f) => f.path as string,
+        (f) => readable.has(f.id as string),
+        page,
+      );
+      return c.json({ files, nextAfter });
+    }
+    const { rows } = await pool.query(`${SELECT} ORDER BY path`, [vaultId]);
+    return c.json({ files: rows.filter((f) => readable.has(f.id)) });
   });
 
   // Rename / move a folder. Rewrites the folder's own row AND every descendant
@@ -1097,26 +1134,32 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
     // One row past the limit is read, never returned: it is the only honest
     // proof that another page exists. Ordered by `rel_path COLLATE "C"` against
     // the m030 index, so the cursor is an index seek rather than an offset scan.
-    const { rows } = page
-      ? await pool.query(
-          `${SELECT} AND ($3::text IS NULL OR n.rel_path COLLATE "C" > $3::text)
-            ORDER BY n.rel_path COLLATE "C" LIMIT $2`,
-          [vaultId, page.limit + 1, page.after],
-        )
-      : await pool.query(`${SELECT} ORDER BY n.rel_path`, [vaultId]);
-    const more = page !== null && rows.length > page.limit;
-    const window = more ? rows.slice(0, page!.limit) : rows;
-    // Private-by-default: hide notes the caller can't read (leaks title/path and
-    // would make the client materialize a note it can't sync). Owner/admin +
-    // Open vaults get the full set from the readable-docs resolver.
-    //
-    // Applied AFTER the page is cut, so the cursor advances over rows the caller
-    // may not see instead of stalling on them. A page may therefore come back
-    // shorter than `limit` — or empty — while `nextAfter` is still set; that is
-    // correct, and the client's stop condition is `nextAfter`, never the count.
     const readable = await listReadableDocsInVault(session.userId, vaultId);
-    const notes = window.filter((n) => readable.has(n.id));
-    const nextAfter = more ? (window[window.length - 1].rel_path as string) : null;
+    let notes: Array<Record<string, unknown>>;
+    let nextAfter: string | null = null;
+    if (page) {
+      ({ rows: notes, nextAfter } = await readablePage(
+        async (after, n) =>
+          (
+            await pool.query(
+              `${SELECT} AND ($3::text IS NULL OR n.rel_path COLLATE "C" > $3::text)
+                ORDER BY n.rel_path COLLATE "C" LIMIT $2`,
+              [vaultId, n, after],
+            )
+          ).rows,
+        (n) => n.rel_path as string,
+        (n) => readable.has(n.id as string),
+        page,
+      ));
+    } else {
+      notes = (await pool.query(`${SELECT} ORDER BY n.rel_path`, [vaultId])).rows.filter((n) => readable.has(n.id));
+    }
+    const more = nextAfter !== null;
+    // Private-by-default: notes the caller can't read are hidden (title/path
+    // would leak, and the client would materialize a note it can't sync), and
+    // the page is cut AFTER that filter (`readablePage`), so the cursor is
+    // always a readable note's path. The client's stop condition stays
+    // `nextAfter`, never the count.
     // Tombstones ride the SAME response as the notes, deliberately. The client's
     // whole reason for asking is to subtract one set from the other, and two
     // requests would let a note deleted in between land in neither list (or, on
@@ -1366,7 +1409,7 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
       if (out.code === "path_folder_mismatch") return c.json({ error: out.message, code: out.code }, 400);
       if (out.code === "transient_file") return c.json({ error: out.message, code: out.code }, 400);
       if (out.code === "root_frozen") return c.json(ROOT_FROZEN_ERROR, 403);
-      if (out.code === "not_readable") return c.json({ error: out.message, code: out.code }, 409);
+      if (out.code === "not_readable" || out.code === "doc_id_conflict") return c.json({ error: out.message, code: out.code }, 409);
       if (out.code === "rename_not_creator") return c.json({ error: out.message, code: out.code }, 403);
       if (await refusedForBilling(org)) return c.json(ACCOUNT_READ_ONLY_BODY, 402);
       return c.json(NO_WRITE_ACCESS_ERROR("file"), 403);

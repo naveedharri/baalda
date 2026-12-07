@@ -8,6 +8,7 @@ import { pool } from "../db/pool.js";
 import { config } from "../config.js";
 import { indexDoc, scheduleIndex } from "../index/indexer.js";
 import { isShrinkHeld, reportShrink } from "../versions/shrink-guard.js";
+import { noteSizeRefusal } from "./hocuspocus.js";
 
 /**
  * The server-side CRDT write path, shared by the MCP tools (`mcp/doc-writer.ts`)
@@ -395,6 +396,22 @@ export interface DocApplyResult {
  */
 export const SHRINK_HELD_CODE = "shrink_held";
 
+/**
+ * Per-item refusal: the note is already over `MAX_NOTE_MB`. The same wall the
+ * live socket puts up (`beforeHandleMessage`): a note under it takes one more
+ * write, a note over it takes none. Without it, pushes each under the
+ * per-request cap grew a note here past the limit every other path enforces.
+ */
+export const NOTE_TOO_LARGE_CODE = "note_too_large";
+
+class OversizedDocError extends Error {}
+
+/** Throws when the doc is already over the note ceiling (bytes of its text). */
+function refuseOversized(doc: Y.Doc): void {
+  const refusal = noteSizeRefusal(0, doc.getText(CONTENT_FIELD));
+  if (refusal) throw new OversizedDocError(refusal);
+}
+
 /** Is a doc's shared text empty? The one question `expectEmpty` asks, asked the
  *  same way on both paths so they cannot disagree. */
 function isEmpty(doc: Y.Doc): boolean {
@@ -437,6 +454,7 @@ export async function applyDocPush(
       const live = runtime?.server.hocuspocus.documents.get(formatDocName(vaultId, docId));
       if (live) {
         if (expectEmpty && live.getText(CONTENT_FIELD).length > 0) return "conflict" as const;
+        refuseOversized(live);
         // The origin is a Hocuspocus `LocalTransactionOrigin` object rather than
         // a bare string, because that is the ONLY channel carrying an identity
         // into `onChange`: Hocuspocus resolves `origin.source === "local" ?
@@ -471,7 +489,10 @@ export async function applyDocPush(
         { ...actor, source },
         {
           hooks: runtime?.hooks,
-          precondition: expectEmpty ? isEmpty : undefined,
+          precondition: (doc) => {
+            refuseOversized(doc);
+            return expectEmpty ? isEmpty(doc) : true;
+          },
           // See `DetachedOptions.deferIndex`: a 100-doc batch must not do a
           // second CRDT load + merge + synchronous embed per doc inline.
           deferIndex: true,
@@ -480,6 +501,9 @@ export async function applyDocPush(
     });
     return { docId, outcome };
   } catch (err) {
+    if (err instanceof OversizedDocError) {
+      return { docId, outcome: "error", code: NOTE_TOO_LARGE_CODE, error: err.message };
+    }
     // Per item, never fatal to the batch: one malformed update must not cost the
     // other 99 docs their pass, and the client retries by doc id.
     return { docId, outcome: "error", error: err instanceof Error ? err.message : String(err) };

@@ -159,6 +159,27 @@ describe("search_tokens parity (migration 068)", () => {
     }
   });
 
+  it("a very long query is cut to its first words before it is matched", async () => {
+    await pool.query("UPDATE note_index SET search_tokens = NULL WHERE doc_id = ANY($1::text[])", [ids.slice(0, 50)]);
+    const words = Array.from({ length: 5000 }, (_, i) => `zq${i}`).join(" ");
+    let mostWords = 0;
+    const db = {
+      query: (text: string, params?: unknown[]) => {
+        for (const p of params ?? []) {
+          if (Array.isArray(p) && p.some((x) => typeof x === "string" && x.startsWith("zq"))) {
+            mostWords = Math.max(mostWords, p.length);
+          }
+        }
+        return pool.query(text, params as unknown[]);
+      },
+    };
+    for (const keywordMode of ["sql", "app"] as const) {
+      await searchNoteIndex({ vaultId: vault, query: words, k: 10, readableDocIds: ids, vaultWideReader: true, keywordMode, db: db as never });
+    }
+    expect(mostWords).toBeGreaterThan(0);
+    expect(mostWords).toBeLessThanOrEqual(64);
+  });
+
   it("falls back to SQL for Turkish İ, Kelvin K and an over-cap note, finding the same hits", async () => {
     expect(searchTokenSet("İstanbul office")).toBeNull();
     expect(searchTokenSet("273 \u212Aelvin")).toBeNull();

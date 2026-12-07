@@ -66,7 +66,15 @@ export function dashboardTheme() {
 
 /** Local reads are epoch-pinned. Synced guests additionally require a fresh
  * server-readable listing; a local title/cache never supplies that authority. */
-export function dashboardHost(epoch: number, docId: string, focusHost: () => void): DashboardMethods {
+/** Methods that read, list, search or open other notes: each waits for the
+ *  person to allow this page (`consent.ts`). Theme, the page's own saved
+ *  state, links and shortcuts do not. */
+export const DASHBOARD_READ_METHODS = [
+  "notes.search", "notes.list", "notes.read", "notes.meta", "notes.backlinks", "graph.edges",
+  "tags.list", "properties.keys", "properties.values", "vault.stats", "app.open",
+] as const;
+
+export function dashboardHost(epoch: number, docId: string, focusHost: () => void, allowReads: () => Promise<void>): DashboardMethods {
   const initial = useStore.getState();
   const synced = initial.syncEnabled;
   const userId = initial.session?.user.id;
@@ -209,7 +217,7 @@ export function dashboardHost(epoch: number, docId: string, focusHost: () => voi
     void work.then(() => { if (stateQueues.get(queueKey) === work) stateQueues.delete(queueKey); }, () => { if (stateQueues.get(queueKey) === work) stateQueues.delete(queueKey); });
     return work;
   }
-  return {
+  const methods: DashboardMethods = {
     "vault.info": () => {
       current(); const store = useStore.getState();
       return { name: store.vault?.name, user: store.session?.user.name ?? null, platform: document.documentElement.dataset.platform ?? "other", ...dashboardTheme() };
@@ -293,6 +301,15 @@ export function dashboardHost(epoch: number, docId: string, focusHost: () => voi
       return null;
     },
   };
+  for (const name of DASHBOARD_READ_METHODS) {
+    const read = methods[name];
+    methods[name] = async (value) => {
+      current();
+      await allowReads();
+      return read(value);
+    };
+  }
+  return methods;
 }
 
 export function pushDashboardTheme(frame: HTMLIFrameElement) {

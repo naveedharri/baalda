@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { invitationRecipientThrottle, invitationSenderThrottle } from "../../email/send-throttle.js";
 import { pool } from "../../db/pool.js";
 import { config } from "../../config.js";
 import { emailEnabled, sendMail } from "../../email/mailer.js";
@@ -80,6 +81,17 @@ invitationRoutes.post("/invitations/:id/send", async (c) => {
   }
   if (invitationState(inv) !== "pending") {
     return c.json({ error: "invitation_not_pending", message: "This invitation is no longer pending." }, 410);
+  }
+  // However many invitations are made, one address gets a few of these a day
+  // and one person sends at most a team's worth an hour (send-throttle.ts).
+  if (
+    !invitationSenderThrottle.take(session.userId) ||
+    !invitationRecipientThrottle.take(inv.email.trim().toLowerCase())
+  ) {
+    return c.json(
+      { error: "rate_limited", message: "Too many invitation emails for now. Share the invitation link instead." },
+      429,
+    );
   }
   const url = `${config.betterAuthUrl}/invite/${encodeURIComponent(inv.id)}`;
   try {

@@ -461,4 +461,33 @@ describe("OAuth connector tokens: hashed storage + vault keys", () => {
     expect((await refresh(s.refreshToken)).status).toBe(200);
     expect((await pool.query("SELECT 1 FROM oauth_grant_keys")).rowCount).toBe(0);
   });
+  it("a refresh token works once: the one it replaced stops after a short retry window", async () => {
+    const s = await setup();
+    const r1 = await refresh(s.refreshToken);
+    expect(r1.status).toBe(200);
+    // A retry right away (the client lost the answer) still works.
+    expect((await refresh(s.refreshToken)).status).toBe(200);
+    // Later, the replaced token is dead, and so is any old row exchanged before.
+    await pool.query("UPDATE oauth_grant_consumed SET consumed_at = now() - interval '2 minutes'");
+    await pool.query(`UPDATE "oauthAccessToken" SET "refreshTokenExpiresAt" = now() + interval '7 days' WHERE id = 'g1'`);
+    expect((await refresh(s.refreshToken)).status).toBe(401);
+    // The newest one keeps working.
+    expect((await refresh(r1.body.refresh_token!)).status).toBe(200);
+  });
+
+  it("changing the password disconnects the person's AI connectors", async () => {
+    const s = await setup();
+    const r1 = await refresh(s.refreshToken);
+    expect(r1.status).toBe(200);
+    expect((await tool(r1.body.access_token!, "read_note", { docId: s.docId })).isError).toBe(false);
+    const res = await app.request("/api/auth/change-password", {
+      method: "POST",
+      headers: authHeaders(s.owner),
+      body: JSON.stringify({ currentPassword: "password12345", newPassword: "a-brand-new-password-123" }),
+    });
+    expect(res.status).toBe(200);
+    expect((await tool(r1.body.access_token!, "read_note", { docId: s.docId })).status).toBe(401);
+    expect((await refresh(r1.body.refresh_token!)).status).toBe(401);
+    expect((await pool.query(`SELECT 1 FROM "oauthAccessToken" WHERE "userId" = $1`, [s.owner.userId])).rowCount).toBe(0);
+  });
 });

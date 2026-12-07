@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   parseHello,
   parsePresence,
+  PRESENCE_NAME_MAX,
   encodeWsUpdate,
   decodeWsUpdate,
   encodePubsubUpdate,
@@ -113,6 +114,24 @@ describe("vault channel framing", () => {
     expect(parsePresence("not json")).toBeNull();
   });
 
+  it("bounds every presence field, since a presence is copied to every socket in the vault", () => {
+    const frame = (o: Record<string, unknown>) =>
+      parsePresence(JSON.stringify({ t: "presence", docId: "d1", name: "Ada", color: "#fff", status: "online", ...o }));
+    // A huge name is cut, not refused: the person still shows up.
+    expect(frame({ name: "A".repeat(5 * 1024 * 1024) })?.name).toBe("A".repeat(PRESENCE_NAME_MAX));
+    // Never left ending on half of an emoji.
+    const emoji = frame({ name: "a".repeat(PRESENCE_NAME_MAX - 1) + "😀😀" })?.name ?? "";
+    expect(emoji).toBe("a".repeat(PRESENCE_NAME_MAX - 1));
+    // A long real name or address is kept whole.
+    const addr = "someone.with.a.long.name@example-company-with-long-domain.co.uk";
+    expect(frame({ name: addr })?.name).toBe(addr);
+    // Fields no real client fills with more than a few characters drop the frame.
+    expect(frame({ color: "c".repeat(1024 * 1024) })).toBeNull();
+    expect(frame({ status: "s".repeat(1024 * 1024) })).toBeNull();
+    expect(frame({ docId: "d".repeat(1024 * 1024) })).toBeNull();
+    expect(frame({ status: "busy", color: "#a1b2c3", docId: "0b6f3c1e-2d4a-4f5b-9c8d-7e6f5a4b3c2d" })).not.toBeNull();
+  });
+
   it("returns null for a truncated frame and an unknown pubsub type", () => {
     expect(decodeWsUpdate(new Uint8Array([0]))).toBeNull(); // too short for length prefix
     expect(decodePubsub(new Uint8Array([0xff]))).toBeNull(); // unknown type byte
@@ -169,6 +188,18 @@ describe("voice frame codec", () => {
     expect(
       decodeVoiceFrame(encodeVoiceFrame({ s: "tx", n: 1.5 } as unknown as VoiceHeader, new Uint8Array())),
     ).toBeNull();
+  });
+
+  it("rejects an oversized header, overlong fields, and an empty chunk that does not close a transmission", () => {
+    expect(decodeVoiceFrame(encodeVoiceFrame({ s: "x".repeat(2000), n: 0 }, new Uint8Array([1])))).toBeNull();
+    expect(decodeVoiceFrame(encodeVoiceFrame({ s: "x".repeat(129), n: 0 }, new Uint8Array([1])))).toBeNull();
+    expect(decodeVoiceFrame(encodeVoiceFrame({ s: "tx", n: 0, fmt: "f".repeat(33) }, new Uint8Array([1])))).toBeNull();
+    expect(decodeVoiceFrame(encodeVoiceFrame({ s: "tx", n: 0 }, new Uint8Array()))).toBeNull();
+    expect(decodeVoiceFrame(encodeVoiceFrame({ s: "tx", n: 0, f: 1 }, new Uint8Array()))).not.toBeNull();
+    // A real stream id (a uuid) and format still pass.
+    expect(
+      decodeVoiceFrame(encodeVoiceFrame({ s: "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0", n: 0, fmt: "pcm16" }, new Uint8Array([1]))),
+    ).not.toBeNull();
   });
 
   it("rejects a chunk over the per-chunk cap", () => {

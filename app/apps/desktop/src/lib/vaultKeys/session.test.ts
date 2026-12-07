@@ -322,6 +322,30 @@ describe("vault key session", () => {
     expect(memberKeys.vks.get("v1")).toEqual(ownerKeys.vks.get("v1"));
   });
 
+  it("a copy sent to this account that does not open is set aside and asked for again", async () => {
+    const srv = fakeServer();
+    const keys = fakeKeys();
+    const pair = generateAccountKeypair();
+    await keys.setAccountPrivateKey(pair.privateKey);
+    const real = generateVaultKey();
+    srv.vaults.set("v1", {
+      vkCheck: toBase64(await makeVkCheck(real, "v1", 1)),
+      generation: 1,
+      // Garbage a teammate posted as this account's copy.
+      wraps: new Map([["u1", toBase64(new Uint8Array(80).fill(7))]]),
+    });
+    const report = vi.fn(async () => {});
+    const s = session({ api: { ...srv.api, reportUnusableVaultKeyWrap: report }, keys });
+    // A computer holding an older account key never sets copies aside.
+    srv.setMe({ publicKey: toBase64(generateAccountKeypair().publicKey) });
+    expect(await s.ensureVaultKey("v1")).toEqual({ state: "key-mismatch" });
+    expect(report).not.toHaveBeenCalled();
+    srv.setMe({ publicKey: toBase64(pair.publicKey) });
+    expect(await s.ensureVaultKey("v1")).toEqual({ state: "waiting-for-teammate" });
+    expect(report).toHaveBeenCalledWith("v1", 1);
+    expect(keys.setVaultKey).not.toHaveBeenCalled();
+  });
+
   it("refuses a key that does not open vk_check", async () => {
     const srv = fakeServer();
     const keys = fakeKeys();
@@ -362,6 +386,34 @@ describe("vault key session", () => {
       { userId: "u2", fingerprint: shortFingerprint(swapped.publicKey), publicKey: toBase64(swapped.publicKey) },
     ]);
     expect(srv.api.postVaultKeyWrap).toHaveBeenCalledTimes(1);
+  });
+
+  it("never seals to a replaced account key it has no approval for", async () => {
+    const srv = fakeServer();
+    const pins = memPins();
+    const owner = session({ api: srv.api, keys: fakeKeys(), pins, isMember: async () => true });
+    await owner.ensureAccountKeys();
+    await owner.ensureVaultKey("v1");
+    // u2 was never sealed to by THIS device (no pin), and the server says the
+    // key was replaced: someone with only their sign-in can do that.
+    const replaced = generateAccountKeypair();
+    const req = { userId: "u2", publicKey: toBase64(replaced.publicKey), requestedAt: "", keyChangedAt: "2026-12-01T00:00:00Z" };
+    srv.requests.set("v1", [req]);
+    const res = await owner.serviceKeyRequests("v1");
+    expect(res.sealed).toEqual([]);
+    expect(res.keyChanged).toEqual([
+      { userId: "u2", fingerprint: shortFingerprint(replaced.publicKey), publicKey: toBase64(replaced.publicKey) },
+    ]);
+    expect(srv.api.postVaultKeyWrap).not.toHaveBeenCalled();
+    expect(pins.m.has("u2")).toBe(false);
+    // A person approves it after checking the code: sealed, and remembered.
+    expect(await owner.approveChangedKey("v1", res.keyChanged[0])).toBe(true);
+    expect(pins.m.get("u2")).toBe(keyFingerprint(replaced.publicKey));
+    srv.requests.set("v1", [req]);
+    expect((await owner.serviceKeyRequests("v1")).sealed.map((x) => x.userId)).toEqual(["u2"]);
+    // A key never replaced is still sealed at once, as before.
+    srv.requests.set("v1", [{ userId: "u3", publicKey: toBase64(generateAccountKeypair().publicKey), requestedAt: "", keyChangedAt: null }]);
+    expect((await owner.serviceKeyRequests("v1")).sealed.map((x) => x.userId)).toEqual(["u3"]);
   });
 
   it("refuses keys when the server's account key is not this device's", async () => {
@@ -598,6 +650,27 @@ describe("converting an existing vault", () => {
     expect(srv.vaults.get("v1")!.vkCheck).toBe(srv.conv.claims.get("v1")!.vkCheck);
     expect(s.headerFor("v1")).toBe(toBase64(vk));
     expect(await s.ensureVaultKey("v1")).toEqual({ state: "ready", generation: 1 });
+  });
+
+  it("shares the pending key with other owners, but not to a replaced key nobody approved", async () => {
+    const pins = memPins();
+    const { srv, s } = await ownerSetup({ pins, isMember: async () => true });
+    srv.conv.allowed = true;
+    const fresh = generateAccountKeypair();
+    const replaced = generateAccountKeypair();
+    const shares: string[] = [];
+    Object.assign(srv.api, {
+      listPendingShareTargets: vi.fn(async () => [
+        { userId: "a1", publicKey: toBase64(fresh.publicKey), shared: false, keyChangedAt: null },
+        { userId: "a2", publicKey: toBase64(replaced.publicKey), shared: false, keyChangedAt: "2026-12-01T00:00:00Z" },
+      ]),
+      postPendingShare: vi.fn(async (_v: string, body: { userId: string }) => {
+        shares.push(body.userId);
+      }),
+    });
+    expect(await s.convertVault("v1")).toBe("waiting-ready");
+    expect(shares).toEqual(["a1"]);
+    expect(pins.m.has("a2")).toBe(false);
   });
 
   it("two conversions asked at once share one run and one key", async () => {

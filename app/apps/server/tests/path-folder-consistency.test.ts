@@ -174,6 +174,22 @@ describe("rel_path ↔ folder_id consistency", () => {
       expect(await noteRow(docId)).toEqual({ rel_path: "Team/Daily/b.md", folder_id: daily });
     });
 
+    it("a folder rename refuses a name that is not one plain segment", async () => {
+      const own = await seedFolder(vault, null, "Mine", "Mine", owner.userId);
+      for (const name of ["Other/Inner", "..", ".", ""]) {
+        const res = await req(owner, "PATCH", `/api/folders/${own}`, { name });
+        expect(res.status, name).toBe(400);
+      }
+      const moved = await req(owner, "PATCH", `/api/folders/${own}`, { parentId: team, name: "a/b" });
+      expect(moved.status).toBe(400);
+      const { rows } = await pool.query<{ path: string; name: string }>("SELECT path, name FROM folders WHERE id = $1", [own]);
+      expect(rows[0]).toEqual({ path: "Mine", name: "Mine" });
+      // A plain rename still works, and the name follows the path.
+      expect((await req(owner, "PATCH", `/api/folders/${own}`, { name: "Mine 2" })).status).toBe(200);
+      const after = await pool.query<{ path: string; name: string }>("SELECT path, name FROM folders WHERE id = $1", [own]);
+      expect(after.rows[0]).toEqual({ path: "Mine 2", name: "Mine 2" });
+    });
+
     it("moving a folder by path alone re-parents it and its subtree", async () => {
       const docId = await seedNote(vault, daily, "Team/Daily/c.md", owner.userId);
       const archive = await seedFolder(vault, null, "Archive", "Archive");

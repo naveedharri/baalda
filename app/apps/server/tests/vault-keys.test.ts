@@ -121,6 +121,41 @@ describe("vault key routes", () => {
     expect((await call(s.member, "GET", `/vaults/${s.vaultId}/keys/mine`)).status).toBe(200);
   });
 
+  it("a copy that does not open is set aside, and its sender cannot send that person another", async () => {
+    const s = await setup();
+    await init(s);
+    const path = `/vaults/${s.vaultId}/keys/wraps`;
+    // The member holds the key; a new teammate is waiting for theirs.
+    await call(s.owner, "POST", path, { userId: s.member.userId, generation: 1, sealedVk: b64(randomBytes(80)) }, s.vk);
+    const victim = await signUp("victim@keys.test");
+    await seedMember(s.orgId, victim.userId, "member");
+    await call(victim, "GET", `/vaults/${s.vaultId}/keys/mine`);
+    const bogus = await call(s.member, "POST", path, { userId: victim.userId, generation: 1, sealedVk: b64(randomBytes(80)) }, s.vk);
+    expect(bogus.status).toBe(201);
+
+    const report = await call(victim, "POST", `/vaults/${s.vaultId}/keys/mine/unusable`, { generation: 1 });
+    expect(report.status).toBe(200);
+    expect((await call(victim, "GET", `/vaults/${s.vaultId}/keys/mine`)).status).toBe(202);
+    const hist = await pool.query(
+      "SELECT sealed_by_user_id FROM vault_key_wrap_history WHERE user_id = $1 AND reported_unusable_at IS NOT NULL",
+      [victim.userId],
+    );
+    expect(hist.rows).toEqual([{ sealed_by_user_id: s.member.userId }]);
+
+    const again = await call(s.member, "POST", path, { userId: victim.userId, generation: 1, sealedVk: b64(randomBytes(80)) }, s.vk);
+    expect(again.status).toBe(409);
+    expect((await again.json()).code).toBe("wrap_reported_unusable");
+    const good = b64(randomBytes(80));
+    expect((await call(s.owner, "POST", path, { userId: victim.userId, generation: 1, sealedVk: good }, s.vk)).status).toBe(201);
+    const mine = await (await call(victim, "GET", `/vaults/${s.vaultId}/keys/mine`)).json();
+    expect(mine.wraps[0].sealedVk).toBe(good);
+    // An owner or admin is never held back: in a two-person vault they may be the only sender.
+    await call(victim, "POST", `/vaults/${s.vaultId}/keys/mine/unusable`, { generation: 1 });
+    expect((await call(s.owner, "POST", path, { userId: victim.userId, generation: 1, sealedVk: b64(randomBytes(80)) }, s.vk)).status).toBe(201);
+    // Only one's own copies can be set aside.
+    expect((await call(s.outsider, "POST", `/vaults/${s.vaultId}/keys/mine/unusable`, { generation: 1 })).status).toBe(404);
+  });
+
   it("a removed member loses their wraps and requests", async () => {
     const s = await setup();
     await init(s);
@@ -217,7 +252,11 @@ describe("vault key routes", () => {
     await call(s.member, "PUT", "/me/keys", { publicKey: b64(randomBytes(32)) }); // replaced
     const mine = await call(s.member, "GET", `/vaults/${s.vaultId}/keys/mine`);
     expect(mine.status).toBe(202);
-    const reqs = await (await call(s.owner, "GET", `/vaults/${s.vaultId}/keys/requests`)).json();
+    // Listed only to an app that asks a person before sealing to a replaced key.
+    const older = await (await call(s.owner, "GET", `/vaults/${s.vaultId}/keys/requests`)).json();
+    expect(older.requests).toEqual([]);
+    const reqs = await (await call(s.owner, "GET", `/vaults/${s.vaultId}/keys/requests?approveChanged=1`)).json();
+    expect(reqs.requests).toHaveLength(1);
     expect(reqs.requests[0].keyChangedAt).not.toBeNull();
 
     const fresh = b64(randomBytes(80));

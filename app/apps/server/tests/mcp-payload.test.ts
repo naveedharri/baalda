@@ -164,6 +164,44 @@ describe("MCP payload size", () => {
     expect(memberAll.data.results).toHaveLength(23);
   });
 
+  it("a small page reads hidden notes in large chunks, not a couple of rows a query", async () => {
+    const owner = await seedUser("owner@scan.test");
+    const member = await seedUser("member@scan.test");
+    const org = await seedOrg("Scan", "payload-scan");
+    await seedMember(org, owner, "owner");
+    await seedMember(org, member, "member");
+    const vault = await seedVault(org);
+    const shared = await seedFolder(vault, null, "Shared", "Shared", owner);
+    await seedShare(org, "folder", shared, member, "view");
+    // 3000 hidden notes sort before the two the member can read.
+    await pool.query(
+      `INSERT INTO notes (id, vault_id, folder_id, title, rel_path, doc_id, created_by)
+       SELECT id, $1, NULL, p, p, id, $2
+         FROM (SELECT gen_random_uuid()::text AS id, 'A/' || lpad(g::text, 5, '0') || '.md' AS p
+                 FROM generate_series(1, 3000) g) s`,
+      [vault, owner],
+    );
+    await seedNote(vault, shared, "Shared/1.md", owner);
+    await seedNote(vault, shared, "Shared/2.md", owner);
+    const token = await tokenFor(member, org);
+    const realQuery = pool.query.bind(pool);
+    let scans = 0;
+    (pool as any).query = (...args: any[]) => {
+      if (typeof args[0] === "string" && args[0].includes("FROM notes WHERE")) scans++;
+      return (realQuery as any)(...args);
+    };
+    try {
+      const first = await call(token, "list_notes", { vaultId: vault, limit: 1 });
+      expect(first.data.results.map((n: Listed) => n.relPath)).toEqual(["Shared/1.md"]);
+      const second = await call(token, "list_notes", { vaultId: vault, limit: 1, cursor: first.data.nextCursor });
+      expect(second.data.results.map((n: Listed) => n.relPath)).toEqual(["Shared/2.md"]);
+      expect(second.data.nextCursor).toBeNull();
+    } finally {
+      (pool as any).query = realQuery;
+    }
+    expect(scans).toBeLessThanOrEqual(6);
+  });
+
   it("filters by path prefix and folder, paged or not", async () => {
     const owner = await seedUser("owner@payload.test");
     const org = await seedOrg("Payload", "payload-prefix");

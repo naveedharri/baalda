@@ -503,6 +503,20 @@ pub fn vault_path_state(vault: &Path, rel: &str) -> PathState {
     PathState::Missing
 }
 
+/// Refuse to write, move or remove anything THROUGH a link inside the vault
+/// (a linked folder like `Projects -> ~/code`, or a link at the path itself).
+/// The walk never goes into a link, so nothing behind one is the vault's: a
+/// teammate's file under that name must not land in, replace or remove what
+/// the link points at outside the vault. The vault root itself may be a link.
+pub fn refuse_through_link(vault: &Path, rel: &str) -> AppResult<()> {
+    if vault_path_state(vault, rel) == PathState::Symlink {
+        return Err(AppError::new(format!(
+            "refusing to go through a linked folder or file: {rel}"
+        )));
+    }
+    Ok(())
+}
+
 /// Refuse a write whose vault root is no longer a folder (#221).
 ///
 /// Every write path below creates missing parent folders, which is right inside

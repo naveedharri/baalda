@@ -377,6 +377,21 @@ export async function planFolderMove(
   folder: FolderRow,
   input: MoveFolderInput,
 ): Promise<{ path: string; parentId: string | null }> {
+  const planned = await planFolderTarget(db, folder, input);
+  // Every branch lands here: a name with a `/`, an empty one or `..` made a
+  // path the desktops refuse, or one placed under a folder it isn't in.
+  assertValidRelPath(planned.path, "folder path");
+  return planned;
+}
+
+async function planFolderTarget(
+  db: Queryable,
+  folder: FolderRow,
+  input: MoveFolderInput,
+): Promise<{ path: string; parentId: string | null }> {
+  if (input.name !== undefined && (typeof input.name !== "string" || input.name.includes("/"))) {
+    throw new TreeOpError(`Invalid folder name "${String(input.name)}"`);
+  }
   if (input.path !== undefined) {
     // `relPath` from the resolver, not `input.path`: it carries the parent's own
     // spelling, so the subtree keeps one consistent prefix.
@@ -441,7 +456,8 @@ async function moveFolderInTransaction(
   const oldPath = folder.path;
   const plan = await planFolderMove(db, folder, input);
   const newPath = plan.path;
-  const newName = input.name ?? basename(newPath);
+  // The name is always the path's last segment, so the two never disagree.
+  const newName = basename(newPath);
   // Always written: `path` and `parent_id` are resolved together (see
   // `planFolderMove`), so re-parenting by path alone lands on the right parent.
   const newParentId: string | null = plan.parentId;

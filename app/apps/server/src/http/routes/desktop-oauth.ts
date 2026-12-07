@@ -74,6 +74,56 @@ export function safeErrorCode(raw: string): string {
   return /^[a-z_']{1,64}$/.test(code) ? code : "unknown";
 }
 
+/**
+ * A sign-in made in this flow is minutes old when the browser lands here. An
+ * older one is a session the browser kept from before (a connector login, an
+ * earlier sign-in); any web page could send the browser here with some other
+ * program's port, and that program would get the account. Such a session is
+ * handed over only after the person clicks Continue on this page.
+ */
+export const FRESH_SIGN_IN_MS = 10 * 60_000;
+
+const esc = (s: string) =>
+  s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!);
+
+function confirmPage(target: URL, email: string): string {
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Sign in to Baalda</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font:16px system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;color:#222}
+button{font:inherit;padding:.6rem 1.2rem;border-radius:8px;border:0;background:#222;color:#fff;cursor:pointer}</style></head>
+<body><h1>Sign in to the Baalda app?</h1>
+<p>A program on this computer asks to sign in as <strong>${esc(email)}</strong>.</p>
+<p>Continue only if you just clicked <em>Continue with Google</em> or <em>Continue with Microsoft</em> in the Baalda app. If you did not, close this page.</p>
+<form method="post" action="/api/desktop-auth/finish">
+<input type="hidden" name="redirect" value="${esc(target.toString())}">
+<button type="submit">Continue</button></form></body></html>`;
+}
+
+/** Only a form posted from this server's own page counts as the click. */
+function postedFromHere(origin: string | undefined): boolean {
+  if (!origin) return false;
+  try {
+    return new URL(origin).origin === new URL(config.betterAuthUrl).origin;
+  } catch {
+    return false;
+  }
+}
+
+desktopOauthRoutes.post("/desktop-auth/finish", async (c) => {
+  if (!postedFromHere(c.req.header("origin"))) return c.text("Forbidden", 403);
+  const form = await c.req.parseBody().catch(() => ({}) as Record<string, unknown>);
+  const target = loopbackTarget(typeof form.redirect === "string" ? form.redirect : "");
+  if (!target) return c.text("Invalid redirect target", 400);
+  const result = await auth.api.getSession({ headers: c.req.raw.headers });
+  const token = (result?.session as { token?: string } | undefined)?.token;
+  if (!result?.user || !token) {
+    target.searchParams.set("error", "no_session");
+    return c.redirect(target.toString());
+  }
+  target.searchParams.set("code", mintDesktopCode({ token, userId: result.user.id, email: result.user.email }));
+  return c.redirect(target.toString());
+});
+
 desktopOauthRoutes.get("/desktop-auth/finish", async (c) => {
   const target = loopbackTarget(c.req.query("redirect") ?? "");
   if (!target) return c.text("Invalid redirect target", 400);
@@ -93,6 +143,11 @@ desktopOauthRoutes.get("/desktop-auth/finish", async (c) => {
   if (!result?.user || !token) {
     target.searchParams.set("error", "no_session");
     return c.redirect(target.toString());
+  }
+  const createdAt = new Date((result.session as { createdAt?: string | Date }).createdAt ?? 0).getTime();
+  if (!(Date.now() - createdAt < FRESH_SIGN_IN_MS)) {
+    c.header("Cache-Control", "no-store");
+    return c.html(confirmPage(target, result.user.email));
   }
 
   const code = mintDesktopCode({

@@ -5,7 +5,7 @@ import { testAppDeps } from "./helpers/app.js";
 import { pool } from "../src/db/pool.js";
 import { resetDb } from "./helpers/db.js";
 import { authHeaders, bearerHeaders, createOrg, signUp, type TestUser, signUpConfirmed, confirmEmail } from "./helpers/auth.js";
-import { __resetJoinCodeGuard, WRONG_PER_ACCOUNT } from "../src/members/join-code-guard.js";
+import { __resetJoinCodeGuard, callerAddress, WRONG_PER_ACCOUNT } from "../src/members/join-code-guard.js";
 import { __setMailerForTests, memoryOutbox } from "../src/email/mailer.js";
 
 /**
@@ -159,6 +159,36 @@ describe("invitation emails + landing page", () => {
     expect((await send(owner, first.id)).status).toBe(410);
     expect((await send(owner, second.id)).status).toBe(200);
     expect(memoryOutbox.filter((m) => m.to === "again@inv4.io")).toHaveLength(1);
+  });
+
+  it("one address gets a few invitation emails a day, however many invitations are made", async () => {
+    const owner = await signUp("owner@inv9.io");
+    const org = await createOrg(owner, "Acme", "acme-inv9");
+    for (let i = 0; i < 5; i++) {
+      const inv = await invite(owner, org.id, "flood@inv9.io");
+      expect((await send(owner, inv.id)).status).toBe(200);
+    }
+    const inv = await invite(owner, org.id, "flood@inv9.io");
+    const res = await send(owner, inv.id);
+    expect(res.status).toBe(429);
+    expect(await res.json()).toMatchObject({ error: "rate_limited" });
+    expect(memoryOutbox.filter((m) => m.to === "flood@inv9.io")).toHaveLength(5);
+    // Someone else is not held back by it.
+    const other = await invite(owner, org.id, "other@inv9.io");
+    expect((await send(owner, other.id)).status).toBe(200);
+  });
+
+  it("verification mail to one address stops after a few", async () => {
+    await signUp("verify-me@inv9.io"); // the first, at sign-up
+    for (let i = 0; i < 5; i++) {
+      await app.request("/api/auth/send-verification-email", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email: "verify-me@inv9.io", callbackURL: "/email-verified" }),
+      });
+    }
+    await new Promise((r) => setTimeout(r, 50)); // dispatchMail sends in the background
+    expect(memoryOutbox.filter((m) => m.to === "verify-me@inv9.io").length).toBe(3);
   });
 
   it("send is owner/admin only and reports provider failures", async () => {
@@ -331,6 +361,59 @@ describe("invitation emails + landing page", () => {
     } finally {
       __resetJoinCodeGuard();
     }
+  });
+
+  it("guesses sent all at once are limited the same, and a right code is not counted", async () => {
+    __resetJoinCodeGuard();
+    try {
+      const owner = await signUp("owner@inv10.io");
+      await createOrg(owner, "Acme", "acme-inv10");
+      const code = await joinCode(owner);
+      const guesser = await signUp("guess@inv10.io");
+      const statuses = await Promise.all(
+        Array.from({ length: 30 }, (_, i) => join(guesser, "YYYYYY" + String(i).padStart(2, "0")).then((r) => r.status)),
+      );
+      expect(statuses.filter((s) => s === 404)).toHaveLength(WRONG_PER_ACCOUNT);
+      expect(statuses.filter((s) => s === 429)).toHaveLength(30 - WRONG_PER_ACCOUNT);
+      // Right codes take their count back: a member joining by code many times
+      // (already a member) never runs into the limit.
+      __resetJoinCodeGuard();
+      const member = await signUp("member@inv10.io");
+      for (let i = 0; i < WRONG_PER_ACCOUNT + 2; i++) expect((await join(member, code)).status).toBe(200);
+    } finally {
+      __resetJoinCodeGuard();
+    }
+  });
+
+  it("the address used for limits is the one the nearest proxy added, not what the caller wrote", () => {
+    expect(callerAddress(new Headers({ "x-forwarded-for": "6.6.6.6, 203.0.113.9" }))).toBe("203.0.113.9");
+    expect(callerAddress(new Headers({ "x-real-ip": "198.51.100.4", "x-forwarded-for": "6.6.6.6" }))).toBe("198.51.100.4");
+    expect(callerAddress(new Headers())).toBeNull();
+  });
+
+  it("a removed member cannot come back through an invitation still pending for them", async () => {
+    const owner = await signUp("owner@inv11.io");
+    const org = await createOrg(owner, "Acme", "acme-inv11");
+    const inv = await invite(owner, org.id, "bob@inv11.io", "admin");
+    const code = await joinCode(owner);
+    const bob = await signUp("bob@inv11.io"); // address not confirmed: the invitation stays pending
+    expect((await join(bob, code)).status).toBe(200);
+    const removed = await app.request(`/api/orgs/${org.id}/members/${bob.userId}`, {
+      method: "DELETE",
+      headers: authHeaders(owner),
+    });
+    expect(removed.status).toBe(200);
+    const back = await app.request("/api/auth/organization/accept-invitation", {
+      method: "POST",
+      headers: authHeaders(bob),
+      body: JSON.stringify({ invitationId: inv.id }),
+    });
+    expect(back.status).not.toBe(200);
+    const { rowCount } = await pool.query(
+      `SELECT 1 FROM member WHERE "organizationId" = $1 AND "userId" = $2`,
+      [org.id, bob.userId],
+    );
+    expect(rowCount).toBe(0);
   });
 
   it("join code without an invitation still yields a plain member", async () => {

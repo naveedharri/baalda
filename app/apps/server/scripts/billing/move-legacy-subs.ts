@@ -64,11 +64,10 @@
  * Refuses to act unless --execute AND --server equals POLAR_SERVER; production
  * also needs --yes.
  */
-import { Polar } from "@polar-sh/sdk";
 import { config, teamMinSeats, teamPricePerSeatCents, teamProductId } from "../../src/config.js";
 import { pool } from "../../src/db/pool.js";
 import { countAccountPeople, countPendingInvites } from "../../src/billing/accounts.js";
-import { PolarBillingProvider } from "../../src/billing/polar.js";
+import { PolarBillingProvider, newPolarClient } from "../../src/billing/polar.js";
 import {
   runAccount,
   seatPriceOf,
@@ -137,10 +136,10 @@ for (const iv of ["month", "year"] as const) {
   if (legacy[iv] && !teamProductId(iv)) fail(`Team product for ${iv} is not set; refusing to plan a move with no target.`);
 }
 
-const polar = new Polar({
-  accessToken: config.polarAccessToken,
-  server: config.polarServer === "production" ? "production" : "sandbox",
-});
+const polar = newPolarClient(
+  config.polarAccessToken,
+  config.polarServer === "production" ? "production" : "sandbox",
+);
 const provider = new PolarBillingProvider();
 
 /** Refuse the run when a Team product's per-seat price is not the configured one. */

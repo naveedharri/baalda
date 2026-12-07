@@ -172,6 +172,44 @@ describe("oversized-doc repair", () => {
     expect(rec.evicted).toEqual([{ vaultId: vault, docId }]);
   });
 
+  it("an editor cannot empty a note that is not stuck; an owner can, and the old text is kept as a version", async () => {
+    const owner = await signUp("own-ns@t.com");
+    const editor = await signUp("ed-ns@t.com");
+    const org = await seedOrg("Acme", "acme-ns");
+    await seedMember(org, owner.userId, "owner");
+    await seedMember(org, editor.userId, "member");
+    const vault = await seedVault(org);
+    const docId = await seedNote(vault, null, "team.md", owner.userId);
+    await seedDocContent(docId, "the team's plan");
+    await seedShare(org, "file", docId, editor.userId, "edit");
+    const textOf = async () => {
+      const state = await loadDocState(docId);
+      const doc = new Y.Doc();
+      if (state) Y.applyUpdate(doc, state);
+      return doc.getText("content").toString();
+    };
+
+    const wipe = await api(editor, `/api/notes/${docId}/reset-crdt`, { method: "POST", body: JSON.stringify({ content: "" }) });
+    expect(wipe.status).toBe(409);
+    expect(await textOf()).toBe("the team's plan");
+    // Same text: a history repair, allowed.
+    const same = await api(editor, `/api/notes/${docId}/reset-crdt`, {
+      method: "POST",
+      body: JSON.stringify({ content: "the team's plan" }),
+    });
+    expect(same.status).toBe(200);
+
+    const byOwner = await api(owner, `/api/notes/${docId}/reset-crdt`, { method: "POST", body: JSON.stringify({ content: "new" }) });
+    expect(byOwner.status).toBe(200);
+    expect(await textOf()).toBe("new");
+    const { rows } = await pool.query<{ cause: string; content: string }>(
+      `SELECT v.cause, COALESCE(v.content, t.content) AS content FROM note_versions v
+         LEFT JOIN note_texts t ON t.doc_id = v.doc_id AND t.sha256 = v.sha256 WHERE v.doc_id = $1`,
+      [docId],
+    );
+    expect(rows).toContainEqual({ cause: "pre-revert", content: "the team's plan" });
+  });
+
   it("refuses a replacement that is itself over the cap", async () => {
     // Otherwise the repair hands back a doc stuck in exactly the same way.
     const user = await signUp("big@t.com");

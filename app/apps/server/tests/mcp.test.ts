@@ -24,6 +24,7 @@ import { createMcpToken, listMcpTokens } from "../src/mcp/tokens.js";
 import { listVisibleFolders } from "../src/permissions/vault-docs.js";
 import { effectivePermission } from "../src/permissions/resolver.js";
 import { resetMcpBadTokens } from "../src/http/routes/mcp.js";
+import { appendKeyChars, resetAppendKeys } from "../src/mcp/service.js";
 
 /**
  * End-to-end MCP surface: token auth, JSON-RPC dispatch, CRUD tools, and that
@@ -504,6 +505,19 @@ describe("MCP server", () => {
       // A different key is a different append.
       await call(token, "append_note", { docId, text: "- more\n", idempotencyKey: "k-2" });
       expect(mem.store.get(docId)).toBe("# Plan\n\n- one\n- two\n- retry-me\n- more\n");
+    });
+
+    it("a huge idempotencyKey still dedupes but is not kept in memory", async () => {
+      resetAppendKeys();
+      const big = "k".repeat(1024 * 1024);
+      const first = await call(token, "append_note", { docId, text: "- big\n", idempotencyKey: big });
+      const again = await call(token, "append_note", { docId, text: "- big\n", idempotencyKey: big });
+      expect(again.data.duplicate).toBe(true);
+      expect(again.data.revision).toBe(first.data.revision);
+      // A near-identical key is a different append.
+      await call(token, "append_note", { docId, text: "- big2\n", idempotencyKey: big.slice(1) + "j" });
+      expect(mem.store.get(docId)).toBe("# Plan\n\n- one\n- two\n- big\n- big2\n");
+      expect(appendKeyChars()).toBeLessThan(500);
     });
   });
 

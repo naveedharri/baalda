@@ -413,6 +413,77 @@ export async function checkJoinSeat(
 }
 
 /**
+ * Seat checks and member inserts are separate steps, so people joining at the
+ * same moment each passed the check and all got in. Every join therefore takes
+ * this per-account lock in the transaction that adds the member (or right
+ * after Better Auth's insert) and asks {@link overSeatCapAfterJoin} again.
+ */
+export async function lockAccountSeats(db: Queryable, orgId: string): Promise<void> {
+  const accountId = await accountIdFor(db, { orgId });
+  await db.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`account-seat:${accountId ?? orgId}`]);
+}
+
+/**
+ * With the new member already counted: is the account over its people limit
+ * because of them? Someone already on the account through another vault took
+ * no seat. Only under {@link lockAccountSeats}, so of two people racing for
+ * the last seat exactly one keeps it.
+ */
+export async function overSeatCapAfterJoin(
+  db: Queryable,
+  orgId: string,
+  userId: string,
+): Promise<SeatRefusal | null> {
+  if (!teamModel()) return null;
+  const p = await resolveAccountPlan(db, { orgId });
+  const cap = p.limits.people;
+  if (cap === null || p.seatsUsed <= cap) return null;
+  const { rows } = await db.query(
+    `SELECT 1 FROM member m
+      WHERE m."userId" = $2 AND m."organizationId" <> $1
+        AND m."organizationId" IN (
+              SELECT organization_id FROM billing_account_orgs
+               WHERE billing_account_id = (SELECT billing_account_id FROM billing_account_orgs WHERE organization_id = $1))
+      LIMIT 1`,
+    [orgId, userId],
+  );
+  if (rows.length) return null;
+  return refusal(p, cap);
+}
+
+/**
+ * Better Auth has already written the member row when its accept hook runs:
+ * re-check under the lock and, when this person is over the limit, take the
+ * row back out and leave the invitation pending (it can be accepted once a
+ * seat is free).
+ */
+export async function undoJoinOverSeatCap(
+  pool: pg.Pool,
+  orgId: string,
+  userId: string,
+  invitationId: string,
+): Promise<SeatRefusal | null> {
+  if (!teamModel()) return null;
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await lockAccountSeats(client, orgId);
+    const over = await overSeatCapAfterJoin(client, orgId, userId);
+    if (over) {
+      await client.query(`DELETE FROM member WHERE "organizationId" = $1 AND "userId" = $2`, [orgId, userId]);
+      await client.query(`UPDATE invitation SET status = 'pending' WHERE id = $1`, [invitationId]);
+    }
+    await client.query("COMMIT");
+    return over;
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
  * Agent creation (#435). An agent never takes a seat. Free: one agent on top
  * of the people (402 `agent_limit_reached`). Team: up to `TEAM_MAX_AGENTS`,
  * a ceiling the app never names (409 `too_many_agents`, the same answer as

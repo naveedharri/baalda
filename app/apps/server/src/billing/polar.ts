@@ -1,4 +1,5 @@
 import { Polar } from "@polar-sh/sdk";
+import { HTTPClient } from "@polar-sh/sdk/lib/http.js";
 import { Webhook, WebhookVerificationError } from "standardwebhooks";
 import { config, teamMinSeats, teamPricePerSeatCents, teamProductId } from "../config.js";
 import {
@@ -244,14 +245,31 @@ export function nonEmpty(v: unknown): string | null {
   return s ? s : null;
 }
 
+/**
+ * The Polar API version every request asks for. Without it Polar answers with
+ * its current default, which moves on its own (2027-01 on 2027-01-11 drops
+ * fields we read). Webhook payloads follow the endpoint's own `api_version`,
+ * set in the Polar dashboard; keep it on this same version.
+ */
+export const POLAR_API_VERSION = "2026-10";
+
+/** A Polar SDK client that sends {@link POLAR_API_VERSION} with every request. */
+export function newPolarClient(accessToken: string, server: "production" | "sandbox"): Polar {
+  const httpClient = new HTTPClient();
+  httpClient.addHook("beforeRequest", (req) => {
+    req.headers.set("polar-version", POLAR_API_VERSION);
+  });
+  return new Polar({ accessToken, server, httpClient });
+}
+
 function client(): Polar {
   if (!config.polarAccessToken) {
     throw new Error("Polar access token not configured");
   }
-  return new Polar({
-    accessToken: config.polarAccessToken,
-    server: config.polarServer === "production" ? "production" : "sandbox",
-  });
+  return newPolarClient(
+    config.polarAccessToken,
+    config.polarServer === "production" ? "production" : "sandbox",
+  );
 }
 
 /** Map a Polar subscription status to the status we persist. */
@@ -650,7 +668,12 @@ export class PolarBillingProvider implements BillingProvider {
         : "https://sandbox-api.polar.sh";
     const res = await fetch(
       `${base}/v1/members/?customer_id=${encodeURIComponent(providerCustomerId)}&limit=100`,
-      { headers: { authorization: `Bearer ${config.polarAccessToken}` } },
+      {
+        headers: {
+          authorization: `Bearer ${config.polarAccessToken}`,
+          "polar-version": POLAR_API_VERSION,
+        },
+      },
     );
     if (!res.ok) {
       throw new Error(`Polar GET /v1/members failed (HTTP ${res.status})`);
@@ -805,7 +828,12 @@ export class PolarBillingProvider implements BillingProvider {
         : "https://sandbox-api.polar.sh";
     const res = await fetch(
       `${base}/v1/subscriptions/?customer_id=${encodeURIComponent(providerCustomerId)}&limit=100`,
-      { headers: { authorization: `Bearer ${config.polarAccessToken}` } },
+      {
+        headers: {
+          authorization: `Bearer ${config.polarAccessToken}`,
+          "polar-version": POLAR_API_VERSION,
+        },
+      },
     );
     if (!res.ok) {
       throw new Error(`Polar GET /v1/subscriptions failed (HTTP ${res.status})`);
@@ -869,6 +897,7 @@ export class PolarBillingProvider implements BillingProvider {
         headers: {
           authorization: `Bearer ${config.polarAccessToken}`,
           "content-type": "application/json",
+          "polar-version": POLAR_API_VERSION,
         },
         body: JSON.stringify({ metadata }),
       },

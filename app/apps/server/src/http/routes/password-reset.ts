@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { MailThrottle } from "../../email/send-throttle.js";
 import { Hono } from "hono";
 import { auth, RESET_TOKEN_TTL_SECONDS } from "../../auth/auth.js";
 import { config } from "../../config.js";
@@ -36,28 +37,17 @@ export const passwordResetRoutes = new Hono();
 
 /** Per-address throttle: a burst of requests for one email is either a stuck
  *  retry loop or someone hammering the oracle; neither needs more mail. */
-const WINDOW_MS = 60 * 60_000;
-const MAX_PER_WINDOW = 5;
-const recent = new Map<string, number[]>();
+const resetThrottle = new MailThrottle(60 * 60_000, 5);
 
+/** Bounded (MailThrottle): a stream of made-up addresses never makes every
+ *  call walk a growing map. */
 function throttled(email: string, now = Date.now()): boolean {
-  const stamps = (recent.get(email) ?? []).filter((t) => now - t < WINDOW_MS);
-  if (stamps.length >= MAX_PER_WINDOW) {
-    recent.set(email, stamps);
-    return true;
-  }
-  stamps.push(now);
-  recent.set(email, stamps);
-  // Keep the map from growing forever on a long-running process.
-  if (recent.size > 10_000) {
-    for (const [k, v] of recent) if (v.every((t) => now - t >= WINDOW_MS)) recent.delete(k);
-  }
-  return false;
+  return !resetThrottle.take(email, now);
 }
 
 /** Tests only. */
 export function __clearResetThrottle(): void {
-  recent.clear();
+  resetThrottle.clear();
 }
 
 passwordResetRoutes.post("/password-reset/request", async (c) => {

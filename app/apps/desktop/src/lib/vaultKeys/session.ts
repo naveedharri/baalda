@@ -64,6 +64,8 @@ export interface VaultKeysApi {
   getMyVaultKeys(vaultId: string): Promise<MyVaultKeys>;
   listVaultKeyRequests(vaultId: string): Promise<VaultKeyRequest[]>;
   postVaultKeyWrap(vaultId: string, wrap: VaultKeyWrapPost, vkBase64: string): Promise<void>;
+  /** Optional (older fakes omit it ⇒ a key that does not open stays a mismatch). */
+  reportUnusableVaultKeyWrap?(vaultId: string, generation: number): Promise<void>;
   putMyKeys(body: AccountKeysBody): Promise<void>;
   getMyKeys(): Promise<AccountKeysBody | null>;
   registerPendingDevice(deviceId: string, publicKey: string): Promise<void>;
@@ -89,7 +91,7 @@ export interface VaultKeysApi {
   listPendingShareTargets?(
     vaultId: string,
     vkBase64: string,
-  ): Promise<Array<{ userId: string; publicKey: string; shared: boolean }>>;
+  ): Promise<Array<{ userId: string; publicKey: string; shared: boolean; keyChangedAt?: string | null }>>;
   postPendingShare?(vaultId: string, body: { userId: string; sealedVk: string }, vkBase64: string): Promise<void>;
   /** Seamless keys F (optional: older test fakes omit them ⇒ always E). */
   unlockAccountKey?(password: string): Promise<{ unlockKey: string } | "wrong-password" | "unavailable">;
@@ -636,6 +638,9 @@ export function createVaultKeySession(deps: VaultKeySessionDeps) {
       const fp = keyFingerprint(pub);
       const pinned = await deps.pins.get(t.userId);
       if (pinned && pinned !== fp) continue;
+      // A replaced account key gets the pending key only once approved (see
+      // serviceKeyRequests); they receive the vault key that way afterwards.
+      if (!pinned && t.keyChangedAt) continue;
       await api.postPendingShare(vaultId, { userId: t.userId, sealedVk: toBase64(sealVkTo(pub, vk)) }, vkB64);
       if (!pinned) await deps.pins.set(t.userId, fp);
     }
@@ -729,13 +734,30 @@ export function createVaultKeySession(deps: VaultKeySessionDeps) {
     if (!wrap) return { state: "waiting-for-teammate" };
     const priv = await keys.getAccountPrivateKey();
     if (!priv) return { state: "needs-account-key" };
-    let vk: Uint8Array;
+    let vk: Uint8Array | null = null;
     try {
       vk = openSealedVk(priv, fromBase64(wrap.sealedVk));
     } catch {
+      vk = null;
+    }
+    if (!vk || !(await verifyVk(vk, vaultId, vkCheck))) {
+      // The copy sent to this account does not open (sealed wrong, or to an
+      // older account key). Set it aside and ask teammates for another, or
+      // this account would wait on a copy that never works.
+      // Only when this computer's account key is the one the server has: a
+      // computer holding an older key cannot open copies sealed for the new
+      // one, and must not have them set aside for the account's other computers.
+      const remote = api.reportUnusableVaultKeyWrap ? await api.getMyKeys().catch(() => null) : null;
+      if (api.reportUnusableVaultKeyWrap && remote && sameKey(publicKeyFromPrivate(priv), remote.publicKey)) {
+        try {
+          await api.reportUnusableVaultKeyWrap(vaultId, mine.generation);
+          return { state: "waiting-for-teammate" };
+        } catch (e) {
+          console.warn("[vault-keys] could not report a key that does not open:", e);
+        }
+      }
       return { state: "key-mismatch" };
     }
-    if (!(await verifyVk(vk, vaultId, vkCheck))) return { state: "key-mismatch" };
     await keys.setVaultKey(vaultId, vk);
     await confirmed(vaultId);
     return accept(vaultId, vk, mine.generation);
@@ -918,11 +940,17 @@ export function createVaultKeySession(deps: VaultKeySessionDeps) {
     // The list is the server's word: bounded per run, one key per person. A
     // person listed with two different keys at once is refused outright.
     const byUser = new Map<string, Set<string>>();
+    // People whose account key was REPLACED (lost every computer, or someone
+    // holding only their sign-in). A replaced key is sealed to only after a
+    // person approves it here, even with no pin from before: the server alone
+    // must never be able to point a teammate's vault key at a new key.
+    const replaced = new Set<string>();
     for (const r of listed) {
       if (!r || typeof r.userId !== "string" || typeof r.publicKey !== "string") continue;
       const keysOf = byUser.get(r.userId) ?? new Set<string>();
       keysOf.add(r.publicKey);
       byUser.set(r.userId, keysOf);
+      if (r.keyChangedAt) replaced.add(r.userId);
     }
     const requests: Array<{ userId: string; publicKey: string }> = [];
     // People not handled yet first: refused junk listed ahead of a real
@@ -952,7 +980,7 @@ export function createVaultKeySession(deps: VaultKeySessionDeps) {
       }
       const fp = keyFingerprint(pub);
       const pinned = await deps.pins.get(r.userId);
-      if (pinned && pinned !== fp) {
+      if ((pinned && pinned !== fp) || (!pinned && replaced.has(r.userId))) {
         out.keyChanged.push({ userId: r.userId, fingerprint: shortFingerprint(pub), publicKey: r.publicKey });
         continue;
       }

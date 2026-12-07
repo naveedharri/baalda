@@ -1,5 +1,5 @@
 import { withNoteQuota, NoteQuotaError } from "../billing/note-quota.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { pool } from "../db/pool.js";
 import { resolveResource } from "../permissions/lookup.js";
 import { createResolverCache, effectivePermission, type Permission } from "../permissions/resolver.js";
@@ -713,6 +713,12 @@ export async function moveNoteTool(
 export const LIST_NOTES_DEFAULT_PAGE = 500;
 /** Largest page `list_notes` hands back in one call. */
 export const LIST_NOTES_MAX_PAGE = 5000;
+/**
+ * Rows read per query while a page fills. Never fewer: a small page in a vault
+ * where most notes are hidden from the caller read the whole vault two rows a
+ * query, thousands of queries for one cheap call.
+ */
+export const LIST_NOTES_SCAN_CHUNK = 1000;
 
 export interface ListedNote {
   docId: string;
@@ -794,7 +800,7 @@ export async function listNotes(
     }
     // Paged: fetch one past what the page still needs, so a full page knows
     // whether a readable note follows it.
-    const want = paged ? pageSize - out.length + 1 : 0;
+    const want = paged ? Math.max(pageSize - out.length + 1, LIST_NOTES_SCAN_CHUNK) : 0;
     if (paged) params.push(want);
     const { rows } = await pool.query<{
       id: string;
@@ -1114,6 +1120,13 @@ function recallAppend(key: string): { revision: string } | null {
   return hit.result;
 }
 
+/** Test hook: the characters the remembered keys hold. */
+export function appendKeyChars(): number {
+  let n = 0;
+  for (const k of seenAppends.keys()) n += k.length;
+  return n;
+}
+
 /** Test hook: forget every idempotency key. */
 export function resetAppendKeys(): void {
   seenAppends.clear();
@@ -1127,7 +1140,10 @@ export async function appendNote(
 ) {
   const note = await requireEditableNote(ctx.auth, docId);
   const crypto = await vaultCrypto(ctx.auth, note.vault_id);
-  const key = opts.idempotencyKey ? `${docId}\n${opts.idempotencyKey}` : null;
+  // Hashed: the key is caller-chosen and of any length, and is kept a day.
+  const key = opts.idempotencyKey
+    ? `${docId}\n${createHash("sha256").update(opts.idempotencyKey).digest("base64url")}`
+    : null;
   if (key) {
     const prior = recallAppend(key);
     if (prior) return { docId, appended: 0, duplicate: true, revision: prior.revision };

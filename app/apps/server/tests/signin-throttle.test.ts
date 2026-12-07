@@ -4,7 +4,7 @@ import { testAppDeps } from "./helpers/app.js";
 import { pool } from "../src/db/pool.js";
 import { resetDb } from "./helpers/db.js";
 import { signUp } from "./helpers/auth.js";
-import { clearThrottle } from "../src/auth/signin-throttle.js";
+import { clearThrottle, lockedForSeconds, recordFailure, withPasswordSlot } from "../src/auth/signin-throttle.js";
 
 /** Issue #237: failed sign-ins are throttled per account, from any IP. */
 const app = createApp(testAppDeps());
@@ -99,5 +99,133 @@ describe("sign-in throttle", () => {
     const ab = (await a.json()) as Record<string, unknown>;
     const bb = (await b.json()) as Record<string, unknown>;
     expect(bb).toEqual(ab);
+  });
+describe("the per-account password slot", () => {
+  it("many sign-ins at once, for different addresses, never use up the database pool", async () => {
+    // More checks in flight than the pool has connections. Each check reads the
+    // lock, takes a while (the password hash) and records a failure, the way a
+    // real one does. None may hold a connection while it waits on another.
+    const n = pool.options.max + 15;
+    const started = Date.now();
+    const results = Promise.all(
+      Array.from({ length: n }, (_, i) =>
+        withPasswordSlot(`burst-${i}@example.com`, async () => {
+          await lockedForSeconds(`burst-${i}@example.com`);
+          await new Promise((r) => setTimeout(r, 300));
+          await recordFailure(`burst-${i}@example.com`);
+          return i;
+        }),
+      ),
+    );
+    // Other requests keep being served meanwhile.
+    await new Promise((r) => setTimeout(r, 100));
+    const t0 = Date.now();
+    await pool.query("SELECT 1");
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(await results).toEqual(Array.from({ length: n }, (_, i) => i));
+    expect(Date.now() - started).toBeLessThan(4000);
+    const { rows } = await pool.query<{ n: string }>("SELECT count(*) AS n FROM signin_slots");
+    expect(Number(rows[0].n)).toBe(0);
+  });
+
+  it("one account still runs one check at a time", async () => {
+    let inside = 0;
+    let most = 0;
+    await Promise.all(
+      Array.from({ length: 6 }, () =>
+        withPasswordSlot("one@example.com", async () => {
+          inside++;
+          most = Math.max(most, inside);
+          await new Promise((r) => setTimeout(r, 30));
+          inside--;
+        }),
+      ),
+    );
+    expect(most).toBe(1);
+  });
+
+  it("a slot left behind by a crash frees itself once its lease ends", async () => {
+    const { createHash } = await import("node:crypto");
+    const key = createHash("sha256").update("signin:crashed@example.com").digest("hex");
+    await pool.query(
+      "INSERT INTO signin_slots (key, holder, until) VALUES ($1, 'gone', now() - interval '1 second')",
+      [key],
+    );
+    expect(await withPasswordSlot("Crashed@Example.com", async () => "ran")).toBe("ran");
+    // A live one is waited on, then answered busy.
+    await pool.query(
+      "INSERT INTO signin_slots (key, holder, until) VALUES ($1, 'live', now() + interval '1 minute')",
+      [key],
+    );
+    expect(await withPasswordSlot("crashed@example.com", async () => "ran")).toBeNull();
+    await pool.query("DELETE FROM signin_slots WHERE key = $1", [key]);
+  }, 15000);
+});
+
+describe("every body format the sign-in route accepts is throttled", () => {
+    const send = (contentType: string | null, body: string, ip = "10.9.0.1") =>
+      app.request("/api/auth/sign-in/email", {
+        method: "POST",
+        headers: { ...(contentType ? { "content-type": contentType } : {}), "x-real-ip": ip, origin: "http://localhost" },
+        body,
+      });
+    const form = (email: string, password: string) => new URLSearchParams({ email, password }).toString();
+
+    it("form-encoded guesses count and are refused once locked", async () => {
+      await signUp("formvictim@example.com", "correct-horse-battery");
+      const statuses: number[] = [];
+      for (let i = 0; i < 5; i++) {
+        statuses.push((await send("application/x-www-form-urlencoded", form("formvictim@example.com", `wrong-${i}`), `10.9.1.${i}`)).status);
+      }
+      expect(statuses).toEqual([401, 401, 401, 401, 401]);
+      const right = await send("application/x-www-form-urlencoded", form("FormVictim@Example.com", "correct-horse-battery"), "10.9.2.1");
+      expect(right.status).toBe(429);
+      expect(right.headers.get("set-auth-token")).toBeNull();
+      // …and the JSON route sees the same lock.
+      expect((await attempt("formvictim@example.com", "correct-horse-battery", "10.9.2.2")).status).toBe(429);
+    });
+
+    it("JSON and form failures add up to one lock", async () => {
+      await signUp("mixed@example.com", "correct-horse-battery");
+      await failN("mixed@example.com", 3);
+      for (let i = 0; i < 2; i++) {
+        expect((await send("application/x-www-form-urlencoded; charset=utf-8", form("mixed@example.com", "nope"))).status).toBe(401);
+      }
+      expect((await send("application/x-www-form-urlencoded", form("mixed@example.com", "correct-horse-battery"))).status).toBe(429);
+    });
+
+    it("a repeated form field is judged by the value the sign-in actually uses", async () => {
+      await signUp("dupe@example.com", "correct-horse-battery");
+      await failN("dupe@example.com", 5);
+      const body = "email=decoy%40example.com&email=dupe%40example.com&password=correct-horse-battery";
+      const res = await send("application/x-www-form-urlencoded", body);
+      expect(res.status).toBe(429);
+      expect(res.headers.get("set-auth-token")).toBeNull();
+    });
+
+    it("a locked account cannot sign in through any content type", async () => {
+      await signUp("locked@example.com", "correct-horse-battery");
+      await failN("locked@example.com", 5);
+      const json = JSON.stringify({ email: "locked@example.com", password: "correct-horse-battery" });
+      for (const [ct, body] of [
+        ["application/json; charset=utf-8", json],
+        ["application/vnd.api+json", json],
+        ["APPLICATION/X-WWW-FORM-URLENCODED", form("locked@example.com", "correct-horse-battery")],
+        ["text/plain", json],
+        [null, json],
+        ["multipart/form-data; boundary=x", "--x\r\nContent-Disposition: form-data; name=\"email\"\r\n\r\nlocked@example.com\r\n--x\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\ncorrect-horse-battery\r\n--x--\r\n"],
+      ] as const) {
+        const res = await send(ct, body);
+        expect(res.ok, `${ct}`).toBe(false);
+        expect(res.headers.get("set-auth-token"), `${ct}`).toBeNull();
+      }
+    });
+
+    it("the right password still signs in by form when not locked", async () => {
+      await signUp("formok@example.com", "correct-horse-battery");
+      const res = await send("application/x-www-form-urlencoded", form("formok@example.com", "correct-horse-battery"));
+      expect(res.status).toBe(200);
+      expect(res.headers.get("set-auth-token")).toBeTruthy();
+    });
   });
 });

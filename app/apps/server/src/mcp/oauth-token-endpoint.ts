@@ -23,6 +23,41 @@ import {
 
 type Queryable = Pick<pg.Pool, "query">;
 
+/**
+ * A refresh token is good for ONE exchange. The one it replaced keeps working
+ * this long, so a client that lost the answer to its refresh can retry; after
+ * that it is dead. Without this a copied refresh token minted new pairs for
+ * as long as it had left, each pair with a fresh week.
+ */
+export const REFRESH_REUSE_GRACE_SECONDS = 60;
+
+/** Was this row's refresh token already exchanged, longer ago than the grace? */
+async function replacedLongAgo(db: Queryable, grantId: string): Promise<boolean> {
+  const { rows } = await db.query(
+    `SELECT 1 FROM oauth_grant_consumed
+      WHERE grant_id = $1 AND consumed_at < now() - make_interval(secs => $2)`,
+    [grantId, REFRESH_REUSE_GRACE_SECONDS],
+  );
+  return rows.length > 0;
+}
+
+/**
+ * Disconnect every AI connector (OAuth grant) a person has: their tokens stop
+ * at once, the vault-key wraps made for them go. Run on a password reset or
+ * change, so someone who had the old password keeps nothing through a
+ * connector they set up.
+ */
+export async function revokeUserOAuthGrants(db: Queryable, userId: string): Promise<number> {
+  const { rows } = await db.query<{ n: string }>(
+    `WITH gone AS (DELETE FROM "oauthAccessToken" WHERE "userId" = $1 RETURNING id),
+          k AS (DELETE FROM oauth_grant_keys WHERE grant_id IN (SELECT id FROM gone)),
+          a AS (DELETE FROM oauth_grant_allow WHERE grant_id IN (SELECT id FROM gone))
+     SELECT count(*) AS n FROM gone`,
+    [userId],
+  );
+  return Number(rows[0]?.n ?? 0);
+}
+
 export interface IssuedGrant {
   /** The new row's id. */
   grantId: string;
@@ -80,7 +115,8 @@ export async function handleMcpToken(
   let consumed: { id: string; legacyPlaintext: boolean } | null = null;
   if (params.grant_type === "refresh_token" && params.refresh_token) {
     const presented = params.refresh_token;
-    const row = await findRefreshRow(db, presented);
+    const found = await findRefreshRow(db, presented);
+    const row = found && !(await replacedLongAgo(db, found.id)) ? found : null;
     params.refresh_token = row ? row.stored : unmatchableToken();
     if (row) {
       consumed = row;
@@ -108,6 +144,13 @@ export async function handleMcpToken(
       await db.query(
         "INSERT INTO oauth_grant_consumed (grant_id) VALUES ($1) ON CONFLICT (grant_id) DO NOTHING",
         [consumed.id],
+      );
+      // Single use: the replaced refresh token ends after the retry grace.
+      await db.query(
+        `UPDATE "oauthAccessToken"
+            SET "refreshTokenExpiresAt" = LEAST("refreshTokenExpiresAt", now() + make_interval(secs => $2))
+          WHERE id = $1`,
+        [consumed.id, REFRESH_REUSE_GRACE_SECONDS],
       );
     }
     if (grantId && hooks.onIssued) {

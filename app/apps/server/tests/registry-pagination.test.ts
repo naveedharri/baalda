@@ -3,7 +3,8 @@ import { createApp } from "../src/http/app.js";
 import { pool } from "../src/db/pool.js";
 import { resetDb } from "./helpers/db.js";
 import { authHeaders, createOrg, signUp, type TestUser } from "./helpers/auth.js";
-import { seedFile, seedFolder, seedNote, seedVault, seedVaultGrant } from "./helpers/seed.js";
+import { randomUUID } from "node:crypto";
+import { seedFile, seedFolder, seedMember, seedNote, seedVault, seedVaultGrant } from "./helpers/seed.js";
 import { testAppDeps } from "./helpers/app.js";
 
 /**
@@ -107,6 +108,48 @@ describe("registry keyset pagination", () => {
     expect(new Set(seen).size).toBe(seen.length);
     expect(seen).toContain("z-new.md");
     expect(seen).not.toContain("a-new.md");
+  });
+
+  it("the next-page pointer never names a note or file the member cannot see", async () => {
+    const member = await signUp("member@page.test");
+    await seedMember(org, member.userId, "member");
+    const hidden: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      hidden.push(`Private/secret-${i}.md`);
+      await seedNote(vault, null, `Private/secret-${i}.md`, owner.userId);
+      await seedFile(vault, null, `Private/secret-${i}.pdf`);
+    }
+    const shared = await seedNote(vault, null, "Private/secret-3b.md", owner.userId);
+    const sharedFile = await seedFile(vault, null, "Private/secret-3b.pdf");
+    // Only what's shared: nothing across the vault, these two items only.
+    const share = (resType: string, resId: string, perm: string) =>
+      pool.query(
+        `INSERT INTO shares (id, org_id, resource_type, resource_id, principal_type, principal_id, permission)
+         VALUES ($1, $2, $3, $4, 'user', $5, $6)`,
+        [randomUUID(), org, resType, resId, member.userId, perm],
+      );
+    await share("vault", org, "denied");
+    await share("file", shared, "view");
+    await share("file", sharedFile, "view");
+
+    for (const kind of ["notes", "files"] as const) {
+      const seen: string[] = [];
+      let after: string | null = null;
+      for (let guard = 0; guard < 20; guard++) {
+        const qs = `vaultId=${vault}&limit=1${after ? `&after=${encodeURIComponent(after)}` : ""}`;
+        const res = await req(member, `/api/${kind}?${qs}`);
+        const text = await res.text();
+        for (const p of hidden) {
+          expect(text, kind).not.toContain(p);
+          expect(text, kind).not.toContain(p.replace(".md", ".pdf"));
+        }
+        const body = JSON.parse(text) as { notes?: Array<{ rel_path: string }>; files?: Array<{ path: string }>; nextAfter: string | null };
+        seen.push(...(body.notes?.map((n) => n.rel_path) ?? body.files!.map((f) => f.path)));
+        if (!body.nextAfter) break;
+        after = body.nextAfter;
+      }
+      expect(seen, kind).toEqual([kind === "notes" ? "Private/secret-3b.md" : "Private/secret-3b.pdf"]);
+    }
   });
 
   it("rejects a nonsense limit rather than guessing", async () => {

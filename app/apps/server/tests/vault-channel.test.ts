@@ -457,6 +457,20 @@ describe("VaultChannel voice broadcast", () => {
     expect(heard[2].header.f).toBe(1);
   });
 
+  it("meters the whole frame, so large headers with tiny audio cannot flood everyone", async () => {
+    const { channel } = voiceChannel();
+    const ada = await joinVoice(channel, "ada");
+    const grace = await joinVoice(channel, "grace");
+    // ~1000 bytes each, one byte of audio: 400 KB sent in one go, over 3x the
+    // one-second budget.
+    const fat = "s".repeat(120) ;
+    for (let i = 0; i < 400; i++) ada.voice({ s: fat, n: i, fmt: "f".repeat(30), sr: 16000, m: "m".repeat(800) } as VoiceHeader, new Uint8Array([1]));
+    await new Promise((r) => setTimeout(r, 100));
+    const heard = grace.voices().length;
+    expect(heard).toBeGreaterThan(0);
+    expect(heard).toBeLessThan(200);
+  });
+
   it("withholds voice from a client that did not advertise the capability", async () => {
     // Old clients push every binary frame through `decodeUpdateFrame` and would
     // apply a voice chunk as a corrupt doc update, so they must never receive one.

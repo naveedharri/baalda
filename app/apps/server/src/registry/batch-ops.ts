@@ -154,6 +154,22 @@ export type RegisterResult<Row> =
  *  saying so in the type keeps the callers from writing a dead branch. */
 export type StructResult<Row> = Exclude<RegisterResult<Row>, { status: "conflict" }>;
 
+/** A file registration can also find its id taken by a note, or by another
+ *  vault's file (one id is one thing everywhere: the permission check finds a
+ *  doc by id alone). */
+export type FileResult = StructResult<FileRow> | { status: "error"; code: "doc_id_conflict"; message: string };
+
+const DOC_ID_TAKEN = {
+  status: "error",
+  code: "doc_id_conflict",
+  message: "doc_id already belongs to another note or file",
+} as const;
+
+/** The trigger of migration 107 (`refuse_shared_doc_id`) refusing an id the other table holds. */
+export function isDocIdConflict(err: unknown): boolean {
+  return /doc_id_conflict/.test((err as { message?: string } | null)?.message ?? "");
+}
+
 /**
  * Per-REQUEST memo for the two lookups every item in a batch repeats.
  *
@@ -785,7 +801,31 @@ async function applyNoteInserts(
   // and the rest fall through the "not inserted" branch below exactly as they
   // did when each was its own statement against an already-committed row.
   const seen = new Set<string>();
-  const firsts = plans.filter((p) => (seen.has(p.id) ? false : (seen.add(p.id), true)));
+  let firsts = plans.filter((p) => (seen.has(p.id) ? false : (seen.add(p.id), true)));
+
+  // One id is one thing: an id a `files` row holds (in any vault) is refused.
+  // The permission check finds a doc by id alone, so a note made with the id of
+  // a file it could not read used to make its creator the judge of that file.
+  if (firsts.length > 0) {
+    const { rows: fileIds } = await ctx.db.query<{ id: string }>(
+      "SELECT id FROM files WHERE id = ANY($1::text[])",
+      [firsts.map((p) => p.id)],
+    );
+    if (fileIds.length > 0) {
+      const taken = new Set(fileIds.map((r) => r.id));
+      for (const p of plans) {
+        if (taken.has(p.id) && results[p.index] === undefined) {
+          results[p.index] = {
+            status: "conflict",
+            code: "doc_id_conflict",
+            message: "doc_id already belongs to a file",
+            id: p.id,
+          };
+        }
+      }
+      firsts = firsts.filter((p) => !taken.has(p.id));
+    }
+  }
 
   const inserted = new Set<string>();
   try {
@@ -819,7 +859,7 @@ async function applyNoteInserts(
     // (`notes_live_path_uq` m021, or `notes_live_path_ci_uq` m023 for a
     // case-variant), which aborts the WHOLE multi-row statement. Replay one at a
     // time so the winner is adopted per row, canonical and all.
-    if ((err as { code?: string }).code !== "23505") throw err;
+    if ((err as { code?: string }).code !== "23505" && !isDocIdConflict(err)) throw err;
     for (const p of firsts) {
       try {
         const one = await ctx.db.query(
@@ -834,6 +874,15 @@ async function applyNoteInserts(
           ctx.noteCreated(p.id);
         }
       } catch (rowErr) {
+        if (isDocIdConflict(rowErr)) {
+          results[p.index] = {
+            status: "conflict",
+            code: "doc_id_conflict",
+            message: "doc_id already belongs to a file",
+            id: p.id,
+          };
+          continue;
+        }
         if ((rowErr as { code?: string }).code !== "23505") throw rowErr;
         const winner = await liveNoteByPath(ctx, p.storedRelPath, true);
         if (winner) {
@@ -1024,7 +1073,7 @@ async function adoptPathRace(
 export async function registerFile(
   ctx: RegisterCtx,
   input: FileInput,
-): Promise<StructResult<FileRow>> {
+): Promise<FileResult> {
   const id = typeof input.docId === "string" && input.docId ? input.docId : randomUUID();
 
   // A file already at this path IS this file. First, before anything else:
@@ -1160,12 +1209,24 @@ export async function registerFile(
     };
   }
 
+  // One id is one thing. A note holding it, or a file of ANOTHER vault (this
+  // vault's was a move, above), would have the permission check judge this file
+  // by that row: `ON CONFLICT DO NOTHING` used to answer "created" for a row
+  // that was never written.
+  const { rows: taken } = await ctx.db.query(
+    "SELECT 1 FROM notes WHERE id = $1 UNION ALL SELECT 1 FROM files WHERE id = $1 LIMIT 1",
+    [id],
+  );
+  if (taken[0]) return DOC_ID_TAKEN;
+
   try {
-    await ctx.db.query(
-      "INSERT INTO files (id, vault_id, folder_id, path, created_by) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING",
+    const ins = await ctx.db.query(
+      "INSERT INTO files (id, vault_id, folder_id, path, created_by) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING RETURNING id",
       [id, ctx.vaultId, resolvedFolder, storedPath, ctx.userId],
     );
+    if ((ins.rowCount ?? 0) === 0) return DOC_ID_TAKEN;
   } catch (err) {
+    if (isDocIdConflict(err)) return DOC_ID_TAKEN;
     // 23505 on the PATH index: a concurrent registration of the same path
     // (case-insensitively) won the insert (#266) — a second device, a batch and
     // a single-item call racing, or a rename landing on it. Adopt the winner

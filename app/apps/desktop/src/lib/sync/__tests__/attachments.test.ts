@@ -6,6 +6,7 @@ import {
   UPLOAD_QUIET_MS,
   TRANSIENT_RETRY_MS,
   diffAttachments,
+  isPermanentDownloadFailure,
   isSafeAttachmentRelPath,
   mimeForPath,
   type AttachmentSyncDeps,
@@ -1831,5 +1832,13 @@ describe("transfer order", () => {
       },
     }).reconcile();
     expect(order).toEqual(["attachments/tiny.png", "attachments/mid.pdf", "attachments/big.mp4"]);
+  });
+});
+
+describe("isPermanentDownloadFailure", () => {
+  it("remembers a path a linked folder holds on this computer, like a wrong file type", () => {
+    expect(isPermanentDownloadFailure(new Error("refusing to go through a linked folder or file: Projects/a.png"))).toBe(true);
+    expect(isPermanentDownloadFailure("not a syncable binary file type")).toBe(true);
+    expect(isPermanentDownloadFailure(new Error("download failed: HTTP 503"))).toBe(false);
   });
 });

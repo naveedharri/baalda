@@ -2,7 +2,10 @@ import { Hono } from "hono";
 import { pool } from "../../db/pool.js";
 import { config } from "../../config.js";
 import { canEditDoc } from "../../permissions/http-gates.js";
-import { docStoredBytes, resetDocCrdt } from "../../yjs/persistence.js";
+import { docStoredBytes, loadDocState, resetDocCrdt } from "../../yjs/persistence.js";
+import { orgRole } from "../../permissions/lookup.js";
+import { recordVersion } from "../../versions/capture.js";
+import * as Y from "yjs";
 import { getSession } from "../session.js";
 
 /**
@@ -87,6 +90,33 @@ export function createRepairRoutes(deps: RepairRouteDeps): Hono {
     }
 
     const before = await docStoredBytes(docId);
+    // A doc under the cap is not stuck, and any editor could otherwise empty a
+    // teammate's note here with no version kept. Below the cap a reset keeps the
+    // text as it is (it is a history repair), unless an owner or admin asks;
+    // either way the text it replaces is kept as a version first.
+    if (before <= capBytes) {
+      const state = await loadDocState(docId);
+      const doc = new Y.Doc();
+      if (state) Y.applyUpdate(doc, state);
+      const current = doc.getText("content").toString();
+      doc.destroy();
+      if (current !== content) {
+        const { rows } = await pool.query<{ organization_id: string }>(
+          "SELECT organization_id FROM vaults WHERE id = $1",
+          [vaultId],
+        );
+        const role = rows[0] ? await orgRole(rows[0].organization_id, session.userId) : null;
+        if (role !== "owner" && role !== "admin") {
+          return c.json(
+            { error: "This note is not stuck; edit it instead.", code: "not_stuck", capBytes },
+            409,
+          );
+        }
+        if (current) {
+          await recordVersion({ vaultId, docId, content: current, cause: "pre-revert", authorId: session.userId });
+        }
+      }
+    }
     const { bytes: after } = await resetDocCrdt(docId, content);
     // Evict AFTER the write: a client that reconnects in between must find the
     // new state, never the old cached doc.

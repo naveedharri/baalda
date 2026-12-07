@@ -14,6 +14,12 @@ import {
 import { softDeleteSet } from "../trash/retention.js";
 import { purgeDeletedSoon } from "../trash/service.js";
 
+/** Migration 107 refuses a note and a file sharing one id; a revert skips that
+ *  item like one whose path is taken, rather than failing the whole revert. */
+function sharedDocId(err: unknown): boolean {
+  return /doc_id_conflict/.test((err as { message?: string } | null)?.message ?? "");
+}
+
 /**
  * Revert a whole vault to a checkpoint.
  *
@@ -264,6 +270,10 @@ export async function revertVaultToCheckpoint(
           } catch (err) {
             await db.query("ROLLBACK TO SAVEPOINT revert_note");
             await db.query("RELEASE SAVEPOINT revert_note");
+            if (sharedDocId(err)) {
+              console.warn(`[revert] skipping ${note.id}: a file now uses this id`);
+              continue;
+            }
             if ((err as { code?: string })?.code !== "23505") throw err;
             console.warn(
               `[revert] skipping ${note.id}: another live note already occupies its path`,
@@ -498,6 +508,10 @@ async function restorePinnedBlobs(
         } catch (err) {
           await db.query("ROLLBACK TO SAVEPOINT revert_file");
           await db.query("RELEASE SAVEPOINT revert_file");
+          if (sharedDocId(err)) {
+            console.warn(`[revert] skipping file ${pin.file_id}: a note now uses this id`);
+            continue;
+          }
           if ((err as { code?: string })?.code !== "23505") throw err;
           console.warn(
             `[revert] skipping file ${pin.file_id}: another file already occupies its path`,

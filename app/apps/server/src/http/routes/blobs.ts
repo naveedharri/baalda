@@ -28,7 +28,8 @@ import {
   MAX_BLOB_BYTES,
   MAX_INFLIGHT_UPLOAD_BYTES,
 } from "../../blobs/config.js";
-import { objectKey } from "../../blobs/keys.js";
+import { objectKey, uploadObjectKey } from "../../blobs/keys.js";
+import { objectStillReferenced } from "../../blobs/gc.js";
 import { docsReferencing } from "../../blobs/refs.js";
 import { refsAreCurrent } from "../../blobs/attachment-cleanup.js";
 import { effectivePermission } from "../../permissions/resolver.js";
@@ -40,7 +41,7 @@ import {
   registerCtx,
   registerFile,
   type FileRow,
-  type StructResult,
+  type FileResult,
 } from "../../registry/batch-ops.js";
 import {
   categoryForMime,
@@ -179,7 +180,7 @@ function storedRegister(raw: unknown): PendingRegister | null {
  */
 async function registerRefusal(
   c: Context,
-  out: Extract<StructResult<FileRow>, { status: "error" }>,
+  out: Extract<FileResult, { status: "error" }>,
   vaultId?: string | null,
 ): Promise<Response> {
   if (out.code === "no_write_access" && vaultId && (await refusedForBilling(await vaultOrg(vaultId)))) {
@@ -197,6 +198,7 @@ async function registerRefusal(
         403,
       );
     case "not_readable":
+    case "doc_id_conflict":
       return c.json({ error: out.message, code: out.code }, 409);
     default:
       return c.json(
@@ -222,7 +224,7 @@ async function withRegistration<T>(
   reg: PendingRegister,
   commit: boolean,
   inTx: (
-    out: StructResult<FileRow>,
+    out: FileResult,
     client: import("pg").PoolClient,
   ) => Promise<T>,
 ): Promise<T> {
@@ -1241,7 +1243,14 @@ blobRoutes.post("/vaults/:vaultId/blobs/intent", async (c) => {
             rel_path = $4,
             filename = $5,
             doc_id = coalesce(blobs.doc_id, $6),
-            pending_register = coalesce($7::jsonb, blobs.pending_register)
+            pending_register = coalesce($7::jsonb, blobs.pending_register),
+            -- A row from before uploads had keys of their own may still point
+            -- at the shared content key: its fresh presign goes to its own
+            -- object instead (see uploadObjectKey).
+            storage_key = CASE
+              WHEN blobs.storage_key IS NOT NULL AND blobs.storage_key NOT LIKE '%.' || blobs.id
+                THEN blobs.storage_key || '.' || blobs.id
+              ELSE blobs.storage_key END
       WHERE vault_id = $1 AND sha256 = $2 AND status = 'pending'
         -- A one-step registration ($7) only reuses its OWN doc's pending row:
         -- adopting an attachments/ drop's row would hand that upload's
@@ -1257,7 +1266,9 @@ blobRoutes.post("/vaults/:vaultId/blobs/intent", async (c) => {
     // Postgres has no object namespace (the bytes are the row's own column), so
     // its key IS the row id and `storage_key` stays NULL — which is what
     // migration 026's `blobs_external_key_chk` encodes.
-    const storageKey = store.provider === "postgres" ? null : objectKey(vaultId, sha256);
+    // Its OWN object, never the content key another row's bytes may live at
+    // (see `uploadObjectKey`).
+    const storageKey = store.provider === "postgres" ? null : uploadObjectKey(vaultId, sha256, id);
     const inserted = await pool.query<UploadRow>(
       `INSERT INTO blobs (id, vault_id, org_id, sha256, size, mime, rel_path, filename,
                           storage_provider, storage_key, status, created_by, doc_id,
@@ -1360,6 +1371,25 @@ blobRoutes.post("/vaults/:vaultId/blobs/intent", async (c) => {
     return storeError(c, e);
   }
 });
+
+/**
+ * Drop the bytes an upload left at `key` after it failed verification or the
+ * quota, unless another row or a checkpoint still uses that object. A row made
+ * before uploads had keys of their own may share its key with a ready file of
+ * the same content; deleting it then took that file's bytes for everyone.
+ */
+async function dropUploadedObject(
+  store: BlobStore,
+  row: { id: string; storage_provider: string | null },
+  key: string,
+): Promise<void> {
+  try {
+    if (await objectStillReferenced(pool, row.storage_provider, key, row.id)) return;
+    await store.delete(key);
+  } catch {
+    /* best effort, like before: the GC collects what is left */
+  }
+}
 
 /** Read a blob row for the upload flow, by id. */
 async function uploadRow(id: string): Promise<UploadRow | undefined> {
@@ -1468,7 +1498,7 @@ blobRoutes.put(
         });
       } catch (e) {
         if ((e as Error)?.message === "size_mismatch") {
-          await store.delete(key).catch(() => {});
+          await dropUploadedObject(store, row, key);
           return c.json(
             { error: "More bytes arrived than the upload declared", code: "size_mismatch" },
             400,
@@ -1481,7 +1511,7 @@ blobRoutes.put(
       // are dropped, so the client may retry with the SAME token and blob id
       // rather than re-running intent; the sweep collects it if it never does.
       if (received !== declared) {
-        await store.delete(key).catch(() => {});
+        await dropUploadedObject(store, row, key);
         return c.json(
           { error: `Expected ${declared} bytes, received ${received}`, code: "size_mismatch" },
           400,
@@ -1489,7 +1519,7 @@ blobRoutes.put(
       }
       const actual = hash.digest("hex");
       if (!shaEquals(actual, row.sha256)) {
-        await store.delete(key).catch(() => {});
+        await dropUploadedObject(store, row, key);
         return c.json(
           { error: "The bytes do not hash to the declared sha256", code: "sha_mismatch" },
           400,
@@ -1499,7 +1529,7 @@ blobRoutes.put(
       if (hasMagicSignature(mime)) {
         const sniffed = await sniffMime(Buffer.concat(head));
         if (!mimeMatchesBytes(mime, sniffed)) {
-          await store.delete(key).catch(() => {});
+          await dropUploadedObject(store, row, key);
           return c.json(
             {
               error: `Content-Type ${mime} does not match the uploaded bytes (${sniffed})`,
@@ -1566,6 +1596,9 @@ blobRoutes.post("/blobs/:id/parts", async (c) => {
       storageKeyForRow(row),
       claims.uploadId,
       partNumbers,
+      // The size the intent declared (signed into the token): only the parts it
+      // needs, each bound to its length.
+      claims.size,
     );
     return c.json(presigned, 200);
   } catch (e) {
@@ -1608,8 +1641,8 @@ async function completeWithRegistration(
   size: number,
 ): Promise<Response> {
   type Done =
-    | { kind: "refused"; out: Extract<StructResult<FileRow>, { status: "error" }> }
-    | { kind: "ready"; out: Exclude<StructResult<FileRow>, { status: "error" }>; blob: BlobRow };
+    | { kind: "refused"; out: Extract<FileResult, { status: "error" }> }
+    | { kind: "ready"; out: Exclude<FileResult, { status: "error" }>; blob: BlobRow };
   const done = await withRegistration<Done>(vaultId, userId, reg, true, async (out, client) => {
     if (out.status === "error") return { kind: "refused", out };
     await client.query("SAVEPOINT mark_ready");
@@ -1723,7 +1756,7 @@ blobRoutes.post("/blobs/:id/complete", async (c) => {
    *  a pending row holds the dedupe slot, and leaving it would make the NEXT
    *  upload of this content adopt a blob that failed verification. */
   const reject = async (error: string, code: string) => {
-    await store.delete(key).catch(() => {});
+    await dropUploadedObject(store, row, key);
     await pool.query("DELETE FROM blobs WHERE id = $1 AND status = 'pending'", [row.id]);
     return c.json({ error, code }, 400);
   };
@@ -1795,7 +1828,7 @@ blobRoutes.post("/blobs/:id/complete", async (c) => {
       if (quota) {
         // Same disposal as a failed verification: the object goes, and the
         // pending row goes with it so it stops holding the dedupe slot.
-        await store.delete(key).catch(() => {});
+        await dropUploadedObject(store, row, key);
         await pool.query("DELETE FROM blobs WHERE id = $1 AND status = 'pending'", [row.id]);
         return c.json(quota, 402);
       }
@@ -2508,6 +2541,7 @@ blobRoutes.get("/vaults/:vaultId/storage", async (c) => {
 function storeError(c: Context, e: unknown) {
   if (e instanceof BlobStoreError) {
     if (e.code === "not_found") return c.json({ error: "Blob not found" }, 404);
+    if (e.code === "invalid_parts") return c.json({ error: e.message, code: "invalid_parts" }, 400);
     return c.json(
       { error: "Attachment storage is unavailable", code: "storage_unavailable" },
       503,

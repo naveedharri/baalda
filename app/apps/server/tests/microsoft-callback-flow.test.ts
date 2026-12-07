@@ -186,9 +186,22 @@ describe("Microsoft sign-in, end to end", () => {
     landsOnFinish(loc);
     expect(errorOf(loc)).toBeNull();
     const rows = await accountsOf(email);
-    expect(rows.map((r) => r.providerId)).toEqual(["credential", "microsoft"]);
+    // The address was never confirmed, so the password (made by anyone) goes.
+    expect(rows.map((r) => r.providerId)).toEqual(["microsoft"]);
     expect(new Set(rows.map((r) => r.userId))).toEqual(new Set([id]));
     expect(await usersWith(email)).toBe(1);
+  });
+
+  it("a password reset removes a Microsoft sign-in from the account", async () => {
+    const email = `ms-reset-${run}@contoso.example`;
+    // Made through Microsoft from some company tenant (not checked).
+    microsoftAnswers(work(OTHER_TENANT, email));
+    expect(errorOf(await signInWithMicrosoft())).toBeNull();
+    vi.restoreAllMocks();
+    const { rows } = await db.pool.query<{ id: string }>(`SELECT id FROM "user" WHERE email = $1`, [email]);
+    const ctx = (authMod.auth as unknown as { options: { emailAndPassword: { onPasswordReset: (a: { user: { id: string; email: string } }) => Promise<void> } } }).options;
+    await ctx.emailAndPassword.onPasswordReset({ user: { id: rows[0]!.id, email } });
+    expect(await accountsOf(email)).toEqual([]);
   });
 
   it("a stranger's company tenant claiming someone's address is REFUSED, and the app is told why", async () => {
@@ -226,7 +239,8 @@ describe("Microsoft sign-in, end to end", () => {
 
   it("a work account whose company owns the domain (xms_edov) joins", async () => {
     const email = `staff-${run}@contoso.example`;
-    await passwordAccount(email);
+    const staff = await passwordAccount(email);
+    await db.pool.query(`UPDATE "user" SET "emailVerified" = true WHERE id = $1`, [staff]);
     microsoftAnswers(work(OTHER_TENANT, email, { xms_edov: true }));
     const loc = await signInWithMicrosoft();
     expect(errorOf(loc)).toBeNull();

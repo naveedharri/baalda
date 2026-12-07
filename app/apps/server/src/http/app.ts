@@ -8,6 +8,7 @@ import { FOLDER_CYCLE_FEATURE, FOLDER_DELETE_IF_EMPTY_FEATURE, FOLDER_SWAP_FEATU
 import { BOOTSTRAP_ONLY_FEATURE } from "./routes/bootstrap.js";
 import { compress } from "hono/compress";
 import { cors } from "hono/cors";
+import { requestBodyLimit } from "./body-limits.js";
 import { oAuthDiscoveryMetadata, oAuthProtectedResourceMetadata } from "better-auth/plugins";
 import { config } from "../config.js";
 import { auth } from "../auth/auth.js";
@@ -72,7 +73,7 @@ import { BRAND_NAME } from "../brand.js";
 import type { BillingProvider } from "../billing/provider.js";
 import type { DocWriter } from "../mcp/doc-writer.js";
 import { pool } from "../db/pool.js";
-import { handleMcpToken, isMcpGetSessionPath, isMcpTokenPath } from "../mcp/oauth-token-endpoint.js";
+import { handleMcpToken, isMcpGetSessionPath, isMcpTokenPath, revokeUserOAuthGrants } from "../mcp/oauth-token-endpoint.js";
 import { rewrapOnIssue } from "../mcp/oauth-grant-keys.js";
 import { desktopReleaseStatus } from "../sync/release-watch.js";
 
@@ -308,6 +309,9 @@ export function createApp(deps: AppDeps): Hono {
     }),
   );
 
+  // Every request body is bounded before a route reads it (http/body-limits.ts).
+  app.use("*", requestBodyLimit());
+
   // Baseline safety headers on everything this server answers, where a route
   // did not set its own: no type sniffing, no address of our pages (a reset
   // link carries its token) sent to other sites, and no framing of our pages
@@ -511,6 +515,9 @@ export function createApp(deps: AppDeps): Hono {
     if (res.ok && session) {
       await clearPasswordWrap(session.userId).catch((err: unknown) =>
         console.error(`[auth] clearing the password wrap after a change failed: ${(err as Error).name}`),
+      );
+      await revokeUserOAuthGrants(pool, session.userId).catch((err: unknown) =>
+        console.error(`[auth] disconnecting AI connectors after a change failed: ${(err as Error).name}`),
       );
     }
     return res;

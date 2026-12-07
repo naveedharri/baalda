@@ -7,6 +7,8 @@ import { effectiveHomeNote } from "../lib/pins";
 import { lockBlocksCaller, lockScopesByPath } from "../lib/locks";
 import { createDashboardBridge, dashboardUrl, DASHBOARD_PROTOCOL } from "../lib/dashboard/bridge";
 import { dashboardHost, pushDashboardTheme } from "../lib/dashboard/host";
+import { allowVersions, dashboardReadGate, pageVersion } from "../lib/dashboard/consent";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { DashboardHeaderActionsContext } from "./DashboardHeaderActions";
 import { invoke } from "@tauri-apps/api/core";
 import "../styles/dashboard.css";
@@ -47,6 +49,9 @@ export function HtmlView({ path }: { path: string }) {
   const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   const [lease, setLease] = useState<string | null>(null);
+  /** "Let this page read your notes?" while a read waits for the answer. */
+  const [question, setQuestion] = useState<{ answer: (ok: boolean) => void } | null>(null);
+  const owner = userId ?? "local";
   const frame = useRef<HTMLIFrameElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const dirtyRef = useRef(false);
@@ -93,24 +98,54 @@ export function HtmlView({ path }: { path: string }) {
     return () => { cancelled = true; unlisten?.(); };
   }, [path, epoch]);
   useEffect(() => {
-    if (!docId || epoch == null || mode !== "preview") return;
+    if (!docId || epoch == null || mode !== "preview" || !lease) return;
+    let closed = false;
+    const waiting: Array<(ok: boolean | null) => void> = [];
+    // Reads wait until the person allowed every version of this page that the
+    // view loaded (`lib/dashboard/consent.ts`).
+    const allowReads = import.meta.env.MODE === "simulator"
+      ? async () => {}
+      : dashboardReadGate({
+          owner,
+          docId,
+          served: () => invoke<string[]>("dashboard_view_served", { lease, epoch }),
+          ask: () => new Promise<boolean | null>((resolve) => {
+            if (closed) { resolve(null); return; }
+            waiting.push(resolve);
+            setQuestion({
+              answer: (ok) => {
+                setQuestion(null);
+                resolve(ok);
+                // The page's first reads gave up while it waited: run it again.
+                if (ok) setTimeout(() => setRevision((old) => old + 1), 0);
+              },
+            });
+          }),
+        });
     const bridge = createDashboardBridge({
       source: () => frame.current?.contentWindow,
       current: () => useStore.getState().vault?.epoch === epoch && useStore.getState().openNote?.path === path,
-      methods: dashboardHost(epoch, docId, () => host.current?.focus()),
+      methods: dashboardHost(epoch, docId, () => host.current?.focus(), allowReads),
       reply: (message) => frame.current?.contentWindow?.postMessage(message, "*"),
     });
     const message = (event: MessageEvent) => { void bridge.handle(event); };
     window.addEventListener("message", message);
     const observer = new MutationObserver(() => { if (frame.current) pushDashboardTheme(frame.current); });
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "style"] });
-    return () => { bridge.dispose(); observer.disconnect(); window.removeEventListener("message", message); };
-  }, [docId, epoch, mode, path, revision, syncEnabled, userId]);
+    return () => {
+      closed = true;
+      for (const resolve of waiting) resolve(null);
+      setQuestion(null);
+      bridge.dispose(); observer.disconnect(); window.removeEventListener("message", message);
+    };
+  }, [docId, epoch, mode, path, revision, syncEnabled, userId, lease, owner]);
   const save = async () => {
     if (readOnly || epoch == null) return;
     try {
       await ipc.writeNote(path, draft, epoch);
       if (useStore.getState().vault?.epoch !== epoch) return;
+      // Written here by this person: this version may read their notes.
+      if (docId) allowVersions(owner, docId, [await pageVersion(draft)]);
       setContent(draft); setDirty(false); setError(null); setRevision((old) => old + 1);
     } catch (e) { setError(String(e)); }
   };
@@ -141,6 +176,22 @@ export function HtmlView({ path }: { path: string }) {
       ) : <textarea className="html-source" value={draft} readOnly={readOnly} spellCheck={false}
         onChange={(event) => { setDraft(event.target.value); setDirty(event.target.value !== content); }}
         onKeyDown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") { event.preventDefault(); void save(); } }} />}
+      {question && (
+        <ConfirmDialog
+          title="Let this page read your notes?"
+          tone="accent"
+          confirmLabel="Allow"
+          cancelLabel="Don't allow"
+          onConfirm={() => question.answer(true)}
+          onCancel={() => question.answer(false)}
+        >
+          <p>
+            This page wants to read the notes you can open. A page can send what it reads outside Baalda, so
+            allow it only if you trust the person who made it or last changed it. If the page changes, Baalda
+            will ask you again.
+          </p>
+        </ConfirmDialog>
+      )}
     </div>
   );
 }

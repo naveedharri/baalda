@@ -29,6 +29,7 @@
 import type pg from "pg";
 import { pool as defaultPool } from "../db/pool.js";
 import { relAssetPath } from "../render/note-html.js";
+import { rawLinks, wikiTargets } from "../text/md-scan.js";
 
 type Queryable = Pick<pg.Pool, "query">;
 
@@ -49,29 +50,26 @@ const ATTACHMENT_DIR = "attachments";
 const MAX_REF_BYTES = 2000;
 
 /**
- * A link destination as CommonMark reads it: `<…>` (the form a path with
+ * Image embeds `![alt](src)` and plain links `[text](src)` (every attachment
+ * that is not an image — a PDF, a docx, a zip — is embedded as a link, so an
+ * extractor that only read images would call every one of them an orphan).
+ * The destination is read as CommonMark does: `<…>` (the form a path with
  * spaces takes, title allowed after it), or a bare run holding at most one
- * level of balanced parentheses (`pic(1).png`). Group 1 or group 2.
- * Missing any of these left a picture a note shows unrecorded, and the purge
- * of ANOTHER note embedding it the plain way deleted it for everyone.
+ * level of balanced parentheses (`pic(1).png`). Missing any of these left a
+ * picture a note shows unrecorded, and the purge of ANOTHER note embedding it
+ * the plain way deleted it for everyone. Scanned by `rawLinks` in
+ * text/md-scan.ts, which gives exactly the matches of
+ * `!?\[…\]\(\s*(?:<([^<>\n]+)>|((?:[^()\s]|\([^()\s]*\))+))(?:\s+[^)]*)?\)` in
+ * one pass (that regex backtracked quadratically on unclosed links).
  */
-const DEST = String.raw`\s*(?:<([^<>\n]+)>|((?:[^()\s]|\([^()\s]*\))+))(?:\s+[^)]*)?\)`;
-
-/** `![alt](src)` — an image embed. */
-const IMAGE_RE = new RegExp(String.raw`!\[[^\]\n]*\]\(` + DEST, "g");
-
-/** `[text](src)` — a plain link. Every attachment that is not an image (a PDF,
- *  a docx, a zip) is embedded as one of these by the desktop, so a reference
- *  extractor that only read images would call every one of them an orphan. */
-const LINK_RE = new RegExp(String.raw`\[[^\]\n]+\]\(` + DEST, "g");
 
 /** `[label]: src` — the definition a reference-style `![alt][label]` uses. */
 const REFDEF_RE = /^[ ]{0,3}\[[^\]\n]+\]:[ \t]*(?:<([^<>\n]+)>|(\S+))/gm;
 
 /** `![[target]]` / `[[target|alias]]` — the wiki form Obsidian vaults (and
  *  notes written by AI tools) use. Missing it left every such note referencing
- *  nothing, so its attachments read as unused. */
-const WIKI_RE = /\[\[([^\]\n|#^]+)(?:[|#^][^\]\n]*)?\]\]/g;
+ *  nothing, so its attachments read as unused. Scanned by `wikiTargets`
+ *  (text/md-scan.ts), exactly `/\[\[([^\]\n|#^]+)(?:[|#^][^\]\n]*)?\]\]/g`. */
 
 /** `<img src="…">` and friends in inline HTML. */
 const SRC_RE = /\b(?:src|href)\s*=\s*(?:"([^"\n>]+)"|'([^'\n>]+)')/gi;
@@ -113,12 +111,12 @@ export function assetRefsFromMarkdown(markdown: string): string[] {
 
   // Images first; the link pattern would otherwise also match `![](…)`'s tail,
   // but both funnel into the same set, so an overlap costs nothing.
-  for (const m of markdown.matchAll(IMAGE_RE)) take(m[1] ?? m[2]);
-  for (const m of markdown.matchAll(LINK_RE)) take(m[1] ?? m[2]);
+  for (const l of rawLinks(markdown, true)) take((l.angle ?? l.bare)!);
+  for (const l of rawLinks(markdown, false)) take((l.angle ?? l.bare)!);
   for (const m of markdown.matchAll(REFDEF_RE)) take(m[1] ?? m[2]);
   for (const m of markdown.matchAll(SRC_RE)) take(m[1] ?? m[2]);
-  for (const m of markdown.matchAll(WIKI_RE)) {
-    const target = m[1].trim();
+  for (const raw of wikiTargets(markdown)) {
+    const target = raw.trim();
     if (target.includes("/")) {
       take(target);
       continue;

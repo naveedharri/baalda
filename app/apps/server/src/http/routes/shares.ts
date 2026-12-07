@@ -201,13 +201,10 @@ export function createShareRoutes(deps: ShareDeps): Hono {
     if (!info) return { ok: false, status: 404, error: "Unknown resource" };
     const role = await orgRole(info.organizationId, userId);
     const isAdmin = role === "owner" || role === "admin";
-    // Vault posture (Open/Read-only/Private) is an owner/admin decision;
-    // the per-resource "creator can manage" escape hatch doesn't apply.
-    const isCreator =
-      resourceType !== "vault" &&
-      info.createdBy !== null &&
-      info.createdBy === userId;
-    if (!isAdmin && !isCreator) {
+    // Owners and admins only. A note's creator used to manage its rows too,
+    // which let a member undo the No access / Can view / padlock an owner or
+    // admin had put on them (or on others) for that note.
+    if (!isAdmin) {
       return { ok: false, status: 403, error: "Not allowed to manage shares here" };
     }
     const vaultIds =
@@ -477,13 +474,16 @@ export function createShareRoutes(deps: ShareDeps): Hono {
       return c.json({ error: "principalId required for user shares" }, 400);
     }
     if (principalType === "user") {
-      // A per-person row is that person's access: an admin may set it for
-      // anyone but the owner (`canManageMemberAccess`). Creators sharing
-      // their own item keep the older rule.
+      // A per-person row is that person's access: only for a member of this
+      // vault (a row for anyone else would reach them after they left), and
+      // an admin may set it for anyone but the owner (`canManageMemberAccess`).
       const actorRole = await orgRole(gate.organizationId!, session.userId);
+      const targetRole = await orgRole(gate.organizationId!, principalId);
+      if (!targetRole) {
+        return c.json({ error: "not_a_member", message: "That person is not a member of this vault" }, 400);
+      }
       if (actorRole === "admin") {
-        const targetRole = await orgRole(gate.organizationId!, principalId);
-        if (targetRole && !canManageMemberAccess(actorRole, targetRole, principalId === session.userId)) {
+        if (!canManageMemberAccess(actorRole, targetRole, principalId === session.userId)) {
           return c.json({ error: "access_manager_required", message: "An admin can only change the access of members or themselves" }, 403);
         }
       }
@@ -978,6 +978,14 @@ export function createShareRoutes(deps: ShareDeps): Hono {
 
     const gate = await canManage(session.userId, share.resource_type, share.resource_id);
     if (!gate.ok) return c.json({ error: gate.error }, (gate.status ?? 403) as 403 | 404);
+    // Someone's own row: the same rule as writing one (an admin never removes the owner's).
+    if (share.principal_type === "user") {
+      const actorRole = await orgRole(gate.organizationId!, session.userId);
+      const targetRole = await orgRole(gate.organizationId!, share.principal_id);
+      if (actorRole === "admin" && targetRole && !canManageMemberAccess(actorRole, targetRole, share.principal_id === session.userId)) {
+        return c.json({ error: "access_manager_required", message: "An admin can only change the access of members or themselves" }, 403);
+      }
+    }
 
     // Compute affected docs BEFORE deleting (folder subtree join needs the rows).
     const docs = await docsForResource(share.resource_type, share.resource_id);

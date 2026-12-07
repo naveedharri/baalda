@@ -25,6 +25,7 @@ import { cachedRefHeads, refText } from "../blobs/ref-windows.js";
 import { cosineSimilarity, EMBED_DIM, embed, tokenize } from "./embedder.js";
 import { loadPages, pageMatchCount, pageMatchCountWithPath, vocabMasks } from "./search-pages.js";
 import { keywordMatchCount, searchTokenSet, sealedTokenSet } from "./search-tokens.js";
+import { wikilinkTitles } from "../text/md-scan.js";
 
 /**
  * Note indexing engine (spec: links + vectors).
@@ -70,12 +71,13 @@ const inFlight = new Set<Promise<void>>();
 export const WIKILINK_TITLE_MAX = 255;
 
 export function parseWikilinks(text: string): string[] {
-  const re = /\[\[([^\]|#\r\n]+)(?=\]\]|\||#)/g;
+  // `wikilinkTitles` (text/md-scan.ts) gives exactly the matches of
+  // /\[\[([^\]|#\r\n]+)(?=\]\]|\||#)/g, in one pass: the regex backtracked
+  // quadratically on a line of `[`.
   const seen = new Set<string>();
   const out: string[] = [];
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) {
-    const title = m[1].trim();
+  for (const raw of wikilinkTitles(text)) {
+    const title = raw.trim();
     if (title && title.length <= WIKILINK_TITLE_MAX && !seen.has(title)) {
       seen.add(title);
       out.push(title);
@@ -538,6 +540,11 @@ function extOf(relPath: string): string {
  * (e.g. U+212A KELVIN SIGN) can disagree; both affect only the small
  * keyword-boost term.
  */
+/** The most of a search query that is read; the rest is ignored. */
+export const SEARCH_QUERY_MAX_CHARS = 1000;
+/** The most distinct words of a query matched one by one. */
+export const SEARCH_QUERY_MAX_TOKENS = 64;
+
 export async function searchNoteIndex(opts: {
   vaultId: string;
   query: string;
@@ -585,9 +592,12 @@ export async function searchNoteIndex(opts: {
   // vault-wide reader with an empty note set can still match an attachment.)
   if (docIds.length === 0 && !(includeFiles && opts.vaultWideReader)) return [];
 
+  // A search is a few words. Each distinct word can cost one substring scan
+  // per note not yet re-indexed, so a long query is cut before it is scored.
+  const text = opts.query.slice(0, SEARCH_QUERY_MAX_CHARS);
   const query: PassQuery = {
-    qVec: embed(opts.query),
-    qTokens: Array.from(new Set(tokenize(opts.query))),
+    qVec: embed(text),
+    qTokens: Array.from(new Set(tokenize(text))).slice(0, SEARCH_QUERY_MAX_TOKENS),
     k: opts.k,
   };
   const scope: PassScope = {

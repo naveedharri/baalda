@@ -323,17 +323,28 @@ export function createMcpKeyRoutes(): Hono {
     const state = await verifyPresentedKey(m.vaultId, presented(c), pool);
     if (!state?.pending) return keyRequired(c);
     if (!isManager(await orgRole(m.orgId, m.userId))) return c.json(KEYING_REQUIRES_ADMIN, 403);
-    const { rows } = await pool.query<{ user_id: string; public_key: Buffer; shared: boolean }>(
-      `SELECT m."userId" AS user_id, k.public_key,
+    const { rows } = await pool.query<{ user_id: string; public_key: Buffer; shared: boolean; key_changed_at: Date | null }>(
+      `SELECT m."userId" AS user_id, k.public_key, k.key_changed_at,
               EXISTS (SELECT 1 FROM vault_pending_key_shares s
                        WHERE s.vault_id = $2 AND s.user_id = m."userId"
                          AND (k.key_changed_at IS NULL OR s.created_at >= k.key_changed_at)) AS shared
          FROM member m JOIN user_keys k ON k.user_id = m."userId"
         WHERE m."organizationId" = $1 AND m.role IN ('owner', 'admin') AND m."userId" <> $3
+          -- A replaced account key only for apps that ask a person first
+          -- (see keys/requests).
+          AND ($4::boolean OR k.key_changed_at IS NULL)
         ORDER BY m."userId"`,
-      [m.orgId, m.vaultId, m.userId],
+      [m.orgId, m.vaultId, m.userId, c.req.query("approveChanged") === "1"],
     );
-    return c.json(rows.map((r) => ({ userId: r.user_id, publicKey: r.public_key.toString("base64"), shared: r.shared })));
+    return c.json(
+      rows.map((r) => ({
+        userId: r.user_id,
+        publicKey: r.public_key.toString("base64"),
+        shared: r.shared,
+        // A replaced account key: the device shares only once someone approved it.
+        keyChangedAt: r.key_changed_at,
+      })),
+    );
   });
 
   routes.post("/vaults/:vaultId/keys/pending/shares", async (c) => {
@@ -437,6 +448,9 @@ export function createMcpKeyRoutes(): Hono {
         excluded += 1;
       }
     }
+    // What an owner or admin unchecked in the review stays out: only another
+    // owner or admin may bring it back, never any member holding the key.
+    let manager: boolean | null = null;
     for (const e of entries) {
       const kind = KINDS[String(e.kind)];
       const id = typeof e.id === "string" ? e.id : "";
@@ -444,6 +458,17 @@ export function createMcpKeyRoutes(): Hono {
       if (!kind || !id || !mac) {
         rejected.push(id || "?");
         continue;
+      }
+      const { rowCount: wasExcluded } = await pool.query(
+        "SELECT 1 FROM vault_conversion_exclusions WHERE vault_id = $1 AND kind = $2 AND item_id = $3",
+        [m.vaultId, kind, id],
+      );
+      if (wasExcluded) {
+        manager ??= isManager(await orgRole(m.orgId, m.userId));
+        if (!manager) {
+          rejected.push(id);
+          continue;
+        }
       }
       // The server holds VK for this request, so it checks every MAC: an entry
       // it cannot verify is refused rather than stored.

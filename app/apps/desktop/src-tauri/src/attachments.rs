@@ -186,6 +186,7 @@ pub fn write_binary_file(vault: &Path, rel: &str, bytes: &[u8]) -> AppResult<()>
 fn write_bytes_atomic(vault: &Path, rel: &str, bytes: &[u8]) -> AppResult<()> {
     let abs = resolve_in_vault(vault, rel)?;
     require_vault_root(vault)?;
+    crate::vault::refuse_through_link(vault, rel)?;
     let parent = abs
         .parent()
         .ok_or_else(|| AppError::new("attachment has no parent directory"))?;
@@ -831,6 +832,7 @@ pub async fn download_file(
     }
     let abs = resolve_in_vault(vault, rel)?;
     require_vault_root(vault)?;
+    crate::vault::refuse_through_link(vault, rel)?;
     let parent = abs
         .parent()
         .ok_or_else(|| AppError::new("attachment has no parent directory"))?;
@@ -967,6 +969,30 @@ mod tests {
         assert!(out.is_err());
         assert!(!vault.join("Kept/New").exists());
         assert!(vault.join("Kept/other.png").exists());
+    }
+
+    /// A linked folder in the vault (`Projects -> ~/code`): a teammate's file
+    /// under that name never lands in, nor replaces, what the link points at.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_written_through_a_linked_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let vault = tmp.path();
+        std::fs::create_dir_all(outside.path().join("app")).unwrap();
+        std::fs::write(outside.path().join("app/setup.png"), b"mine").unwrap();
+        std::os::unix::fs::symlink(outside.path(), vault.join("Projects")).unwrap();
+
+        let err = write_tree_binary(vault, "Projects/app/setup.png", b"theirs").unwrap_err();
+        assert!(err.0.contains("linked folder"), "{err}");
+        let err = write_tree_binary(vault, "Projects/new/x.png", b"theirs").unwrap_err();
+        assert!(err.0.contains("linked folder"), "{err}");
+        // The download is refused before any request.
+        let url = "http://127.0.0.1:1/blob";
+        let err = block_on(download_file(vault, "Projects/app/setup.png", url, &HashMap::new(), None, true)).unwrap_err();
+        assert!(err.0.contains("linked folder"), "{err}");
+        assert_eq!(std::fs::read(outside.path().join("app/setup.png")).unwrap(), b"mine");
+        assert!(!outside.path().join("new").exists());
     }
 
     #[test]

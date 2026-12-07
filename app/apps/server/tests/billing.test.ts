@@ -422,6 +422,18 @@ describe("billing", () => {
 
   // ── success page: confirm by checkout id, bounce into the app ──────────────
   describe("success page", () => {
+    it("asks the provider once per checkout on reloads, and only so often for made-up ids", async () => {
+      const local = createApp(testAppDeps({ billingProvider: fakeProvider }));
+      for (let i = 0; i < 3; i++) {
+        expect((await req(local, "GET", "/api/billing/success?checkout_id=co_reload")).status).toBe(200);
+      }
+      expect(fakeProvider.checkoutsFetched.filter((id) => id === "co_reload")).toHaveLength(1);
+      for (let i = 0; i < 100; i++) {
+        expect((await req(local, "GET", `/api/billing/success?checkout_id=co_fake_${i}`)).status).toBe(200);
+      }
+      expect(fakeProvider.checkoutsFetched.length).toBeLessThanOrEqual(30);
+    });
+
     it("confirms a succeeded checkout with the provider and grants Pro before any webhook", async () => {
       const owner = await signUp("succ@billing.com");
       const org = await createOrg(owner, "Succ", "succ-org");

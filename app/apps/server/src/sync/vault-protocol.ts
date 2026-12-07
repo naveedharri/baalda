@@ -301,7 +301,24 @@ export interface PresenceFrame {
 /** A moment id is a short lowercase word; anything else is dropped, never relayed. */
 const MOMENT_RE = /^[a-z]{1,16}$/;
 
-/** Parse a client presence text frame; null if it isn't one. */
+/** Longest presence name relayed (a display name or an email address). */
+export const PRESENCE_NAME_MAX = 256;
+/** Longest colour, status or doc id a real client sends; longer frames are dropped. */
+const PRESENCE_FIELD_MAX = 256;
+
+/** At most `max` UTF-16 units, never ending on half a surrogate pair. */
+function clip(s: string, max: number): string {
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max);
+  const last = cut.charCodeAt(cut.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
+}
+
+/**
+ * Parse a client presence text frame; null if it isn't one. Every field is
+ * bounded: a presence is copied to every socket in the vault, so one huge
+ * field would be multiplied by the number of people connected.
+ */
 export function parsePresence(text: string): PresenceFrame | null {
   let v: unknown;
   try {
@@ -316,10 +333,17 @@ export function parsePresence(text: string): PresenceFrame | null {
   if (typeof o.name !== "string" || typeof o.color !== "string" || typeof o.status !== "string") {
     return null;
   }
+  if (
+    o.color.length > PRESENCE_FIELD_MAX ||
+    o.status.length > PRESENCE_FIELD_MAX ||
+    (typeof o.docId === "string" && o.docId.length > PRESENCE_FIELD_MAX)
+  ) {
+    return null;
+  }
   return {
     t: "presence",
     docId: (o.docId as string | null) ?? null,
-    name: o.name,
+    name: clip(o.name, PRESENCE_NAME_MAX),
     color: o.color,
     status: o.status,
     ...(typeof o.moment === "string" && MOMENT_RE.test(o.moment) ? { moment: o.moment } : {}),
@@ -456,9 +480,15 @@ export function encodeVoiceFrame(header: VoiceHeader, audio: Uint8Array): Uint8A
 
 /** Decode a voice frame; null for anything malformed or not a voice frame.
  *  Never throws — this parses bytes straight off a socket. */
+/** A voice header is a few short fields; anything longer is not one. */
+export const MAX_VOICE_HEADER_BYTES = 1024;
+const MAX_VOICE_STREAM_ID = 128;
+const MAX_VOICE_FORMAT = 32;
+
 export function decodeVoiceFrame(bytes: Uint8Array): VoiceFrame | null {
   if (bytes.length < 3 || bytes[0] !== VOICE_FRAME) return null;
   const hLen = (bytes[1] << 8) | bytes[2];
+  if (hLen > MAX_VOICE_HEADER_BYTES) return null;
   if (bytes.length < 3 + hLen) return null;
   let header: unknown;
   try {
@@ -470,10 +500,13 @@ export function decodeVoiceFrame(bytes: Uint8Array): VoiceFrame | null {
   const h = header as Record<string, unknown>;
   // `s` and `n` are the two fields the relay and the receiver both rely on;
   // everything else is optional metadata that may legitimately be absent.
-  if (typeof h.s !== "string" || !h.s) return null;
+  if (typeof h.s !== "string" || !h.s || h.s.length > MAX_VOICE_STREAM_ID) return null;
+  if (h.fmt !== undefined && (typeof h.fmt !== "string" || h.fmt.length > MAX_VOICE_FORMAT)) return null;
   if (typeof h.n !== "number" || !Number.isInteger(h.n) || h.n < 0) return null;
   const audio = bytes.subarray(3 + hLen);
   if (audio.length > MAX_VOICE_CHUNK_BYTES) return null;
+  // Only the closing frame of a transmission may carry no audio.
+  if (audio.length === 0 && h.f !== 1) return null;
   return {
     header: {
       s: h.s,

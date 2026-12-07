@@ -5,20 +5,24 @@ import { bearer, mcp, organization } from "better-auth/plugins";
 import { clearPasswordWrap, hashPassword, verifyPassword } from "./login-pepper.js";
 import pg from "pg";
 import { config } from "../config.js";
-import { workMem } from "../db/pool.js";
+import { pool as appPool, workMem } from "../db/pool.js";
+import { revokeUserOAuthGrants } from "../mcp/oauth-token-endpoint.js";
+import { dropMicrosoftAfterReset, dropUnprovenWaysIn } from "./address-proof.js";
 import { BRAND_NAME } from "../brand.js";
 import { canAddMember, canCreateOrganization } from "../billing/entitlements.js";
-import { checkInviteSeat, checkJoinSeat, seatRefusalBody, teamModel, type SeatRefusal } from "../billing/plan.js";
+import { checkInviteSeat, checkJoinSeat, seatRefusalBody, teamModel, undoJoinOverSeatCap, type SeatRefusal } from "../billing/plan.js";
 import { ensureAccountForOrg } from "../billing/accounts.js";
 import { onMembershipTrimmed } from "../billing/lapse.js";
 import { forgetMemberKeys } from "../crypto/member-keys.js";
 import { announceMemberJoined, announceMemberRemoved, announceOrgChanged } from "../sync/member-events.js";
 import { dispatchMail, emailEnabled } from "../email/mailer.js";
 import { verifyEmailEmail } from "../email/templates.js";
+import { verificationMailThrottle } from "../email/send-throttle.js";
 import { clearThrottle } from "./signin-throttle.js";
 import { isAgent } from "../agents/identity.js";
 import { isValidVaultIcon } from "./vault-icon.js";
 import { isValidProfileImage } from "./profile-image.js";
+import { cleanName, isValidName } from "./names.js";
 import { microsoftUserFields, type MicrosoftClaims } from "./microsoft-profile.js";
 import { hasExpiryNotice } from "../invitations/expiries.js";
 import { invitationActivityChanged } from "../invitations/sweep.js";
@@ -141,6 +145,12 @@ async function hasPendingInvitation(organizationId: string, email: string): Prom
   return rows.length > 0;
 }
 
+/** The roles an invitation may carry: exactly "member" or "admin". */
+function refuseUnlessInviteRole(role: unknown): void {
+  if (role === "member" || role === "admin") return;
+  throw new APIError("BAD_REQUEST", { message: "invalid_role", error: "invalid_role" });
+}
+
 export const auth = betterAuth({
   appName: BRAND_NAME,
   database: authPool,
@@ -217,6 +227,13 @@ export const auth = betterAuth({
       await clearPasswordWrap(user.id).catch((err: unknown) =>
         console.error(`[auth] clearing the password wrap after a reset failed: ${(err as Error).name}`),
       );
+      // AI connectors set up with the old password stop too.
+      await revokeUserOAuthGrants(appPool, user.id).catch((err: unknown) =>
+        console.error(`[auth] disconnecting AI connectors after a reset failed: ${(err as Error).name}`),
+      );
+      await dropMicrosoftAfterReset(appPool, user.id).catch((err: unknown) =>
+        console.error(`[auth] removing a Microsoft sign-in after a reset failed: ${(err as Error).name}`),
+      );
     },
   },
   ...(mailerOn
@@ -230,6 +247,11 @@ export const auth = betterAuth({
             const url = `${config.betterAuthUrl}/api/auth/verify-email?token=${encodeURIComponent(
               token,
             )}&callbackURL=${encodeURIComponent(callback)}`;
+            // A few a day per address: the resend route needs no sign-in.
+            if (!verificationMailThrottle.take(user.email.trim().toLowerCase())) {
+              console.warn("[email] verification mail skipped: too many for one address today");
+              return;
+            }
             dispatchMail("email verification", verifyEmailEmail({ to: user.email, url }));
           },
         },
@@ -261,10 +283,10 @@ export const auth = betterAuth({
       // The check exists to stop this: with no verification at sign-up, someone
       // can register an address they don't own, and linking then joins the real
       // owner to the squatter's account instead of locking them out. We accept
-      // that here because the squat is already possible without linking, and
-      // because Google having verified the address is the strongest signal we
-      // have. The real fix is email verification at sign-up — until that ships,
-      // this is a knowingly-taken trade, not an oversight.
+      // that here because Google (or Microsoft vouching) having verified the
+      // address is the strongest signal we have, and the link no longer keeps
+      // the squatter in: joining an account whose address was never confirmed
+      // removes its other ways in first (databaseHooks.account, address-proof.ts).
       requireLocalEmailVerified: false,
     },
     // Desktop OAuth runs the Google consent in the system browser while the app
@@ -305,7 +327,27 @@ export const auth = betterAuth({
         },
       },
     },
+    // A provider joined to an account whose address was never confirmed: the
+    // ways in whoever made that account set up go (auth/address-proof.ts).
+    account: {
+      create: {
+        before: async (account) => {
+          await dropUnprovenWaysIn(appPool, account.userId, account.providerId);
+        },
+      },
+    },
     user: {
+      // Sign-up (by password or a provider) is checked like an update, but a
+      // bad picture or name is cleaned rather than refused: a provider's photo
+      // must never stop someone signing in.
+      create: {
+        before: async (user) => {
+          const image = isValidProfileImage(user.image) ? user.image : null;
+          const name = isValidName(user.name) ? user.name : cleanName(user.name);
+          if (image === user.image && name === user.name) return;
+          return { data: { ...user, image, name } };
+        },
+      },
       update: {
         before: async (user) => {
           if ("image" in user && !isValidProfileImage(user.image)) {
@@ -313,6 +355,9 @@ export const auth = betterAuth({
               message: "invalid_profile_image",
               error: "invalid_profile_image",
             });
+          }
+          if ("name" in user && !isValidName(user.name)) {
+            throw new APIError("BAD_REQUEST", { message: "invalid_name", error: "invalid_name" });
           }
         },
       },
@@ -359,6 +404,9 @@ export const auth = betterAuth({
               error: "invalid_vault_icon",
             });
           }
+          if ("name" in organization && !isValidName(organization.name)) {
+            throw new APIError("BAD_REQUEST", { message: "invalid_vault_name", error: "invalid_vault_name" });
+          }
         },
         // Publish the new name/icon on the vault channel so other members'
         // switchers update live instead of on their next re-list (#306).
@@ -375,6 +423,9 @@ export const auth = betterAuth({
               message: "invalid_vault_icon",
               error: "invalid_vault_icon",
             });
+          }
+          if (!isValidName(data.organization.name)) {
+            throw new APIError("BAD_REQUEST", { message: "invalid_vault_name", error: "invalid_vault_name" });
           }
           const { allowed, limit } = await canCreateOrganization(data.user.id);
           if (!allowed) {
@@ -400,6 +451,10 @@ export const auth = betterAuth({
           }
         },
         beforeCreateInvitation: async (data) => {
+          // Only plain roles. Better Auth accepts a comma list ("admin, owner")
+          // and checks "only an owner may invite an owner" on the untrimmed
+          // parts, so a padded list let an admin create an owner.
+          refuseUnlessInviteRole(data.invitation.role);
           // A re-invite replaces a pending row rather than adding a seat, so it
           // must pass even at the cap — otherwise a full free vault could never
           // re-send a lost invitation.
@@ -423,6 +478,8 @@ export const auth = betterAuth({
         // Hard gate at acceptance (team model only; vault mode never gated it):
         // members + 1 must fit, and someone already on the account takes no seat.
         beforeAcceptInvitation: async (data) => {
+          // An invitation written before the check above never makes an owner.
+          refuseUnlessInviteRole(data.invitation.role);
           if (!teamModel()) return;
           const refused = await checkJoinSeat(authPool, data.organization.id, {
             userId: data.user.id,
@@ -495,6 +552,10 @@ export const auth = betterAuth({
         },
         afterAcceptInvitation: async (data) => {
           await attributeMembershipEvent(data.member.id, "insert", data.user.id);
+          // People accepting at the same moment each passed the check before
+          // the insert: asked again now, under the account's lock.
+          const over = await undoJoinOverSeatCap(authPool, data.organization.id, data.user.id, data.invitation.id);
+          if (over) throw seatError(over);
           // Accepting does NOT confirm the address: whoever owns a vault holds
           // its invitation ids, so anyone could invite an address they typed
           // and accept it. The vault key the link carries is reached through
