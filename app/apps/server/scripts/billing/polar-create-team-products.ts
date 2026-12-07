@@ -21,6 +21,7 @@ import "dotenv/config";
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Polar } from "@polar-sh/sdk";
+import { HTTPClient } from "@polar-sh/sdk/lib/http.js";
 import type { Product } from "@polar-sh/sdk/models/components/product.js";
 import type { ProductCreateRecurring } from "@polar-sh/sdk/models/components/productcreaterecurring.js";
 
@@ -50,7 +51,11 @@ if (!token) {
   console.error("POLAR_ACCESS_TOKEN is not set.");
   process.exit(2);
 }
-const polar = new Polar({ accessToken: token, server: SERVER });
+// Same API version as src/billing/polar.ts POLAR_API_VERSION.
+const httpClient = new HTTPClient().addHook("beforeRequest", (req) => {
+  req.headers.set("polar-version", "2026-10");
+});
+const polar = new Polar({ accessToken: token, server: SERVER, httpClient });
 
 type Spec = { envKey: string; body: ProductCreateRecurring };
 const SPECS: Spec[] = [
