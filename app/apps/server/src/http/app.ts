@@ -9,6 +9,7 @@ import { NOTES_WITH_STATE_FEATURE } from "../registry/seed-on-register.js";
 import { FOLDER_CYCLE_FEATURE, FOLDER_DELETE_IF_EMPTY_FEATURE, FOLDER_SWAP_FEATURE } from "../registry/tree-ops.js";
 import { BOOTSTRAP_ONLY_FEATURE } from "./routes/bootstrap.js";
 import { compress } from "hono/compress";
+import { notModified } from "./not-modified.js";
 import { cors } from "hono/cors";
 import { requestBodyLimit } from "./body-limits.js";
 import { oAuthDiscoveryMetadata, oAuthProtectedResourceMetadata } from "better-auth/plugins";
@@ -380,6 +381,10 @@ export function createApp(given: AppDeps): Hono {
     if (c.req.path.startsWith("/api/blobs/")) return next();
     return compressor(c, next);
   });
+
+  // Inside compression, so the hash is of the plain JSON and a 304 has no body
+  // to compress (http/not-modified.ts).
+  app.use("/api/*", notModified());
 
   // `features`: what this server accepts beyond the base protocol, so a desktop
   // can pick a path with one call per server URL instead of wasting a chunk on
