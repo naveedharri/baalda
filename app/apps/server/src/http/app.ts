@@ -1,4 +1,6 @@
 import { getSession } from "./session.js";
+import { bumpVaultSetGeneration } from "../permissions/set-builds.js";
+import { heavyAdmission } from "./admission.js";
 import { auditRequestActor, attributeMembershipEvent } from "../audit/access.js";
 import { accessAuditRoutes } from "./routes/access-audit.js";
 import { Hono } from "hono";
@@ -254,7 +256,22 @@ function isManagedService(): boolean {
   }
 }
 
-export function createApp(deps: AppDeps): Hono {
+export function createApp(given: AppDeps): Hono {
+  // Every access or structure change a route reports moves the vault's
+  // readable-set generation first, whatever the caller wired behind it
+  // (`permissions/set-builds.ts`): a set built before the change is never
+  // joined or reused after it.
+  const deps: AppDeps = {
+    ...given,
+    onAclChanged: (vaultId, users) => {
+      bumpVaultSetGeneration(vaultId);
+      given.onAclChanged(vaultId, users);
+    },
+    onRegistryChanged: (vaultId, originId) => {
+      bumpVaultSetGeneration(vaultId);
+      given.onRegistryChanged(vaultId, originId);
+    },
+  };
   const app = new Hono();
 
   // CORS must run before any route (incl. Better Auth) so cross-origin browser
@@ -306,11 +323,18 @@ export function createApp(deps: AppDeps): Hono {
         "X-Baalda-Bytes",
         "ETag",
       ],
+      // Lets the webview reuse a preflight instead of sending an OPTIONS before
+      // every call: without it half of all requests were preflights. Browsers
+      // cap it (WebKit 10 min, Chromium 2 h); the answer never varies by user.
+      maxAge: 7200,
     }),
   );
 
   // Every request body is bounded before a route reads it (http/body-limits.ts).
   app.use("*", requestBodyLimit());
+
+  // Listings and MCP calls take turns once many run at once (http/admission.ts).
+  app.use("/api/*", heavyAdmission());
 
   // Baseline safety headers on everything this server answers, where a route
   // did not set its own: no type sniffing, no address of our pages (a reset

@@ -94,11 +94,72 @@ export async function createMcpToken(
   };
 }
 
+// ── usage stamps, written in batches ───────────────────────────────────────
+// Every MCP request stamped `last_used_at` and every tool call bumped
+// `use_count`: two row updates per call (over 6M in production, each a dead
+// row to vacuum). They are gathered here and written together every
+// {@link MCP_USAGE_FLUSH_MS}; every reader of these columns in this process
+// flushes first, so what it shows is exact.
+
+export const MCP_USAGE_FLUSH_MS = 30_000;
+
+interface PendingUse {
+  /** ms of the latest request, when there was one to stamp. */
+  usedAt: number | null;
+  client: string | null;
+  count: number;
+}
+
+const pendingUse = new Map<string, PendingUse>();
+let usageTimer: ReturnType<typeof setTimeout> | null = null;
+
+function noteUse(tokenId: string, use: Partial<PendingUse>, db: Queryable): void {
+  const cur = pendingUse.get(tokenId) ?? { usedAt: null, client: null, count: 0 };
+  if (use.usedAt != null) cur.usedAt = Math.max(cur.usedAt ?? 0, use.usedAt);
+  if (use.client) cur.client = use.client;
+  cur.count += use.count ?? 0;
+  pendingUse.set(tokenId, cur);
+  if (!usageTimer) {
+    usageTimer = setTimeout(() => {
+      usageTimer = null;
+      void flushMcpTokenUsage(db);
+    }, MCP_USAGE_FLUSH_MS);
+    usageTimer.unref?.();
+  }
+}
+
+/** Write every gathered stamp and count now (one statement). Never throws. */
+export async function flushMcpTokenUsage(db: Queryable = defaultPool): Promise<void> {
+  if (pendingUse.size === 0) return;
+  const batch = [...pendingUse.entries()];
+  pendingUse.clear();
+  try {
+    await db.query(
+      `UPDATE mcp_tokens t
+          SET last_used_at = CASE WHEN u.used_at IS NULL THEN t.last_used_at
+                                  ELSE GREATEST(coalesce(t.last_used_at, '-infinity'), to_timestamp(u.used_at / 1000.0)) END,
+              last_client = COALESCE(u.client, t.last_client),
+              use_count = t.use_count + u.n
+         FROM unnest($1::text[], $2::float8[], $3::text[], $4::int[]) AS u(id, used_at, client, n)
+        WHERE t.id = u.id`,
+      [
+        batch.map(([id]) => id),
+        batch.map(([, u]) => u.usedAt),
+        batch.map(([, u]) => u.client),
+        batch.map(([, u]) => u.count),
+      ],
+    );
+  } catch {
+    // Best effort, as the per-call writes were: a lost stamp is a display value.
+  }
+}
+
 /** List a user's tokens for one vault (never returns hashes). */
 export async function listMcpTokens(
   auth: McpAuth,
   db: Queryable = defaultPool,
 ): Promise<McpTokenRow[]> {
+  await flushMcpTokenUsage(db);
   const { rows } = await db.query<{
     id: string;
     name: string;
@@ -179,10 +240,7 @@ export async function verifyMcpToken(
   // bumped here — that happens per tools/call via bumpMcpTokenUsage so the count
   // reflects real work, not initialize/tools-list handshakes.
   const client = meta?.client ? meta.client.slice(0, CLIENT_MAX) : null;
-  db.query(
-    "UPDATE mcp_tokens SET last_used_at = now(), last_client = COALESCE($2, last_client) WHERE id = $1",
-    [row.id, client],
-  ).catch(() => {});
+  noteUse(row.id, { usedAt: Date.now(), client }, db);
 
   const auth: McpAuth = { userId: row.user_id, organizationId: row.organization_id, tokenId: row.id };
   if (vaultKeysEnabled()) {
@@ -203,8 +261,5 @@ export function bumpMcpTokenUsage(
   db: Queryable = defaultPool,
 ): void {
   if (count <= 0) return;
-  db.query("UPDATE mcp_tokens SET use_count = use_count + $2 WHERE id = $1", [
-    tokenId,
-    count,
-  ]).catch(() => {});
+  noteUse(tokenId, { count }, db);
 }

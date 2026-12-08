@@ -168,7 +168,8 @@ export async function readVaultStructure(
 
 export interface CaptureCheckpointOptions {
   db: Queryable;
-  docWriter: Pick<DocWriter, "peekContent">;
+  /** With `isLive` (the production writer), unchanged notes reuse the previous checkpoint's text. */
+  docWriter: Pick<DocWriter, "peekContent"> & Partial<Pick<DocWriter, "isLive">>;
   vaultId: string;
   kind: CheckpointKind;
   label?: string | null;
@@ -189,6 +190,64 @@ export interface CaptureCheckpointOptions {
    * transaction, where the sweep's row locks would be held until the end.
    */
   gcTexts?: boolean;
+}
+
+/** Notes whose history markers are read per query during a capture. */
+const MARKER_CHUNK = 2000;
+
+/**
+ * Where each note's stored history stands: its newest log row, and its
+ * snapshot's absorbed seq and write time. Any write, compaction or reset moves
+ * it (a reset rewrites the snapshot's time and empties the log). `null` = no
+ * stored history at all, which is when `peekContent` answers null too.
+ */
+export async function historyMarkers(db: Queryable, docIds: string[]): Promise<Map<string, string | null>> {
+  const { rows } = await db.query<{ id: string; upd: string | null; seq: string | null; snap_at: string | null; has_snap: boolean }>(
+    `SELECT i.id,
+            (SELECT max(u.id) FROM doc_updates u WHERE u.doc_id = i.id)::text AS upd,
+            s.seq::text AS seq,
+            to_char(s.updated_at AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISSUS') AS snap_at,
+            s.doc_id IS NOT NULL AS has_snap
+       FROM unnest($1::text[]) AS i(id)
+       LEFT JOIN doc_snapshots s ON s.doc_id = i.id`,
+    [docIds],
+  );
+  const out = new Map<string, string | null>();
+  for (const r of rows) {
+    out.set(r.id, !r.has_snap && r.upd === null ? null : `u${r.upd ?? "-"}/s${r.seq ?? "-"}/t${r.snap_at ?? "-"}`);
+  }
+  return out;
+}
+
+/** The vault's newest checkpoint before `exceptId` (the one being written). */
+async function previousCheckpointId(db: Queryable, vaultId: string, exceptId: string): Promise<string | null> {
+  const { rows } = await db.query<{ id: string }>(
+    `SELECT id FROM vault_checkpoints
+      WHERE vault_id = $1 AND id <> $2
+      ORDER BY created_at DESC
+      LIMIT 1`,
+    [vaultId, exceptId],
+  );
+  return rows[0]?.id ?? null;
+}
+
+/** Docs of `chunk` the previous checkpoint stored at the SAME marker, with a text still on file. */
+async function reusableTexts(
+  db: Queryable,
+  previousId: string,
+  chunk: string[],
+  markers: Map<string, string | null>,
+): Promise<Map<string, string>> {
+  const { rows } = await db.query<{ doc_id: string; sha256: string; marker: string }>(
+    `SELECT d.doc_id, d.sha256, d.marker
+       FROM vault_checkpoint_docs d
+      WHERE d.checkpoint_id = $1 AND d.doc_id = ANY($2::text[]) AND d.marker IS NOT NULL
+        AND EXISTS (SELECT 1 FROM note_texts t WHERE t.doc_id = d.doc_id AND t.sha256 = d.sha256)`,
+    [previousId, chunk],
+  );
+  const out = new Map<string, string>();
+  for (const r of rows) if (markers.get(r.doc_id) === r.marker) out.set(r.doc_id, r.sha256);
+  return out;
 }
 
 /**
@@ -231,20 +290,33 @@ async function captureCheckpointKeyed(
 ): Promise<{ id: string; noteCount: number; carriedPreShrink: number; structureOnly: number; blobCount: number }> {
   const { db, vaultId } = opts;
   const startedAt = Date.now();
-  const structure = await readVaultStructure(db, vaultId);
   const id = randomUUID();
-  const preShrink = await recentPreShrinkTexts(
-    db,
-    structure.notes.map((n) => n.id),
-    vaultId,
-    crypto,
-  );
+  const preShrink = await recentPreShrinkTexts(db, vaultId, crypto);
   const carried: string[] = [];
+  // The structure is built by Postgres, in one statement: never read into this
+  // process (2026-12 load test: a 717k-note, 2.7M-folder vault is hundreds of
+  // MB as objects plus its JSON text). Same rows and order as
+  // `readVaultStructure`, so the same jsonb.
   await db.query(
     `INSERT INTO vault_checkpoints (id, vault_id, kind, label, created_by, structure)
-     VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
-    [id, vaultId, opts.kind, opts.label ?? null, opts.createdBy ?? null, JSON.stringify(structure)],
+     SELECT $1, $2, $3, $4, $5, jsonb_build_object(
+       'notes', coalesce((
+         SELECT jsonb_agg(jsonb_build_object('id', n.id, 'rel_path', n.rel_path, 'folder_id', n.folder_id, 'title', n.title)
+                          ORDER BY n.rel_path)
+           FROM notes n WHERE n.vault_id = $2 AND n.deleted_at IS NULL), '[]'::jsonb),
+       'folders', coalesce((
+         SELECT jsonb_agg(jsonb_build_object('id', f.id, 'parent_id', f.parent_id, 'name', f.name, 'path', f.path, 'sort', f.sort)
+                          ORDER BY f.path)
+           FROM folders f WHERE f.vault_id = $2), '[]'::jsonb))`,
+    [id, vaultId, opts.kind, opts.label ?? null, opts.createdBy ?? null],
   );
+  const { rows: idRows } = await db.query<{ ids: string[] | null }>(
+    `SELECT array_agg(e->>'id' ORDER BY ord) AS ids
+       FROM vault_checkpoints c, jsonb_array_elements(c.structure->'notes') WITH ORDINALITY AS x(e, ord)
+      WHERE c.id = $1`,
+    [id],
+  );
+  const noteIds = idRows[0]?.ids ?? [];
 
   let noteCount = 0;
   // Counted, not logged per note. Both of these are ORDINARY for a large vault
@@ -259,48 +331,94 @@ async function captureCheckpointKeyed(
   const skippedEmpty: string[] = [];
   const skippedOversized: string[] = [];
   const SAMPLE = 5;
-  for (const note of structure.notes) {
-    const raw = await opts.docWriter.peekContent(vaultId, note.id, crypto);
-    // NUL would abort the whole checkpoint transaction (see `pgText`).
-    const content = raw == null ? null : pgText(raw);
-    // `null` = the server has never seen this note's content (registered, but
-    // its CRDT is still on its way up from a freshly-synced client). Recording
-    // "" for it would make a later revert bulldoze the real text — the exact
-    // data-loss this feature exists to prevent. Structure keeps the note; the
-    // revert leaves its content alone.
-    if (content == null) {
-      if (skippedEmpty.length < SAMPLE) skippedEmpty.push(note.id);
-      emptyCount++;
-      continue;
+  // Incremental (2026-12 load test): a note whose stored history has not
+  // moved since the previous checkpoint keeps that checkpoint's text, so a
+  // day's capture reads only the notes that changed instead of every note of
+  // the vault (717k loads a day for the largest vault at 10×). Only with a
+  // writer whose content IS the database (`isLive`): a live note's text may
+  // be ahead of its rows, so it is always read, and never marked for reuse.
+  const incremental = typeof opts.docWriter.isLive === "function";
+  const previousId = incremental ? await previousCheckpointId(db, vaultId, id) : null;
+  for (let at = 0; at < noteIds.length; at += MARKER_CHUNK) {
+    const chunk = noteIds.slice(at, at + MARKER_CHUNK);
+    const markers = incremental ? await historyMarkers(db, chunk) : null;
+    const reusable = markers && previousId ? await reusableTexts(db, previousId, chunk, markers) : new Map<string, string>();
+    const reused: { docId: string; sha: string; marker: string }[] = [];
+    for (const docId of chunk) {
+      const marker = markers?.get(docId);
+      const live = incremental && opts.docWriter.isLive!(vaultId, docId);
+      const previousSha = reusable.get(docId);
+      if (previousSha && marker && !live && !preShrink.has(docId)) {
+        reused.push({ docId, sha: previousSha, marker });
+        continue;
+      }
+      // No stored history and not live: exactly the `null` peekContent gives.
+      const raw = marker === null && !live ? null : await opts.docWriter.peekContent(vaultId, docId, crypto);
+      // NUL would abort the whole checkpoint transaction (see `pgText`).
+      const content = raw == null ? null : pgText(raw);
+      // `null` = the server has never seen this note's content (registered, but
+      // its CRDT is still on its way up from a freshly-synced client). Recording
+      // "" for it would make a later revert bulldoze the real text — the exact
+      // data-loss this feature exists to prevent. Structure keeps the note; the
+      // revert leaves its content alone.
+      if (content == null) {
+        if (skippedEmpty.length < SAMPLE) skippedEmpty.push(docId);
+        emptyCount++;
+        continue;
+      }
+      // A note emptied by a recent sharp shrink is checkpointed as it stood
+      // BEFORE the shrink (#254): the overdue daily checkpoint is typically
+      // triggered by the very write that emptied it, and storing the wiped body
+      // made the newest checkpoint useless for undoing exactly that damage,
+      // while rotation aged out the older ones that still had the text.
+      let body = content;
+      const before = preShrink.get(docId);
+      let carriedHere = false;
+      if (before != null && isSharpShrink(before, content)) {
+        body = before;
+        carried.push(docId);
+        carriedHere = true;
+      }
+      if (Buffer.byteLength(body, "utf8") > MAX_CHECKPOINT_DOC_BYTES) {
+        if (skippedOversized.length < SAMPLE) skippedOversized.push(docId);
+        oversizedCount++;
+        continue;
+      }
+      // Content-addressed (#264): an unchanged note costs this checkpoint one
+      // narrow reference row, no text. Text first, reference second: the order
+      // the `note_texts` sweep's grace relies on.
+      const sha = sha256Hex(body);
+      await storeNoteText(db, { vaultId, docId, sha, content: body }, crypto);
+      // The marker was read BEFORE the text, so a write landing in between
+      // leaves a marker older than the text: the next capture reads it again.
+      // A carried pre-shrink body is not what the history says: never reused.
+      const keep = marker && !live && !carriedHere ? marker : null;
+      await db.query(
+        `INSERT INTO vault_checkpoint_docs (checkpoint_id, doc_id, sha256, content, marker)
+         VALUES ($1, $2, $3, NULL, $4)
+         ON CONFLICT (checkpoint_id, doc_id) DO NOTHING`,
+        [id, docId, sha, keep],
+      );
+      noteCount++;
     }
-    // A note emptied by a recent sharp shrink is checkpointed as it stood
-    // BEFORE the shrink (#254): the overdue daily checkpoint is typically
-    // triggered by the very write that emptied it, and storing the wiped body
-    // made the newest checkpoint useless for undoing exactly that damage,
-    // while rotation aged out the older ones that still had the text.
-    let body = content;
-    const before = preShrink.get(note.id);
-    if (before != null && isSharpShrink(before, content)) {
-      body = before;
-      carried.push(note.id);
+    if (reused.length > 0) {
+      // The texts are the previous checkpoint's, still referenced by it; their
+      // `last_ref_at` is renewed first, as `storeNoteText` would.
+      await db.query(
+        `UPDATE note_texts t SET last_ref_at = now()
+           FROM unnest($1::text[], $2::text[]) AS r(doc_id, sha256)
+          WHERE t.doc_id = r.doc_id AND t.sha256 = r.sha256`,
+        [reused.map((r) => r.docId), reused.map((r) => r.sha)],
+      );
+      await db.query(
+        `INSERT INTO vault_checkpoint_docs (checkpoint_id, doc_id, sha256, content, marker)
+         SELECT $1, r.doc_id, r.sha256, NULL, r.marker
+           FROM unnest($2::text[], $3::text[], $4::text[]) AS r(doc_id, sha256, marker)
+         ON CONFLICT (checkpoint_id, doc_id) DO NOTHING`,
+        [id, reused.map((r) => r.docId), reused.map((r) => r.sha), reused.map((r) => r.marker)],
+      );
+      noteCount += reused.length;
     }
-    if (Buffer.byteLength(body, "utf8") > MAX_CHECKPOINT_DOC_BYTES) {
-      if (skippedOversized.length < SAMPLE) skippedOversized.push(note.id);
-      oversizedCount++;
-      continue;
-    }
-    // Content-addressed (#264): an unchanged note costs this checkpoint one
-    // narrow reference row, no text. Text first, reference second: the order
-    // the `note_texts` sweep's grace relies on.
-    const sha = sha256Hex(body);
-    await storeNoteText(db, { vaultId, docId: note.id, sha, content: body }, crypto);
-    await db.query(
-      `INSERT INTO vault_checkpoint_docs (checkpoint_id, doc_id, sha256, content)
-       VALUES ($1, $2, $3, NULL)
-       ON CONFLICT (checkpoint_id, doc_id) DO NOTHING`,
-      [id, note.id, sha],
-    );
-    noteCount++;
   }
 
   const blobs = await captureCheckpointBlobs(db, vaultId, id, opts.blobMaxPostgresBytes);
@@ -327,7 +445,7 @@ async function captureCheckpointKeyed(
       parts.push(`${oversizedCount} oversized (${sample(skippedOversized, oversizedCount)})`);
     }
     console.warn(
-      `[checkpoints] vault ${vaultId}: captured ${noteCount}/${structure.notes.length} notes; ` +
+      `[checkpoints] vault ${vaultId}: captured ${noteCount}/${noteIds.length} notes; ` +
         `structure-only for ${parts.join(", ")}`,
     );
   }
@@ -339,7 +457,7 @@ async function captureCheckpointKeyed(
   inc("checkpoint.docs.structureOnly", emptyCount);
   inc("checkpoint.docs.oversized", oversizedCount);
   console.info(
-    `[checkpoint] vault=${vaultId} kind=${opts.kind} notes=${structure.notes.length} text=${noteCount} ` +
+    `[checkpoint] vault=${vaultId} kind=${opts.kind} notes=${noteIds.length} text=${noteCount} ` +
       `structureOnly=${emptyCount} oversized=${oversizedCount} carriedPreShrink=${carried.length} ` +
       `blobs=${blobs.pinned} ms=${Date.now() - startedAt}`,
   );
@@ -624,20 +742,20 @@ async function topUpWith(
  */
 async function recentPreShrinkTexts(
   db: Queryable,
-  docIds: string[],
   vaultId: string,
   crypto: DocCrypto | undefined,
 ): Promise<Map<string, string>> {
   const out = new Map<string, string>();
-  if (docIds.length === 0) return out;
+  // By vault (`note_versions_pre_shrink_idx`), not by every note id: only the
+  // vault's notes are ever looked up in the map.
   const { rows } = await db.query<{ doc_id: string; content: string | null; content_enc: Buffer | null; sha256: string }>(
     `SELECT DISTINCT ON (v.doc_id) v.doc_id, v.sha256, ${VERSION_CONTENT} AS content,
             ${VERSION_CONTENT_ENC} AS content_enc
        FROM note_versions v ${VERSION_TEXT_JOIN}
-      WHERE v.doc_id = ANY($1::text[]) AND v.cause = 'pre-shrink'
+      WHERE v.vault_id = $1 AND v.cause = 'pre-shrink'
         AND v.created_at > now() - ($2::bigint * interval '1 millisecond')
       ORDER BY v.doc_id, v.id DESC`,
-    [docIds, CHECKPOINT_SHRINK_CARRY_MS],
+    [vaultId, CHECKPOINT_SHRINK_CARRY_MS],
   );
   for (const r of rows) {
     const text = resolveText(r, { vaultId, docId: r.doc_id, sha: r.sha256 }, crypto);

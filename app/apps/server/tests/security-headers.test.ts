@@ -34,4 +34,13 @@ describe("security headers", () => {
     });
     expect(res.headers.get("access-control-allow-origin")).toBe("tauri://localhost");
   });
+
+  it("a preflight may be reused: the webview need not ask before every call", async () => {
+    const res = await app.request("/api/vaults/x/keys/mine", {
+      method: "OPTIONS",
+      headers: { origin: "tauri://localhost", "access-control-request-method": "GET", "access-control-request-headers": "authorization,x-baalda-version" },
+    });
+    expect(res.status).toBe(204);
+    expect(res.headers.get("access-control-max-age")).toBe("7200");
+  });
 });

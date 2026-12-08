@@ -13,8 +13,11 @@ import {
   decodePage,
   encodePage,
   pageMatchCount,
+  markSearchPagesDirty,
   refreshSearchPages,
   resetSearchPageChecks,
+  SEARCH_PAGES_CHECK_GAP_MS,
+  SEARCH_PAGES_IDLE_CHECK_MS,
   vocabMasks,
 } from "../src/index/search-pages.js";
 import { makeVkCheck } from "../src/crypto/vk-check.js";
@@ -161,6 +164,45 @@ describe("search pages (keyed vaults)", () => {
     expect(await pageCount()).toBe(0);
     expect(await refreshSearchPages(crypto, "note", pool, { force: true })).toBe("built");
     expect(await pageCount()).toBe(1);
+  });
+
+  it("an idle vault skips the exact check until the idle gap; a write brings it back at the next check", async () => {
+    const spy = vi.spyOn(pool, "query");
+    const exactChecks = () => spy.mock.calls.filter(([sql]) => typeof sql === "string" && sql.includes("AS fresh")).length;
+    const t0 = 10_000_000;
+    expect(await refreshSearchPages(crypto, "note", pool, { now: t0 })).toBe("small");
+    expect(exactChecks()).toBe(1);
+    // Past the 2-minute gap, nothing written: no exact check.
+    expect(await refreshSearchPages(crypto, "note", pool, { now: t0 + SEARCH_PAGES_CHECK_GAP_MS + 1 })).toBe("waiting");
+    expect(exactChecks()).toBe(1);
+    // A note is re-indexed: the next check past the gap runs the exact query.
+    const release = vaultKeyCache.acquire(vaultId, crypto.key, 1);
+    await indexDoc(docIds[3]);
+    release();
+    expect(await refreshSearchPages(crypto, "note", pool, { now: t0 + 2 * SEARCH_PAGES_CHECK_GAP_MS + 2 })).toBe("small");
+    expect(exactChecks()).toBe(2);
+    // Idle again: skipped until the idle gap has passed, then checked once.
+    expect(await refreshSearchPages(crypto, "note", pool, { now: t0 + 3 * SEARCH_PAGES_CHECK_GAP_MS + 3 })).toBe("waiting");
+    expect(exactChecks()).toBe(2);
+    expect(await refreshSearchPages(crypto, "note", pool, { now: t0 + 2 * SEARCH_PAGES_CHECK_GAP_MS + 2 + SEARCH_PAGES_IDLE_CHECK_MS })).toBe("small");
+    expect(exactChecks()).toBe(3);
+    spy.mockRestore();
+  });
+
+  it("a file's text written marks the file pages, not the note pages", async () => {
+    const spy = vi.spyOn(pool, "query");
+    const exact = (kind: string) =>
+      spy.mock.calls.filter(([sql, params]) => typeof sql === "string" && sql.includes("AS fresh") && (params as unknown[])?.[1] === kind).length;
+    const t0 = 20_000_000;
+    await refreshSearchPages(crypto, "note", pool, { now: t0 });
+    await refreshSearchPages(crypto, "file", pool, { now: t0 });
+    markSearchPagesDirty(vaultId, "file");
+    const later = t0 + SEARCH_PAGES_CHECK_GAP_MS + 1;
+    await refreshSearchPages(crypto, "note", pool, { now: later });
+    await refreshSearchPages(crypto, "file", pool, { now: later });
+    expect(exact("note")).toBe(1);
+    expect(exact("file")).toBe(2);
+    spy.mockRestore();
   });
 
   it("page token matching equals keywordMatchCount, past 32 query tokens too", () => {

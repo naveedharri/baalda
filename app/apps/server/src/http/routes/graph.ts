@@ -152,6 +152,7 @@ graphRoutes.get("/vaults/:vaultId/search", async (c) => {
     k,
     readableDocIds: readable,
     vaultWideReader: wholeVault,
+    everyLiveDoc: wholeVault,
     crypto: docCryptoOf(vaultId, vkr),
   });
 

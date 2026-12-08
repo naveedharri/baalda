@@ -23,7 +23,7 @@ import { purgeBlobRefs, replaceBlobRefs } from "../blobs/refs.js";
 import { AWAITING_REMOVAL, queueAttachmentCleanup } from "../blobs/attachment-cleanup.js";
 import { cachedRefHeads, refText } from "../blobs/ref-windows.js";
 import { cosineSimilarity, EMBED_DIM, embed, tokenize } from "./embedder.js";
-import { loadPages, pageMatchCount, pageMatchCountWithPath, vocabMasks } from "./search-pages.js";
+import { loadPages, markSearchPagesDirty, pageMatchCount, pageMatchCountWithPath, vocabMasks } from "./search-pages.js";
 import { keywordMatchCount, searchTokenSet, sealedTokenSet } from "./search-tokens.js";
 import { wikilinkTitles } from "../text/md-scan.js";
 
@@ -303,6 +303,8 @@ async function indexNoteRow(
       searchTokenSet(`${title ?? ""} ${content}`),
     ],
   );
+  // After the write: a pages check that ran meanwhile cleared the mark.
+  markSearchPagesDirty(note.vault_id, "note");
 
   // Which attachments this note points at (migration 027). Derived from the
   // SAME text `note_index.content` was just written from, so the two can never
@@ -312,14 +314,22 @@ async function indexNoteRow(
   // members who see it only through this note (see `announceGainedRefs`).
   await replaceBlobRefs(docId, note.vault_id, content, db, { announce: true });
 
-  // Replace this doc's link edges wholesale (cheap; a doc has few links).
-  await db.query("DELETE FROM note_links WHERE from_doc = $1", [docId]);
-  for (const toTitle of links) {
+  // Replace this doc's link edges: drop the ones it no longer has, add the new
+  // ones. Two statements whatever the link count, and an edit that keeps its
+  // links rewrites no row (it used to delete and re-insert every edge on every
+  // index: millions of dead rows).
+  const linkList = [...links];
+  await db.query("DELETE FROM note_links WHERE from_doc = $1 AND NOT (to_title = ANY($2::text[]))", [
+    docId,
+    linkList,
+  ]);
+  if (linkList.length > 0) {
     await db.query(
       `INSERT INTO note_links (vault_id, from_doc, to_title)
-       VALUES ($1, $2, $3)
-       ON CONFLICT (from_doc, to_title) DO NOTHING`,
-      [note.vault_id, docId, toTitle],
+       SELECT $1, $2, t FROM unnest($3::text[]) AS t
+       ON CONFLICT (from_doc, to_title) DO UPDATE SET vault_id = EXCLUDED.vault_id
+         WHERE note_links.vault_id IS DISTINCT FROM EXCLUDED.vault_id`,
+      [note.vault_id, docId, linkList],
     );
   }
   return true;
@@ -568,6 +578,14 @@ export async function searchNoteIndex(opts: {
    */
   vaultWideReader?: boolean;
   /**
+   * The caller's readable set is EVERY live note and file of the vault (it
+   * holds `readsWholeVault`). The rows are then filtered by vault alone, never
+   * by sending the whole id list (717k ids per query, sorted per search, for
+   * the largest vault at 10×). Same candidates: a whole-vault reader's set is
+   * exactly the live notes plus the files rows.
+   */
+  everyLiveDoc?: boolean;
+  /**
    * `"sql"` forces the pre-068 keyword count computed in Postgres from the
    * note text (parity tests and benchmarks only). Default: score in the app
    * from `search_tokens`, falling back to SQL only for rows not yet re-indexed.
@@ -606,6 +624,7 @@ export async function searchNoteIndex(opts: {
     docIds,
     includeFiles,
     vaultWideReader: opts.vaultWideReader === true,
+    everyLiveDoc: opts.everyLiveDoc === true,
     legacySql: opts.keywordMode === "sql",
     crypto: opts.crypto,
     stats: opts.stats,
@@ -650,6 +669,7 @@ interface PassScope {
   docIds: string[];
   includeFiles: boolean;
   vaultWideReader: boolean;
+  everyLiveDoc: boolean;
   legacySql: boolean;
   crypto?: DocCrypto;
   stats?: SearchStats;
@@ -676,7 +696,8 @@ const passQueues = new Map<string, PassWaiter[]>();
 function passKey(scope: PassScope): string {
   const h = createHash("sha256");
   h.update(`${scope.vaultId}\0${scope.crypto?.generation ?? ""}\0${scope.includeFiles}\0${scope.vaultWideReader}\0${scope.legacySql}\0`);
-  for (const id of [...scope.docIds].sort()) h.update(`${id}\0`);
+  if (scope.everyLiveDoc) h.update("\0every-live-doc\0");
+  else for (const id of [...scope.docIds].sort()) h.update(`${id}\0`);
   return h.digest("base64");
 }
 
@@ -778,9 +799,10 @@ async function searchPass(scope: PassScope, queries: PassQuery[]): Promise<NoteS
   const all = queries.map((_, qi) => qi);
 
   /** Score the rows of `ids` (doc_id order), one `emit` per row per query. */
-  const scoreRows = async (ids: string[], emit: (qi: number, docId: string, score: number) => void) => {
+  /** `null` = every live note of the vault ({@link PassScope.everyLiveDoc}). */
+  const scoreRows = async (ids: string[] | null, emit: (qi: number, docId: string, score: number) => void) => {
     let after = "";
-    for (; ids.length > 0; ) {
+    for (; ids === null || ids.length > 0; ) {
       const { rows } = await db.query<{
         doc_id: string;
         vector: number[] | null;
@@ -817,7 +839,7 @@ async function searchPass(scope: PassScope, queries: PassQuery[]): Promise<NoteS
            FROM note_index ni
            JOIN notes n ON n.id = ni.doc_id AND n.deleted_at IS NULL
           WHERE ni.vault_id = $1
-            AND ni.doc_id = ANY($2::text[])
+            AND ${ids === null ? "n.vault_id = $1 AND $2::text[] IS NULL" : "ni.doc_id = ANY($2::text[])"}
             AND ni.doc_id > $3
           ORDER BY ni.doc_id
           LIMIT $5`,
@@ -888,16 +910,17 @@ async function searchPass(scope: PassScope, queries: PassQuery[]): Promise<NoteS
   if (st) st.pagesMs = Date.now() - t0;
   t0 = Date.now();
   if (!pages || pages.rows.size === 0) {
-    await scoreRows(docIds, (qi, docId, score) => scored[qi].push({ docId, score }));
+    await scoreRows(scope.everyLiveDoc ? null : docIds, (qi, docId, score) => scored[qi].push({ docId, score }));
     if (st) st.fromRows = docIds.length;
   } else {
     const { rows: live } = await db.query<{ doc_id: string; stamp: string }>(
       `SELECT ni.doc_id, ni.updated_at::text AS stamp
          FROM note_index ni
          JOIN notes n ON n.id = ni.doc_id AND n.deleted_at IS NULL
-        WHERE ni.vault_id = $1 AND ni.doc_id = ANY($2::text[])
+        WHERE ni.vault_id = $1
+          AND ${scope.everyLiveDoc ? "n.vault_id = $1 AND $2::text[] IS NULL" : "ni.doc_id = ANY($2::text[])"}
         ORDER BY ni.doc_id`,
-      [scope.vaultId, docIds],
+      [scope.vaultId, scope.everyLiveDoc ? null : docIds],
     );
     const stale = live.filter((r) => pages.rows.get(r.doc_id)?.stamp !== r.stamp).map((r) => r.doc_id);
     if (st) {
@@ -1084,13 +1107,18 @@ async function searchBlobText(
        LEFT JOIN files f ON f.id = b.doc_id AND f.vault_id = b.vault_id
       WHERE bt.vault_id = $1
         AND (
-          (b.doc_id IS NOT NULL AND b.doc_id = ANY($2::text[]))
+          (b.doc_id IS NOT NULL AND ${
+            scope.everyLiveDoc
+              ? `$2::text[] IS NULL AND (f.id IS NOT NULL OR EXISTS (
+                  SELECT 1 FROM notes nx WHERE nx.id = b.doc_id AND nx.vault_id = $1 AND nx.deleted_at IS NULL))`
+              : "b.doc_id = ANY($2::text[])"
+          })
           OR (b.doc_id IS NULL AND $4::boolean AND NOT ${AWAITING_REMOVAL("b")})
         )
         AND ($9::text[] IS NULL OR bt.blob_id = ANY($9::text[]))
       ORDER BY bt.blob_id
       LIMIT $5`,
-    [scope.vaultId, scope.docIds, flatTokens, scope.vaultWideReader, FILE_SEARCH_CAP, legacySql, queries.length, flatQuery, only],
+    [scope.vaultId, scope.everyLiveDoc ? null : scope.docIds, flatTokens, scope.vaultWideReader, FILE_SEARCH_CAP, legacySql, queries.length, flatQuery, only],
   );
   type FileRow = Awaited<ReturnType<typeof fullRows>>["rows"][number];
 
@@ -1188,12 +1216,17 @@ async function searchBlobText(
          LEFT JOIN files f ON f.id = b.doc_id AND f.vault_id = b.vault_id
         WHERE bt.vault_id = $1
           AND (
-            (b.doc_id IS NOT NULL AND b.doc_id = ANY($2::text[]))
+            (b.doc_id IS NOT NULL AND ${
+            scope.everyLiveDoc
+              ? `$2::text[] IS NULL AND (f.id IS NOT NULL OR EXISTS (
+                  SELECT 1 FROM notes nx WHERE nx.id = b.doc_id AND nx.vault_id = $1 AND nx.deleted_at IS NULL))`
+              : "b.doc_id = ANY($2::text[])"
+          })
             OR (b.doc_id IS NULL AND $3::boolean AND NOT ${AWAITING_REMOVAL("b")})
           )
         ORDER BY bt.blob_id
         LIMIT $4`,
-      [scope.vaultId, scope.docIds, scope.vaultWideReader, FILE_SEARCH_CAP],
+      [scope.vaultId, scope.everyLiveDoc ? null : scope.docIds, scope.vaultWideReader, FILE_SEARCH_CAP],
     );
     const paged = (r: (typeof live)[number]) =>
       pages.rows.get(r.blob_id)?.stamp === r.stamp && !/[^\x01-\x7f]/.test(r.rel_path ?? "");

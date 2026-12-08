@@ -72,6 +72,8 @@ export const NULL_OUT_THROTTLE_MS = 50;
 const MISMATCH_IDS_LOGGED = 10;
 /** A finished pass is repeated at most this often per vault. */
 export const NULL_OUT_RECHECK_MS = 60 * 60_000;
+/** While the retention period runs, the plaintext count runs at most this often. */
+export const NULL_OUT_WAITING_COUNT_MS = 24 * 60 * 60_000;
 export const DEFAULT_RETENTION_DAYS = 30;
 
 /**
@@ -437,6 +439,8 @@ interface NullOutState {
   passedAt?: string;
   /** ISO time the gate last counted (plaintext + sealable rows). */
   checkedAt?: string;
+  /** ISO time the plaintext rows were last counted (daily while retention runs). */
+  plainCountedAt?: string;
   mismatches?: number;
 }
 
@@ -541,12 +545,21 @@ export async function nullOutVault(vaultId: string, opts: NullOutOptions = {}): 
     const recent = (iso: string | undefined) => !!iso && now() - Date.parse(iso) < NULL_OUT_RECHECK_MS;
     if (!opts.force && !midPass && recent(nullOut.checkedAt)) return "remaining";
     nullOut.checkedAt = new Date(now()).toISOString();
+    const completed = Date.parse(state.cursors.completedAt ?? "");
+    const retained = Number.isFinite(completed) && now() - completed >= plaintextRetentionMs();
+    // Still inside the retention period: the plaintext count below (a full
+    // count per table) can only answer "sealed" for a vault keyed from creation,
+    // so while waiting it runs once a day, not every hour.
+    if (!opts.force && !midPass && !retained && nullOut.plainCountedAt && now() - Date.parse(nullOut.plainCountedAt) < NULL_OUT_WAITING_COUNT_MS) {
+      await saveOwn(vaultId, { nullOut }, db);
+      return "waiting";
+    }
+    nullOut.plainCountedAt = new Date(now()).toISOString();
     await saveOwn(vaultId, { nullOut }, db);
     // Nothing plaintext at all (a vault keyed from creation): sealed now.
     if ((await recordPlaintextStatus(vaultId, db)) === 0) return "sealed";
 
-    const completed = Date.parse(state.cursors.completedAt ?? "");
-    if (!Number.isFinite(completed) || now() - completed < plaintextRetentionMs()) return "waiting";
+    if (!retained) return "waiting";
     if (!opts.force && !midPass && recent(nullOut.passedAt)) return "remaining";
     // The backfill's completion is a cached verdict: count again before trusting it.
     if ((await encryptionStatus(vaultId, db)).total !== 0) return "waiting";

@@ -28,6 +28,7 @@ import { VaultKeyCache } from "./key-cache.js";
 import { loadVkCheck } from "./transport.js";
 import { verifyVk } from "./vk-check.js";
 import { grantPairsSql } from "../mcp/grant-pairs.js";
+import { flushMcpTokenUsage } from "../mcp/tokens.js";
 
 type Queryable = Pick<pg.Pool, "query">;
 
@@ -113,6 +114,8 @@ export async function conversionBlockers(
   generation: number,
   db: Queryable,
 ): Promise<ConversionBlockers> {
+  // Usage stamps are written in batches: what counts as "used" must be current.
+  await flushMcpTokenUsage(db);
   const { rows: tokens } = await db.query<{ id: string }>(
     `SELECT t.id FROM mcp_tokens t JOIN vaults v ON v.organization_id = t.organization_id
       WHERE v.id = $1

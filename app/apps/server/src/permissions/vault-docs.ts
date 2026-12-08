@@ -1,5 +1,6 @@
 import type pg from "pg";
 import { pool as defaultPool } from "../db/pool.js";
+import { buildSet } from "./set-builds.js";
 import {
   memberAccessSnapshot,
   memberGroupIds,
@@ -224,29 +225,47 @@ const USER_DECISION_CTE = `
         AND permission IN ('edit', 'view', 'readonly', 'denied')
   ),
   dec AS (
-     SELECT f.id, u.permission AS perm
+     -- Only the person's denied folders and what inherits from them: a folder
+     -- is denied exactly when its nearest folder (itself or an ancestor) with
+     -- a row of theirs holds 'denied'. So the walk starts at those rows and
+     -- goes down through folders with no row of theirs; a deeper grant stops
+     -- it, a deeper deny is a start of its own. It used to walk EVERY folder
+     -- of the vault from the root on every listing (2026-12 load test: 5 s on
+     -- a 2.7M-folder vault). UNION, not UNION ALL: overlapping starts meet.
+     SELECT f.id, 'denied'::text AS perm
        FROM folders f
-       LEFT JOIN user_rows u ON u.resource_type = 'folder' AND u.resource_id = f.id
-      WHERE f.vault_id = $2 AND f.parent_id IS NULL
-     UNION ALL
-     SELECT f.id, COALESCE(u.permission, d.perm)
+       JOIN user_rows u ON u.resource_type = 'folder' AND u.resource_id = f.id AND u.permission = 'denied'
+      WHERE f.vault_id = $2
+     UNION
+     SELECT f.id, d.perm
        FROM folders f
        JOIN dec d ON f.parent_id = d.id AND f.vault_id = $2
-       LEFT JOIN user_rows u ON u.resource_type = 'folder' AND u.resource_id = f.id
+      WHERE NOT EXISTS (SELECT 1 FROM user_rows u WHERE u.resource_type = 'folder' AND u.resource_id = f.id)
   )`;
 
 async function userDeniedDocsInVault(db: Queryable, userId: string, vaultId: string): Promise<Set<string>> {
   const { rows } = await db.query<{ id: string }>(
+    // A doc is denied when its own row says so, or when it has no row of its
+    // own and sits in a denied folder: reached from those rows and folders by
+    // id, never by reading every note of the vault.
     `WITH RECURSIVE ${USER_DECISION_CTE}
      SELECT n.id FROM notes n
-       LEFT JOIN dec d ON d.id = n.folder_id
-       LEFT JOIN user_rows u ON u.resource_type = 'file' AND u.resource_id = n.id
-      WHERE n.vault_id = $2 AND COALESCE(u.permission, d.perm) = 'denied'
+       JOIN dec d ON d.id = n.folder_id
+      WHERE n.vault_id = $2
+        AND NOT EXISTS (SELECT 1 FROM user_rows u WHERE u.resource_type = 'file' AND u.resource_id = n.id)
+     UNION
+     SELECT n.id FROM notes n
+       JOIN user_rows u ON u.resource_type = 'file' AND u.resource_id = n.id AND u.permission = 'denied'
+      WHERE n.vault_id = $2
      UNION
      SELECT fi.id FROM files fi
-       LEFT JOIN dec d ON d.id = fi.folder_id
-       LEFT JOIN user_rows u ON u.resource_type = 'file' AND u.resource_id = fi.id
-      WHERE fi.vault_id = $2 AND COALESCE(u.permission, d.perm) = 'denied'`,
+       JOIN dec d ON d.id = fi.folder_id
+      WHERE fi.vault_id = $2
+        AND NOT EXISTS (SELECT 1 FROM user_rows u WHERE u.resource_type = 'file' AND u.resource_id = fi.id)
+     UNION
+     SELECT fi.id FROM files fi
+       JOIN user_rows u ON u.resource_type = 'file' AND u.resource_id = fi.id AND u.permission = 'denied'
+      WHERE fi.vault_id = $2`,
     [userId, vaultId],
   );
   return new Set(rows.map((r) => r.id));
@@ -707,8 +726,10 @@ async function listDocsInVault(
       const { rows } = await db.query<{ id: string }>(
         opts.deleted
           ? `SELECT id FROM notes WHERE vault_id = $1 AND ${livePredicate}`
-          : `SELECT id FROM notes WHERE vault_id = $1 AND ${livePredicate}
-             UNION
+          : // UNION ALL: the rows land in a Set, and a note and a file never
+            // share an id (migration 107). UNION sorted 700k ids on disk.
+            `SELECT id FROM notes WHERE vault_id = $1 AND ${livePredicate}
+             UNION ALL
              SELECT id FROM files WHERE vault_id = $1`,
         [vaultId],
       );
@@ -732,7 +753,7 @@ async function listDocsInVault(
             WHERE vault_id = $1 AND ${livePredicate} AND created_at <= $2`
         : `SELECT id FROM notes
             WHERE vault_id = $1 AND ${livePredicate} AND created_at <= $2
-           UNION
+           UNION ALL
            SELECT id FROM files WHERE vault_id = $1 AND created_at <= $2`,
       [vaultId, snapshot.snapshotAt],
     );
@@ -841,13 +862,19 @@ function subtract(a: Set<string>, b: Set<string>): Set<string> {
   return a;
 }
 
+/**
+ * The returned Set may be handed to several callers at once
+ * (`permissions/set-builds.ts`): read it, never edit it.
+ */
 export async function listReadableDocsInVault(
   userId: string,
   vaultId: string,
   db: Queryable = defaultPool,
   shared?: SharedVaultReads,
 ): Promise<Set<string>> {
-  return listDocsInVault(userId, vaultId, db, { deleted: false }, shared);
+  return buildSet(`live\u0000${userId}\u0000${vaultId}`, vaultId, db === defaultPool, () =>
+    listDocsInVault(userId, vaultId, db, { deleted: false }, shared),
+  );
 }
 
 /**
@@ -883,7 +910,9 @@ export async function listDeletedReadableDocsInVault(
   vaultId: string,
   db: Queryable = defaultPool,
 ): Promise<Set<string>> {
-  return listDocsInVault(userId, vaultId, db, { deleted: true });
+  return buildSet(`deleted\u0000${userId}\u0000${vaultId}`, vaultId, db === defaultPool, () =>
+    listDocsInVault(userId, vaultId, db, { deleted: true }),
+  );
 }
 
 export interface VaultFolderRow {
@@ -908,18 +937,27 @@ export interface VaultFolderRow {
  * they created, folders shared to them or the team (+ their subtrees, since
  * grants inherit down), and the ANCESTORS of anything visible so the path to a
  * shared note/folder is never missing a link.
+ *
+ * Which folders of a vault a person sees, worked out without reading every
+ * folder row: on a vault of millions of folders that list alone ran the server
+ * out of memory (2026-12 load test). Either "every folder except these" (a
+ * whole-vault reader: only their hidden folders are read) or "only these" (a
+ * scoped member: the ids the database walks to). {@link listVisibleFolders}
+ * and the paged `GET /api/folders` both apply it, so there is one rule.
  */
-export async function listVisibleFolders(
+export type FolderVisibility = { kind: "except"; hidden: Set<string> } | { kind: "only"; ids: Set<string> };
+
+export function folderShown(v: FolderVisibility, id: string): boolean {
+  return v.kind === "except" ? !v.hidden.has(id) : v.ids.has(id);
+}
+
+export async function folderVisibility(
   userId: string,
   vaultId: string,
   db: Queryable = defaultPool,
-): Promise<VaultFolderRow[]> {
+): Promise<FolderVisibility | null> {
   const access = await vaultAccess(db, userId, vaultId);
-  if (!access) return [];
-  const all = await db.query<VaultFolderRow>(
-    "SELECT id, vault_id, parent_id, name, path, sort, created_by, created_at, color FROM folders WHERE vault_id = $1 ORDER BY sort, path",
-    [vaultId],
-  );
+  if (!access) return null;
   // A per-member deny hides the folder from that person outright. An org deny
   // (item Private) hides it from the TEAM — so it does not apply to an
   // owner/admin or to someone with a personal vault grant, and a folder the
@@ -966,14 +1004,14 @@ export async function listVisibleFolders(
     }
   }
   // Neither deny is undone by authorship — see `listDocsInVault`.
-  const hidden = (id: string) => userDenied.has(id) || orgDenied.has(id);
+  const hiddenIds = new Set([...userDenied, ...orgDenied]);
   // A per-user grant deeper than a per-user deny lifts that subfolder, so its
   // denied ANCESTORS stay in the tree as the path to it (names only; their
   // notes stay hidden) — the same "never a missing link" rule as below.
-  // Folders a per-user deny hides but that hold a note a deeper per-user row
-  // lifted — the path to that note. Only read when such a deny exists.
+  // Folders a deny hides but that hold a note a deeper row lifted — the path
+  // to that note. Only read when such a deny exists.
   const liftedHomes = new Set<string>();
-  if (userDenied.size > 0 || orgDenied.size > 0) {
+  if (hiddenIds.size > 0) {
     const readableHere = await readableHereOnce();
     const { rows: homes } = await db.query<{ folder_id: string }>(
       `SELECT DISTINCT folder_id FROM notes
@@ -981,32 +1019,42 @@ export async function listVisibleFolders(
        UNION
        SELECT DISTINCT folder_id FROM files
         WHERE vault_id = $1 AND folder_id = ANY($2::text[]) AND id = ANY($3::text[])`,
-      [vaultId, [...new Set([...userDenied, ...orgDenied])], [...readableHere]],
+      [vaultId, [...hiddenIds], [...readableHere]],
     );
     for (const h of homes) liftedHomes.add(h.folder_id);
   }
-  const finish = (shown: VaultFolderRow[]): VaultFolderRow[] => {
-    const byId = new Map(all.rows.map((f) => [f.id, f]));
-    const ids = new Set(shown.map((f) => f.id));
-    const starts = [...shown];
-    for (const id of liftedHomes) {
-      const home = byId.get(id);
-      if (home && !ids.has(id)) {
-        ids.add(id);
-        starts.push(home);
-      }
-    }
-    for (const f of starts) {
-      let parent = f.parent_id;
-      while (parent && !ids.has(parent)) {
-        ids.add(parent);
-        parent = byId.get(parent)?.parent_id ?? null;
-      }
-    }
-    return all.rows.filter((f) => ids.has(f.id));
-  };
+
   if (access.vaultWide && snapshot?.mode !== "private") {
-    return finish(all.rows.filter((f) => !hidden(f.id)));
+    // Every folder but the hidden ones; a hidden folder stays as a link when it
+    // holds a lifted note or sits on the path to a folder that is shown. A
+    // shown folder's hidden ancestors are found from its first hidden parent,
+    // so only the hidden folders and their direct children are read.
+    if (hiddenIds.size === 0) return { kind: "except", hidden: hiddenIds };
+    const hiddenList = [...hiddenIds];
+    const [{ rows: hiddenRows }, { rows: linkRows }] = await Promise.all([
+      db.query<{ id: string; parent_id: string | null }>(
+        "SELECT id, parent_id FROM folders WHERE vault_id = $1 AND id = ANY($2::text[])",
+        [vaultId, hiddenList],
+      ),
+      db.query<{ parent_id: string }>(
+        `SELECT DISTINCT parent_id FROM folders
+          WHERE vault_id = $1 AND parent_id = ANY($2::text[]) AND NOT (id = ANY($2::text[]))`,
+        [vaultId, hiddenList],
+      ),
+    ]);
+    const parentOf = new Map(hiddenRows.map((r) => [r.id, r.parent_id]));
+    const kept = new Set<string>();
+    const keep = (start: string) => {
+      let id: string | null | undefined = start;
+      while (id && hiddenIds.has(id) && !kept.has(id)) {
+        kept.add(id);
+        id = parentOf.get(id);
+      }
+    };
+    for (const id of liftedHomes) keep(id);
+    for (const r of linkRows) keep(r.parent_id);
+    for (const id of kept) hiddenIds.delete(id);
+    return { kind: "except", hidden: hiddenIds };
   }
 
   const readable = await readableHereOnce();
@@ -1086,11 +1134,48 @@ export async function listVisibleFolders(
     );
     const admitted = new Set(snapshotVisible.map((row) => row.id));
     for (const id of groupFolders) admitted.add(id);
-    for (const folder of all.rows) {
-      if (folder.created_at <= snapshot.snapshotAt && !admitted.has(folder.id)) {
-        visible.delete(folder.id);
-      }
-    }
+    // Folders that existed at the join and were not let in since. Compared at
+    // the millisecond, as the JavaScript Dates the rows used to become were.
+    const { rows: atJoin } = await db.query<{ id: string }>(
+      `SELECT id FROM folders
+        WHERE vault_id = $1 AND id = ANY($2::text[]) AND date_trunc('milliseconds', created_at) <= $3`,
+      [vaultId, [...visible], snapshot.snapshotAt],
+    );
+    for (const { id } of atJoin) if (!admitted.has(id)) visible.delete(id);
   }
-  return finish(all.rows.filter((f) => visible.has(f.id) && !hidden(f.id)));
+  // Shown folders, the hidden ones holding a lifted note, and every ancestor
+  // of either as the path to them.
+  const starts = [...visible].filter((id) => !hiddenIds.has(id));
+  for (const id of liftedHomes) starts.push(id);
+  const { rows: shownRows } = await db.query<{ id: string }>(
+    `WITH RECURSIVE up AS (
+        SELECT id, parent_id FROM folders WHERE vault_id = $1 AND id = ANY($2::text[])
+        UNION
+        SELECT f.id, f.parent_id FROM folders f JOIN up u ON f.id = u.parent_id AND f.vault_id = $1
+     ) SELECT id FROM up`,
+    [vaultId, starts],
+  );
+  return { kind: "only", ids: new Set(shownRows.map((r) => r.id)) };
 }
+
+/**
+ * Folders a user may SEE in the tree (private-by-default): every folder row of
+ * the vault, filtered by {@link folderVisibility}, in `sort, path` order. The
+ * paged `GET /api/folders` reads only one page of rows instead.
+ */
+export async function listVisibleFolders(
+  userId: string,
+  vaultId: string,
+  db: Queryable = defaultPool,
+): Promise<VaultFolderRow[]> {
+  const visibility = await folderVisibility(userId, vaultId, db);
+  if (!visibility) return [];
+  const all = await db.query<VaultFolderRow>(
+    "SELECT id, vault_id, parent_id, name, path, sort, created_by, created_at, color FROM folders WHERE vault_id = $1 ORDER BY sort, path",
+    [vaultId],
+  );
+  return all.rows.filter((f) => folderShown(visibility, f.id));
+}
+
+/** @internal Tests only: the reference copy in tests/helpers/visible-folders-before.ts. */
+export { deniedFolderIds as _deniedFolderIds, listDocsInVault as _listDocsInVault };

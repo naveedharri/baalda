@@ -49,7 +49,7 @@ import {
   sealScoreRow,
   sealSearchRow,
 } from "../index/sealed-index.js";
-import { refreshSearchPages } from "../index/search-pages.js";
+import { markSearchPagesDirty, refreshSearchPages } from "../index/search-pages.js";
 import { sealedTokenSet } from "../index/search-tokens.js";
 import { openNoteTextBytes, sealNoteText } from "../versions/texts.js";
 import { sha256Hex } from "../versions/capture.js";
@@ -119,8 +119,12 @@ export const BACKFILL_THROTTLE_MS = 50;
 /** Batches one vault may run per tick, so one big vault cannot starve others. */
 export const BACKFILL_BATCHES_PER_TICK = 50;
 export const BACKFILL_TICK_MS = 30_000;
-/** A completed vault is re-counted at most this often (late plaintext rows). */
-export const BACKFILL_RECHECK_MS = 60 * 60_000;
+/**
+ * A completed vault is re-counted at most this often (late plaintext rows). A
+ * keyed vault refuses plaintext writes, so this is a safety net; hourly it was
+ * 10% of all production database time (a full count of six tables per vault).
+ */
+export const BACKFILL_RECHECK_MS = 24 * 60 * 60_000;
 /**
  * Least time between two recounts of one vault, and the recount's own time
  * limit. The recount hashes every inline version text, which on a large vault
@@ -372,6 +376,8 @@ async function batchNoteIndexScore(c: DocCrypto, after: string | null, limit: nu
       db,
     );
   }
+  // A row that just became scorable counts toward the pages' total.
+  if (rows.length > 0) markSearchPagesDirty(c.vaultId, "note");
   return { ...scanned(rows), last: rows.at(-1)?.doc_id ?? after };
 }
 
@@ -564,6 +570,7 @@ async function batchBlobTextScore(c: DocCrypto, after: string | null, limit: num
       db,
     );
   }
+  if (rows.length > 0) markSearchPagesDirty(c.vaultId, "file");
   return { ...scanned(rows), last: rows.at(-1)?.blob_id ?? after };
 }
 

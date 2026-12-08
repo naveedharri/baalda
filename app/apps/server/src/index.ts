@@ -35,6 +35,7 @@ import { setTrashActivityPublisher } from "./trash/activity.js";
 import { startInvitationSweep, stopInvitationSweep } from "./invitations/scheduler.js";
 import { setInvitationActivityPublisher } from "./invitations/sweep.js";
 import { pool } from "./db/pool.js";
+import { flushMcpTokenUsage } from "./mcp/tokens.js";
 import { invalidateReadableCache } from "./permissions/readable-cache.js";
 import { createDocWriter } from "./mcp/doc-writer.js";
 import { createVersionCapture, isFirstContent, type VersionCapture } from "./versions/capture.js";
@@ -477,6 +478,7 @@ async function main() {
     vaultWss.close();
     await pubsub.close();
     await sync.destroy();
+    await flushMcpTokenUsage().catch(() => {});
     process.exit(0);
   };
   process.on("SIGINT", shutdown);

@@ -657,19 +657,27 @@ export function createShareRoutes(deps: ShareDeps): Hono {
               s.permission, s.created_by, s.created_at
          FROM shares s
         WHERE s.permission IN ('locked', 'denied', 'readonly')
+          -- Every share row carries the organization of the item it names
+          -- (written from it); without this every organization's rows were
+          -- tested against this vault.
+          AND s.org_id = $4
           AND (
             s.principal_type = 'org'
             OR (s.principal_type = 'user' AND s.principal_id = $2)
             OR ($3::boolean AND s.principal_type = 'user' AND s.permission = 'locked')
           )
+          -- Per row, not per vault: a handful of share rows each probe their
+          -- item by id, instead of the whole vault's folders, notes and files
+          -- being read to test membership (2026-12 load test: 3.5 s per call
+          -- on a 717k-note vault).
           AND (
-            (s.resource_type = 'folder' AND s.resource_id IN
-               (SELECT id FROM folders WHERE vault_id = $1))
-            OR (s.resource_type = 'file' AND s.resource_id IN
-               (SELECT id FROM notes WHERE vault_id = $1 AND deleted_at IS NULL
-                UNION SELECT id FROM files WHERE vault_id = $1))
+            (s.resource_type = 'folder' AND EXISTS
+               (SELECT 1 FROM folders f WHERE f.id = s.resource_id AND f.vault_id = $1))
+            OR (s.resource_type = 'file' AND (
+               EXISTS (SELECT 1 FROM notes n WHERE n.id = s.resource_id AND n.vault_id = $1 AND n.deleted_at IS NULL)
+               OR EXISTS (SELECT 1 FROM files fi WHERE fi.id = s.resource_id AND fi.vault_id = $1)))
           )`,
-      [vaultId, session.userId, manager],
+      [vaultId, session.userId, manager, org],
     );
 
     // Billing lapse (account read-only): padlock the whole vault for everyone

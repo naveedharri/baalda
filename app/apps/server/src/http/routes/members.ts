@@ -22,6 +22,7 @@ import { vaultOrg } from "../../permissions/lookup.js";
 import { parseInviteVaultKeys, storeInvitationWrap } from "../../members/invitation-keys.js";
 import { GroupError, groupsByUser, rememberInvitationGroups, validGroupIds } from "../../groups/service.js";
 import { isUndeliverableEmail } from "../../agents/address.js";
+import { flushMcpTokenUsage } from "../../mcp/tokens.js";
 
 /**
  * The Members & access page.
@@ -93,6 +94,7 @@ memberRoutes.get("/orgs/:orgId/members/overview", async (c) => {
   if (!role) return c.json({ error: "You are not a member of this vault" }, 403);
   const canManage = role === "owner" || role === "admin";
 
+  await flushMcpTokenUsage(pool);
   const [members, invitations] = await Promise.all([
     pool.query<{
       user_id: string;

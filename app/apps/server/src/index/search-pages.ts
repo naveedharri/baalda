@@ -37,6 +37,13 @@ export const SEARCH_PAGES_STALE_SHARE = 0.05;
 /** A vault's pages are rebuilt at most this often, and checked at most this often. */
 export const SEARCH_PAGES_REBUILD_GAP_MS = 10 * 60_000;
 export const SEARCH_PAGES_CHECK_GAP_MS = 2 * 60_000;
+/**
+ * A vault whose rows this process has not seen change is checked at most this
+ * often (the exact check joins every page stamp to the table: it was 23% of all
+ * production disk reads, run every 2 minutes for idle vaults). The hourly check
+ * still catches a change another server instance made.
+ */
+export const SEARCH_PAGES_IDLE_CHECK_MS = 60 * 60_000;
 /** Decoded page bound: far above any real page, only bounds a bug. */
 const PAGE_MAX_BYTES = 256 * 1024 * 1024;
 const PAGE_FORMAT = 1;
@@ -273,6 +280,17 @@ export function pageMatchCountWithPath(
 // ── building ────────────────────────────────────────────────────────────────
 
 const lastCheck = new Map<string, number>();
+/** `vault|kind` pairs whose rows changed in this process since their last exact check. */
+const dirty = new Set<string>();
+
+/**
+ * A row of this vault that pages score from was written (or newly became
+ * scorable). Deletions need no mark: a deleted row lowers the total and the
+ * fresh count alike, so it never makes pages stale.
+ */
+export function markSearchPagesDirty(vaultId: string, kind: PageKind): void {
+  dirty.add(`${vaultId}|${kind}`);
+}
 
 /**
  * Rebuild a keyed vault's pages of one kind when enough rows are not on a
@@ -288,8 +306,16 @@ export async function refreshSearchPages(
 ): Promise<"built" | "fresh" | "small" | "waiting"> {
   const now = opts.now ?? Date.now();
   const checkKey = `${c.vaultId}|${kind}`;
-  if (!opts.force && now - (lastCheck.get(checkKey) ?? 0) < SEARCH_PAGES_CHECK_GAP_MS) return "waiting";
+  const last = lastCheck.get(checkKey);
+  if (!opts.force && now - (last ?? 0) < SEARCH_PAGES_CHECK_GAP_MS) return "waiting";
+  // Nothing written here since the last exact check: skip it until the idle gap.
+  // The first check after a start always runs (no `last`).
+  if (!opts.force && last !== undefined && !dirty.has(checkKey) && now - last < SEARCH_PAGES_IDLE_CHECK_MS) {
+    return "waiting";
+  }
   lastCheck.set(checkKey, now);
+  // Cleared BEFORE the count: a write landing during it marks the pair again.
+  dirty.delete(checkKey);
   const { table, key } = TABLES[kind];
   const { rows } = await db.query<{ total: string; fresh: string; built_at: Date | null }>(
     `SELECT (SELECT count(*) FROM ${table} WHERE vault_id = $1 AND search_score_enc IS NOT NULL) AS total,
@@ -306,7 +332,11 @@ export async function refreshSearchPages(
   if (!opts.force && total < SEARCH_PAGES_MIN_ROWS) return "small";
   const stale = total - fresh;
   if (!opts.force && stale < Math.max(SEARCH_PAGES_STALE_ROWS, total * SEARCH_PAGES_STALE_SHARE)) return "fresh";
-  if (!opts.force && builtAt !== null && now - builtAt < SEARCH_PAGES_REBUILD_GAP_MS) return "waiting";
+  if (!opts.force && builtAt !== null && now - builtAt < SEARCH_PAGES_REBUILD_GAP_MS) {
+    // Stale but built too recently: look again at the next 2-minute check.
+    dirty.add(checkKey);
+    return "waiting";
+  }
   await buildSearchPages(c, kind, db);
   return "built";
 }
@@ -387,4 +417,5 @@ export async function buildSearchPages(c: DocCrypto, kind: PageKind, db: Connect
 /** Forget the per-process check times (tests). */
 export function resetSearchPageChecks(): void {
   lastCheck.clear();
+  dirty.clear();
 }

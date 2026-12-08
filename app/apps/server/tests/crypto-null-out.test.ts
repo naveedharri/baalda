@@ -358,6 +358,27 @@ describe("plaintext null-out + converting compaction (W3)", () => {
     expect(rows[0].snapshot_enc).toBeNull();
   });
 
+  it("while the retention period runs, the plaintext count runs once a day, not every hour", async () => {
+    const { vaultId } = await plaintextVault(2);
+    await keyVault(vaultId);
+    expect(await backfillVault(vaultId, FAST)).toBe("complete");
+    vi.stubEnv("VAULT_PLAINTEXT_RETENTION_DAYS", "30");
+    const hour = 60 * 60_000;
+    const t0 = Date.now();
+    const spy = vi.spyOn(pool, "query");
+    const counts = () => spy.mock.calls.filter(([sql]) => typeof sql === "string" && sql.includes("vector IS NOT NULL OR search_tokens IS NOT NULL OR ref_text")).length;
+    const run = (at: number) => nullOutVault(vaultId, { throttleMs: 0, now: () => at });
+    expect(await run(t0)).toBe("waiting");
+    expect(counts()).toBe(1);
+    // Hourly ticks for most of a day: no new count.
+    for (let h = 1; h < 24; h++) expect(await run(t0 + h * hour + 1)).toBe("waiting");
+    expect(counts()).toBe(1);
+    // A day on: counted again.
+    expect(await run(t0 + 24 * hour + 2)).toBe("waiting");
+    expect(counts()).toBe(2);
+    spy.mockRestore();
+  });
+
   it("a vault keyed from creation is sealed at once", async () => {
     const orgId = await seedOrg("Fresh", `fresh-${Date.now()}`);
     const vaultId = await seedVault(orgId);

@@ -6,7 +6,9 @@ import { type PubSub, vaultTopic } from "./pubsub.js";
 import { decodeUserEvent, MESSAGES_CAP, USER_EVENTS_CAP, userTopic } from "./user-events.js";
 import { verifyVaultToken } from "../tokens/vault-token.js";
 import { listReadableDocsInVault, type SharedVaultReads } from "../permissions/vault-docs.js";
-import { listEmptyDocs, loadDocDiff } from "../yjs/persistence.js";
+import { bumpVaultSetGeneration } from "../permissions/set-builds.js";
+import { Admission } from "../http/admission.js";
+import { freshStateVectors, listEmptyDocs, loadDocDiff, relationToCached } from "../yjs/persistence.js";
 import { deletedNotesAmong } from "../trash/access.js";
 import { pool } from "../db/pool.js";
 import { vaultKeysEnabled } from "../crypto/config.js";
@@ -83,8 +85,12 @@ import { vaultChannelMaxPayload } from "./ws-limits.js";
  */
 export interface VaultChannelDeps {
   pubsub: PubSub;
+  /** How many hellos are answered at once (default {@link HELLO_SLOTS}). */
+  helloGate?: Admission;
   listReadableDocs?: typeof listReadableDocsInVault;
   loadDiff?: typeof loadDocDiff;
+  /** Batched cached-vector lookup for the connect backfill (default: none when `loadDiff` is injected). */
+  freshVectors?: typeof freshStateVectors | null;
   /** Which readable docs hold no server content — reported on `ready`. */
   listEmpty?: typeof listEmptyDocs;
   /** Which of the client's held ids are soft-deleted — `ready.tombstones`. */
@@ -181,10 +187,13 @@ export class VaultChannel {
   private readonly pubsub: PubSub;
   private readonly listReadableDocs: typeof listReadableDocsInVault;
   private readonly loadDiff: typeof loadDocDiff;
+  private readonly freshVectors: typeof freshStateVectors | null;
   private readonly listEmpty: typeof listEmptyDocs;
   private readonly listDeletedAmong: typeof deletedNotesAmong;
   private readonly verifyToken: typeof verifyVaultToken;
   private readonly concurrency: number;
+  /** Hellos answered at once, per instance ({@link HELLO_SLOTS}). */
+  private readonly helloGate: Admission;
   private readonly sendCapBytes: number;
   private readonly sendStallMs: number;
   private readonly sendPollMs: number;
@@ -222,10 +231,13 @@ export class VaultChannel {
     this.pubsub = deps.pubsub;
     this.listReadableDocs = deps.listReadableDocs ?? listReadableDocsInVault;
     this.loadDiff = deps.loadDiff ?? loadDocDiff;
+    // An injected `loadDiff` is the whole truth for its test: no batched read beside it.
+    this.freshVectors = deps.freshVectors ?? (deps.loadDiff ? null : freshStateVectors);
     this.listEmpty = deps.listEmpty ?? listEmptyDocs;
     this.listDeletedAmong = deps.listDeletedAmong ?? deletedNotesAmong;
     this.verifyToken = deps.verifyToken ?? verifyVaultMember;
     this.concurrency = deps.backfillConcurrency ?? config.backfillConcurrency;
+    this.helloGate = deps.helloGate ?? new Admission(HELLO_SLOTS, HELLO_QUEUE_MAX, HELLO_WAIT_MS);
     this.sendCapBytes = deps.sendCapBytes ?? config.vaultSendCapBytes;
     this.sendStallMs = deps.sendStallMs ?? config.vaultSendStallMs;
     this.sendPollMs = deps.sendPollMs ?? config.vaultSendPollMs;
@@ -242,6 +254,8 @@ export class VaultChannel {
 
   /** Signal that shares changed in a vault; subscribers re-evaluate their ACL set. */
   async publishAclChanged(vaultId: string, users: readonly string[] = []): Promise<void> {
+    // Before anyone hears it (`permissions/set-builds.ts`).
+    bumpVaultSetGeneration(vaultId);
     await this.pubsub.publish(vaultTopic(vaultId), encodePubsubAclChanged(users));
   }
 
@@ -257,6 +271,8 @@ export class VaultChannel {
    * broadcast to everyone.
    */
   async publishRegistryChanged(vaultId: string, originId?: string | null): Promise<void> {
+    // At the change, not when the coalesced broadcast goes out.
+    bumpVaultSetGeneration(vaultId);
     if (this.registryCoalesceMs <= 0) {
       await this.pubsub.publish(
         vaultTopic(vaultId),
@@ -441,6 +457,7 @@ export class VaultChannel {
     userId: string,
     reason: MemberRemovedReason,
   ): Promise<void> {
+    bumpVaultSetGeneration(vaultId);
     await this.pubsub.publish(vaultTopic(vaultId), encodePubsubMemberRemoved(orgId, userId, reason));
   }
 
@@ -526,6 +543,7 @@ export class VaultChannel {
     const conn = new VaultConnection(ws, this.pubsub, {
       listReadableDocs: this.listReadableDocs,
       loadDiff: this.loadDiff,
+      freshVectors: this.freshVectors,
       listEmpty: this.listEmpty,
       listDeletedAmong: this.listDeletedAmong,
       verifyToken: this.verifyToken,
@@ -535,6 +553,7 @@ export class VaultChannel {
       sendPollMs: this.sendPollMs,
       brakeState: this.brakeState,
       noteLastSeen: this.noteLastSeen,
+      helloGate: this.helloGate,
       onGone: (c) => this.connections.delete(c),
       sharedReadsFor: (trigger) => {
         let reads = this.readsByMessage.get(trigger);
@@ -550,8 +569,12 @@ export class VaultChannel {
 }
 
 interface ConnDeps {
+  /** Bounds how many hellos are answered at once; absent = no bound (tests). */
+  helloGate?: Admission;
   listReadableDocs: typeof listReadableDocsInVault;
   loadDiff: typeof loadDocDiff;
+  /** Batched cached-vector lookup; null = ask `loadDiff` per doc (tests that inject one). */
+  freshVectors: typeof freshStateVectors | null;
   listEmpty: typeof listEmptyDocs;
   listDeletedAmong: typeof deletedNotesAmong;
   verifyToken: typeof verifyVaultToken;
@@ -577,6 +600,19 @@ interface ConnDeps {
  * idle-protection point — while leaving slack for a slow mint under load.
  */
 export const HELLO_TIMEOUT_MS = 30_000;
+/** Hellos answered at once; the rest wait their turn with their socket paused. */
+export const HELLO_SLOTS = 16;
+export const HELLO_QUEUE_MAX = 5_000;
+/**
+ * A connection that waits longer than this is closed and reconnects later.
+ * Long on purpose: a waiting socket is paused and costs next to nothing, the
+ * desktop has no deadline of its own for `ready`, and a close only sends it
+ * to the back of the queue (2026-12 restart storm: at 2 min, 1,440 of 1,500).
+ */
+export const HELLO_WAIT_MS = 600_000;
+
+/** Docs per batched cached-vector read in the connect backfill. */
+const SETTLE_CHUNK = 1000;
 
 class VaultConnection {
   private userId: string | null = null;
@@ -621,7 +657,12 @@ class VaultConnection {
   // it (an in-flight hello await) must consult this instead of relying on
   // cleanup() running again — see the subscribe site in onText().
   private closed = false;
-  private readonly helloTimer: ReturnType<typeof setTimeout>;
+  private helloTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Resolves true once this connection may read its hello (`ConnDeps.helloGate`). */
+  private readonly helloTurn: Promise<boolean>;
+  private releaseHelloTurn: (() => void) | null = null;
+  /** Paused, waiting for a hello turn (no liveness verdict meanwhile). */
+  private waitingTurn = false;
   // This connection's last-announced presence (which note the user is viewing),
   // kept so we can re-broadcast it when a newcomer asks, and clear it on close.
   private myPresence: {
@@ -676,9 +717,41 @@ class VaultConnection {
     private readonly deps: ConnDeps,
   ) {
     // Drop connections that never authenticate (spec 05 §4 idle protection).
-    this.helloTimer = setTimeout(() => {
-      if (!this.helloSeen) this.fail("hello timeout");
-    }, HELLO_TIMEOUT_MS);
+    // The clock starts once it is this connection's turn (below).
+    const armHelloTimer = () => {
+      this.helloTimer = setTimeout(() => {
+        if (!this.helloSeen) this.fail("hello timeout");
+      }, HELLO_TIMEOUT_MS);
+    };
+    // A hello carries the client's whole manifest, and answering it holds that
+    // and the readable set until `ready`. Only so many are answered at once
+    // (2026-12 load test: hundreds of reconnects at once ran the server out of
+    // memory); the rest wait with their socket paused, so an unread hello stays
+    // in the network buffers, not on our heap.
+    const gate = deps.helloGate;
+    if (!gate) {
+      this.helloTurn = Promise.resolve(true);
+      armHelloTimer();
+    } else {
+      ws.pause?.();
+      this.waitingTurn = true;
+      this.helloTurn = gate.acquire().then((release) => {
+        this.waitingTurn = false;
+        this.alive = true; // the clock starts now, not while it was paused
+        if (!release) {
+          this.fail("server busy");
+          return false;
+        }
+        if (this.closed) {
+          release();
+          return false;
+        }
+        this.releaseHelloTurn = release;
+        armHelloTimer();
+        ws.resume?.();
+        return true;
+      });
+    }
 
     ws.on("message", (data, isBinary) => {
       this.alive = true; // traffic from the peer is proof of life, like a pong
@@ -703,6 +776,9 @@ class VaultConnection {
   /** One tick of the channel's shared liveness sweep ({@link VaultChannel.startHeartbeat}). */
   heartbeatTick(): void {
     if (this.closed) return;
+    // Waiting for its hello turn, the socket is paused: a pong cannot be read
+    // yet, so silence proves nothing. The wait has its own bound (HELLO_WAIT_MS).
+    if (this.waitingTurn) return;
     if (!this.alive) {
       // Nothing came back since the previous ping: the peer is gone (or wedged
       // beyond any hope of reading). `close()` would only queue a close frame
@@ -726,6 +802,27 @@ class VaultConnection {
       if (presence) this.handlePresence(presence);
       return;
     }
+    // The first frame IS the hello: marked at once, so a presence frame right
+    // behind it is parked as before rather than read as a second hello. The
+    // hello may already be buffered when the socket was paused: wait for this
+    // connection's turn either way, and give the turn back at `ready` (or
+    // wherever answering the hello stops).
+    this.helloSeen = true;
+    if (!(await this.helloTurn)) return;
+    try {
+      return await this.onHello(text);
+    } finally {
+      this.giveBackHelloTurn();
+    }
+  }
+
+  private giveBackHelloTurn(): void {
+    const release = this.releaseHelloTurn;
+    this.releaseHelloTurn = null;
+    release?.();
+  }
+
+  private async onHello(text: string): Promise<void> {
     const hello = parseHello(text);
     if (!hello) return this.fail("expected hello");
     this.helloSeen = true;
@@ -1170,12 +1267,10 @@ class VaultConnection {
     // Drop ids that are a `files` row and NOT a `notes` row. Best-effort: on a
     // failed lookup nothing is skipped.
     try {
-      const { rows } = await pool.query<{ id: string }>(
-        `SELECT f.id FROM files f
-          WHERE f.id = ANY($1::text[])
-            AND NOT EXISTS (SELECT 1 FROM notes n WHERE n.id = f.id)`,
-        [ordered],
-      );
+      // Read by vault, not by passing every readable id: a note and a file
+      // never share an id (migration 107), so this vault's `files` ids are
+      // exactly the ones to drop. The old form sent up to 700k ids per hello.
+      const { rows } = await pool.query<{ id: string }>("SELECT id FROM files WHERE vault_id = $1", [this.vaultId]);
       if (rows.length > 0) {
         const fileIds = new Set(rows.map((r) => r.id));
         ordered = ordered.filter((d) => !fileIds.has(d));
@@ -1183,9 +1278,46 @@ class VaultConnection {
     } catch {
       // fall through with the full list
     }
+    // Docs the client already has settle from ONE batched read of the cached
+    // state vectors (the same answer `loadDiff`'s fast path gives, per doc);
+    // only the rest are read one by one. Safe against a write landing after the
+    // read: the live subscription started before this backfill forwards it.
+    const settled = await this.settleFromCachedVectors(ordered, manifest);
+    if (settled.size > 0) ordered = ordered.filter((d) => !settled.has(d));
     await runPool(ordered, this.deps.concurrency, (docId) =>
       this.sendDocBackfill(docId, manifest[docId]),
     );
+  }
+
+  /** Classify (behind / covered) every manifest doc a current cached vector covers. */
+  private async settleFromCachedVectors(ordered: string[], manifest: Record<string, string>): Promise<Set<string>> {
+    const settled = new Set<string>();
+    const lookup = this.deps.freshVectors;
+    if (!lookup) return settled;
+    const withSv = ordered.filter((d) => typeof manifest[d] === "string" && manifest[d] !== "");
+    for (let i = 0; i < withSv.length; i += SETTLE_CHUNK) {
+      if (this.closed || this.ws.readyState !== this.ws.OPEN) return settled;
+      const chunk = withSv.slice(i, i + SETTLE_CHUNK);
+      let cached: Map<string, Uint8Array>;
+      try {
+        cached = await lookup(chunk);
+      } catch {
+        return settled; // the per-doc path answers the rest
+      }
+      for (const docId of chunk) {
+        const sv = cached.get(docId);
+        if (!sv) continue;
+        const rel = relationToCached(new Uint8Array(Buffer.from(manifest[docId]!, "base64")), sv);
+        if (!rel.serverCovered) continue;
+        settled.add(docId);
+        if (rel.clientAhead) {
+          if (this.behind.length < BEHIND_CAP) this.behind.push(docId);
+          else this.behindTruncated = true;
+        } else if (this.covered.length < COVERED_CAP) this.covered.push(docId);
+        else this.coveredTruncated = true;
+      }
+    }
+    return settled;
   }
 
   private async sendDocBackfill(docId: string, clientSvB64: string | undefined): Promise<void> {
@@ -1257,6 +1389,14 @@ class VaultConnection {
   private onPubsub(payload: Uint8Array): void {
     const msg = decodePubsub(payload);
     if (!msg) return;
+    // A change announced by another instance: readable sets built before it
+    // are no longer joined or reused here (`permissions/set-builds.ts`).
+    if (
+      this.vaultId &&
+      (msg.type === "acl-changed" || msg.type === "registry-changed" || msg.type === "member-removed")
+    ) {
+      bumpVaultSetGeneration(this.vaultId);
+    }
     if (msg.type === "update") {
       if (!this.aclLoaded) {
         // Subscribed, but the readable set is not read yet: hold it (a
@@ -1779,6 +1919,7 @@ class VaultConnection {
     }
     this.closed = true;
     clearTimeout(this.helloTimer);
+    this.giveBackHelloTurn();
     this.stopSampler();
     // Unpark every producer so its `awaitSendCapacity` returns false and the
     // pool unwinds instead of holding this connection's state alive.

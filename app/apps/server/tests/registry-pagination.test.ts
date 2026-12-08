@@ -6,6 +6,7 @@ import { authHeaders, createOrg, signUp, type TestUser } from "./helpers/auth.js
 import { randomUUID } from "node:crypto";
 import { seedFile, seedFolder, seedMember, seedNote, seedVault, seedVaultGrant } from "./helpers/seed.js";
 import { testAppDeps } from "./helpers/app.js";
+import { bumpVaultSetGeneration } from "../src/permissions/set-builds.js";
 
 /**
  * Keyset pagination on the registry listings.
@@ -90,9 +91,13 @@ describe("registry keyset pagination", () => {
     for (let i = 0; i < 10; i++) await seedNote(vault, null, `b-${i}.md`, owner.userId);
     const first = (await (await req(owner, `/api/notes?vaultId=${vault}&limit=4`)).json()) as NotesPage;
     expect(first.notes.length).toBe(4);
-    // Inserted before the cursor (a-*) and after it (z-*), mid-scan.
+    // Inserted before the cursor (a-*) and after it (z-*), mid-scan. Every way
+    // the app creates a note announces it, which is what lets the later pages
+    // see it (they otherwise reuse the first page's readable set:
+    // `permissions/set-builds.ts`).
     await seedNote(vault, null, "a-new.md", owner.userId);
     await seedNote(vault, null, "z-new.md", owner.userId);
+    bumpVaultSetGeneration(vault);
     const seen = first.notes.map((n) => n.rel_path);
     let after = first.nextAfter!;
     for (;;) {
