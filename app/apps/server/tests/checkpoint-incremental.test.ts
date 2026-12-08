@@ -8,6 +8,7 @@ import { captureCheckpoint, readVaultStructure } from "../src/versions/checkpoin
 import { sha256Hex } from "../src/versions/capture.js";
 import { resetDb } from "./helpers/db.js";
 import { seedNote, seedOrg, seedVault } from "./helpers/seed.js";
+import { readCheckpointStructure } from "../src/versions/structure-chunks.js";
 
 /**
  * Incremental daily checkpoints (2026-12 load test): a note whose stored
@@ -165,12 +166,10 @@ describe("incremental checkpoints", () => {
       const made = await captureCheckpoint({ db: pool, docWriter: inc, vaultId: vault, kind: "manual" });
       if (quiet) expect(new Set(inc.peeks)).toEqual(new Set([...live.keys()].filter((id) => !deleted.has(id))));
 
-      // The structure Postgres built is what `readVaultStructure` reads.
-      const same = await pool.query<{ same: boolean }>(
-        "SELECT structure - 'carriedPreShrink' = $2::jsonb AS same FROM vault_checkpoints WHERE id = $1",
-        [made.id, JSON.stringify(await readVaultStructure(pool, vault))],
-      );
-      expect(same.rows[0]?.same).toBe(true);
+      // The structure the pieces hold is what `readVaultStructure` reads.
+      const recorded = await readCheckpointStructure(pool, made.id);
+      const { carriedPreShrink: _c, ...shape } = recorded!;
+      expect(shape).toEqual(await readVaultStructure(pool, vault));
 
       // The plain definition.
       const expected = new Map<string, string>();

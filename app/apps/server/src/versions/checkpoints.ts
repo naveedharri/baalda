@@ -11,6 +11,7 @@ import { isSharpShrink } from "./shrink-guard.js";
 import { gcNoteTexts, resolveText, storeNoteText, VERSION_CONTENT, VERSION_CONTENT_ENC, VERSION_TEXT_JOIN } from "./texts.js";
 import { countRegisteredWithoutState, inc } from "../metrics/sync-metrics.js";
 import { checkpointSchedule, type CheckpointSchedule } from "./checkpoint-plan.js";
+import { buildStructurePieces, checkpointNoteIds, publishChunkedCheckpoint, sweepStructureChunks } from "./structure-chunks.js";
 
 /**
  * Vault-wide checkpoints: a snapshot of the folder/note STRUCTURE (JSONB) plus
@@ -156,11 +157,11 @@ export async function readVaultStructure(
 ): Promise<CheckpointStructure> {
   const { rows: notes } = await db.query<CheckpointNote>(
     `SELECT id, rel_path, folder_id, title
-       FROM notes WHERE vault_id = $1 AND deleted_at IS NULL ORDER BY rel_path`,
+       FROM notes WHERE vault_id = $1 AND deleted_at IS NULL ORDER BY rel_path COLLATE "C"`,
     [vaultId],
   );
   const { rows: folders } = await db.query<CheckpointFolder>(
-    "SELECT id, parent_id, name, path, sort FROM folders WHERE vault_id = $1 ORDER BY path",
+    'SELECT id, parent_id, name, path, sort FROM folders WHERE vault_id = $1 ORDER BY path COLLATE "C"',
     [vaultId],
   );
   return { notes, folders };
@@ -293,30 +294,17 @@ async function captureCheckpointKeyed(
   const id = randomUUID();
   const preShrink = await recentPreShrinkTexts(db, vaultId, crypto);
   const carried: string[] = [];
-  // The structure is built by Postgres, in one statement: never read into this
-  // process (2026-12 load test: a 717k-note, 2.7M-folder vault is hundreds of
-  // MB as objects plus its JSON text). Same rows and order as
-  // `readVaultStructure`, so the same jsonb.
-  await db.query(
-    `INSERT INTO vault_checkpoints (id, vault_id, kind, label, created_by, structure)
-     SELECT $1, $2, $3, $4, $5, jsonb_build_object(
-       'notes', coalesce((
-         SELECT jsonb_agg(jsonb_build_object('id', n.id, 'rel_path', n.rel_path, 'folder_id', n.folder_id, 'title', n.title)
-                          ORDER BY n.rel_path)
-           FROM notes n WHERE n.vault_id = $2 AND n.deleted_at IS NULL), '[]'::jsonb),
-       'folders', coalesce((
-         SELECT jsonb_agg(jsonb_build_object('id', f.id, 'parent_id', f.parent_id, 'name', f.name, 'path', f.path, 'sort', f.sort)
-                          ORDER BY f.path)
-           FROM folders f WHERE f.vault_id = $2), '[]'::jsonb))`,
-    [id, vaultId, opts.kind, opts.label ?? null, opts.createdBy ?? null],
+  // The structure as shared pieces (versions/structure-chunks.ts): read page
+  // by page in one consistent view, stored once per vault, and published with
+  // the checkpoint row in one statement. Never one JSONB (2026-12 load test: a
+  // 2.7M-folder vault could not be built within the statement timeout).
+  const built = await buildStructurePieces(db as Queryable & { connect?: () => Promise<pg.PoolClient> }, vaultId);
+  await publishChunkedCheckpoint(
+    db,
+    { id, vaultId, kind: opts.kind, label: opts.label ?? null, createdBy: opts.createdBy ?? null },
+    built.hashes,
   );
-  const { rows: idRows } = await db.query<{ ids: string[] | null }>(
-    `SELECT array_agg(e->>'id' ORDER BY ord) AS ids
-       FROM vault_checkpoints c, jsonb_array_elements(c.structure->'notes') WITH ORDINALITY AS x(e, ord)
-      WHERE c.id = $1`,
-    [id],
-  );
-  const noteIds = idRows[0]?.ids ?? [];
+  const noteIds = built.noteIds;
 
   let noteCount = 0;
   // Counted, not logged per note. Both of these are ORDINARY for a large vault
@@ -666,14 +654,13 @@ export async function loadTopUpWindow(
   const expiresAt = new Date(cp.created_at).getTime() + windowMs;
   if (now >= expiresAt) return null;
   const { rows: missing } = await db.query<{ id: string }>(
-    `SELECT n->>'id' AS id
-       FROM vault_checkpoints c, jsonb_array_elements(coalesce(c.structure->'notes', '[]'::jsonb)) n
-      WHERE c.id = $1
-        AND NOT EXISTS (
+    `SELECT x.id
+       FROM unnest($2::text[]) AS x(id)
+      WHERE NOT EXISTS (
           SELECT 1 FROM vault_checkpoint_docs d
-           WHERE d.checkpoint_id = c.id AND d.doc_id = n->>'id'
+           WHERE d.checkpoint_id = $1 AND d.doc_id = x.id
         )`,
-    [cp.id],
+    [cp.id, await checkpointNoteIds(db, cp.id)],
   );
   return { checkpointId: cp.id, expiresAt, docIds: new Set(missing.map((r) => r.id)) };
 }
@@ -797,6 +784,7 @@ export async function pruneCheckpoints(
   const victims = candidates.slice(0, overflow).map((r) => r.id);
   if (victims.length === 0) return [];
   await db.query("DELETE FROM vault_checkpoints WHERE id = ANY($1::text[])", [victims]);
+  await sweepStructureChunks(db, vaultId);
   return victims;
 }
 
