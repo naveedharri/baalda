@@ -23,7 +23,41 @@ import { purgeBlobRefs, replaceBlobRefs } from "../blobs/refs.js";
 import { AWAITING_REMOVAL, queueAttachmentCleanup } from "../blobs/attachment-cleanup.js";
 import { cachedRefHeads, refText } from "../blobs/ref-windows.js";
 import { cosineSimilarity, EMBED_DIM, embed, tokenize } from "./embedder.js";
-import { loadPages, markSearchPagesDirty, pageMatchCount, pageMatchCountWithPath, vocabMasks } from "./search-pages.js";
+import {
+  hasSearchPages,
+  loadPages,
+  markSearchPagesDirty,
+  openSearchPage,
+  pageMatchCount,
+  pageMatchCountWithPath,
+  vocabMasks,
+  walkPagedRows,
+  type SearchPage,
+} from "./search-pages.js";
+
+/**
+ * The best `k` of a stream of scores, ordered by score (highest first) and
+ * then by the order they arrived in (`pos`): exactly the first `k` of a
+ * stable descending sort over the whole stream, without keeping the stream.
+ */
+export class TopK {
+  private readonly items: Array<{ docId: string; score: number; pos: number }> = [];
+  constructor(private readonly k: number) {}
+  offer(docId: string, score: number, pos: number): void {
+    const it = this.items;
+    const ahead = (a: { score: number; pos: number }) => score > a.score || (score === a.score && pos < a.pos);
+    if (it.length >= this.k) {
+      if (this.k <= 0 || !ahead(it[it.length - 1])) return;
+    }
+    let i = it.length;
+    while (i > 0 && ahead(it[i - 1])) i--;
+    it.splice(i, 0, { docId, score, pos });
+    if (it.length > this.k) it.pop();
+  }
+  list(): Array<{ docId: string; score: number }> {
+    return this.items;
+  }
+}
 import { keywordMatchCount, searchTokenSet, sealedTokenSet } from "./search-tokens.js";
 import { wikilinkTitles } from "../text/md-scan.js";
 
@@ -795,7 +829,9 @@ async function searchPass(scope: PassScope, queries: PassQuery[]): Promise<NoteS
     sim + (q.qTokens.length > 0 ? 0.1 * (matched / q.qTokens.length) : 0);
 
   // Phase 1: score every candidate, retaining only id + score per note.
-  const scored: Array<Array<{ docId: string; score: number }>> = queries.map(() => []);
+  // Only each query's best k, ordered (score desc, then place in the doc_id
+  // walk): exactly the first k of the old stable sort over every score.
+  const scored = queries.map((q) => new TopK(q.k));
   const all = queries.map((_, qi) => qi);
 
   /** Score the rows of `ids` (doc_id order), one `emit` per row per query. */
@@ -903,55 +939,84 @@ async function searchPass(scope: PassScope, queries: PassQuery[]): Promise<NoteS
   // Keyed: rows on a fresh search page are scored from the page; the rest
   // (edited since the page was built, never paged, a page that did not open)
   // from their own rows, exactly as without pages.
+  //
+  // Bounded memory (2026-12 load test): the rows are walked ONCE in doc_id
+  // order through a cursor that already says, per row, which page row (if
+  // any) still matches it; pages are built in that same order, so each page is
+  // fetched and opened when the walk reaches it and dropped after. Before,
+  // every page of the vault was opened up front (about 1 MB per 500 notes:
+  // over a GB for a 717k-note vault) and a score kept for every note.
   const st = scope.stats;
   if (st) st.candidates = docIds.length;
   let t0 = Date.now();
-  const pages = crypto && !legacySql && docIds.length > 0 ? await loadPages(db, "note", crypto) : null;
+  const usePages =
+    !!crypto && !legacySql && docIds.length > 0 && (await hasSearchPages(db, "note", crypto));
   if (st) st.pagesMs = Date.now() - t0;
   t0 = Date.now();
-  if (!pages || pages.rows.size === 0) {
-    await scoreRows(scope.everyLiveDoc ? null : docIds, (qi, docId, score) => scored[qi].push({ docId, score }));
+  if (!usePages) {
+    let pos = -1;
+    let last: string | null = null;
+    await scoreRows(scope.everyLiveDoc ? null : docIds, (qi, docId, score) => {
+      // A row's emits are contiguous (scoreRows finishes a row before the next).
+      if (docId !== last) {
+        pos++;
+        last = docId;
+      }
+      scored[qi].offer(docId, score, pos);
+    });
     if (st) st.fromRows = docIds.length;
   } else {
-    const { rows: live } = await db.query<{ doc_id: string; stamp: string }>(
-      `SELECT ni.doc_id, ni.updated_at::text AS stamp
-         FROM note_index ni
-         JOIN notes n ON n.id = ni.doc_id AND n.deleted_at IS NULL
-        WHERE ni.vault_id = $1
-          AND ${scope.everyLiveDoc ? "n.vault_id = $1 AND $2::text[] IS NULL" : "ni.doc_id = ANY($2::text[])"}
-        ORDER BY ni.doc_id`,
-      [scope.vaultId, scope.everyLiveDoc ? null : docIds],
-    );
-    const stale = live.filter((r) => pages.rows.get(r.doc_id)?.stamp !== r.stamp).map((r) => r.doc_id);
-    if (st) {
-      st.fromRows = stale.length;
-      st.fromPages = live.length - stale.length;
-    }
-    const fromRows = new Map<string, number[]>();
-    await scoreRows(stale, (qi, docId, score) => {
-      let s = fromRows.get(docId);
-      if (!s) fromRows.set(docId, (s = new Array<number>(queries.length)));
-      s[qi] = score;
-    });
-    const masks = pages.pages.map((page) => queries.map((q) => vocabMasks(page, q.qTokens)));
+    const c = crypto!;
+    let fromPages = 0;
+    let fromRows = 0;
+    // Rows to score from their own blobs, with their place in the walk.
+    let stale: Array<[string, number]> = [];
+    const flushStale = async () => {
+      if (stale.length === 0) return;
+      const posOf = new Map(stale);
+      const ids = stale.map(([id]) => id);
+      stale = [];
+      await scoreRows(ids, (qi, docId, score) => {
+        const p = posOf.get(docId);
+        if (p !== undefined) scored[qi].offer(docId, score, p);
+      });
+    };
+    let open: { pageNo: number; page: SearchPage | null; masks: Array<{ masks: Uint32Array; words: number }> } | null = null;
     const scratch = new Uint32Array(Math.max(1, ...queries.map((q) => Math.ceil(q.qTokens.length / 32))));
-    // In doc_id order, the order the row walk scores in, so ties sort the same.
-    for (const [i, r] of live.entries()) {
-      if (i > 0 && i % SEARCH_YIELD_EVERY === 0) await yieldToEventLoop();
-      const at = pages.rows.get(r.doc_id);
-      if (at && at.stamp === r.stamp) {
-        const page = pages.pages[at.page];
-        const vec = page.vectors.subarray(at.row * EMBED_DIM, (at.row + 1) * EMBED_DIM) as unknown as number[];
-        for (const qi of all) {
-          const q = queries[qi];
-          const matched = q.qTokens.length > 0 ? pageMatchCount(page, at.row, masks[at.page][qi], scratch) : 0;
-          scored[qi].push({ docId: r.doc_id, score: boosted(q, cosineSimilarity(q.qVec, vec), matched) });
+    let pos = 0;
+    let pagesOpenedMs = 0;
+    await walkPagedRows(db, scope.vaultId, c.generation, scope.everyLiveDoc ? null : docIds, async (r) => {
+      const here = pos++;
+      if (here > 0 && here % SEARCH_YIELD_EVERY === 0) await yieldToEventLoop();
+      if (r.page_no !== null && r.ord !== null) {
+        if (!open || open.pageNo !== r.page_no) {
+          const t = Date.now();
+          const page = await openSearchPage(db, "note", c, r.page_no);
+          open = { pageNo: r.page_no, page, masks: page ? queries.map((q) => vocabMasks(page, q.qTokens)) : [] };
+          pagesOpenedMs += Date.now() - t;
         }
-        continue;
+        const page = open.page;
+        // The page's own record must still name this row with this stamp.
+        if (page && page.ids[r.ord] === r.doc_id && page.stamps[r.ord] === r.stamp) {
+          const vec = page.vectors.subarray(r.ord * EMBED_DIM, (r.ord + 1) * EMBED_DIM) as unknown as number[];
+          for (const qi of all) {
+            const q = queries[qi];
+            const matched = q.qTokens.length > 0 ? pageMatchCount(page, r.ord, open.masks[qi], scratch) : 0;
+            scored[qi].offer(r.doc_id, boosted(q, cosineSimilarity(q.qVec, vec), matched), here);
+          }
+          fromPages++;
+          return;
+        }
       }
-      const s = fromRows.get(r.doc_id);
-      if (!s) continue; // gone between the two reads
-      for (const qi of all) if (s[qi] !== undefined) scored[qi].push({ docId: r.doc_id, score: s[qi] });
+      fromRows++;
+      stale.push([r.doc_id, here]);
+      if (stale.length >= SEARCH_BATCH) await flushStale();
+    });
+    await flushStale();
+    if (st) {
+      st.fromPages = fromPages;
+      st.fromRows = fromRows;
+      st.pagesMs += pagesOpenedMs;
     }
   }
 
@@ -964,7 +1029,7 @@ async function searchPass(scope: PassScope, queries: PassQuery[]): Promise<NoteS
 
   // Stable sort over doc_id-ordered input, so equal scores keep a deterministic
   // order (the previous version left ties at the database's arbitrary order).
-  const tops = scored.map((s, qi) => s.sort((a, b) => b.score - a.score).slice(0, queries[qi].k));
+  const tops = scored.map((s) => s.list());
   const winners = Array.from(new Set(tops.flat().map((t) => t.docId)));
 
   // Phase 2: fetch the display fields for the winners only.

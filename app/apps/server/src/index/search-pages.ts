@@ -216,6 +216,96 @@ export async function loadPages(db: Queryable, kind: PageKind, c: DocCrypto): Pr
   return index;
 }
 
+/** Does the vault have any page of this kind under the key's generation? */
+export async function hasSearchPages(db: Queryable, kind: PageKind, c: DocCrypto): Promise<boolean> {
+  const { rows } = await db.query<{ ok: boolean }>(
+    "SELECT EXISTS (SELECT 1 FROM search_pages WHERE vault_id = $1 AND kind = $2 AND generation = $3) AS ok",
+    [c.vaultId, kind, c.generation],
+  );
+  return rows[0]?.ok === true;
+}
+
+/**
+ * One page, opened with the REQUEST's key; null when it is gone, of another
+ * generation, or does not open (its rows are then scored from their own blobs).
+ */
+export async function openSearchPage(db: Queryable, kind: PageKind, c: DocCrypto, pageNo: number): Promise<SearchPage | null> {
+  const { rows } = await db.query<{ doc_ids: string[]; stamps: string[]; page_enc: Buffer }>(
+    `SELECT doc_ids, stamps, page_enc FROM search_pages
+      WHERE vault_id = $1 AND kind = $2 AND page_no = $3 AND generation = $4`,
+    [c.vaultId, kind, pageNo, c.generation],
+  );
+  const r = rows[0];
+  if (!r) return null;
+  try {
+    return openPage(c, kind, pageNo, r.page_enc, r.doc_ids, r.stamps);
+  } catch {
+    console.error(`[search-pages] vault=${c.vaultId} kind=${kind} page=${pageNo} did not open; scoring its rows one by one`);
+    return null;
+  }
+}
+
+/** One live, indexed note in doc_id order, with the page row that still matches it (if any). */
+export interface PagedRow {
+  doc_id: string;
+  stamp: string;
+  page_no: number | null;
+  ord: number | null;
+}
+
+const WALK_FETCH = 5000;
+
+/**
+ * Walk a vault's live indexed notes (all of them, or `ids`) in doc_id order,
+ * each with the page row whose recorded stamp still equals the row's. Through
+ * a cursor on its own connection when `db` is a pool, so the walk holds one
+ * fetch at a time; otherwise (a caller's client) in one read.
+ */
+export async function walkPagedRows(
+  db: Queryable,
+  vaultId: string,
+  generation: number,
+  ids: string[] | null,
+  onRow: (r: PagedRow) => Promise<void> | void,
+): Promise<void> {
+  const sql = `SELECT ni.doc_id, ni.updated_at::text AS stamp, pg.page_no, pg.ord
+       FROM note_index ni
+       JOIN notes n ON n.id = ni.doc_id AND n.deleted_at IS NULL
+       LEFT JOIN (
+         SELECT p.page_no, (x.ord - 1)::int AS ord, x.doc_id, x.pstamp
+           FROM search_pages p, unnest(p.doc_ids, p.stamps) WITH ORDINALITY AS x(doc_id, pstamp, ord)
+          WHERE p.vault_id = $1 AND p.kind = 'note' AND p.generation = $2
+       ) pg ON pg.doc_id = ni.doc_id AND pg.pstamp = ni.updated_at::text
+      WHERE ni.vault_id = $1
+        AND ${ids === null ? "n.vault_id = $1 AND $3::text[] IS NULL" : "ni.doc_id = ANY($3::text[])"}
+      ORDER BY ni.doc_id`;
+  const params = [vaultId, generation, ids];
+  const pool = db as Queryable & { connect?: () => Promise<pg.PoolClient>; totalCount?: number };
+  if (typeof pool.connect !== "function" || typeof pool.totalCount !== "number") {
+    const { rows } = await db.query<PagedRow>(sql, params);
+    for (const r of rows) await onRow(r);
+    return;
+  }
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN READ ONLY");
+    // The whole result is read: plan for all of it, not for the first rows.
+    await client.query("SET LOCAL cursor_tuple_fraction = 1.0");
+    await client.query(`DECLARE search_walk NO SCROLL CURSOR FOR ${sql}`, params);
+    for (;;) {
+      const { rows } = await client.query<PagedRow>(`FETCH ${WALK_FETCH} FROM search_walk`);
+      for (const r of rows) await onRow(r);
+      if (rows.length < WALK_FETCH) break;
+    }
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 /**
  * For each query token, which of a page's vocabulary entries contain it: bit
  * `j` of word `w` at `masks[v * words + w]` says vocabulary entry `v` holds
@@ -346,64 +436,64 @@ export async function buildSearchPages(c: DocCrypto, kind: PageKind, db: Connect
   const { table, key } = TABLES[kind];
   const open1 = (id: string, enc: Buffer): SealedScoreRow =>
     kind === "note" ? openScoreRow(c, id, enc) : openBlobScoreRow(c, id, enc);
-  const sealed: Array<{ ids: string[]; stamps: string[]; enc: Buffer }> = [];
+  // Each page is written as soon as it is sealed, inside ONE transaction that
+  // first removed the old pages: readers keep the old set until the commit,
+  // and this process never holds more than one page (it held every page of
+  // the vault until the end: hundreds of MB for the largest vault at 10×).
   let pending: PageRowSource[] = [];
-  const flush = () => {
-    if (pending.length === 0) return;
-    const pageNo = sealed.length;
-    const enc = sealPage(c, kind, pageNo, pending);
-    // Verified before it is kept: open it back and compare every row.
-    const back = openPage(c, kind, pageNo, enc, pending.map((r) => r.id), pending.map((r) => r.stamp));
-    pending.forEach((r, i) => {
-      const v = back.vectors.subarray(i * EMBED_DIM, (i + 1) * EMBED_DIM);
-      for (let d = 0; d < EMBED_DIM; d++) if (!Object.is(v[d], r.vector[d])) throw new Error("search page: vector mismatch");
-      if (pageRowTokens(back, i) !== r.tokens) throw new Error("search page: tokens mismatch");
-    });
-    sealed.push({ ids: pending.map((r) => r.id), stamps: pending.map((r) => r.stamp), enc });
-    pending = [];
-  };
-  let after = "";
-  for (;;) {
-    const { rows } = await db.query<{ id: string; stamp: string; enc: Buffer }>(
-      `SELECT ${key} AS id, updated_at::text AS stamp, search_score_enc AS enc
-         FROM ${table}
-        WHERE vault_id = $1 AND ${key} > $2 AND search_score_enc IS NOT NULL
-        ORDER BY ${key}
-        LIMIT 1000`,
-      [c.vaultId, after],
-    );
-    if (rows.length === 0) break;
-    for (const r of rows) {
-      let s: SealedScoreRow;
-      try {
-        s = open1(r.id, r.enc);
-      } catch {
-        continue; // scored from its own row, as today
-      }
-      // Only rows whose score answers alone; the rest keep the per-row path.
-      if (!Array.isArray(s.vector) || s.vector.length !== EMBED_DIM || typeof s.tokens !== "string") continue;
-      if (!s.vector.every((x) => typeof x === "number" && Number.isFinite(x))) continue;
-      if (s.tokens.includes("\n")) continue;
-      pending.push({ id: r.id, stamp: r.stamp, vector: s.vector, tokens: s.tokens });
-      if (pending.length >= PAGE_ROWS) flush();
-    }
-    after = rows[rows.length - 1].id;
-    if (rows.length < 1000) break;
-  }
-  flush();
-
+  let pageNo = 0;
   const client = await db.connect();
   try {
     await client.query("BEGIN");
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`search-pages:${c.vaultId}:${kind}`]);
     await client.query("DELETE FROM search_pages WHERE vault_id = $1 AND kind = $2", [c.vaultId, kind]);
-    for (const [pageNo, p] of sealed.entries()) {
+    const flush = async () => {
+      if (pending.length === 0) return;
+      const enc = sealPage(c, kind, pageNo, pending);
+      // Verified before it is kept: open it back and compare every row.
+      const back = openPage(c, kind, pageNo, enc, pending.map((r) => r.id), pending.map((r) => r.stamp));
+      pending.forEach((r, i) => {
+        const v = back.vectors.subarray(i * EMBED_DIM, (i + 1) * EMBED_DIM);
+        for (let d = 0; d < EMBED_DIM; d++) if (!Object.is(v[d], r.vector[d])) throw new Error("search page: vector mismatch");
+        if (pageRowTokens(back, i) !== r.tokens) throw new Error("search page: tokens mismatch");
+      });
       await client.query(
         `INSERT INTO search_pages (vault_id, kind, page_no, generation, doc_ids, stamps, page_enc)
          VALUES ($1, $2, $3, $4, $5::text[], $6::text[], $7)`,
-        [c.vaultId, kind, pageNo, c.generation, p.ids, p.stamps, p.enc],
+        [c.vaultId, kind, pageNo, c.generation, pending.map((r) => r.id), pending.map((r) => r.stamp), enc],
       );
+      pageNo++;
+      pending = [];
+    };
+    let after = "";
+    for (;;) {
+      const { rows } = await db.query<{ id: string; stamp: string; enc: Buffer }>(
+        `SELECT ${key} AS id, updated_at::text AS stamp, search_score_enc AS enc
+           FROM ${table}
+          WHERE vault_id = $1 AND ${key} > $2 AND search_score_enc IS NOT NULL
+          ORDER BY ${key}
+          LIMIT 1000`,
+        [c.vaultId, after],
+      );
+      if (rows.length === 0) break;
+      for (const r of rows) {
+        let s: SealedScoreRow;
+        try {
+          s = open1(r.id, r.enc);
+        } catch {
+          continue; // scored from its own row, as today
+        }
+        // Only rows whose score answers alone; the rest keep the per-row path.
+        if (!Array.isArray(s.vector) || s.vector.length !== EMBED_DIM || typeof s.tokens !== "string") continue;
+        if (!s.vector.every((x) => typeof x === "number" && Number.isFinite(x))) continue;
+        if (s.tokens.includes("\n")) continue;
+        pending.push({ id: r.id, stamp: r.stamp, vector: s.vector, tokens: s.tokens });
+        if (pending.length >= PAGE_ROWS) await flush();
+      }
+      after = rows[rows.length - 1].id;
+      if (rows.length < 1000) break;
     }
+    await flush();
     await client.query("COMMIT");
   } catch (err) {
     await client.query("ROLLBACK").catch(() => undefined);
@@ -411,7 +501,7 @@ export async function buildSearchPages(c: DocCrypto, kind: PageKind, db: Connect
   } finally {
     client.release();
   }
-  return sealed.length;
+  return pageNo;
 }
 
 /** Forget the per-process check times (tests). */
