@@ -118,9 +118,11 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
 ## Finding things
 
 - **Full-text search** runs locally and instantly, with highlighted snippets.
-- **Semantic search** (meaning-based) is available for synced vaults, served by the server. It
-  works offline-capable with a built-in lightweight embedder; a self-hoster can plug in OpenAI
-  embeddings for better results. A stronger vector search is planned.
+- **Server search** for synced vaults (what AI tools use through MCP): it matches the words you
+  type, ranks notes and files that hold more of them higher, and finds a word inside longer words
+  ("plan" finds "planning"). It searches every note and file you can see, at any vault size. It
+  matches words, not meaning: a search for "car" does not find "automobile". Meaning-based search
+  is planned.
 - **Backlinks** panel per note.
 - **Graph view** of how notes link to each other (wikilinks and Markdown note links).
 
