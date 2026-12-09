@@ -9,7 +9,7 @@ import { makeVkCheck } from "../src/crypto/vk-check.js";
 import { vaultKeyCache } from "../src/crypto/key-cache.js";
 import { openDocBytes, sealDocBytes, type DocCrypto } from "../src/crypto/doc-crypto.js";
 import { backfillVault, encryptionStatus } from "../src/crypto/backfill.js";
-import {
+import { plaintextRetentionMs,
   encryptionProgress,
   nullOutHooks,
   nullOutVault,
@@ -412,5 +412,25 @@ describe("plaintext null-out + converting compaction (W3)", () => {
     expect(await nullOutVault(vaultId, RUN)).toBe("sealed");
     expect(await encryptionProgress(vaultId)).toEqual({ fullyEncrypted: true, plaintextRemaining: 0 });
     doc.destroy();
+  });
+});
+
+
+describe("how long the old copies wait", () => {
+  afterEach(() => vi.unstubAllEnvs());
+  const DAY = 24 * 60 * 60_000;
+  it("waits 7 days by default and for anything that is not a number of days", () => {
+    vi.stubEnv("VAULT_PLAINTEXT_RETENTION_DAYS", "");
+    expect(plaintextRetentionMs()).toBe(7 * DAY);
+    vi.stubEnv("VAULT_PLAINTEXT_RETENTION_DAYS", "soon");
+    expect(plaintextRetentionMs()).toBe(7 * DAY);
+    vi.stubEnv("VAULT_PLAINTEXT_RETENTION_DAYS", "-1");
+    expect(plaintextRetentionMs()).toBe(7 * DAY);
+  });
+  it("takes a set number of days, 0 included", () => {
+    vi.stubEnv("VAULT_PLAINTEXT_RETENTION_DAYS", "0");
+    expect(plaintextRetentionMs()).toBe(0);
+    vi.stubEnv("VAULT_PLAINTEXT_RETENTION_DAYS", "30");
+    expect(plaintextRetentionMs()).toBe(30 * DAY);
   });
 });

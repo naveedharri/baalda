@@ -8,7 +8,7 @@
 // ZERO DATA LOSS — the rules this file never breaks:
 //   · Runs for a vault only when it is keyed, its backfill is complete AND a
 //     fresh `encryptionStatus` count says every sealable row has its sealed
-//     copy, and `VAULT_PLAINTEXT_RETENTION_DAYS` (default 30) have passed since
+//     copy, and `VAULT_PLAINTEXT_RETENTION_DAYS` (default 7) have passed since
 //     that completion. Any late plaintext resets the backfill's completion, so
 //     the clock starts over.
 //   · Per row: open the sealed copy with the held key and compare it BYTE FOR
@@ -74,7 +74,8 @@ const MISMATCH_IDS_LOGGED = 10;
 export const NULL_OUT_RECHECK_MS = 60 * 60_000;
 /** While the retention period runs, the plaintext count runs at most this often. */
 export const NULL_OUT_WAITING_COUNT_MS = 24 * 60 * 60_000;
-export const DEFAULT_RETENTION_DAYS = 30;
+/** Shortened from 30 on 2026-12-09: the per-row check already proves each sealed copy; a week is left to catch anything else. */
+export const DEFAULT_RETENTION_DAYS = 7;
 /**
  * The plaintext and sealable-row counts are full scans of a vault's rows: on a
  * vault of tens of thousands of notes they take 20-45 s, past the pool's 15 s
@@ -87,7 +88,7 @@ export const NULL_OUT_COUNT_TIMEOUT_MS = 120_000;
 
 /**
  * `VAULT_PLAINTEXT_RETENTION_DAYS`: days between a verified-complete backfill
- * and the null-out. Default 30; 0 allowed (tests, staging). Anything that is
+ * and the null-out. Default 7; 0 allowed (tests, staging). Anything that is
  * not a non-negative number falls back to the default (the safe direction).
  */
 export function plaintextRetentionMs(): number {
