@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomBytes } from "node:crypto";
+import pg from "pg";
 import * as Y from "yjs";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pool } from "../src/db/pool.js";
@@ -365,7 +366,8 @@ describe("plaintext null-out + converting compaction (W3)", () => {
     vi.stubEnv("VAULT_PLAINTEXT_RETENTION_DAYS", "30");
     const hour = 60 * 60_000;
     const t0 = Date.now();
-    const spy = vi.spyOn(pool, "query");
+    // Every query, through the pool or on a connection of its own (the count's).
+    const spy = vi.spyOn(pg.Client.prototype, "query");
     const counts = () => spy.mock.calls.filter(([sql]) => typeof sql === "string" && sql.includes("vector IS NOT NULL OR search_tokens IS NOT NULL OR ref_text")).length;
     const run = (at: number) => nullOutVault(vaultId, { throttleMs: 0, now: () => at });
     expect(await run(t0)).toBe("waiting");
@@ -377,6 +379,27 @@ describe("plaintext null-out + converting compaction (W3)", () => {
     expect(await run(t0 + 24 * hour + 2)).toBe("waiting");
     expect(counts()).toBe(2);
     spy.mockRestore();
+  });
+
+  it("a vault whose counts outlast the pool's statement limit still clears (they run under a longer limit)", async () => {
+    const { vaultId, docIds, blobId } = await plaintextVault(2);
+    const c = await keyVault(vaultId);
+    expect(await backfillVault(vaultId, FAST)).toBe("complete");
+    const before = await reads(vaultId, docIds, blobId, c);
+    // The pool answers like production's 15 s limit on a big vault: every
+    // whole-vault count it is asked runs out of time. A count on a connection
+    // of its own (its own, longer limit) is answered.
+    const timedOut = () => Object.assign(new Error("canceling statement due to statement timeout"), { code: "57014" });
+    const isCount = (sql: unknown) => typeof sql === "string" && /\(SELECT count\(\*\) FROM doc_updates/.test(sql);
+    let refused = 0;
+    const db = {
+      query: (sql: string, params?: unknown[]) => (isCount(sql) ? (refused++, Promise.reject(timedOut())) : pool.query(sql, params)),
+      connect: () => pool.connect(),
+    };
+    expect(await nullOutVault(vaultId, { ...RUN, db: db as never })).toBe("sealed");
+    expect(refused).toBe(0);
+    expect((await plaintextStatus(vaultId)).total).toBe(0);
+    expect(await reads(vaultId, docIds, blobId, c)).toEqual(before);
   });
 
   it("a vault keyed from creation is sealed at once", async () => {
