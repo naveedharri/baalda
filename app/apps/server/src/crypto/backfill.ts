@@ -49,7 +49,7 @@ import {
   sealScoreRow,
   sealSearchRow,
 } from "../index/sealed-index.js";
-import { markSearchPagesDirty, refreshSearchPages } from "../index/search-pages.js";
+import { markSearchPagesDirty } from "../index/search-pages.js";
 import { refreshSearchColumns } from "../index/search-columns.js";
 import { sealedTokenSet } from "../index/search-tokens.js";
 import { openNoteTextBytes, sealNoteText } from "../versions/texts.js";
@@ -1164,7 +1164,7 @@ export async function backfillVault(vaultId: string, opts: BackfillOptions = {})
   }
 }
 
-/** A keyed vault's search indexes (the note column index, then file pages), with a fresh key copy each. */
+/** A keyed vault's search indexes (notes, then files), with a fresh key copy each. */
 async function refreshVaultSearchPages(vaultId: string, cache: VaultKeyCache, db: ClientSource): Promise<void> {
   {
     const crypto = await heldCrypto(vaultId, cache, db);
@@ -1181,15 +1181,17 @@ async function refreshVaultSearchPages(vaultId: string, cache: VaultKeyCache, db
       crypto.key.fill(0);
     }
   }
-  for (const kind of ["file"] as const) {
+  {
     const crypto = await heldCrypto(vaultId, cache, db);
     if (!crypto) return;
     try {
       const t = Date.now();
-      const outcome = await refreshSearchPages(crypto, kind, db);
-      if (outcome === "built") console.log(`[search-pages] vault=${vaultId} kind=${kind} built ms=${Date.now() - t}`);
+      const outcome = await refreshSearchColumns(crypto, db, { kind: "file" });
+      if (outcome === "built" || outcome === "delta") {
+        console.log(`[search-columns] vault=${vaultId} kind=file ${outcome} ms=${Date.now() - t}`);
+      }
     } catch (err) {
-      console.error(`[search-pages] vault=${vaultId} kind=${kind} build failed:`, err);
+      console.error(`[search-columns] vault=${vaultId} kind=file refresh failed:`, err);
     } finally {
       crypto.key.fill(0);
     }

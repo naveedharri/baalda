@@ -545,6 +545,9 @@ const SEARCH_YIELD_EVERY = 250;
  * `position(token IN lower(content))` pass costs orders of magnitude more per
  * row. A vault with tens of thousands of indexed files would otherwise turn one
  * search into a full scan of all of them. Bodies still never leave Postgres.
+ *
+ * A keyed vault with a built column index (search-columns.ts) scores every
+ * file it may see with no cap; this bounds only the row scan.
  */
 const FILE_SEARCH_CAP = 2000;
 
@@ -1289,6 +1292,43 @@ async function searchBlobText(
       emit(qi, hitOf(r, sim + boost));
     }
   };
+
+  // Keyed: the file column index (search-columns.ts). Every file the reader
+  // may see is a candidate (the row scan below stops at FILE_SEARCH_CAP),
+  // with the same scores and order; null = not built yet.
+  if (crypto && !legacySql) {
+    const col = await columnSearch({
+      kind: "file",
+      db: db as Queryable & { connect?: () => Promise<pg.PoolClient>; totalCount?: number },
+      crypto,
+      queries,
+      readable: null,
+      files: { docIds: scope.everyLiveDoc ? null : scope.docIds, wide: scope.vaultWideReader },
+      scoreOwn: async (ids, emit) => {
+        for (let i = 0; i < ids.length; i += FILE_SEARCH_CAP) {
+          const { rows } = await fullRows(ids.slice(i, i + FILE_SEARCH_CAP));
+          for (const r of rows) await scoreFileRow(r, (qi, hit) => emit(qi, r.blob_id, hit.score));
+        }
+      },
+    });
+    if (col) {
+      const winners = Array.from(new Set(col.flat().map((h) => h.docId)));
+      const meta = new Map<string, { blob_id: string; doc_id: string | null; rel_path: string | null; filename: string | null; current_path: string | null }>();
+      if (winners.length > 0) {
+        const { rows } = await db.query<{ blob_id: string; doc_id: string | null; rel_path: string | null; filename: string | null; current_path: string | null }>(
+          `SELECT b.id AS blob_id, b.doc_id, b.rel_path, b.filename, f.path AS current_path
+             FROM blobs b LEFT JOIN files f ON f.id = b.doc_id AND f.vault_id = b.vault_id
+            WHERE b.id = ANY($1::text[])`,
+          [winners],
+        );
+        for (const r of rows) meta.set(r.blob_id, r);
+      }
+      return col.map((hits) => hits.flatMap((h) => {
+        const m = meta.get(h.docId);
+        return m ? [hitOf(m, h.score)] : [];
+      }));
+    }
+  }
 
   const scored: NoteSearchHit[][] = queries.map(() => []);
   // Keyed: files on a fresh search page are scored from the page (unless the

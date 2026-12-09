@@ -27,14 +27,29 @@
 // note still has. Notes are never left out: a row this index cannot hold
 // exactly (no score blob, an odd vector, an odd word set) is marked to be
 // scored from its own row at every search.
+//
+// FILES (`blob_text`, keyed by blob id) use the same index. A file's keyword
+// count is taken over its upload path's words and its text's words together
+// (`keywordMatchCount(q, pathTokens + " " + tokens)`), so its entry holds the
+// union of both; a file whose path is not plain ASCII, or whose row has no
+// word set, is matched as a substring of `lower(rel_path + " " + text)`, and
+// its entry then holds the maximal runs of word characters of that lowered
+// text, which is the same test. The upload path is never changed (a new upload
+// is a new blob) and is part of the entry's stamp anyway. Which files a reader
+// may see is decided at search time, as for the row scan.
 import { createHmac, hkdfSync } from "node:crypto";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import type pg from "pg";
 import { pool as defaultPool } from "../db/pool.js";
 import { aadFor, open, seal } from "../crypto/envelope.js";
 import type { DocCrypto } from "../crypto/doc-crypto.js";
+import { AWAITING_REMOVAL } from "../blobs/attachment-cleanup.js";
 import { EMBED_DIM } from "./embedder.js";
-import { openScoreRow } from "./sealed-index.js";
+import { openBlobScoreRow, openBlobTextRow, openScoreRow, type SealedScoreRow } from "./sealed-index.js";
+import { searchTokenSet } from "./search-tokens.js";
+
+/** Notes (`note_index`) or files (`blob_text`). */
+export type ColumnKind = "note" | "file";
 
 type Queryable = Pick<pg.Pool, "query">;
 type Connectable = Queryable & { connect?: () => Promise<pg.PoolClient>; totalCount?: number };
@@ -135,10 +150,16 @@ export function columnDocOf(c: DocCrypto, docId: string, stamp: string, enc: Buf
   } catch {
     return null;
   }
-  if (!Array.isArray(s.vector) || s.vector.length !== EMBED_DIM || typeof s.tokens !== "string") return null;
+  if (typeof s.tokens !== "string") return null;
+  return entryOf(docId, stamp, s.vector, s.tokens === "" ? [] : s.tokens.split(" "));
+}
+
+/** An entry from a vector and a word list, or null when either is unusable. */
+function entryOf(docId: string, stamp: string, vector: unknown, terms: string[]): ColumnDoc | null {
+  if (!Array.isArray(vector) || vector.length !== EMBED_DIM) return null;
   const vec = new Float64Array(EMBED_DIM);
   for (let i = 0; i < EMBED_DIM; i++) {
-    const v = s.vector[i];
+    const v = vector[i];
     // Non-negative finite values only: then an untouched bucket adds exactly
     // nothing and a touched one makes the score positive.
     if (typeof v !== "number" || !Number.isFinite(v) || v < 0) return null;
@@ -146,11 +167,64 @@ export function columnDocOf(c: DocCrypto, docId: string, stamp: string, enc: Buf
   }
   // Ids are stored newline-joined per segment.
   if (docId.includes("\n")) return null;
-  const terms = s.tokens === "" ? [] : s.tokens.split(" ");
   for (const t of terms) {
-    if (t === "" || t.includes("\n") || Buffer.from(t, "utf8").toString("utf8") !== t) return null;
+    if (t === "" || t.includes("\n") || t.includes(" ") || Buffer.from(t, "utf8").toString("utf8") !== t) return null;
   }
   return { docId, stamp, vec, terms };
+}
+
+/** Distinct maximal runs of word characters: a query word is a substring of
+ *  `text` exactly when it is a substring of one of them. */
+export function wordRuns(lowered: string): string[] {
+  return Array.from(new Set(lowered.match(/[\p{L}\p{M}\p{N}_]+/gu) ?? []));
+}
+
+const NON_ASCII = /[^\x01-\x7f]/;
+
+/**
+ * The entry for one file, or null when it cannot be reproduced exactly.
+ * `full` fetches the row's sealed full text (only for the substring rule).
+ */
+export async function fileDocOf(
+  c: DocCrypto,
+  blobId: string,
+  stamp: string,
+  relPath: string,
+  scoreEnc: Buffer | null,
+  full: () => Promise<Buffer | null>,
+): Promise<ColumnDoc | null> {
+  let s: SealedScoreRow | null = null;
+  if (scoreEnc) {
+    try {
+      s = openBlobScoreRow(c, blobId, scoreEnc);
+    } catch {
+      s = null;
+    }
+  }
+  const nonAscii = NON_ASCII.test(relPath);
+  if (s && Array.isArray(s.vector) && typeof s.tokens === "string" && !nonAscii) {
+    const pathTokens = searchTokenSet(relPath) ?? "";
+    const terms = new Set<string>();
+    for (const x of pathTokens.split(" ")) if (x) terms.add(x);
+    for (const x of s.tokens.split(" ")) if (x) terms.add(x);
+    return entryOf(blobId, stamp, s.vector, [...terms]);
+  }
+  // The search reads the full row here; so does the entry.
+  const enc = await full();
+  if (!enc) return null;
+  let row;
+  try {
+    row = openBlobTextRow(c, blobId, enc);
+  } catch {
+    return null;
+  }
+  if (!row.vector) return null;
+  if (row.tokens === null || nonAscii) return entryOf(blobId, stamp, row.vector, wordRuns(`${relPath} ${row.body}`.toLowerCase()));
+  const pathTokens = searchTokenSet(relPath) ?? "";
+  const terms = new Set<string>();
+  for (const x of pathTokens.split(" ")) if (x) terms.add(x);
+  for (const x of row.tokens.split(" ")) if (x) terms.add(x);
+  return entryOf(blobId, stamp, row.vector, [...terms]);
 }
 
 // ── segment encoding ────────────────────────────────────────────────────────
@@ -394,29 +468,64 @@ interface BuildRow {
   doc_id: string;
   stamp: string;
   enc: Buffer | null;
+  rel_path?: string | null;
 }
 
-/** Every note_index row of the vault (deleted notes too: liveness is checked at search time, so a restored note needs no rebuild). */
-const ALL_ROWS = `SELECT ni.doc_id, ni.updated_at::text AS stamp, ni.search_score_enc AS enc
-  FROM note_index ni WHERE ni.vault_id = $1 AND ni.doc_id > $2 ORDER BY ni.doc_id LIMIT $3`;
+/** A file entry's stamp: its text row's time and its upload path. */
+export const FILE_STAMP = (bt: string, b: string) => `(${bt}.updated_at::text || '|' || md5(coalesce(${b}.rel_path, '')))`;
+
+/**
+ * Every row of the vault (deleted notes and hidden files too: who may see
+ * what is checked at search time, so a restored note needs no rebuild).
+ */
+function allRowsSql(kind: ColumnKind): string {
+  return kind === "note"
+    ? `SELECT ni.doc_id, ni.updated_at::text AS stamp, ni.search_score_enc AS enc
+         FROM note_index ni WHERE ni.vault_id = $1 AND ni.doc_id > $2 ORDER BY ni.doc_id LIMIT $3`
+    : `SELECT bt.blob_id AS doc_id, ${FILE_STAMP("bt", "b")} AS stamp, bt.search_score_enc AS enc, b.rel_path
+         FROM blob_text bt JOIN blobs b ON b.id = bt.blob_id
+        WHERE bt.vault_id = $1 AND bt.blob_id > $2 ORDER BY bt.blob_id LIMIT $3`;
+}
+
+function someRowsSql(kind: ColumnKind): string {
+  return kind === "note"
+    ? `SELECT ni.doc_id, ni.updated_at::text AS stamp, ni.search_score_enc AS enc
+         FROM note_index ni WHERE ni.vault_id = $1 AND ni.doc_id = ANY($2::text[]) ORDER BY ni.doc_id`
+    : `SELECT bt.blob_id AS doc_id, ${FILE_STAMP("bt", "b")} AS stamp, bt.search_score_enc AS enc, b.rel_path
+         FROM blob_text bt JOIN blobs b ON b.id = bt.blob_id
+        WHERE bt.vault_id = $1 AND bt.blob_id = ANY($2::text[]) ORDER BY bt.blob_id`;
+}
 
 /** Rows indexed since `$2` (less the margin) that the index does not hold as they are now. */
-const CHANGED_ONLY = `SELECT ni.doc_id
-   FROM note_index ni
-   LEFT JOIN search_col_docs d ON d.vault_id = ni.vault_id AND d.kind = 'note' AND d.doc_id = ni.doc_id
-  WHERE ni.vault_id = $1
-    AND ni.updated_at > $2::timestamptz - make_interval(secs => $3::double precision / 1000)
-    AND (d.doc_id IS NULL OR d.stamp <> ni.updated_at::text)`;
-/** Those, plus rows marked to be scored from their own row: what a search scores row by row. */
-const CHANGED_IDS = `${CHANGED_ONLY}
- UNION
- SELECT d.doc_id FROM search_col_docs d WHERE d.vault_id = $1 AND d.kind = 'note' AND d.seg_no = -1`;
+function changedOnlySql(kind: ColumnKind): string {
+  return kind === "note"
+    ? `SELECT ni.doc_id
+         FROM note_index ni
+         LEFT JOIN search_col_docs d ON d.vault_id = ni.vault_id AND d.kind = 'note' AND d.doc_id = ni.doc_id
+        WHERE ni.vault_id = $1
+          AND ni.updated_at > $2::timestamptz - make_interval(secs => $3::double precision / 1000)
+          AND (d.doc_id IS NULL OR d.stamp <> ni.updated_at::text)`
+    : `SELECT bt.blob_id AS doc_id
+         FROM blob_text bt
+         JOIN blobs b ON b.id = bt.blob_id
+         LEFT JOIN search_col_docs d ON d.vault_id = bt.vault_id AND d.kind = 'file' AND d.doc_id = bt.blob_id
+        WHERE bt.vault_id = $1
+          AND bt.updated_at > $2::timestamptz - make_interval(secs => $3::double precision / 1000)
+          AND (d.doc_id IS NULL OR d.stamp <> ${FILE_STAMP("bt", "b")})`;
+}
 
-async function withLock<T>(db: Connectable, vaultId: string, run: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+/** Those, plus rows marked to be scored from their own row: what a search scores row by row. */
+function changedIdsSql(kind: ColumnKind): string {
+  return `${changedOnlySql(kind)}
+ UNION
+ SELECT d.doc_id FROM search_col_docs d WHERE d.vault_id = $1 AND d.kind = '${kind}' AND d.seg_no = -1`;
+}
+
+async function withLock<T>(db: Connectable, vaultId: string, kind: ColumnKind, run: (client: pg.PoolClient) => Promise<T>): Promise<T> {
   const client = await db.connect!();
   try {
     await client.query("BEGIN");
-    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`search-columns:${vaultId}:note`]);
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`search-columns:${vaultId}:${kind}`]);
     const out = await run(client);
     await client.query("COMMIT");
     return out;
@@ -428,42 +537,51 @@ async function withLock<T>(db: Connectable, vaultId: string, run: (client: pg.Po
   }
 }
 
-/** Rebuild a keyed vault's whole column index (notes). Returns its segment count. */
-export async function buildSearchColumns(c: DocCrypto, db: Connectable = defaultPool): Promise<number> {
-  return withLock(db, c.vaultId, async (client) => {
+/** One row's entry, or null (then scored from its own row). */
+async function entryOfRow(c: DocCrypto, kind: ColumnKind, client: Queryable, r: BuildRow): Promise<ColumnDoc | null> {
+  if (kind === "note") return columnDocOf(c, r.doc_id, r.stamp, r.enc);
+  return fileDocOf(c, r.doc_id, r.stamp, r.rel_path ?? "", r.enc, async () => {
+    const { rows } = await client.query<{ search_enc: Buffer | null }>("SELECT search_enc FROM blob_text WHERE blob_id = $1", [r.doc_id]);
+    return rows[0]?.search_enc ?? null;
+  });
+}
+
+/** Rebuild a keyed vault's whole column index of one kind. Returns its segment count. */
+export async function buildSearchColumns(c: DocCrypto, db: Connectable = defaultPool, kind: ColumnKind = "note"): Promise<number> {
+  return withLock(db, c.vaultId, kind, async (client) => {
     // Taken BEFORE any row is read: whatever is indexed after it is "changed".
     const builtAt = (await client.query<{ t: string }>("SELECT clock_timestamp()::text AS t")).rows[0].t;
-    await client.query("DELETE FROM search_col_segments WHERE vault_id = $1 AND kind = 'note'", [c.vaultId]);
-    await client.query("DELETE FROM search_col_docs WHERE vault_id = $1 AND kind = 'note'", [c.vaultId]);
+    await client.query("DELETE FROM search_col_segments WHERE vault_id = $1 AND kind = $2", [c.vaultId, kind]);
+    await client.query("DELETE FROM search_col_docs WHERE vault_id = $1 AND kind = $2", [c.vaultId, kind]);
     let seg = 0;
     let pending: ColumnDoc[] = [];
     const own: Array<{ id: string; ord: number; stamp: string }> = [];
     let after = "";
     for (;;) {
-      const { rows } = await client.query<BuildRow>(ALL_ROWS, [c.vaultId, after, 1000]);
+      const { rows } = await client.query<BuildRow>(allRowsSql(kind), [c.vaultId, after, 1000]);
       for (const r of rows) {
-        const d = columnDocOf(c, r.doc_id, r.stamp, r.enc);
+        const d = await entryOfRow(c, kind, client, r);
         if (!d) own.push({ id: r.doc_id, ord: 0, stamp: r.stamp });
         else pending.push(d);
         if (pending.length >= SEG_DOCS) {
-          await writeSegment(client, c, "note", seg++, pending);
+          await writeSegment(client, c, kind, seg++, pending);
           pending = [];
         }
       }
       if (rows.length < 1000) break;
       after = rows[rows.length - 1].doc_id;
     }
-    if (pending.length > 0) await writeSegment(client, c, "note", seg++, pending);
-    await placeDocs(client, c.vaultId, "note", -1, own);
+    if (pending.length > 0) await writeSegment(client, c, kind, seg++, pending);
+    await placeDocs(client, c.vaultId, kind, -1, own);
     await client.query(
       `INSERT INTO search_col_state (vault_id, kind, generation, built_at, full_built_at)
-       VALUES ($1, 'note', $2, $3, $3)
+       VALUES ($1, $4, $2, $3, $3)
        ON CONFLICT (vault_id, kind) DO UPDATE SET generation = EXCLUDED.generation, built_at = EXCLUDED.built_at,
          full_built_at = EXCLUDED.full_built_at`,
-      [c.vaultId, c.generation, builtAt],
+      [c.vaultId, c.generation, builtAt, kind],
     );
-    // The page index of notes is replaced by this one.
-    await client.query("DELETE FROM search_pages WHERE vault_id = $1 AND kind = 'note'", [c.vaultId]);
+    // The page index of this kind is replaced by this one.
+    await client.query("DELETE FROM search_pages WHERE vault_id = $1 AND kind = $2", [c.vaultId, kind]);
     return seg;
   });
 }
@@ -471,74 +589,71 @@ export async function buildSearchColumns(c: DocCrypto, db: Connectable = default
 /**
  * Keep the index current (background work, key from the key cache): a full
  * build when missing, of another key generation, or worn out; an add-on
- * segment for notes indexed since the last build once there are enough of
+ * segment for rows indexed since the last build once there are enough of
  * them or they have waited long enough.
  */
 export async function refreshSearchColumns(
   c: DocCrypto,
   db: Connectable = defaultPool,
-  opts: { force?: boolean; now?: number } = {},
+  opts: { force?: boolean; kind?: ColumnKind } = {},
 ): Promise<"built" | "delta" | "fresh" | "small"> {
+  const kind = opts.kind ?? "note";
   const { rows: st } = await db.query<{ generation: number; built_at: string; age_ms: number; segs: number; seg_docs: number; placed: number }>(
     `SELECT s.generation, s.built_at::text AS built_at,
             (extract(epoch FROM clock_timestamp() - s.built_at) * 1000)::float8 AS age_ms,
-            (SELECT count(*)::int FROM search_col_segments g WHERE g.vault_id = s.vault_id AND g.kind = 'note') AS segs,
-            (SELECT coalesce(sum(docs), 0)::int FROM search_col_segments g WHERE g.vault_id = s.vault_id AND g.kind = 'note') AS seg_docs,
-            (SELECT count(*)::int FROM search_col_docs d WHERE d.vault_id = s.vault_id AND d.kind = 'note' AND d.seg_no >= 0) AS placed
-       FROM search_col_state s WHERE s.vault_id = $1 AND s.kind = 'note'`,
-    [c.vaultId],
+            (SELECT count(*)::int FROM search_col_segments g WHERE g.vault_id = s.vault_id AND g.kind = s.kind) AS segs,
+            (SELECT coalesce(sum(docs), 0)::int FROM search_col_segments g WHERE g.vault_id = s.vault_id AND g.kind = s.kind) AS seg_docs,
+            (SELECT count(*)::int FROM search_col_docs d WHERE d.vault_id = s.vault_id AND d.kind = s.kind AND d.seg_no >= 0) AS placed
+       FROM search_col_state s WHERE s.vault_id = $1 AND s.kind = $2`,
+    [c.vaultId, kind],
   );
   const s = st[0];
   if (!s) {
     const { rows } = await db.query<{ n: number }>(
-      "SELECT count(*)::int AS n FROM (SELECT 1 FROM note_index WHERE vault_id = $1 LIMIT $2) x",
+      `SELECT count(*)::int AS n FROM (SELECT 1 FROM ${kind === "note" ? "note_index" : "blob_text"} WHERE vault_id = $1 LIMIT $2) x`,
       [c.vaultId, COLUMN_MIN_ROWS],
     );
     if (!opts.force && rows[0].n < COLUMN_MIN_ROWS) return "small";
-    await buildSearchColumns(c, db);
+    await buildSearchColumns(c, db, kind);
     return "built";
   }
   const dead = s.seg_docs > 0 ? (s.seg_docs - s.placed) / s.seg_docs : 0;
   if (s.generation !== c.generation || s.segs >= COLUMN_MAX_SEGMENTS || dead > COLUMN_DEAD_SHARE) {
-    await buildSearchColumns(c, db);
+    await buildSearchColumns(c, db, kind);
     return "built";
   }
-  const { rows: changed } = await db.query<{ doc_id: string }>(CHANGED_ONLY, [c.vaultId, s.built_at, COLUMN_CHANGE_MARGIN_MS]);
+  const { rows: changed } = await db.query<{ doc_id: string }>(changedOnlySql(kind), [c.vaultId, s.built_at, COLUMN_CHANGE_MARGIN_MS]);
   if (changed.length === 0) return "fresh";
   if (!opts.force && changed.length < COLUMN_DELTA_ROWS && s.age_ms < COLUMN_DELTA_AGE_MS) return "fresh";
-  return withLock(db, c.vaultId, async (client) => {
+  return withLock(db, c.vaultId, kind, async (client) => {
     const { rows: cur } = await client.query<{ built_at: string; generation: number }>(
-      "SELECT built_at::text AS built_at, generation FROM search_col_state WHERE vault_id = $1 AND kind = 'note'",
-      [c.vaultId],
+      "SELECT built_at::text AS built_at, generation FROM search_col_state WHERE vault_id = $1 AND kind = $2",
+      [c.vaultId, kind],
     );
     if (!cur[0] || cur[0].generation !== c.generation) return "fresh";
     const builtAt = (await client.query<{ t: string }>("SELECT clock_timestamp()::text AS t")).rows[0].t;
-    const { rows: ids } = await client.query<{ doc_id: string }>(CHANGED_ONLY, [c.vaultId, cur[0].built_at, COLUMN_CHANGE_MARGIN_MS]);
-    const { rows } = await client.query<BuildRow>(
-      `SELECT ni.doc_id, ni.updated_at::text AS stamp, ni.search_score_enc AS enc
-         FROM note_index ni WHERE ni.vault_id = $1 AND ni.doc_id = ANY($2::text[]) ORDER BY ni.doc_id`,
-      [c.vaultId, ids.map((r) => r.doc_id)],
-    );
+    const { rows: ids } = await client.query<{ doc_id: string }>(changedOnlySql(kind), [c.vaultId, cur[0].built_at, COLUMN_CHANGE_MARGIN_MS]);
+    const { rows } = await client.query<BuildRow>(someRowsSql(kind), [c.vaultId, ids.map((r) => r.doc_id)]);
     const docs: ColumnDoc[] = [];
     const own: Array<{ id: string; ord: number; stamp: string }> = [];
     for (const r of rows) {
-      const d = columnDocOf(c, r.doc_id, r.stamp, r.enc);
+      const d = await entryOfRow(c, kind, client, r);
       if (d) docs.push(d);
       else own.push({ id: r.doc_id, ord: 0, stamp: r.stamp });
     }
     const { rows: mx } = await client.query<{ n: number }>(
-      "SELECT coalesce(max(seg_no), -1)::int + 1 AS n FROM search_col_segments WHERE vault_id = $1 AND kind = 'note'",
-      [c.vaultId],
+      "SELECT coalesce(max(seg_no), -1)::int + 1 AS n FROM search_col_segments WHERE vault_id = $1 AND kind = $2",
+      [c.vaultId, kind],
     );
-    for (let i = 0; i < docs.length; i += SEG_DOCS) await writeSegment(client, c, "note", mx[0].n + i / SEG_DOCS, docs.slice(i, i + SEG_DOCS));
-    await placeDocs(client, c.vaultId, "note", -1, own);
-    // Notes purged from the index since: their entries go (they would only fail the check).
+    for (let i = 0; i < docs.length; i += SEG_DOCS) await writeSegment(client, c, kind, mx[0].n + i / SEG_DOCS, docs.slice(i, i + SEG_DOCS));
+    await placeDocs(client, c.vaultId, kind, -1, own);
+    // Rows gone from the index since: their entries go (they would only fail the check).
     await client.query(
-      `DELETE FROM search_col_docs d WHERE d.vault_id = $1 AND d.kind = 'note' AND d.doc_id = ANY($2::text[])
-          AND NOT EXISTS (SELECT 1 FROM note_index ni WHERE ni.doc_id = d.doc_id AND ni.vault_id = $1)`,
-      [c.vaultId, ids.map((r) => r.doc_id)],
+      `DELETE FROM search_col_docs d WHERE d.vault_id = $1 AND d.kind = $3 AND d.doc_id = ANY($2::text[])
+          AND NOT EXISTS (SELECT 1 FROM ${kind === "note" ? "note_index x WHERE x.doc_id" : "blob_text x WHERE x.blob_id"} = d.doc_id AND x.vault_id = $1)`,
+      [c.vaultId, ids.map((r) => r.doc_id), kind],
     );
-    await client.query("UPDATE search_col_state SET built_at = $2 WHERE vault_id = $1 AND kind = 'note'", [c.vaultId, builtAt]);
+    await client.query("UPDATE search_col_state SET built_at = $2 WHERE vault_id = $1 AND kind = $3", [c.vaultId, builtAt, kind]);
     return "delta";
   });
 }
@@ -585,15 +700,42 @@ interface Seg {
  * `readable`: the caller's readable note ids, or null for a reader of every
  * live note of the vault.
  */
+/** Which files a reader may see (the row scan's rule). */
+export interface FileScope {
+  /** Readable doc ids, or null for a reader of the whole vault. */
+  docIds: string[] | null;
+  /** Vault-wide reader: also the `attachments/` drops with no doc. */
+  wide: boolean;
+}
+
+/** The row scan's file visibility, over aliases bt / b / f; `$d` doc ids, `$w` the wide flag. */
+function fileVisible(fs: FileScope, d: number, w: number): string {
+  return `b.status = 'ready' AND (
+    (b.doc_id IS NOT NULL AND ${
+      fs.docIds === null
+        ? `$${d}::text[] IS NULL AND (f.id IS NOT NULL OR EXISTS (
+            SELECT 1 FROM notes nx WHERE nx.id = b.doc_id AND nx.vault_id = $1 AND nx.deleted_at IS NULL))`
+        : `b.doc_id = ANY($${d}::text[])`
+    })
+    OR (b.doc_id IS NULL AND $${w}::boolean AND NOT ${AWAITING_REMOVAL("b")}))`;
+}
+
 export async function columnSearch(opts: {
   db: Connectable;
   crypto: DocCrypto;
   queries: ColumnQuery[];
+  /** Notes: the caller's readable note ids, or null for a reader of every live note. Files: ignored. */
   readable: ReadonlySet<string> | null;
   scoreOwn: ScoreOwnRows;
   stats?: ColumnStats;
+  /** Default "note". */
+  kind?: ColumnKind;
+  /** Files only: who may see which file, exactly as the row scan decides it. */
+  files?: FileScope;
 }): Promise<ColumnHit[][] | null> {
-  const { db, crypto: c, queries, readable } = opts;
+  const { db, crypto: c, queries } = opts;
+  const kind: ColumnKind = opts.kind ?? "note";
+  let readable = opts.readable;
   if (queries.some((q) => q.qVec.length !== EMBED_DIM)) return null;
   let lapAt = Date.now();
   const lap = (name: string) => {
@@ -606,19 +748,34 @@ export async function columnSearch(opts: {
     // One snapshot: segments, places and checks agree with each other.
     if (own) await own.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const { rows: st } = await x.query<{ generation: number; built_at: string }>(
-      "SELECT generation, built_at::text AS built_at FROM search_col_state WHERE vault_id = $1 AND kind = 'note'",
-      [c.vaultId],
+      "SELECT generation, built_at::text AS built_at FROM search_col_state WHERE vault_id = $1 AND kind = $2",
+      [c.vaultId, kind],
     );
     if (!st[0] || st[0].generation !== c.generation) return null;
+    const fs = opts.files ?? { docIds: null, wide: false };
+    if (kind === "file") {
+      // A reader of part of the vault: the files it may see, once.
+      readable = null;
+      if (fs.docIds !== null) {
+        const { rows } = await x.query<{ blob_id: string }>(
+          `SELECT bt.blob_id FROM blob_text bt
+             JOIN blobs b ON b.id = bt.blob_id
+             LEFT JOIN files f ON f.id = b.doc_id AND f.vault_id = b.vault_id
+            WHERE bt.vault_id = $1 AND ${fileVisible(fs, 2, 3)}`,
+          [c.vaultId, fs.docIds, fs.wide],
+        );
+        readable = new Set(rows.map((r) => r.blob_id));
+      }
+    }
     let segs: Seg[];
     try {
       const { rows } = await x.query<{ seg_no: number; docs: number; ids: string | null; head_enc: Buffer }>(
         `SELECT seg_no, docs, CASE WHEN $3::boolean THEN ids END AS ids, head_enc
-           FROM search_col_segments WHERE vault_id = $1 AND kind = 'note' AND generation = $2 ORDER BY seg_no`,
-        [c.vaultId, c.generation, readable !== null],
+           FROM search_col_segments WHERE vault_id = $1 AND kind = $4 AND generation = $2 ORDER BY seg_no`,
+        [c.vaultId, c.generation, readable !== null, kind],
       );
       segs = rows.map((r) => {
-        const head = decodeHead(openPart(c, "note", r.seg_no, "h", r.head_enc));
+        const head = decodeHead(openPart(c, kind, r.seg_no, "h", r.head_enc));
         const ids = r.ids === null ? null : r.docs === 0 ? [] : r.ids.split("\n");
         if (head.n !== r.docs || (ids && ids.length !== r.docs)) throw new Error("search columns: segment size");
         // A scoped reader: which entries it may see, worked out once per search.
@@ -638,7 +795,7 @@ export async function columnSearch(opts: {
 
     // 1. Notes changed since the build, and rows the index cannot hold: scored
     //    from their own rows.
-    const { rows: changedRows } = await x.query<{ doc_id: string }>(CHANGED_IDS, [c.vaultId, st[0].built_at, COLUMN_CHANGE_MARGIN_MS]);
+    const { rows: changedRows } = await x.query<{ doc_id: string }>(changedIdsSql(kind), [c.vaultId, st[0].built_at, COLUMN_CHANGE_MARGIN_MS]);
     const changed = new Set(changedRows.map((r) => r.doc_id));
     lap("changed");
     const ownIds = [...changed].filter((id) => !readable || readable.has(id));
@@ -685,10 +842,10 @@ export async function columnSearch(opts: {
         const { rows } = await x.query<{ seg_no: number; part: string; body_enc: Buffer }>(
           `SELECT p.seg_no, p.part, p.body_enc FROM search_col_parts p
              JOIN unnest($2::int[], $3::text[]) AS w(seg, part) ON p.seg_no = w.seg AND p.part = w.part
-            WHERE p.vault_id = $1 AND p.kind = 'note'`,
-          [c.vaultId, slice.map((w) => w[0]), slice.map((w) => w[1])],
+            WHERE p.vault_id = $1 AND p.kind = $4`,
+          [c.vaultId, slice.map((w) => w[0]), slice.map((w) => w[1]), kind],
         );
-        for (const r of rows) parts.set(`${r.seg_no}.${r.part}`, openPart(c, "note", r.seg_no, r.part, r.body_enc));
+        for (const r of rows) parts.set(`${r.seg_no}.${r.part}`, openPart(c, kind, r.seg_no, r.part, r.body_enc));
       }
     } catch (err) {
       console.error(`[search-columns] vault=${c.vaultId} unreadable part, scoring rows instead:`, (err as Error).message);
@@ -789,12 +946,25 @@ export async function columnSearch(opts: {
         const cutoff = all.length > limit ? all[limit - 1].score : -Infinity;
         const cand = all.filter((e) => e.score >= cutoff);
         const { rows: ok } = await x.query<{ seg_no: number; ord: number; doc_id: string }>(
-          `SELECT d.seg_no, d.ord, d.doc_id
-             FROM unnest($2::int[], $3::int[]) AS w(seg, ord)
-             JOIN search_col_docs d ON d.vault_id = $1 AND d.kind = 'note' AND d.seg_no = w.seg AND d.ord = w.ord
-             JOIN note_index ni ON ni.doc_id = d.doc_id AND ni.vault_id = $1 AND ni.updated_at::text = d.stamp
-             JOIN notes n ON n.id = d.doc_id AND n.deleted_at IS NULL AND ($4::boolean OR n.vault_id = $1)`,
-          [c.vaultId, cand.map((e) => segs[e.si].no), cand.map((e) => e.ord), readable !== null],
+          kind === "note"
+            ? `SELECT d.seg_no, d.ord, d.doc_id
+                 FROM unnest($2::int[], $3::int[]) AS w(seg, ord)
+                 JOIN search_col_docs d ON d.vault_id = $1 AND d.kind = 'note' AND d.seg_no = w.seg AND d.ord = w.ord
+                 JOIN note_index ni ON ni.doc_id = d.doc_id AND ni.vault_id = $1 AND ni.updated_at::text = d.stamp
+                 JOIN notes n ON n.id = d.doc_id AND n.deleted_at IS NULL AND ($4::boolean OR n.vault_id = $1)`
+            : `SELECT d.seg_no, d.ord, d.doc_id
+                 FROM unnest($2::int[], $3::int[]) AS w(seg, ord)
+                 -- A reader of part of the vault: every candidate came from the files it
+                 -- may see in this same snapshot, so only the stamp is checked.
+                 JOIN search_col_docs d ON d.vault_id = $1 AND d.kind = 'file' AND d.seg_no = w.seg AND d.ord = w.ord
+                 JOIN blob_text bt ON bt.blob_id = d.doc_id AND bt.vault_id = $1
+                 JOIN blobs b ON b.id = bt.blob_id
+                 LEFT JOIN files f ON f.id = b.doc_id AND f.vault_id = b.vault_id
+                WHERE ${FILE_STAMP("bt", "b")} = d.stamp AND $4::boolean IS NOT NULL
+                  AND ${readable !== null && own ? "$5::text[] IS NULL AND $6::boolean IS NOT NULL" : fileVisible(fs, 5, 6)}`,
+          kind === "note"
+            ? [c.vaultId, cand.map((e) => segs[e.si].no), cand.map((e) => e.ord), readable !== null]
+            : [c.vaultId, cand.map((e) => segs[e.si].no), cand.map((e) => e.ord), true, readable !== null && own ? null : fs.docIds, fs.wide],
         );
         lap("check");
         if (opts.stats) opts.stats.checked += cand.length;
@@ -833,10 +1003,18 @@ export async function columnSearch(opts: {
         for (const v of pool.values()) if (v > 0) positives++;
         if (positives < q.k) {
           const { rows: first } = await x.query<{ doc_id: string }>(
-            `SELECT ni.doc_id FROM note_index ni JOIN notes n ON n.id = ni.doc_id AND n.deleted_at IS NULL
-              WHERE ni.vault_id = $1 AND (CASE WHEN $2::text[] IS NULL THEN n.vault_id = $1 ELSE ni.doc_id = ANY($2::text[]) END)
-              ORDER BY ni.doc_id LIMIT $3`,
-            [c.vaultId, readable ? [...readable] : null, q.k + positives + nonZeroOwn],
+            kind === "note"
+              ? `SELECT ni.doc_id FROM note_index ni JOIN notes n ON n.id = ni.doc_id AND n.deleted_at IS NULL
+                  WHERE ni.vault_id = $1 AND (CASE WHEN $2::text[] IS NULL THEN n.vault_id = $1 ELSE ni.doc_id = ANY($2::text[]) END)
+                  ORDER BY ni.doc_id LIMIT $3`
+              : `SELECT bt.blob_id AS doc_id FROM blob_text bt
+                   JOIN blobs b ON b.id = bt.blob_id
+                   LEFT JOIN files f ON f.id = b.doc_id AND f.vault_id = b.vault_id
+                  WHERE bt.vault_id = $1 AND $2::text[] IS NULL AND ${fileVisible(fs, 4, 5)}
+                  ORDER BY bt.blob_id LIMIT $3`,
+            kind === "note"
+              ? [c.vaultId, readable ? [...readable] : null, q.k + positives + nonZeroOwn]
+              : [c.vaultId, null, q.k + positives + nonZeroOwn, fs.docIds, fs.wide],
           );
           for (const r of first) if (!pool.has(r.doc_id)) pool.set(r.doc_id, 0);
         }
