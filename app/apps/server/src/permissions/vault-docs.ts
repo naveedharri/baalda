@@ -240,7 +240,15 @@ const USER_DECISION_CTE = `
      SELECT f.id, d.perm
        FROM folders f
        JOIN dec d ON f.parent_id = d.id AND f.vault_id = $2
-      WHERE NOT EXISTS (SELECT 1 FROM user_rows u WHERE u.resource_type = 'folder' AND u.resource_id = f.id)
+      -- "No row of theirs" is an indexed probe on shares (resource_type,
+      -- resource_id), the same rows user_rows holds: against the CTE the
+      -- planner compared every candidate with every row of the person's
+      -- (4M comparisons, 1.5 s, for someone with 834 settings).
+      WHERE NOT EXISTS (
+          SELECT 1 FROM shares u
+           WHERE u.resource_type = 'folder' AND u.resource_id = f.id
+             AND u.principal_type = 'user' AND u.principal_id = $1
+             AND u.permission IN ('edit', 'view', 'readonly', 'denied'))
   )`;
 
 async function userDeniedDocsInVault(db: Queryable, userId: string, vaultId: string): Promise<Set<string>> {
@@ -252,7 +260,11 @@ async function userDeniedDocsInVault(db: Queryable, userId: string, vaultId: str
      SELECT n.id FROM notes n
        JOIN dec d ON d.id = n.folder_id
       WHERE n.vault_id = $2
-        AND NOT EXISTS (SELECT 1 FROM user_rows u WHERE u.resource_type = 'file' AND u.resource_id = n.id)
+        AND NOT EXISTS (
+          SELECT 1 FROM shares u
+           WHERE u.resource_type = 'file' AND u.resource_id = n.id
+             AND u.principal_type = 'user' AND u.principal_id = $1
+             AND u.permission IN ('edit', 'view', 'readonly', 'denied'))
      UNION
      SELECT n.id FROM notes n
        JOIN user_rows u ON u.resource_type = 'file' AND u.resource_id = n.id AND u.permission = 'denied'
@@ -261,7 +273,11 @@ async function userDeniedDocsInVault(db: Queryable, userId: string, vaultId: str
      SELECT fi.id FROM files fi
        JOIN dec d ON d.id = fi.folder_id
       WHERE fi.vault_id = $2
-        AND NOT EXISTS (SELECT 1 FROM user_rows u WHERE u.resource_type = 'file' AND u.resource_id = fi.id)
+        AND NOT EXISTS (
+          SELECT 1 FROM shares u
+           WHERE u.resource_type = 'file' AND u.resource_id = fi.id
+             AND u.principal_type = 'user' AND u.principal_id = $1
+             AND u.permission IN ('edit', 'view', 'readonly', 'denied'))
      UNION
      SELECT fi.id FROM files fi
        JOIN user_rows u ON u.resource_type = 'file' AND u.resource_id = fi.id AND u.permission = 'denied'
@@ -592,42 +608,72 @@ async function listDocsInVault(
   // Prefix EXISTS joins compared every tombstone to every shared folder and
   // every deleted note to every tombstone (#317). Materializing that scan only
   // prevented repeated planning; it still grew as the product of both sets.
-  const deadFolderCte = opts.deleted
-    ? `,
-       dead_ancestors AS MATERIALIZED (
-          SELECT ft.id, array_to_string(p.parts[1:depth.n], '/') AS path
-            FROM folder_tombstones ft
-            CROSS JOIN LATERAL (SELECT string_to_array(lower(ft.path), '/') AS parts) p
-            CROSS JOIN LATERAL generate_series(1, cardinality(p.parts) - 1) depth(n)
-           WHERE ft.vault_id = $2
+  // Each path is expanded into its bounded list of ancestor paths and
+  // equijoined (prefix EXISTS joins compared every tombstone to every shared
+  // folder, #317). It runs as two small queries from the PERSON's side: first
+  // the deleted folders their grants reach (none, for most people, and then
+  // nothing else runs), then the deleted notes under just those. Expanding
+  // every tombstone and every deleted note of the vault inside the listing
+  // query materialized ~390k ancestor rows per call on a vault with 10k
+  // deleted notes and 4k deleted folders, and that listing timed out (15 s).
+  const deadFolderDocs = async (orgGrants: boolean, groups: string[]): Promise<string[]> => {
+    const { rows: dead } = await db.query<{ path: string; deleted_at: string }>(
+      `WITH RECURSIVE shared_folders AS (
+          SELECT resource_id AS id FROM shares
+           WHERE resource_type = 'folder' AND permission IN ('view', 'edit', 'readonly')
+             AND (
+               (principal_type = 'user' AND principal_id = $1)
+               OR ($4 AND $5 AND principal_type = 'org' AND principal_id = $3)
+               OR (principal_type = 'group' AND principal_id = ANY($6::text[]))
+             )
        ),
-       dead_folder_paths AS MATERIALIZED (
-          SELECT lower(ft.path) AS path, ft.deleted_at FROM folder_tombstones ft
-           WHERE ft.vault_id = $2
-             AND (ft.id IN (SELECT id FROM shared_folders)
-               OR ft.id IN (
-                 SELECT a.id FROM dead_ancestors a
-                 JOIN folders f ON lower(f.path) = a.path AND f.vault_id = $2
-                 JOIN subtree s ON s.id = f.id
-               ))
+       subtree AS (
+          SELECT id FROM folders WHERE vault_id = $2 AND id IN (SELECT id FROM shared_folders)
+          UNION
+          SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id AND f.vault_id = $2
        ),
-       deleted_ancestors AS MATERIALIZED (
+       live_paths AS MATERIALIZED (
+          SELECT lower(f.path) AS path FROM folders f JOIN subtree s ON s.id = f.id WHERE f.vault_id = $2
+       ),
+       -- Ancestors are built only at the depths a live path sits at: on paths
+       -- 27 folders deep, every depth cost seconds and found nothing.
+       live_depths AS MATERIALIZED (
+          SELECT DISTINCT cardinality(string_to_array(path, '/')) AS n FROM live_paths
+       )
+       SELECT lower(ft.path) AS path, ft.deleted_at::text AS deleted_at FROM folder_tombstones ft
+        WHERE ft.vault_id = $2
+          AND (ft.id IN (SELECT id FROM shared_folders)
+            OR EXISTS (
+              SELECT 1 FROM live_depths depth
+               WHERE depth.n < cardinality(string_to_array(lower(ft.path), '/'))
+                 AND array_to_string((string_to_array(lower(ft.path), '/'))[1:depth.n], '/') IN (SELECT path FROM live_paths)))`,
+      [userId, vaultId, organizationId, isMember, orgGrants, groups],
+    );
+    if (dead.length === 0) return [];
+    const { rows } = await db.query<{ id: string }>(
+      `WITH dead AS MATERIALIZED (
+          SELECT path, deleted_at FROM unnest($2::text[], $3::timestamptz[]) AS d(path, deleted_at)
+       )
+       SELECT DISTINCT a.id FROM (
           SELECT n.id, n.created_at, array_to_string(p.parts[1:depth.n], '/') AS path
             FROM notes n
             CROSS JOIN LATERAL (SELECT string_to_array(lower(n.rel_path), '/') AS parts) p
-            CROSS JOIN LATERAL generate_series(1, cardinality(p.parts) - 1) depth(n)
-           WHERE n.vault_id = $2 AND n.deleted_at IS NOT NULL
-       ),
-       dead_docs AS (
-          SELECT a.id FROM deleted_ancestors a
-          JOIN dead_folder_paths d ON d.path = a.path
-           -- A historical folder share cannot claim a later same-path note.
-           AND d.deleted_at >= a.created_at
-       )`
-    : "";
-  const deadFolderPredicate = opts.deleted
-    ? "OR n.id IN (SELECT id FROM dead_docs)"
-    : "";
+            -- Only at the depths a deleted folder of theirs sits at.
+            CROSS JOIN LATERAL unnest($4::int[]) depth(n)
+           WHERE n.vault_id = $1 AND n.deleted_at IS NOT NULL AND depth.n < cardinality(p.parts)
+       ) a
+       JOIN dead d ON d.path = a.path
+        -- A historical folder share cannot claim a later same-path note.
+        AND d.deleted_at >= a.created_at`,
+      [
+        vaultId,
+        dead.map((r) => r.path),
+        dead.map((r) => r.deleted_at),
+        [...new Set(dead.map((r) => r.path.split("/").length))],
+      ],
+    );
+    return rows.map((r) => r.id);
+  };
   // `creatorCounts` exists for the rescue call below: under item-Private,
   // authorship no longer keeps a doc, so the "reaches it personally" set is
   // per-user shares ONLY. The normal call keeps it — a member still reads the
@@ -676,7 +722,7 @@ async function listDocsInVault(
              AND permission IN ('view', 'edit', 'readonly')
              AND ((principal_type = 'user' AND principal_id = $1)
                OR (principal_type = 'group' AND principal_id = ANY($7::text[])))
-       )${deadFolderCte}
+       )
        SELECT n.id FROM notes n
          WHERE n.vault_id = $2 AND n.${livePredicate}
            AND (
@@ -684,12 +730,13 @@ async function listDocsInVault(
              OR n.folder_id IN (SELECT id FROM subtree)
              OR n.id IN (SELECT id FROM shared_files)
              OR EXISTS (SELECT 1 FROM user_vault_grant)
-             ${deadFolderPredicate}
            )
        ${filesUnion}`,
       [userId, vaultId, organizationId, isMember, orgGrants, creatorCounts, withGroups ? sqlGroupIds : []],
     );
-    return new Set(rows.map((r) => r.id));
+    const docs = new Set(rows.map((r) => r.id));
+    if (opts.deleted) for (const id of await deadFolderDocs(orgGrants, withGroups ? sqlGroupIds : [])) docs.add(id);
+    return docs;
   };
 
   // Both denies apply to everyone, owners and admins included — see
