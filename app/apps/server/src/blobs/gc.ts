@@ -46,14 +46,6 @@ import { rebuildBlobRefs } from "./refs.js";
 import { refsAreCurrent } from "./attachment-cleanup.js";
 import { BlobStoreError, resolveStoreForRow, storageKeyForRow, type StorageRow } from "./store.js";
 
-/**
- * How often a tick runs. The pending TTL is an hour and the deletion queue
- * wants draining promptly, so four looks per hour suits both; the orphan sweep
- * runs on the same timer but no more often than `BLOB_GC_INTERVAL_MS` (see
- * {@link runBlobGcTick}), which is what keeps this ONE timer rather than three.
- */
-export const BLOB_GC_TICK_MS = 15 * 60_000;
-
 /** Rows removed in one tick, so a backlog drains over several ticks instead of
  *  holding a connection (and an advisory lock) for minutes. */
 const SWEEP_BATCH = 200;
@@ -487,21 +479,139 @@ export async function sweepOrphansOnce(
   }
 }
 
-// ── the timer ──────────────────────────────────────────────────────────────
+// ── when the sweeps run ────────────────────────────────────────────────────
+//
+// By what happened, not by the clock: a delete queues its objects and asks
+// for a drain; an upload intent asks for a look once its pending row could
+// have been abandoned. A drain or sweep that leaves work behind books the
+// next run for when that work is due (the queue's own retry backoff, the next
+// pending row's expiry). A slow backstop runs everything anyway, so a path
+// that forgot to ask, or a crash, only delays the clean-up.
 
-let timer: ReturnType<typeof setInterval> | null = null;
+/** Backstop for everything, and the orphan sweep's own pace when it is on. */
+export const BLOB_GC_BACKSTOP_MS = Math.min(6 * 60 * 60_000, BLOB_GC_INTERVAL_MS);
+/** A delete's objects go this long after it: its transaction has committed by then. */
+export const BLOB_DRAIN_AFTER_DELETE_MS = 10_000;
+/** The first look after start (pending uploads and the deletion queue; never the orphan sweep). */
+export const BLOB_GC_FIRST_MS = 60_000;
+/** Never sooner than this between two runs booked by leftover work. */
+const MIN_REBOOK_MS = 30_000;
+
+let gcPool: pg.Pool | null = null;
+let backstop: ReturnType<typeof setInterval> | null = null;
+type Slot = { at: number; timer: ReturnType<typeof setTimeout> } | null;
+let drainSlot: Slot = null;
+let pendingSlot: Slot = null;
 /** When the orphan sweep last ran, so it can be rate-limited to
- *  `BLOB_GC_INTERVAL_MS` without a second timer. Epoch ms; 0 = never. */
+ *  `BLOB_GC_INTERVAL_MS`. Epoch ms; 0 = never. */
 let lastOrphanSweep = 0;
 
+function book(slot: Slot, ms: number, run: () => Promise<void>, set: (s: Slot) => void): void {
+  const at = Date.now() + Math.max(0, ms);
+  if (slot && slot.at <= at) return;
+  if (slot) clearTimeout(slot.timer);
+  const timer = setTimeout(() => {
+    set(null);
+    void run();
+  }, Math.max(0, ms));
+  if (typeof timer.unref === "function") timer.unref();
+  set({ at, timer });
+}
+
+function bookDrain(ms: number): void {
+  if (!gcPool) return;
+  book(drainSlot, ms, runDrain, (s) => (drainSlot = s));
+}
+
+function bookPending(ms: number): void {
+  if (!gcPool) return;
+  book(pendingSlot, ms, runPending, (s) => (pendingSlot = s));
+}
+
+/** Milliseconds until the deletion queue's next row may be tried, or null when it is empty. */
+async function nextDeletionDueMs(pool: pg.Pool): Promise<number | null> {
+  const { rows } = await pool.query<{ ms: number | null }>(
+    `SELECT (extract(epoch FROM min(
+              coalesce(last_attempt_at + make_interval(secs => 30 * power(2, least(attempts, 7))::int), now())
+            ) - now()) * 1000)::float8 AS ms
+       FROM blob_deletions WHERE attempts < $1`,
+    [MAX_DELETION_ATTEMPTS],
+  );
+  return rows[0]?.ms ?? null;
+}
+
+/** Milliseconds until the oldest pending upload may be collected, or null when there is none. */
+async function nextPendingDueMs(pool: pg.Pool): Promise<number | null> {
+  const { rows } = await pool.query<{ ms: number | null }>(
+    `SELECT (extract(epoch FROM min(least(updated_at + ($1 || ' minutes')::interval,
+                                           created_at + interval '24 hours')) - now()) * 1000)::float8 AS ms
+       FROM blobs WHERE status = 'pending'`,
+    [String(BLOB_PENDING_TTL_MINUTES)],
+  );
+  return rows[0]?.ms ?? null;
+}
+
+/** One drain, then the next booked for when the queue's next row is due (exported for tests). */
+export async function runDrain(): Promise<void> {
+  const pool = gcPool;
+  if (!pool) return;
+  await drainBlobDeletionsOnce(pool)
+    .then((n) => n > 0 && console.log(`[blob-gc] deleted ${n} orphaned object(s) from storage.`))
+    .catch((err) => console.error("[blob-gc] deletion queue drain failed:", err));
+  try {
+    const due = await nextDeletionDueMs(pool);
+    if (due !== null) bookDrain(Math.max(MIN_REBOOK_MS, due));
+  } catch (err) {
+    console.error("[blob-gc] deletion queue check failed:", err);
+    bookDrain(BLOB_GC_FIRST_MS);
+  }
+}
+
+/** One pending sweep, then the next booked for the oldest row's expiry (exported for tests). */
+export async function runPending(): Promise<void> {
+  const pool = gcPool;
+  if (!pool) return;
+  await sweepPendingOnce(pool)
+    .then((n) => n > 0 && console.log(`[blob-gc] swept ${n} abandoned pending upload(s).`))
+    .catch((err) => console.error("[blob-gc] pending sweep failed:", err));
+  try {
+    const due = await nextPendingDueMs(pool);
+    if (due !== null) bookPending(Math.max(MIN_REBOOK_MS, due + 1_000));
+  } catch (err) {
+    console.error("[blob-gc] pending check failed:", err);
+    bookPending(BLOB_GC_FIRST_MS);
+  }
+}
+
 /**
- * One tick: the two always-on sweeps, plus the orphan sweep when it is both
- * enabled and due.
- *
- * Exported so an operator (or a test) can run a full cycle on demand. Each
- * sweep takes its OWN advisory lock, so a slow one never blocks the others
- * across instances, and a failure in one is logged rather than skipping the
- * rest.
+ * Rows of `blobs`, `files`, a vault or a checkpoint were just deleted (or are
+ * about to be, inside the caller's transaction): drain the objects they
+ * queued shortly. Cheap and safe to call from anywhere; a no-op until
+ * `startBlobGc` ran.
+ */
+export function blobsDeleted(): void {
+  bookDrain(BLOB_DRAIN_AFTER_DELETE_MS);
+}
+
+/** An upload intent left a pending row: look again once it could have been abandoned. */
+export function uploadPending(): void {
+  bookPending(BLOB_PENDING_TTL_MINUTES * 60_000 + 60_000);
+}
+
+/** Milliseconds until the booked drain / pending look, or null (tests). */
+export function blobGcDueIn(): { drain: number | null; pending: number | null } {
+  return {
+    drain: drainSlot ? drainSlot.at - Date.now() : null,
+    pending: pendingSlot ? pendingSlot.at - Date.now() : null,
+  };
+}
+
+/**
+ * Everything: the two always-on sweeps, plus the orphan sweep when it is both
+ * enabled and due. The backstop's run, exported so an operator (or a test) can
+ * run a full cycle on demand. Each sweep takes its OWN advisory lock, so a slow
+ * one never blocks the others across instances, and a failure in one is logged
+ * rather than skipping the rest.
  */
 export async function runBlobGcTick(pool: pg.Pool = defaultPool): Promise<void> {
   await sweepPendingOnce(pool)
@@ -514,27 +624,42 @@ export async function runBlobGcTick(pool: pg.Pool = defaultPool): Promise<void> 
 
   if (!BLOB_GC_ENABLED) return;
   const now = Date.now();
-  if (now - lastOrphanSweep < BLOB_GC_INTERVAL_MS) return;
+  if (now - lastOrphanSweep < BLOB_GC_INTERVAL_MS - 60_000) return;
   lastOrphanSweep = now;
   await sweepOrphansOnce(pool)
-    .then((n) => n > 0 && console.log(`[blob-gc] collected ${n} unreferenced attachment(s).`))
+    .then((n) => {
+      if (n <= 0) return;
+      console.log(`[blob-gc] collected ${n} unreferenced attachment(s).`);
+      // Their objects were queued: drain them now rather than at the next backstop.
+      blobsDeleted();
+    })
     .catch((err) => console.error("[blob-gc] orphan sweep failed:", err));
 }
 
 /** Start the lifecycle sweeps. Idempotent; a second call is a no-op. */
-export function startBlobGc(pool: pg.Pool = defaultPool): void {
-  if (timer) return;
+export function startBlobGc(pool: pg.Pool = defaultPool, opts: { firstMs?: number } = {}): void {
+  if (gcPool) return;
+  gcPool = pool;
   // The first orphan sweep waits a full interval rather than running at boot:
   // a process that is restarting in a crash loop must not sweep on every start.
   lastOrphanSweep = Date.now();
-  timer = setInterval(() => {
+  // Work left from before the restart (a queue a crash interrupted, uploads
+  // abandoned meanwhile) is looked at once; each look books its own follow-up.
+  bookDrain(opts.firstMs ?? BLOB_GC_FIRST_MS);
+  bookPending(opts.firstMs ?? BLOB_GC_FIRST_MS);
+  backstop = setInterval(() => {
     void runBlobGcTick(pool);
-  }, BLOB_GC_TICK_MS);
+  }, BLOB_GC_BACKSTOP_MS);
   // A background sweep is never a reason for the process to stay alive.
-  if (typeof timer.unref === "function") timer.unref();
+  if (typeof backstop.unref === "function") backstop.unref();
 }
 
 export function stopBlobGc(): void {
-  if (timer) clearInterval(timer);
-  timer = null;
+  if (backstop) clearInterval(backstop);
+  backstop = null;
+  if (drainSlot) clearTimeout(drainSlot.timer);
+  if (pendingSlot) clearTimeout(pendingSlot.timer);
+  drainSlot = null;
+  pendingSlot = null;
+  gcPool = null;
 }

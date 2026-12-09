@@ -22,10 +22,8 @@ import {
 import { publishUserEvent, setUserEventPublisher } from "./sync/user-events.js";
 import { setMessagesPublisher } from "./messages/events.js";
 import { backfillIndex, setLiveDocLookup } from "./index/indexer.js";
-import { backfillRefWindows } from "./blobs/ref-windows.js";
 import { startBlobGc, stopBlobGc } from "./blobs/gc.js";
 import { startTrashPurge, stopTrashPurge } from "./trash/scheduler.js";
-import { startTokenFill, stopTokenFill } from "./index/token-fill.js";
 import { startKeyRecovery, stopKeyRecovery } from "./crypto/key-recovery.js";
 import { resolvePepperAtBoot } from "./auth/pepper-boot.js";
 import { startCryptoBackfill, stopCryptoBackfill } from "./crypto/backfill.js";
@@ -421,12 +419,10 @@ async function main() {
   // Index any pre-existing notes missing from note_index (best-effort, async).
   backfillIndex()
     .then((n) => n > 0 && console.log(`Indexer: backfilled ${n} note(s).`))
-    .catch((err) => console.error("Indexer backfill failed:", err))
-    // Reference excerpts for notes indexed before migration 063 (#343).
-    .then(() => backfillRefWindows())
-    .catch((err) => console.error("Reference excerpt backfill failed:", err));
+    .catch((err) => console.error("Indexer backfill failed:", err));
 
-  // Attachment lifecycle. Three sweeps on one `unref`ed timer, each serialized
+  // Attachment lifecycle. Three sweeps, run after the deletes and uploads that
+  // call for them (plus once after start and a 6 h backstop), each serialized
   // across instances by its own advisory lock:
   //   · abandoned uploads — a `pending` blob row holds its content's dedupe
   //     slot, so leaving them would make a later upload of the same bytes adopt
@@ -435,13 +431,11 @@ async function main() {
   //     already removed without knowing an object store exists;
   //   · unreferenced attachments, only when BLOB_GC_ENABLED says so.
   startBlobGc();
-  // Trash retention: notes past `purge_after` lose their CRDT, versions and row.
+  // Safety net for deleted notes whose purge right after the delete was missed
+  // (a crash): once after start, then daily.
   startTrashPurge();
-  // Keyword sets for unkeyed vaults' rows indexed before migration 068, so
-  // their search stops counting words over every body in SQL.
-  startTokenFill();
-  // W3: seals a keyed vault's pre-existing plaintext rows while a member's
-  // key is held. No-op with BAALDA_VAULT_KEYS off.
+  // W3: a keyed vault's upkeep (sealing, plaintext clean-up, search index),
+  // booked only while a member's key is held. No-op with BAALDA_VAULT_KEYS off.
   startCryptoBackfill();
   // Launch safety net: recovery copies of vault keys sealed to an offline key
   // while KEY_RECOVERY_PUBLIC_KEY is set; unset, every copy is deleted.
@@ -468,7 +462,6 @@ async function main() {
     versionCapture?.stop();
     stopBlobGc();
     stopTrashPurge();
-    stopTokenFill();
     stopKeyRecovery();
     stopCryptoBackfill();
     stopLapseScheduler();

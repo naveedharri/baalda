@@ -7,10 +7,17 @@ import { canCreateIn, canDeleteItem, canWriteBlob } from "../src/permissions/htt
 import { effectivePermission } from "../src/permissions/resolver.js";
 import {
   isAccountReadOnly,
+  LAPSE_TICK_MS,
+  lapseDueIn,
+  lapseTick,
+  nextPeriodEnd,
   onMembershipTrimmed,
+  onSubscriptionStateChanged,
   recheckAccount,
   resetLapseMemory,
   setLapseNotifier,
+  startLapseScheduler,
+  stopLapseScheduler,
 } from "../src/billing/lapse.js";
 import { recordingAppDeps } from "./helpers/app.js";
 import { authHeaders, signUp, type TestUser } from "./helpers/auth.js";
@@ -237,5 +244,67 @@ describe("billing lapse: remaining content writes answer 402, management stays o
       rows[0]!.userId,
     ]);
     expect(left.rowCount).toBe(0);
+  });
+});
+
+describe("when lapses are judged (no hourly timer)", () => {
+  afterEach(() => stopLapseScheduler());
+
+  const endIn = (ms: number) => new Date(Date.now() + ms).toISOString();
+
+  it("judges a period that ended since the given time, and not one that ended before it", async () => {
+    const recent = await fixture({ status: "canceled", periodEnd: endIn(-30 * 60_000) });
+    const old = await fixture({ status: "canceled", periodEnd: endIn(-5 * 60 * 60_000) });
+    const fired = vi.fn();
+    setLapseNotifier(fired);
+    await lapseTick(pool, new Date(Date.now() - 60 * 60_000));
+    expect(fired).toHaveBeenCalledWith(recent.vault);
+    expect(fired).not.toHaveBeenCalledWith(old.vault);
+    // A wider window (the scheduler's look after a long wait) reaches it.
+    fired.mockClear();
+    await lapseTick(pool, new Date(Date.now() - 6 * 60 * 60_000));
+    expect(fired).toHaveBeenCalledWith(old.vault);
+  });
+
+  it("the next period to run out is the earliest canceled one still ahead; active ones never lapse on time", async () => {
+    await fixture({ status: "active", periodEnd: endIn(5 * 60_000) });
+    await fixture({ status: "canceled", periodEnd: endIn(-5 * 60_000) });
+    expect(await nextPeriodEnd(pool)).toBeNull();
+    await fixture({ status: "canceled", periodEnd: endIn(20 * 60_000) });
+    const soon = await fixture({ status: "canceled", periodEnd: endIn(10 * 60_000) });
+    const at = await nextPeriodEnd(pool);
+    const { rows } = await pool.query<{ end: Date }>(
+      "SELECT current_period_end AS end FROM subscriptions WHERE billing_account_id = $1",
+      [soon.account],
+    );
+    expect(at?.getTime()).toBe(new Date(rows[0].end).getTime());
+  });
+
+  it("start books one look a minute on; a subscription write re-books it for that period's end", async () => {
+    startLapseScheduler();
+    const first = lapseDueIn()!;
+    expect(first).toBeLessThanOrEqual(60_000);
+    expect(first).toBeGreaterThan(55_000);
+    // Nothing runs out sooner than the start look: the start booking stands.
+    const f = await fixture({ status: "canceled", periodEnd: endIn(30_000) });
+    await onSubscriptionStateChanged(pool, { accountId: f.account }, { delayMs: 0, db: pool });
+    const due = lapseDueIn()!;
+    expect(due).toBeLessThanOrEqual(36_000);
+    expect(due).toBeGreaterThan(30_000);
+  });
+
+  it("with nothing running out, the look is a day away at most", async () => {
+    startLapseScheduler();
+    stopLapseScheduler();
+    startLapseScheduler();
+    await fixture({ status: "canceled", periodEnd: FUTURE });
+    // Re-book from scratch: stop clears the start booking.
+    stopLapseScheduler();
+    startLapseScheduler();
+    const f = await fixture({ status: "active", periodEnd: FUTURE });
+    await onSubscriptionStateChanged(pool, { accountId: f.account }, { delayMs: 0, db: pool });
+    // The start booking (a minute) is still earlier and stands.
+    expect(lapseDueIn()!).toBeLessThanOrEqual(60_000);
+    expect(LAPSE_TICK_MS).toBe(24 * 60 * 60 * 1000);
   });
 });

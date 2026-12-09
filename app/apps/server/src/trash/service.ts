@@ -401,7 +401,8 @@ export async function scrubPurgedContent(
     `SELECT n.id FROM notes n
       WHERE n.purged_at IS NOT NULL AND n.deleted_at IS NOT NULL
         AND ($1::text[] IS NULL OR n.id = ANY($1::text[]))
-        AND ($1::text[] IS NOT NULL OR n.purged_at > now() - interval '2 hours')
+        -- The daily safety net looks back a day and a bit.
+        AND ($1::text[] IS NOT NULL OR n.purged_at > now() - interval '26 hours')
         AND (EXISTS (SELECT 1 FROM doc_updates u WHERE u.doc_id = n.id)
           OR EXISTS (SELECT 1 FROM doc_snapshots s WHERE s.doc_id = n.id))`,
     [onlyIds ? [...onlyIds] : null],
@@ -419,9 +420,10 @@ export const SCRUB_AFTER_DELETE_MS = 60_000;
 export const PURGE_AFTER_DELETE_MS = 2_000;
 
 /**
- * Purge notes a delete just removed. Off the response path; the hourly sweep
+ * Purge notes a delete just removed. Off the response path; the daily sweep
  * (`scheduler.ts`) catches anything this misses (a crash, a transaction that
- * committed after the timer). Deleted means deleted: no Trash, no restore.
+ * committed after the timer; it also runs once after every start). Deleted
+ * means deleted: no Trash, no restore.
  */
 export function purgeDeletedSoon(ids: readonly string[]): void {
   if (ids.length === 0) return;

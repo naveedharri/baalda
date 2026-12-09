@@ -244,6 +244,23 @@ async function clearSatisfied(docId: string, started: string, db: Queryable): Pr
   await db.query("DELETE FROM index_pending WHERE doc_id = $1 AND queued_at < $2::timestamptz", [docId, started]);
 }
 
+/** Told (vault id only) when a search row was written under a vault's key; see `setIndexChangedHook`. */
+let indexChangedHook: ((vaultId: string) => void) | null = null;
+
+/** The upkeep schedule (crypto/backfill.ts) listens here to top up the search index. */
+export function setIndexChangedHook(fn: ((vaultId: string) => void) | null): void {
+  indexChangedHook = fn;
+}
+
+/** A keyed vault's note or file search row changed (indexer, file text upload). */
+export function searchRowWritten(vaultId: string): void {
+  try {
+    indexChangedHook?.(vaultId);
+  } catch (err) {
+    console.error("[indexer] change hook failed:", err);
+  }
+}
+
 /** Told (vault id only) when a note was queued while a key is cached; see `setIndexDeferredHook`. */
 let indexDeferredHook: ((vaultId: string) => void) | null = null;
 
@@ -304,6 +321,7 @@ async function indexNoteRow(
         sealRefText(crypto, docId, refText(content, heads)),
       ],
     );
+    searchRowWritten(note.vault_id);
   } else await db.query(
     `INSERT INTO note_index (doc_id, vault_id, title, content, vector, updated_at, ref_text, ref_heads, search_tokens)
      VALUES ($1, $2, $3, $4, $5::jsonb, now(), $6, $7::text[], $8)

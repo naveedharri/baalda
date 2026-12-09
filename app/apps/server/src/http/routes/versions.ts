@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { blobsDeleted } from "../../blobs/gc.js";
 import { pool } from "../../db/pool.js";
 import { ACCOUNT_READ_ONLY_BODY, canEditDoc, refusedForBilling } from "../../permissions/http-gates.js";
 import { orgRole, vaultOrg } from "../../permissions/lookup.js";
@@ -515,6 +516,7 @@ export function createVersionRoutes(deps: VersionRouteDeps): Hono {
       [c.req.param("id"), vaultId],
     );
     if (!rowCount) return c.json({ error: "Unknown checkpoint" }, 404);
+    blobsDeleted();
     // Its structure pieces no other checkpoint lists go with it (after the grace).
     await sweepStructureChunks(pool, vaultId).catch(() => {});
     return c.body(null, 204);

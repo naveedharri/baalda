@@ -3,10 +3,21 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { pool } from "../src/db/pool.js";
 import { resetDb } from "./helpers/db.js";
 import { seedNote, seedOrg, seedVault } from "./helpers/seed.js";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import {
+  BLOB_DRAIN_AFTER_DELETE_MS,
+  BLOB_GC_FIRST_MS,
+  blobGcDueIn,
+  blobsDeleted,
   drainBlobDeletionsOnce,
+  runDrain,
+  runPending,
+  startBlobGc,
+  stopBlobGc,
   sweepOrphansOnce,
   sweepPendingOnce,
+  uploadPending,
 } from "../src/blobs/gc.js";
 import { BLOB_PENDING_TTL_MINUTES } from "../src/blobs/config.js";
 import { MemoryBlobStore } from "../src/blobs/memory-store.js";
@@ -460,5 +471,106 @@ describe("orphan sweep", () => {
       "SELECT storage_key FROM blob_deletions",
     );
     expect(rows.map((r) => r.storage_key)).toEqual(["vaults/v/orphan"]);
+  });
+});
+
+describe("when the sweeps run (by what happened, not by the clock)", () => {
+  beforeEach(async () => {
+    await resetDb();
+    resetBlobStores();
+    const org = await seedOrg("When Co", `w-${randomUUID().slice(0, 8)}`);
+    orgId = org;
+    vaultId = await seedVault(org);
+  });
+  afterEach(() => {
+    stopBlobGc();
+    resetBlobStores();
+  });
+
+  /** `ms` is in (want - 5 s, want]. */
+  const near = (ms: number | null, want: number) => ms !== null && ms <= want && ms > want - 5_000;
+
+  it("books nothing before start; start books one look at each queue a minute on", () => {
+    blobsDeleted();
+    uploadPending();
+    expect(blobGcDueIn()).toEqual({ drain: null, pending: null });
+    startBlobGc(pool);
+    const due = blobGcDueIn();
+    expect(near(due.drain, BLOB_GC_FIRST_MS)).toBe(true);
+    expect(near(due.pending, BLOB_GC_FIRST_MS)).toBe(true);
+  });
+
+  it("a delete brings the drain forward to seconds after it; an earlier booking always wins", () => {
+    startBlobGc(pool);
+    blobsDeleted();
+    expect(near(blobGcDueIn().drain, BLOB_DRAIN_AFTER_DELETE_MS)).toBe(true);
+    // A later ask never pushes an earlier booking back.
+    uploadPending();
+    expect(near(blobGcDueIn().pending, BLOB_GC_FIRST_MS)).toBe(true);
+  });
+
+  const DAY = 24 * 60 * 60_000;
+
+  it("a drain that empties the queue books nothing more", async () => {
+    const store = new MemoryBlobStore();
+    store.objects.set("vaults/v/w1", Buffer.from("bytes"));
+    setBlobStoreOverride("s3", store);
+    await pool.query("INSERT INTO blob_deletions (provider, storage_key) VALUES ('s3', 'vaults/v/w1')");
+    startBlobGc(pool, { firstMs: DAY });
+    await runDrain();
+    expect(store.objects.has("vaults/v/w1")).toBe(false);
+    expect((await pool.query("SELECT 1 FROM blob_deletions")).rowCount).toBe(0);
+    expect(near(blobGcDueIn().drain, DAY)).toBe(true);
+  });
+
+  it("a failing drain books its retry at the queue's own backoff, not a fixed tick", async () => {
+    const store = new MemoryBlobStore();
+    store.delete = async () => {
+      throw new Error("bucket unreachable");
+    };
+    setBlobStoreOverride("s3", store);
+    await pool.query("INSERT INTO blob_deletions (provider, storage_key) VALUES ('s3', 'vaults/v/w2')");
+    startBlobGc(pool, { firstMs: DAY });
+    await runDrain();
+    expect((await pool.query<{ attempts: number }>("SELECT attempts FROM blob_deletions")).rows[0].attempts).toBe(1);
+    // One failure: retried 30 s × 2 later.
+    expect(near(blobGcDueIn().drain, 60_000)).toBe(true);
+  });
+
+  it("a pending upload books the next look for when it could be abandoned", async () => {
+    await seedBlob("pending", 10);
+    startBlobGc(pool, { firstMs: DAY });
+    await runPending();
+    // Ten minutes old: collectable once it is BLOB_PENDING_TTL_MINUTES old.
+    expect(near(blobGcDueIn().pending, (BLOB_PENDING_TTL_MINUTES - 10) * 60_000 + 1_000)).toBe(true);
+  });
+
+  it("no pending upload, no booking past the start one", async () => {
+    startBlobGc(pool, { firstMs: DAY });
+    await runPending();
+    expect(near(blobGcDueIn().pending, DAY)).toBe(true);
+  });
+
+  it("every code path that deletes blob rows, checkpoints or vaults asks for a drain", () => {
+    const root = join(__dirname, "..", "src");
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const name of readdirSync(dir)) {
+        const p = join(dir, name);
+        if (statSync(p).isDirectory()) walk(p);
+        else if (p.endsWith(".ts")) files.push(p);
+      }
+    };
+    walk(root);
+    const deletes = /DELETE FROM (blobs|vault_checkpoints|vault_checkpoint_blobs|organization|vaults)\b/;
+    const missing: string[] = [];
+    for (const f of files) {
+      const code = readFileSync(f, "utf8")
+        .split("\n")
+        .filter((line) => !/^\s*(\*|\/\/|\/\*)/.test(line))
+        .join("\n");
+      if (deletes.test(code) && !code.includes("blobsDeleted(")) missing.push(f.slice(root.length + 1));
+    }
+    expect(missing).toEqual([]);
   });
 });

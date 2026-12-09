@@ -21,6 +21,7 @@
  * Checkpoints keep the bytes (`vault_checkpoint_blobs` + the blobs delete
  * trigger), so a whole-vault revert still brings these back.
  */
+import { blobsDeleted } from "./gc.js";
 import { pool as defaultPool } from "../db/pool.js";
 import { rebuildBlobRefs } from "./refs.js";
 
@@ -149,6 +150,7 @@ export async function processAttachmentCleanup(
       [vaultId],
     );
     if (gone.length > 0) {
+      blobsDeleted();
       total += gone.length;
       console.log(`[attachments] removed ${gone.length} attachment(s) only deleted notes used, vault=${vaultId}`);
       try {

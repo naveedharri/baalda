@@ -1,4 +1,5 @@
 import type { DocCrypto } from "../crypto/doc-crypto.js";
+import { blobsDeleted } from "../blobs/gc.js";
 import { KeyRequiredError } from "../crypto/transport.js";
 import { indexCryptoFor } from "../index/sealed-index.js";
 import { randomUUID } from "node:crypto";
@@ -784,6 +785,8 @@ export async function pruneCheckpoints(
   const victims = candidates.slice(0, overflow).map((r) => r.id);
   if (victims.length === 0) return [];
   await db.query("DELETE FROM vault_checkpoints WHERE id = ANY($1::text[])", [victims]);
+  // Bytes only these checkpoints pinned are queued for removal (migration 047).
+  blobsDeleted();
   await sweepStructureChunks(db, vaultId);
   return victims;
 }

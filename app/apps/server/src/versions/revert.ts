@@ -1,4 +1,5 @@
 import type { DocCrypto } from "../crypto/doc-crypto.js";
+import { blobsDeleted } from "../blobs/gc.js";
 import { resolveText } from "./texts.js";
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
@@ -558,6 +559,7 @@ async function restorePinnedBlobs(
             WHERE vault_id = $1 AND doc_id = $2 AND status = 'ready' AND sha256 <> $3`,
           [vaultId, pin.file_id, pin.sha256],
         );
+        blobsDeleted();
         bytesRestored++;
       }
     } else {
