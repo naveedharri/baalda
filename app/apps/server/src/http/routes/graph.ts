@@ -136,11 +136,12 @@ graphRoutes.get("/vaults/:vaultId/search", async (c) => {
   // Restrict the candidate set to readable notes: the score is computed over
   // note content, so scoring unreadable notes would be a content oracle.
   // Mirrors the MCP search tool. Owner/admin + Open vaults see everything.
-  const readable = await listReadableDocsInVault(session.userId, vaultId);
   // Vault-wide read is what decides whether the hash-named `attachments/`
   // blobs (which have no doc of their own) are searchable for this caller —
-  // the same answer `canReadAttachment` gives when one is downloaded.
+  // the same answer `canReadAttachment` gives when one is downloaded. Such a
+  // reader is searched by vault alone, so its id list is never built.
   const wholeVault = await readsWholeVault(pool, session.userId, vaultId);
+  const readable = wholeVault ? [] : await listReadableDocsInVault(session.userId, vaultId);
 
   // Scoring lives in index/indexer.ts, which walks the vault in keyset batches
   // and keeps only {docId, score} per note — note bodies and embedding vectors

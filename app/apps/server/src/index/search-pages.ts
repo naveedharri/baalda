@@ -194,11 +194,15 @@ export interface PageIndex {
  * does not open or does not match its stored rows is skipped: its rows are
  * scored from their own blobs.
  */
-export async function loadPages(db: Queryable, kind: PageKind, c: DocCrypto): Promise<PageIndex> {
+export async function loadPages(db: Queryable, kind: PageKind, c: DocCrypto, only?: readonly string[]): Promise<PageIndex> {
+  // `only`: just the pages holding one of these rows (a search's candidates),
+  // not every page of the vault (about 1 MB per 500 rows, all of it per search).
   const { rows } = await db.query<{ page_no: number; doc_ids: string[]; stamps: string[]; page_enc: Buffer; generation: number }>(
     `SELECT page_no, doc_ids, stamps, page_enc, generation FROM search_pages
-      WHERE vault_id = $1 AND kind = $2 ORDER BY page_no`,
-    [c.vaultId, kind],
+      WHERE vault_id = $1 AND kind = $2 AND generation = $4
+        AND ($3::text[] IS NULL OR doc_ids && $3::text[])
+      ORDER BY page_no`,
+    [c.vaultId, kind, only ?? null, c.generation],
   );
   const index: PageIndex = { pages: [], rows: new Map() };
   for (const r of rows) {

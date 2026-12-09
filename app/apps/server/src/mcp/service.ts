@@ -1571,9 +1571,11 @@ export async function searchNotes(
   const started = Date.now();
   const crypto = await vaultCrypto(ctx.auth, vaultId);
   const keyMs = Date.now() - started;
-  const readable = await listReadableDocsInVault(ctx.auth.userId, vaultId);
-  const readableMs = Date.now() - started - keyMs;
+  // A reader of the whole vault is searched by vault alone (everyLiveDoc), so
+  // its readable list (every id of the vault) is never built.
   const wholeVault = await readsWholeVault(pool, ctx.auth.userId, vaultId);
+  const readable = wholeVault ? [] : await listReadableDocsInVault(ctx.auth.userId, vaultId);
+  const readableMs = Date.now() - started - keyMs;
   const stats = newSearchStats();
   const beforeScore = Date.now();
   try {
@@ -1596,7 +1598,7 @@ export async function searchNotes(
     if (Date.now() - started > SLOW_SEARCH_MS) {
       console.warn(
         `[mcp] search_notes timing vault=${vaultId} keyed=${!!crypto} files=${includeFiles} keyMs=${keyMs} readableMs=${readableMs} ` +
-          `wholeVaultMs=${beforeScore - started - keyMs - readableMs} scoreMs=${Date.now() - beforeScore} candidates=${stats.candidates} ` +
+          `otherMs=${beforeScore - started - keyMs - readableMs} scoreMs=${Date.now() - beforeScore} candidates=${stats.candidates} ` +
           `fromPages=${stats.fromPages} fromRows=${stats.fromRows} bodyFetches=${stats.bodyFetches} pagesMs=${stats.pagesMs} ` +
           `notesMs=${stats.notesMs} filesMs=${stats.filesMs}`,
       );

@@ -34,6 +34,7 @@ import {
   walkPagedRows,
   type SearchPage,
 } from "./search-pages.js";
+import { columnSearch, type ColumnHit, type ColumnStats } from "./search-columns.js";
 
 /**
  * The best `k` of a stream of scores, ordered by score (highest first) and
@@ -642,7 +643,7 @@ export async function searchNoteIndex(opts: {
   const includeFiles = opts.includeFiles !== false;
   // No readable docs AND no vault-wide reach: nothing to score at all. (A
   // vault-wide reader with an empty note set can still match an attachment.)
-  if (docIds.length === 0 && !(includeFiles && opts.vaultWideReader)) return [];
+  if (docIds.length === 0 && opts.everyLiveDoc !== true && !(includeFiles && opts.vaultWideReader)) return [];
 
   // A search is a few words. Each distinct word can cost one substring scan
   // per note not yet re-indexed, so a long query is cut before it is scored.
@@ -682,6 +683,10 @@ export interface SearchStats {
   pagesMs: number;
   notesMs: number;
   filesMs: number;
+  /** Column index segments and parts opened (0 = not used). */
+  columnSegments?: number;
+  columnParts?: number;
+  columnLaps?: Record<string, number>;
 }
 
 export function newSearchStats(): SearchStats {
@@ -949,11 +954,34 @@ async function searchPass(scope: PassScope, queries: PassQuery[]): Promise<NoteS
   const st = scope.stats;
   if (st) st.candidates = docIds.length;
   let t0 = Date.now();
-  const usePages =
-    !!crypto && !legacySql && docIds.length > 0 && (await hasSearchPages(db, "note", crypto));
+  const anyNotes = docIds.length > 0 || scope.everyLiveDoc;
+  // The column index (search-columns.ts): reads only the buckets and posting
+  // blocks of the query's words. Same scores and order; null = not built yet.
+  let colHits: ColumnHit[][] | null = null;
+  if (crypto && !legacySql && anyNotes) {
+    const cs: ColumnStats = { segments: 0, parts: 0, own: 0, checked: 0, widened: 0 };
+    colHits = await columnSearch({
+      db: db as Queryable & { connect?: () => Promise<pg.PoolClient>; totalCount?: number },
+      crypto,
+      queries,
+      readable: scope.everyLiveDoc ? null : new Set(docIds),
+      scoreOwn: (ids, emit) => scoreRows(ids, emit),
+      stats: cs,
+    });
+    if (colHits && st) {
+      st.fromRows = cs.own;
+      st.columnSegments = cs.segments;
+      st.columnParts = cs.parts;
+      st.columnLaps = cs.laps;
+    }
+  }
+  const usePages = !colHits && !!crypto && !legacySql && anyNotes && (await hasSearchPages(db, "note", crypto));
   if (st) st.pagesMs = Date.now() - t0;
   t0 = Date.now();
-  if (!usePages) {
+  if (colHits) {
+    // Already in final order: the place in the list is the tie order.
+    colHits.forEach((hits, qi) => hits.forEach((h, i) => scored[qi].offer(h.docId, h.score, i)));
+  } else if (!usePages) {
     let pos = -1;
     let last: string | null = null;
     await scoreRows(scope.everyLiveDoc ? null : docIds, (qi, docId, score) => {
@@ -1265,34 +1293,36 @@ async function searchBlobText(
   const scored: NoteSearchHit[][] = queries.map(() => []);
   // Keyed: files on a fresh search page are scored from the page (unless the
   // live rel_path is non-ASCII, which needs the text); the rest row by row.
-  const pages = crypto && !legacySql ? await loadPages(db, "file", crypto) : null;
-  if (!pages || pages.rows.size === 0) {
+  // The same candidates in the same order and window as the row query.
+  const liveRows = () => db.query<{ blob_id: string; doc_id: string | null; rel_path: string | null; filename: string | null; current_path: string | null; stamp: string }>(
+    `SELECT bt.blob_id, b.doc_id, b.rel_path, b.filename, f.path AS current_path, bt.updated_at::text AS stamp
+       FROM blob_text bt
+       JOIN blobs b ON b.id = bt.blob_id AND b.status = 'ready'
+       LEFT JOIN files f ON f.id = b.doc_id AND f.vault_id = b.vault_id
+      WHERE bt.vault_id = $1
+        AND (
+          (b.doc_id IS NOT NULL AND ${
+          scope.everyLiveDoc
+            ? `$2::text[] IS NULL AND (f.id IS NOT NULL OR EXISTS (
+                SELECT 1 FROM notes nx WHERE nx.id = b.doc_id AND nx.vault_id = $1 AND nx.deleted_at IS NULL))`
+            : "b.doc_id = ANY($2::text[])"
+        })
+          OR (b.doc_id IS NULL AND $3::boolean AND NOT ${AWAITING_REMOVAL("b")})
+        )
+      ORDER BY bt.blob_id
+      LIMIT $4`,
+    [scope.vaultId, scope.everyLiveDoc ? null : scope.docIds, scope.vaultWideReader, FILE_SEARCH_CAP],
+  );
+  // Only the pages that hold a candidate are opened.
+  const live = crypto && !legacySql && (await hasSearchPages(db, "file", crypto)) ? (await liveRows()).rows : null;
+  const pages = live && live.length > 0 ? await loadPages(db, "file", crypto!, live.map((r) => r.blob_id)) : null;
+  if (!live || !pages || pages.rows.size === 0) {
     const { rows } = await fullRows(null);
     for (const [i, r] of rows.entries()) {
       if (i > 0 && i % SEARCH_YIELD_EVERY === 0) await yieldToEventLoop();
       await scoreFileRow(r, (qi, hit) => scored[qi].push(hit));
     }
   } else {
-    // The same candidates in the same order and window as the row query.
-    const { rows: live } = await db.query<{ blob_id: string; doc_id: string | null; rel_path: string | null; filename: string | null; current_path: string | null; stamp: string }>(
-      `SELECT bt.blob_id, b.doc_id, b.rel_path, b.filename, f.path AS current_path, bt.updated_at::text AS stamp
-         FROM blob_text bt
-         JOIN blobs b ON b.id = bt.blob_id AND b.status = 'ready'
-         LEFT JOIN files f ON f.id = b.doc_id AND f.vault_id = b.vault_id
-        WHERE bt.vault_id = $1
-          AND (
-            (b.doc_id IS NOT NULL AND ${
-            scope.everyLiveDoc
-              ? `$2::text[] IS NULL AND (f.id IS NOT NULL OR EXISTS (
-                  SELECT 1 FROM notes nx WHERE nx.id = b.doc_id AND nx.vault_id = $1 AND nx.deleted_at IS NULL))`
-              : "b.doc_id = ANY($2::text[])"
-          })
-            OR (b.doc_id IS NULL AND $3::boolean AND NOT ${AWAITING_REMOVAL("b")})
-          )
-        ORDER BY bt.blob_id
-        LIMIT $4`,
-      [scope.vaultId, scope.everyLiveDoc ? null : scope.docIds, scope.vaultWideReader, FILE_SEARCH_CAP],
-    );
     const paged = (r: (typeof live)[number]) =>
       pages.rows.get(r.blob_id)?.stamp === r.stamp && !/[^\x01-\x7f]/.test(r.rel_path ?? "");
     const stale = live.filter((r) => !paged(r)).map((r) => r.blob_id);
