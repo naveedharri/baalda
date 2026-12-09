@@ -49,7 +49,6 @@ import {
   sealScoreRow,
   sealSearchRow,
 } from "../index/sealed-index.js";
-import { markSearchPagesDirty } from "../index/search-pages.js";
 import { refreshSearchColumns } from "../index/search-columns.js";
 import { sealedTokenSet } from "../index/search-tokens.js";
 import { openNoteTextBytes, sealNoteText } from "../versions/texts.js";
@@ -378,7 +377,6 @@ async function batchNoteIndexScore(c: DocCrypto, after: string | null, limit: nu
     );
   }
   // A row that just became scorable counts toward the pages' total.
-  if (rows.length > 0) markSearchPagesDirty(c.vaultId, "note");
   return { ...scanned(rows), last: rows.at(-1)?.doc_id ?? after };
 }
 
@@ -571,7 +569,6 @@ async function batchBlobTextScore(c: DocCrypto, after: string | null, limit: num
       db,
     );
   }
-  if (rows.length > 0) markSearchPagesDirty(c.vaultId, "file");
   return { ...scanned(rows), last: rows.at(-1)?.blob_id ?? after };
 }
 
@@ -1223,7 +1220,7 @@ export async function backfillTick(opts: BackfillOptions = {}): Promise<void> {
         // The delayed, compared plaintext removal; gated on its own (retention,
         // fresh recount, key held). Cheap once the vault is sealed.
         if (outcome === "complete") await nullOutVault(vault_id, { maxBatches: BACKFILL_BATCHES_PER_TICK, db: opts.db, cache: opts.cache });
-        // Search pages: rebuilt here, from the held key, once enough rows changed.
+        // The search index: built or topped up here, from the held key.
         if (outcome === "complete") await refreshVaultSearchPages(vault_id, cache, db);
       } catch (err) {
         console.error(`[backfill] vault ${vault_id} failed:`, err);

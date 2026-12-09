@@ -10,7 +10,7 @@ import { docCryptoOf, requireVaultKey } from "../../crypto/transport.js";
  * Read-only views over the note index (spec: links + vectors).
  *
  *  - GET /api/vaults/:vaultId/graph  → nodes + wikilink edges for a graph view.
- *  - GET /api/vaults/:vaultId/search → semantic + keyword search over notes
+ *  - GET /api/vaults/:vaultId/search → word search over notes
  *    AND over the text extracted from the vault's files (`kind` tells them
  *    apart).
  *
@@ -115,8 +115,8 @@ graphRoutes.get("/vaults/:vaultId/graph", async (c) => {
   return c.json({ nodes, links });
 });
 
-// Search: cosine similarity between embed(q) and each note's stored vector,
-// plus a small keyword-match boost. Sorted by score desc, capped at k.
+// Search: ranked by the query's words (index/search-score.ts). Sorted by score
+// desc, capped at k.
 graphRoutes.get("/vaults/:vaultId/search", async (c) => {
   const session = await getSession(c);
   if (!session) return c.json({ error: "Authentication required" }, 401);

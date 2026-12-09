@@ -8,7 +8,7 @@ import { indexDoc, searchNoteIndex } from "../src/index/indexer.js";
 import { embed } from "../src/index/embedder.js";
 import { searchTokenSet } from "../src/index/search-tokens.js";
 import { sealBlobScoreRow, sealBlobTextRow } from "../src/index/sealed-index.js";
-import { buildSearchPages, resetSearchPageChecks } from "../src/index/search-pages.js";
+import { buildSearchColumns, setColumnSegDocsForTests } from "../src/index/search-columns.js";
 import { makeVkCheck } from "../src/crypto/vk-check.js";
 import { vaultKeyCache } from "../src/crypto/key-cache.js";
 import type { DocCrypto } from "../src/crypto/doc-crypto.js";
@@ -50,9 +50,10 @@ describe("search for whole-vault readers", () => {
     vi.stubEnv("BAALDA_VAULT_KEYS", "on");
     await resetDb();
     vaultKeyCache.clear();
-    resetSearchPageChecks();
+    setColumnSegDocsForTests(40);
   });
   afterEach(() => {
+    setColumnSegDocsForTests(null);
     vi.unstubAllEnvs();
     vaultKeyCache.clear();
   });
@@ -116,10 +117,10 @@ describe("search for whole-vault readers", () => {
       }
     }
     if (crypto) {
-      await buildSearchPages(crypto, "note");
-      await buildSearchPages(crypto, "file");
+      await buildSearchColumns(crypto, pool, "note");
+      await buildSearchColumns(crypto, pool, "file");
     }
-    // After the pages: edits (stale page rows), deletions, a files row gone.
+    // After the build: edits (changed rows), deletions, a files row gone.
     for (const id of notes) {
       const roll = r();
       if (roll < 0.15) {

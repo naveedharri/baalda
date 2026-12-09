@@ -65,8 +65,8 @@ describe("search_tokens fill for unkeyed vaults", () => {
   const searchAll = () =>
     Promise.all(
       QUERIES.flatMap((query) =>
-        (["app", "sql"] as const).map((keywordMode) =>
-          searchNoteIndex({ vaultId: vault, query, k: 10, readableDocIds: [...ids, fileDoc], vaultWideReader: true, keywordMode }),
+        [0].map(() =>
+          searchNoteIndex({ vaultId: vault, query, k: 10, readableDocIds: [...ids, fileDoc], vaultWideReader: true }),
         ),
       ),
     );

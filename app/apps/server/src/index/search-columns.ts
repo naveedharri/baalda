@@ -1,42 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The column search index of a keyed vault (migration 115).
+// The column search index of a keyed vault (migrations 115–117).
 //
-// Search scores every candidate note as
-//   cos(embed(query), vector) + 0.1 * matched / |query words|
-// where `matched` counts the query words found inside the note's word set.
-// Scoring every note means opening every note's vector and word set: about
-// 1.2 s for a 72k-note vault, growing with the vault. This index gives the
-// SAME numbers while reading only what the query touches:
+// Search ranks every candidate by its words (search-score.ts): how many query
+// words are words of the note or file, how many are found inside one of its
+// words, and how many distinct words it has. Scoring every candidate means
+// opening every row's word set: about 1.2 s for a 72k-note vault, growing with
+// the vault. This index gives the SAME numbers while reading only what the
+// query touches: the word sets become one vocabulary and posting lists per
+// segment, each segment keeps every entry's distinct-word count, and only the
+// posting blocks of words that contain a query word are opened. A query word
+// is found inside an entry's word exactly when the entry's posting list for
+// that word names it, and is one of its words when that word equals it.
 //
-//  · cos: the query vector has a few non-zero buckets, and a product with a
-//    zero adds nothing, so the dot product over the query's buckets in
-//    ascending order is bit-for-bit the full loop's. Each bucket is its own
-//    sealed part (the non-zero values of that bucket per note), and each
-//    note's squared norm is kept, so cos is computed exactly as
-//    `cosineSimilarity` does.
-//  · matched: the word sets become one vocabulary and posting lists. A query
-//    word counts when it is a substring of one of the note's words, which is
-//    exactly `tokenSet.includes(q)` (query words never contain the space that
-//    joins a word set). Only the posting blocks of matching words are opened.
+// Entries are split into segments in Postgres `ORDER BY doc_id` order, so ties
+// keep the order the full scan gives them. An item re-indexed after its
+// segment was built is scored from its own row, and its old entry no longer
+// counts: an entry counts only while `search_col_docs` points at it with the
+// stamp the item still has. Items are never left out: a row this index cannot
+// hold exactly (unopenable, an odd word) is marked to be scored from its own
+// row at every search.
 //
-// Notes are split into segments in Postgres `ORDER BY doc_id` order, so ties
-// keep the order the full scan gives them. A note re-indexed after its segment
-// was built is scored from its own row, and its old entry no longer counts:
-// an entry counts only while `search_col_docs` points at it with the stamp the
-// note still has. Notes are never left out: a row this index cannot hold
-// exactly (no score blob, an odd vector, an odd word set) is marked to be
-// scored from its own row at every search.
-//
-// FILES (`blob_text`, keyed by blob id) use the same index. A file's keyword
-// count is taken over its upload path's words and its text's words together
-// (`keywordMatchCount(q, pathTokens + " " + tokens)`), so its entry holds the
-// union of both; a file whose path is not plain ASCII, or whose row has no
-// word set, is matched as a substring of `lower(rel_path + " " + text)`, and
-// its entry then holds the maximal runs of word characters of that lowered
-// text, which is the same test. The upload path is never changed (a new upload
-// is a new blob) and is part of the entry's stamp anyway. Which files a reader
-// may see is decided at search time, as for the row scan.
+// FILES (`blob_text`, keyed by blob id) use the same index; a file's words
+// are its upload path's and its text's. The upload path is never changed (a
+// new upload is a new blob) and is part of the entry's stamp anyway. Which
+// files a reader may see is decided at search time, as for the row scan.
 import { createHmac, hkdfSync } from "node:crypto";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import type pg from "pg";
@@ -44,9 +32,8 @@ import { pool as defaultPool } from "../db/pool.js";
 import { aadFor, open, seal } from "../crypto/envelope.js";
 import type { DocCrypto } from "../crypto/doc-crypto.js";
 import { AWAITING_REMOVAL } from "../blobs/attachment-cleanup.js";
-import { EMBED_DIM } from "./embedder.js";
-import { openBlobScoreRow, openBlobTextRow, openScoreRow, type SealedScoreRow } from "./sealed-index.js";
-import { searchTokenSet } from "./search-tokens.js";
+import { openBlobScoreRow, openBlobTextRow, openScoreRow, openSearchRow, type SealedScoreRow } from "./sealed-index.js";
+import { fileWordSet, rankScore, wordSetOfText, wordSetOfTokens, type WordSet } from "./search-score.js";
 
 /** Notes (`note_index`) or files (`blob_text`). */
 export type ColumnKind = "note" | "file";
@@ -64,7 +51,7 @@ const POSTING_BLOCK_BYTES = 64 * 1024;
 /** Rows indexed this long before a build are re-checked at search time (a
  *  transaction that started before the build and committed after it). */
 export const COLUMN_CHANGE_MARGIN_MS = 15 * 60_000;
-/** Below this many notes a vault is scored row by row (fast enough). */
+/** Below this many rows a vault is scored row by row (fast enough). */
 export const COLUMN_MIN_ROWS = 300;
 /** Changed notes that make a refresh write an add-on segment at once. */
 export const COLUMN_DELTA_ROWS = 64;
@@ -82,19 +69,13 @@ const SPARE = 8;
 // Like an encrypted Lucene directory: every part is sealed on its own (AES-GCM,
 // bound by its AAD to the vault, segment and part name), so a search opens only
 // the parts it reads. What a search fetches is visible to someone watching the
-// database's queries, so neither a part's name nor the order of words in the
-// vocabulary says anything without the vault key: bucket parts are named by a
-// keyed hash of their number, and words are ordered by a keyed hash (posting
-// block numbers then say nothing about which words were searched).
+// database's queries, so the order of words in the vocabulary says nothing
+// without the vault key: words are ordered by a keyed hash, so posting block
+// numbers say nothing about which words were searched.
 
 /** A key for names and order only, derived from the vault key (HKDF). */
 function orderKey(c: DocCrypto): Buffer {
   return Buffer.from(hkdfSync("sha256", c.key, Buffer.from(c.vaultId, "utf8"), "baalda search-columns order v1", 32));
-}
-
-/** The stored name of bucket `i`'s part. */
-export function bucketPartName(order: Buffer, i: number): string {
-  return "b" + createHmac("sha256", order).update(`bucket:${i}`).digest("hex").slice(0, 20);
 }
 
 function partAad(c: DocCrypto, kind: string, seg: number, part: string): Buffer {
@@ -129,62 +110,61 @@ class Out {
   }
 }
 
-// ── one note's entry ────────────────────────────────────────────────────────
+// ── one entry ───────────────────────────────────────────────────────────────
 
 export interface ColumnDoc {
   docId: string;
   stamp: string;
-  vec: Float64Array;
+  /** Its distinct words (search-score.ts `WordSet`), and how many. */
   terms: string[];
+  n: number;
+}
+
+/** An entry from a word set, or null when a word cannot be stored. */
+function entryOf(docId: string, stamp: string, ws: WordSet): ColumnDoc | null {
+  // Ids are stored newline-joined per segment.
+  if (docId.includes("\n")) return null;
+  const terms = ws.padded.split(" ").filter((t) => t !== "");
+  if (terms.length !== ws.n) return null;
+  for (const t of terms) {
+    if (t.includes("\n") || Buffer.from(t, "utf8").toString("utf8") !== t) return null;
+  }
+  return { docId, stamp, terms, n: ws.n };
 }
 
 /**
- * The entry for one note, or null when this index cannot reproduce its score
- * exactly (it is then scored from its own row at every search).
+ * The entry for one note: the words the row scan scores it by. `full` fetches
+ * the row's sealed full text (a note with no stored word set, or a score row
+ * that does not open). Null = scored from its own row at every search.
  */
-export function columnDocOf(c: DocCrypto, docId: string, stamp: string, enc: Buffer | null): ColumnDoc | null {
+export async function noteDocOf(
+  c: DocCrypto,
+  docId: string,
+  stamp: string,
+  title: string | null,
+  scoreEnc: Buffer | null,
+  full: () => Promise<Buffer | null>,
+): Promise<ColumnDoc | null> {
+  if (scoreEnc) {
+    let s: SealedScoreRow | null = null;
+    try {
+      s = openScoreRow(c, docId, scoreEnc);
+    } catch {
+      s = null;
+    }
+    if (s && typeof s.tokens === "string") return entryOf(docId, stamp, wordSetOfTokens(s.tokens));
+  }
+  const enc = await full();
   if (!enc) return null;
-  let s;
   try {
-    s = openScoreRow(c, docId, enc);
+    const row = openSearchRow(c, docId, enc);
+    return entryOf(docId, stamp, row.tokens !== null ? wordSetOfTokens(row.tokens) : wordSetOfText(`${title ?? ""} ${row.body}`));
   } catch {
     return null;
   }
-  if (typeof s.tokens !== "string") return null;
-  return entryOf(docId, stamp, s.vector, s.tokens === "" ? [] : s.tokens.split(" "));
 }
 
-/** An entry from a vector and a word list, or null when either is unusable. */
-function entryOf(docId: string, stamp: string, vector: unknown, terms: string[]): ColumnDoc | null {
-  if (!Array.isArray(vector) || vector.length !== EMBED_DIM) return null;
-  const vec = new Float64Array(EMBED_DIM);
-  for (let i = 0; i < EMBED_DIM; i++) {
-    const v = vector[i];
-    // Non-negative finite values only: then an untouched bucket adds exactly
-    // nothing and a touched one makes the score positive.
-    if (typeof v !== "number" || !Number.isFinite(v) || v < 0) return null;
-    vec[i] = v;
-  }
-  // Ids are stored newline-joined per segment.
-  if (docId.includes("\n")) return null;
-  for (const t of terms) {
-    if (t === "" || t.includes("\n") || t.includes(" ") || Buffer.from(t, "utf8").toString("utf8") !== t) return null;
-  }
-  return { docId, stamp, vec, terms };
-}
-
-/** Distinct maximal runs of word characters: a query word is a substring of
- *  `text` exactly when it is a substring of one of them. */
-export function wordRuns(lowered: string): string[] {
-  return Array.from(new Set(lowered.match(/[\p{L}\p{M}\p{N}_]+/gu) ?? []));
-}
-
-const NON_ASCII = /[^\x01-\x7f]/;
-
-/**
- * The entry for one file, or null when it cannot be reproduced exactly.
- * `full` fetches the row's sealed full text (only for the substring rule).
- */
+/** The entry for one file: its upload path's words and its text's. */
 export async function fileDocOf(
   c: DocCrypto,
   blobId: string,
@@ -193,57 +173,43 @@ export async function fileDocOf(
   scoreEnc: Buffer | null,
   full: () => Promise<Buffer | null>,
 ): Promise<ColumnDoc | null> {
-  let s: SealedScoreRow | null = null;
+  let text: WordSet | null = null;
   if (scoreEnc) {
+    let s: SealedScoreRow | null = null;
     try {
       s = openBlobScoreRow(c, blobId, scoreEnc);
     } catch {
       s = null;
     }
+    if (s && typeof s.tokens === "string") text = wordSetOfTokens(s.tokens);
   }
-  const nonAscii = NON_ASCII.test(relPath);
-  if (s && Array.isArray(s.vector) && typeof s.tokens === "string" && !nonAscii) {
-    const pathTokens = searchTokenSet(relPath) ?? "";
-    const terms = new Set<string>();
-    for (const x of pathTokens.split(" ")) if (x) terms.add(x);
-    for (const x of s.tokens.split(" ")) if (x) terms.add(x);
-    return entryOf(blobId, stamp, s.vector, [...terms]);
+  if (!text) {
+    const enc = await full();
+    if (!enc) return null;
+    try {
+      const row = openBlobTextRow(c, blobId, enc);
+      text = row.tokens !== null ? wordSetOfTokens(row.tokens) : wordSetOfText(row.body);
+    } catch {
+      return null;
+    }
   }
-  // The search reads the full row here; so does the entry.
-  const enc = await full();
-  if (!enc) return null;
-  let row;
-  try {
-    row = openBlobTextRow(c, blobId, enc);
-  } catch {
-    return null;
-  }
-  if (!row.vector) return null;
-  if (row.tokens === null || nonAscii) return entryOf(blobId, stamp, row.vector, wordRuns(`${relPath} ${row.body}`.toLowerCase()));
-  const pathTokens = searchTokenSet(relPath) ?? "";
-  const terms = new Set<string>();
-  for (const x of pathTokens.split(" ")) if (x) terms.add(x);
-  for (const x of row.tokens.split(" ")) if (x) terms.add(x);
-  return entryOf(blobId, stamp, row.vector, [...terms]);
+  return entryOf(blobId, stamp, fileWordSet(relPath, text));
 }
 
 // ── segment encoding ────────────────────────────────────────────────────────
 
+/** The stored layout; an index of another layout is rebuilt, never read. */
+export const COLUMN_FORMAT = 2;
+const HEAD_MAGIC = 0x32435342; // "BSC2"
+
 export interface EncodedSegment {
   head: Buffer;
-  buckets: Map<number, Buffer>;
   blocks: Buffer[];
 }
 
 /** Plaintext parts of one segment; `docs` in segment order. */
 export function encodeSegment(docs: ColumnDoc[], order: Buffer): EncodedSegment {
   const n = docs.length;
-  const nb = new Float64Array(n);
-  docs.forEach((d, o) => {
-    let s = 0;
-    for (let i = 0; i < EMBED_DIM; i++) s += d.vec[i] * d.vec[i];
-    nb[o] = s;
-  });
   const post = new Map<string, number[]>();
   docs.forEach((d, o) => {
     for (const t of d.terms) {
@@ -291,77 +257,51 @@ export function encodeSegment(docs: ColumnDoc[], order: Buffer): EncodedSegment 
   if (started) blocks.push(o.done());
 
   const vocabBytes = Buffer.from(vocab, "utf8");
-  const head = Buffer.alloc(16 + 8 * n + 4 * terms.length + 4 * blockFirst.length + vocabBytes.length);
+  const head = Buffer.alloc(20 + 4 * n + 4 * terms.length + 4 * blockFirst.length + vocabBytes.length);
   let w = 0;
-  head.writeUInt32LE(n, w);
+  head.writeUInt32LE(HEAD_MAGIC, w);
+  head.writeUInt32LE(n, (w += 4));
   head.writeUInt32LE(terms.length, (w += 4));
   head.writeUInt32LE(blockFirst.length, (w += 4));
   head.writeUInt32LE(vocabBytes.length, (w += 4));
   w += 4;
-  for (let i = 0; i < n; i++, w += 8) head.writeDoubleLE(nb[i], w);
+  for (let i = 0; i < n; i++, w += 4) head.writeUInt32LE(docs[i].n, w);
   for (let i = 0; i < terms.length; i++, w += 4) head.writeUInt32LE(starts[i], w);
   for (let i = 0; i < blockFirst.length; i++, w += 4) head.writeUInt32LE(blockFirst[i], w);
   vocabBytes.copy(head, w);
-
-  const buckets = new Map<number, Buffer>();
-  for (let i = 0; i < EMBED_DIM; i++) {
-    let count = 0;
-    for (const d of docs) if (d.vec[i] !== 0) count++;
-    if (count === 0) continue;
-    const b = Buffer.alloc(4 + 12 * count);
-    b.writeUInt32LE(count, 0);
-    let oo = 4;
-    let vo = 4 + 4 * count;
-    docs.forEach((d, ord) => {
-      if (d.vec[i] === 0) return;
-      b.writeUInt32LE(ord, oo);
-      b.writeDoubleLE(d.vec[i], vo);
-      oo += 4;
-      vo += 8;
-    });
-    buckets.set(i, b);
-  }
-  return { head, buckets, blocks };
+  return { head, blocks };
 }
 
 interface Head {
   n: number;
-  nb: Float64Array;
+  /** Distinct words per entry. */
+  nd: Uint32Array;
   starts: Uint32Array;
   blockFirst: Uint32Array;
   vocab: string;
 }
 
 function decodeHead(b: Buffer): Head {
-  const n = b.readUInt32LE(0);
-  const t = b.readUInt32LE(4);
-  const blocks = b.readUInt32LE(8);
-  const vb = b.readUInt32LE(12);
-  let r = 16;
-  const nb = new Float64Array(n);
-  for (let i = 0; i < n; i++, r += 8) nb[i] = b.readDoubleLE(r);
+  if (b.length < 20 || b.readUInt32LE(0) !== HEAD_MAGIC) throw new Error("search columns: head of another layout");
+  const n = b.readUInt32LE(4);
+  const t = b.readUInt32LE(8);
+  const blocks = b.readUInt32LE(12);
+  const vb = b.readUInt32LE(16);
+  let r = 20;
+  const nd = new Uint32Array(n);
+  for (let i = 0; i < n; i++, r += 4) nd[i] = b.readUInt32LE(r);
   const starts = new Uint32Array(t);
   for (let i = 0; i < t; i++, r += 4) starts[i] = b.readUInt32LE(r);
   const blockFirst = new Uint32Array(blocks);
   for (let i = 0; i < blocks; i++, r += 4) blockFirst[i] = b.readUInt32LE(r);
   if (r + vb !== b.length) throw new Error("search columns: bad head");
-  return { n, nb, starts, blockFirst, vocab: b.toString("utf8", r, r + vb) };
+  return { n, nd, starts, blockFirst, vocab: b.toString("utf8", r, r + vb) };
 }
 
-interface Bucket {
-  ords: Uint32Array;
-  vals: Float64Array;
-}
-
-function decodeBucket(b: Buffer): Bucket {
-  const count = b.readUInt32LE(0);
-  if (b.length !== 4 + 12 * count) throw new Error("search columns: bad bucket");
-  const ords = new Uint32Array(count);
-  const vals = new Float64Array(count);
-  let r = 4;
-  for (let i = 0; i < count; i++, r += 4) ords[i] = b.readUInt32LE(r);
-  for (let i = 0; i < count; i++, r += 8) vals[i] = b.readDoubleLE(r);
-  return { ords, vals };
+/** Length of vocabulary word `t`. */
+function termLength(h: Head, t: number): number {
+  const end = t + 1 < h.starts.length ? h.starts[t + 1] - 1 : h.vocab.length;
+  return end - h.starts[t];
 }
 
 /** Indexes of the vocabulary words containing `tok`. */
@@ -431,9 +371,8 @@ async function writeSegment(client: pg.PoolClient, c: DocCrypto, kind: string, s
      VALUES ($1, $2, $3, $4, $5, $6, $7)`,
     [c.vaultId, kind, seg, c.generation, docs.length, docs.map((d) => d.docId).join("\n"), sealPart(c, kind, seg, "h", enc.head)],
   );
-  const parts: Array<[string, Buffer]> = [];
-  for (const [i, b] of enc.buckets) parts.push([bucketPartName(order, i), b]);
   order.fill(0);
+  const parts: Array<[string, Buffer]> = [];
   enc.blocks.forEach((b, k) => parts.push([`p${k}`, b]));
   for (let i = 0; i < parts.length; i += 32) {
     const slice = parts.slice(i, i + 32);
@@ -469,6 +408,7 @@ interface BuildRow {
   stamp: string;
   enc: Buffer | null;
   rel_path?: string | null;
+  title?: string | null;
 }
 
 /** A file entry's stamp: its text row's time and its upload path. */
@@ -480,7 +420,7 @@ export const FILE_STAMP = (bt: string, b: string) => `(${bt}.updated_at::text ||
  */
 function allRowsSql(kind: ColumnKind): string {
   return kind === "note"
-    ? `SELECT ni.doc_id, ni.updated_at::text AS stamp, ni.search_score_enc AS enc
+    ? `SELECT ni.doc_id, ni.updated_at::text AS stamp, ni.search_score_enc AS enc, ni.title
          FROM note_index ni WHERE ni.vault_id = $1 AND ni.doc_id > $2 ORDER BY ni.doc_id LIMIT $3`
     : `SELECT bt.blob_id AS doc_id, ${FILE_STAMP("bt", "b")} AS stamp, bt.search_score_enc AS enc, b.rel_path
          FROM blob_text bt JOIN blobs b ON b.id = bt.blob_id
@@ -489,7 +429,7 @@ function allRowsSql(kind: ColumnKind): string {
 
 function someRowsSql(kind: ColumnKind): string {
   return kind === "note"
-    ? `SELECT ni.doc_id, ni.updated_at::text AS stamp, ni.search_score_enc AS enc
+    ? `SELECT ni.doc_id, ni.updated_at::text AS stamp, ni.search_score_enc AS enc, ni.title
          FROM note_index ni WHERE ni.vault_id = $1 AND ni.doc_id = ANY($2::text[]) ORDER BY ni.doc_id`
     : `SELECT bt.blob_id AS doc_id, ${FILE_STAMP("bt", "b")} AS stamp, bt.search_score_enc AS enc, b.rel_path
          FROM blob_text bt JOIN blobs b ON b.id = bt.blob_id
@@ -539,7 +479,12 @@ async function withLock<T>(db: Connectable, vaultId: string, kind: ColumnKind, r
 
 /** One row's entry, or null (then scored from its own row). */
 async function entryOfRow(c: DocCrypto, kind: ColumnKind, client: Queryable, r: BuildRow): Promise<ColumnDoc | null> {
-  if (kind === "note") return columnDocOf(c, r.doc_id, r.stamp, r.enc);
+  if (kind === "note") {
+    return noteDocOf(c, r.doc_id, r.stamp, r.title ?? null, r.enc, async () => {
+      const { rows } = await client.query<{ search_enc: Buffer | null }>("SELECT search_enc FROM note_index WHERE doc_id = $1", [r.doc_id]);
+      return rows[0]?.search_enc ?? null;
+    });
+  }
   return fileDocOf(c, r.doc_id, r.stamp, r.rel_path ?? "", r.enc, async () => {
     const { rows } = await client.query<{ search_enc: Buffer | null }>("SELECT search_enc FROM blob_text WHERE blob_id = $1", [r.doc_id]);
     return rows[0]?.search_enc ?? null;
@@ -574,11 +519,11 @@ export async function buildSearchColumns(c: DocCrypto, db: Connectable = default
     if (pending.length > 0) await writeSegment(client, c, kind, seg++, pending);
     await placeDocs(client, c.vaultId, kind, -1, own);
     await client.query(
-      `INSERT INTO search_col_state (vault_id, kind, generation, built_at, full_built_at)
-       VALUES ($1, $4, $2, $3, $3)
+      `INSERT INTO search_col_state (vault_id, kind, generation, built_at, full_built_at, format)
+       VALUES ($1, $4, $2, $3, $3, $5)
        ON CONFLICT (vault_id, kind) DO UPDATE SET generation = EXCLUDED.generation, built_at = EXCLUDED.built_at,
-         full_built_at = EXCLUDED.full_built_at`,
-      [c.vaultId, c.generation, builtAt, kind],
+         full_built_at = EXCLUDED.full_built_at, format = EXCLUDED.format`,
+      [c.vaultId, c.generation, builtAt, kind, COLUMN_FORMAT],
     );
     // The page index of this kind is replaced by this one.
     await client.query("DELETE FROM search_pages WHERE vault_id = $1 AND kind = $2", [c.vaultId, kind]);
@@ -598,8 +543,8 @@ export async function refreshSearchColumns(
   opts: { force?: boolean; kind?: ColumnKind } = {},
 ): Promise<"built" | "delta" | "fresh" | "small"> {
   const kind = opts.kind ?? "note";
-  const { rows: st } = await db.query<{ generation: number; built_at: string; age_ms: number; segs: number; seg_docs: number; placed: number }>(
-    `SELECT s.generation, s.built_at::text AS built_at,
+  const { rows: st } = await db.query<{ generation: number; format: number; built_at: string; age_ms: number; segs: number; seg_docs: number; placed: number }>(
+    `SELECT s.generation, s.format, s.built_at::text AS built_at,
             (extract(epoch FROM clock_timestamp() - s.built_at) * 1000)::float8 AS age_ms,
             (SELECT count(*)::int FROM search_col_segments g WHERE g.vault_id = s.vault_id AND g.kind = s.kind) AS segs,
             (SELECT coalesce(sum(docs), 0)::int FROM search_col_segments g WHERE g.vault_id = s.vault_id AND g.kind = s.kind) AS seg_docs,
@@ -618,7 +563,7 @@ export async function refreshSearchColumns(
     return "built";
   }
   const dead = s.seg_docs > 0 ? (s.seg_docs - s.placed) / s.seg_docs : 0;
-  if (s.generation !== c.generation || s.segs >= COLUMN_MAX_SEGMENTS || dead > COLUMN_DEAD_SHARE) {
+  if (s.generation !== c.generation || s.format !== COLUMN_FORMAT || s.segs >= COLUMN_MAX_SEGMENTS || dead > COLUMN_DEAD_SHARE) {
     await buildSearchColumns(c, db, kind);
     return "built";
   }
@@ -626,11 +571,11 @@ export async function refreshSearchColumns(
   if (changed.length === 0) return "fresh";
   if (!opts.force && changed.length < COLUMN_DELTA_ROWS && s.age_ms < COLUMN_DELTA_AGE_MS) return "fresh";
   return withLock(db, c.vaultId, kind, async (client) => {
-    const { rows: cur } = await client.query<{ built_at: string; generation: number }>(
-      "SELECT built_at::text AS built_at, generation FROM search_col_state WHERE vault_id = $1 AND kind = $2",
+    const { rows: cur } = await client.query<{ built_at: string; generation: number; format: number }>(
+      "SELECT built_at::text AS built_at, generation, format FROM search_col_state WHERE vault_id = $1 AND kind = $2",
       [c.vaultId, kind],
     );
-    if (!cur[0] || cur[0].generation !== c.generation) return "fresh";
+    if (!cur[0] || cur[0].generation !== c.generation || cur[0].format !== COLUMN_FORMAT) return "fresh";
     const builtAt = (await client.query<{ t: string }>("SELECT clock_timestamp()::text AS t")).rows[0].t;
     const { rows: ids } = await client.query<{ doc_id: string }>(changedOnlySql(kind), [c.vaultId, cur[0].built_at, COLUMN_CHANGE_MARGIN_MS]);
     const { rows } = await client.query<BuildRow>(someRowsSql(kind), [c.vaultId, ids.map((r) => r.doc_id)]);
@@ -661,7 +606,6 @@ export async function refreshSearchColumns(
 // ── searching ───────────────────────────────────────────────────────────────
 
 export interface ColumnQuery {
-  qVec: number[];
   qTokens: string[];
   k: number;
 }
@@ -736,7 +680,6 @@ export async function columnSearch(opts: {
   const { db, crypto: c, queries } = opts;
   const kind: ColumnKind = opts.kind ?? "note";
   let readable = opts.readable;
-  if (queries.some((q) => q.qVec.length !== EMBED_DIM)) return null;
   let lapAt = Date.now();
   const lap = (name: string) => {
     if (opts.stats) (opts.stats.laps ??= {})[name] = Date.now() - lapAt;
@@ -747,11 +690,11 @@ export async function columnSearch(opts: {
   try {
     // One snapshot: segments, places and checks agree with each other.
     if (own) await own.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-    const { rows: st } = await x.query<{ generation: number; built_at: string }>(
-      "SELECT generation, built_at::text AS built_at FROM search_col_state WHERE vault_id = $1 AND kind = $2",
+    const { rows: st } = await x.query<{ generation: number; format: number; built_at: string }>(
+      "SELECT generation, format, built_at::text AS built_at FROM search_col_state WHERE vault_id = $1 AND kind = $2",
       [c.vaultId, kind],
     );
-    if (!st[0] || st[0].generation !== c.generation) return null;
+    if (!st[0] || st[0].generation !== c.generation || st[0].format !== COLUMN_FORMAT) return null;
     const fs = opts.files ?? { docIds: null, wide: false };
     if (kind === "file") {
       // A reader of part of the vault: the files it may see, once.
@@ -804,32 +747,27 @@ export async function columnSearch(opts: {
     if (ownIds.length > 0) await opts.scoreOwn(ownIds, (qi, id, score) => ownScores[qi].set(id, score));
 
     lap("own");
-    // 2. The parts the queries need: their buckets, then the posting blocks of
-    //    the words that contain a query word.
-    const bucketNos = new Set<number>();
-    for (const q of queries) q.qVec.forEach((v, i) => v !== 0 && bucketNos.add(i));
+    // 2. The posting blocks of the words that contain a query word.
     const wordsOf = queries.map((q) => Math.max(1, Math.ceil(q.qTokens.length / 32)));
-    // need[qi][seg] = word index -> bits of the query words it contains
+    // need[qi][seg] = word index -> bits: first the query words it contains,
+    // then (after `wordsOf[qi]` words) the query words it IS.
     const need = queries.map((q, qi) =>
       segs.map((s) => {
         const m = new Map<number, Uint32Array>();
+        const W = wordsOf[qi];
         q.qTokens.forEach((tok, j) =>
           termsContaining(s.head, tok, (t) => {
             let bits = m.get(t);
-            if (!bits) m.set(t, (bits = new Uint32Array(wordsOf[qi])));
+            if (!bits) m.set(t, (bits = new Uint32Array(2 * W)));
             bits[j >>> 5] |= 1 << (j & 31);
+            if (termLength(s.head, t) === tok.length) bits[W + (j >>> 5)] |= 1 << (j & 31);
           }),
         );
         return m;
       }),
     );
-    const order = orderKey(c);
-    const bucketName = new Map<number, string>();
-    for (const i of bucketNos) bucketName.set(i, bucketPartName(order, i));
-    order.fill(0);
     const wantParts: Array<[number, string]> = [];
     segs.forEach((s, si) => {
-      for (const i of bucketNos) wantParts.push([s.no, bucketName.get(i)!]);
       const blocks = new Set<number>();
       for (const per of need) for (const t of per[si].keys()) blocks.add(blockOf(s.head, t));
       for (const k of blocks) wantParts.push([s.no, `p${k}`]);
@@ -853,60 +791,40 @@ export async function columnSearch(opts: {
     }
     lap("parts");
     if (opts.stats) opts.stats.parts = parts.size;
-    const buckets = new Map<string, Bucket>();
-    const bucket = (seg: number, i: number): Bucket | null => {
-      const key = `${seg}.${bucketName.get(i)}`;
-      let b = buckets.get(key);
-      if (!b) {
-        const raw = parts.get(key);
-        if (!raw) return null;
-        buckets.set(key, (b = decodeBucket(raw)));
-      }
-      return b;
-    };
 
-    // 3. Every note's score per segment, exactly as cosineSimilarity + the
-    //    keyword boost compute it. 0 = untouched (scores 0 exactly).
+    // 3. Every entry's score per segment, exactly as the row scan computes it
+    //    (search-score.ts). 0 = no query word inside any of its words.
+    const popcount = (v: number) => {
+      let n = 0;
+      while (v) {
+        v &= v - 1;
+        n++;
+      }
+      return n;
+    };
     const scores = queries.map((q, qi) => {
-      let na = 0;
-      for (let i = 0; i < q.qVec.length; i++) na += q.qVec[i] * q.qVec[i];
-      const qb = q.qVec.map((v, i) => (v !== 0 ? i : -1)).filter((i) => i >= 0);
       const Q = q.qTokens.length;
-      const words = wordsOf[qi];
+      const W = wordsOf[qi];
       return segs.map((s, si) => {
-        const dot = new Float64Array(s.n);
-        for (const i of qb) {
-          const b = bucket(s.no, i);
-          if (!b) continue;
-          const qv = q.qVec[i];
-          for (let e = 0; e < b.ords.length; e++) dot[b.ords[e]] += qv * b.vals[e];
-        }
-        let mask: Uint32Array | null = null;
-        if (Q > 0 && need[qi][si].size > 0) {
-          mask = new Uint32Array(s.n * words);
-          const blocks = new Set<number>();
-          for (const t of need[qi][si].keys()) blocks.add(blockOf(s.head, t));
-          for (const k of blocks) {
-            const body = parts.get(`${s.no}.p${k}`);
-            if (!body) throw new Error("search columns: missing posting block");
-            applyBlock(s.head, k, body, need[qi][si], mask, words);
-          }
-        }
         const out = new Float64Array(s.n);
+        if (Q === 0 || need[qi][si].size === 0) return out;
+        const mask = new Uint32Array(s.n * 2 * W);
+        const blocks = new Set<number>();
+        for (const t of need[qi][si].keys()) blocks.add(blockOf(s.head, t));
+        for (const k of blocks) {
+          const body = parts.get(`${s.no}.p${k}`);
+          if (!body) throw new Error("search columns: missing posting block");
+          applyBlock(s.head, k, body, need[qi][si], mask, 2 * W);
+        }
         for (let o = 0; o < s.n; o++) {
-          let matched = 0;
-          if (mask) {
-            for (let w = 0; w < words; w++) {
-              let v = mask[o * words + w];
-              while (v) {
-                v &= v - 1;
-                matched++;
-              }
-            }
+          let partial = 0;
+          let exact = 0;
+          for (let w = 0; w < W; w++) {
+            partial += popcount(mask[o * 2 * W + w]);
+            exact += popcount(mask[o * 2 * W + W + w]);
           }
-          if (dot[o] === 0 && matched === 0) continue;
-          const sim = na === 0 || s.head.nb[o] === 0 ? 0 : dot[o] / (Math.sqrt(na) * Math.sqrt(s.head.nb[o]));
-          out[o] = sim + (Q > 0 ? 0.1 * (matched / Q) : 0);
+          if (partial === 0) continue;
+          out[o] = rankScore(Q, s.head.nd[o], exact, partial);
         }
         return out;
       });

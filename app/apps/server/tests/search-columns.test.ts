@@ -5,8 +5,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { pool } from "../src/db/pool.js";
 import { appendUpdate } from "../src/yjs/persistence.js";
 import { indexDoc, newSearchStats, searchNoteIndex } from "../src/index/indexer.js";
-import { cosineSimilarity, embed, tokenize } from "../src/index/embedder.js";
-import { keywordMatchCount } from "../src/index/search-tokens.js";
+import { noteWords, queryWords, ruleScore, tokenWords } from "./helpers/search-rule.js";
 import { openScoreRow, openSearchRow } from "../src/index/sealed-index.js";
 import {
   buildSearchColumns,
@@ -21,15 +20,15 @@ import { seedNote, seedOrg, seedVault } from "./helpers/seed.js";
 
 /**
  * The column index must give exactly what scoring every candidate gives:
- * each live indexed note in the readable set scored from its own sealed row,
- * `cos(embed(q), v) + 0.1 * matched / |q words|`, stable-sorted by score over
+ * each live indexed note in the readable set scored from its own sealed row
+ * by the ranking rule (helpers/search-rule.ts), stable-sorted by score over
  * Postgres doc_id order, first k.
  */
 
 const WORDS = (
   "quarterly revenue plan planning northern region hiring engineers designer recipe lemon cake poppy seeds " +
   "forecast churn analysis roadmap launch pricing customers onboarding retention budget marketing sales " +
-  "été naïve straße 東京 データ"
+  "été naïve straße 東京 データ İstanbul"
 ).split(" ");
 
 function rng(seed: number) {
@@ -51,21 +50,24 @@ function updateWith(text: string): Uint8Array {
 const QUERIES = ["revenue plan", "plan", "an", "lemon cake poppy", "", "zzz nothing", "customers onboarding retention budget", "東京", "e", WORDS.join(" ")];
 
 async function reference(vaultId: string, crypto: DocCrypto, query: string, k: number, readable: string[] | null) {
-  const { rows } = await pool.query<{ doc_id: string; enc: Buffer | null; full: Buffer | null }>(
-    `SELECT ni.doc_id, ni.search_score_enc AS enc, ni.search_enc AS full
+  const { rows } = await pool.query<{ doc_id: string; enc: Buffer | null; full: Buffer | null; title: string | null }>(
+    `SELECT ni.doc_id, ni.search_score_enc AS enc, ni.search_enc AS full, ni.title
        FROM note_index ni JOIN notes n ON n.id = ni.doc_id AND n.deleted_at IS NULL
       WHERE ni.vault_id = $1 AND ($2::text[] IS NULL OR ni.doc_id = ANY($2::text[]))
         AND ($2::text[] IS NOT NULL OR n.vault_id = $1)
       ORDER BY ni.doc_id`,
     [vaultId, readable],
   );
-  const text = query.slice(0, 1000);
-  const qVec = embed(text);
-  const qTokens = Array.from(new Set(tokenize(text))).slice(0, 64);
+  const q = queryWords(query);
   const scored = rows.map((r) => {
-    const s = r.enc ? openScoreRow(crypto, r.doc_id, r.enc) : openSearchRow(crypto, r.doc_id, r.full!);
-    const matched = qTokens.length > 0 ? keywordMatchCount(qTokens, s.tokens!) : 0;
-    return { docId: r.doc_id, score: cosineSimilarity(qVec, s.vector!) + (qTokens.length > 0 ? 0.1 * (matched / qTokens.length) : 0) };
+    const s = r.enc ? openScoreRow(crypto, r.doc_id, r.enc) : null;
+    let words: Set<string>;
+    if (s && typeof s.tokens === "string") words = tokenWords(s.tokens);
+    else {
+      const full = openSearchRow(crypto, r.doc_id, r.full!);
+      words = full.tokens !== null ? tokenWords(full.tokens) : noteWords(r.title, full.body);
+    }
+    return { docId: r.doc_id, score: ruleScore(q, words) };
   });
   return scored.sort((a, b) => b.score - a.score).slice(0, k);
 }
@@ -208,9 +210,9 @@ describe("column search index", () => {
     expect(await refreshSearchColumns(crypto)).toBe("delta");
     const { rows } = await pool.query("SELECT count(*)::int AS n FROM search_pages WHERE vault_id = $1 AND kind = 'note'", [vaultId]);
     expect(rows[0].n).toBe(0);
-    // Stored part names say nothing about which bucket they hold.
+    // Only posting blocks are stored, named by number.
     const { rows: names } = await pool.query<{ part: string }>("SELECT DISTINCT part FROM search_col_parts WHERE vault_id = $1", [vaultId]);
-    expect(names.length).toBeGreaterThan(10);
-    for (const { part } of names) expect(part).toMatch(/^(b[0-9a-f]{20}|p\d+)$/);
+    expect(names.length).toBeGreaterThan(0);
+    for (const { part } of names) expect(part).toMatch(/^p\d+$/);
   }, 120_000);
 });

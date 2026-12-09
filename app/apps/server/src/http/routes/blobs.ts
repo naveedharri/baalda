@@ -22,7 +22,6 @@ import { config } from "../../config.js";
 import { pgText } from "../../db/text.js";
 import { embed } from "../../index/embedder.js";
 import { searchTokenSet, sealedTokenSet } from "../../index/search-tokens.js";
-import { markSearchPagesDirty } from "../../index/search-pages.js";
 import { ByteBudget } from "../../blobs/admission.js";
 import {
   BLOB_MIME_ENFORCE,
@@ -2014,7 +2013,6 @@ blobRoutes.put("/vaults/:vaultId/blobs/:blobId/text", async (c) => {
         sealBlobScoreRow(textCrypto, row.id, { vector, tokens }),
       ],
     );
-    markSearchPagesDirty(vaultId, "file");
     return c.body(null, 204);
   }
 
@@ -2032,7 +2030,6 @@ blobRoutes.put("/vaults/:vaultId/blobs/:blobId/text", async (c) => {
            search_tokens = EXCLUDED.search_tokens`,
     [row.id, vaultId, row.doc_id, chars, stored, JSON.stringify(embed(stored)), source, searchTokenSet(stored)],
   );
-  markSearchPagesDirty(vaultId, "file");
 
   return c.body(null, 204);
 });

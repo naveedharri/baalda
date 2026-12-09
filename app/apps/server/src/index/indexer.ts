@@ -22,18 +22,8 @@ import { loadDocState } from "../yjs/persistence.js";
 import { purgeBlobRefs, replaceBlobRefs } from "../blobs/refs.js";
 import { AWAITING_REMOVAL, queueAttachmentCleanup } from "../blobs/attachment-cleanup.js";
 import { cachedRefHeads, refText } from "../blobs/ref-windows.js";
-import { cosineSimilarity, EMBED_DIM, embed, tokenize } from "./embedder.js";
-import {
-  hasSearchPages,
-  loadPages,
-  markSearchPagesDirty,
-  openSearchPage,
-  pageMatchCount,
-  pageMatchCountWithPath,
-  vocabMasks,
-  walkPagedRows,
-  type SearchPage,
-} from "./search-pages.js";
+import { embed, tokenize } from "./embedder.js";
+import { fileWordSet, scoreWords, wordSetOfText, wordSetOfTokens, type WordSet } from "./search-score.js";
 import { columnSearch, type ColumnHit, type ColumnStats } from "./search-columns.js";
 
 /**
@@ -338,8 +328,6 @@ async function indexNoteRow(
       searchTokenSet(`${title ?? ""} ${content}`),
     ],
   );
-  // After the write: a pages check that ran meanwhile cleared the mark.
-  markSearchPagesDirty(note.vault_id, "note");
 
   // Which attachments this note points at (migration 027). Derived from the
   // SAME text `note_index.content` was just written from, so the two can never
@@ -561,32 +549,18 @@ function extOf(relPath: string): string {
 /**
  * Rank the notes of one vault against a query, keeping peak memory bounded.
  *
- * Ranking is unchanged from the original inline implementations in
- * http/routes/graph.ts and mcp/service.ts: `cosineSimilarity(embed(q), vector)`
- * plus a keyword boost of `0.1 * (matched distinct query tokens / total)`, then
- * sort by score descending and take the top `k`.
- *
- * What changed is HOW: those versions selected `ni.content` AND `ni.vector` for
- * every row in the vault with no LIMIT, so one search materialized every note
- * body and every embedding on the heap before slicing to k <= 100. Here:
- *
- *   1. the keyword-match count is computed in SQL (`position(token IN
- *      lower(title || ' ' || content))`), so bodies stay in the database;
- *   2. rows are walked in keyset-paginated batches ordered by doc_id, and only
- *      a `{docId, score}` pair is retained per note;
- *   3. titles and rel_paths are fetched afterwards for the <= k winners only.
+ * The ranking rule is search-score.ts: exact query words found among the
+ * note's words, weighted by its length the BM25 way, plus a small bonus for
+ * query words found inside its words. A keyed vault scores through the column
+ * index (search-columns.ts) when it has one; otherwise every candidate's row is
+ * scored: rows walked in keyset-paginated batches ordered by doc_id, only a
+ * `{docId, score}` pair retained per note, the stored word set read instead
+ * of the body whenever there is one; titles and rel_paths are fetched
+ * afterwards for the <= k winners only.
  *
  * `readableDocIds` is pushed into the query rather than filtered afterwards, so
  * notes the caller may not read are never scored (they'd be a content oracle).
  * The same rule governs the FILE pass — see `searchBlobText`.
- *
- * Note on `lower()`: query tokens are Unicode letter/number/underscore runs
- * (`tokenize` yields NFC `[\p{L}\p{M}\p{N}_]+`). Postgres `lower()` matches JS
- * `toLowerCase()` on ASCII and on uncased scripts (Hangul, CJK), so substring
- * matching is equivalent there. Cased non-ASCII letters follow the database
- * collation in the SQL fallback, and exotic Unicode that case-folds INTO ASCII
- * (e.g. U+212A KELVIN SIGN) can disagree; both affect only the small
- * keyword-boost term.
  */
 /** The most of a search query that is read; the rest is ignored. */
 export const SEARCH_QUERY_MAX_CHARS = 1000;
@@ -624,12 +598,6 @@ export async function searchNoteIndex(opts: {
    */
   everyLiveDoc?: boolean;
   /**
-   * `"sql"` forces the pre-068 keyword count computed in Postgres from the
-   * note text (parity tests and benchmarks only). Default: score in the app
-   * from `search_tokens`, falling back to SQL only for rows not yet re-indexed.
-   */
-  keywordMode?: "app" | "sql";
-  /**
    * W3: the REQUEST's verified vault key for a keyed vault. A sealed row is
    * scored from its decrypted text/vector/tokens with the same formula; a
    * sealed row without a key throws {@link KeyRequiredError} (fail closed).
@@ -652,7 +620,6 @@ export async function searchNoteIndex(opts: {
   // per note not yet re-indexed, so a long query is cut before it is scored.
   const text = opts.query.slice(0, SEARCH_QUERY_MAX_CHARS);
   const query: PassQuery = {
-    qVec: embed(text),
     qTokens: Array.from(new Set(tokenize(text))).slice(0, SEARCH_QUERY_MAX_TOKENS),
     k: opts.k,
   };
@@ -663,7 +630,6 @@ export async function searchNoteIndex(opts: {
     includeFiles,
     vaultWideReader: opts.vaultWideReader === true,
     everyLiveDoc: opts.everyLiveDoc === true,
-    legacySql: opts.keywordMode === "sql",
     crypto: opts.crypto,
     stats: opts.stats,
   };
@@ -698,7 +664,6 @@ export function newSearchStats(): SearchStats {
 
 /** One query inside a search pass. */
 interface PassQuery {
-  qVec: number[];
   qTokens: string[];
   k: number;
 }
@@ -712,7 +677,6 @@ interface PassScope {
   includeFiles: boolean;
   vaultWideReader: boolean;
   everyLiveDoc: boolean;
-  legacySql: boolean;
   crypto?: DocCrypto;
   stats?: SearchStats;
 }
@@ -737,7 +701,7 @@ const passQueues = new Map<string, PassWaiter[]>();
  */
 function passKey(scope: PassScope): string {
   const h = createHash("sha256");
-  h.update(`${scope.vaultId}\0${scope.crypto?.generation ?? ""}\0${scope.includeFiles}\0${scope.vaultWideReader}\0${scope.legacySql}\0`);
+  h.update(`${scope.vaultId}\0${scope.crypto?.generation ?? ""}\0${scope.includeFiles}\0${scope.vaultWideReader}\0`);
   if (scope.everyLiveDoc) h.update("\0every-live-doc\0");
   else for (const id of [...scope.docIds].sort()) h.update(`${id}\0`);
   return h.digest("base64");
@@ -822,25 +786,12 @@ export function pendingSearchPasses(): number {
  * candidates, same tie order.
  */
 async function searchPass(scope: PassScope, queries: PassQuery[]): Promise<NoteSearchHit[][]> {
-  const { db, docIds, legacySql, crypto } = scope;
-  // The SQL keyword count for plaintext rows, for every query at once: token
-  // `flatTokens[i]` belongs to query `flatQuery[i]`.
-  const flatTokens: string[] = [];
-  const flatQuery: number[] = [];
-  queries.forEach((q, qi) => {
-    for (const t of q.qTokens) {
-      flatTokens.push(t);
-      flatQuery.push(qi);
-    }
-  });
-  const boosted = (q: PassQuery, sim: number, matched: number) =>
-    sim + (q.qTokens.length > 0 ? 0.1 * (matched / q.qTokens.length) : 0);
+  const { db, docIds, crypto } = scope;
 
   // Phase 1: score every candidate, retaining only id + score per note.
   // Only each query's best k, ordered (score desc, then place in the doc_id
   // walk): exactly the first k of the old stable sort over every score.
   const scored = queries.map((q) => new TopK(q.k));
-  const all = queries.map((_, qi) => qi);
 
   /** Score the rows of `ids` (doc_id order), one `emit` per row per query. */
   /** `null` = every live note of the vault ({@link PassScope.everyLiveDoc}). */
@@ -849,9 +800,8 @@ async function searchPass(scope: PassScope, queries: PassQuery[]): Promise<NoteS
     for (; ids === null || ids.length > 0; ) {
       const { rows } = await db.query<{
         doc_id: string;
-        vector: number[] | null;
         search_tokens: string | null;
-        matched_legacy: number[] | null;
+        plain_text: string | null;
         search_enc: Buffer | null;
         search_score_enc: Buffer | null;
         title: string | null;
@@ -865,103 +815,55 @@ async function searchPass(scope: PassScope, queries: PassQuery[]): Promise<NoteS
                 -- keeps its pre-keying copy until the null-out, and scanning
                 -- that (hundreds of MB on a big vault) for a result the sealed
                 -- branch never reads made every search slow.
-                CASE WHEN ni.search_enc IS NULL AND ni.search_score_enc IS NULL THEN ni.vector END AS vector,
-                CASE WHEN $6::boolean OR ni.search_enc IS NOT NULL OR ni.search_score_enc IS NOT NULL THEN NULL
-                     ELSE ni.search_tokens END AS search_tokens,
-                -- One count per query, in query order.
-                CASE WHEN ni.search_enc IS NULL AND ni.search_score_enc IS NULL AND (ni.search_tokens IS NULL OR $6::boolean) THEN ARRAY(
-                  SELECT coalesce(c.n, 0)::int
-                    FROM generate_series(0, $7::int - 1) AS g(i)
-                    LEFT JOIN (
-                      SELECT t.qi, count(*) AS n
-                        FROM unnest($4::text[], $8::int[]) AS t(tok, qi)
-                       WHERE position(t.tok IN lower(coalesce(ni.title, '') || ' ' || ni.content)) > 0
-                       GROUP BY t.qi
-                    ) c ON c.qi = g.i
-                   ORDER BY g.i
-                ) END AS matched_legacy
+                CASE WHEN ni.search_enc IS NULL AND ni.search_score_enc IS NULL THEN ni.search_tokens END AS search_tokens,
+                -- The text itself only for a plaintext row with no word set.
+                CASE WHEN ni.search_enc IS NULL AND ni.search_score_enc IS NULL AND ni.search_tokens IS NULL
+                     THEN coalesce(ni.title, '') || ' ' || ni.content END AS plain_text
            FROM note_index ni
            JOIN notes n ON n.id = ni.doc_id AND n.deleted_at IS NULL
           WHERE ni.vault_id = $1
             AND ${ids === null ? "n.vault_id = $1 AND $2::text[] IS NULL" : "ni.doc_id = ANY($2::text[])"}
             AND ni.doc_id > $3
           ORDER BY ni.doc_id
-          LIMIT $5`,
-        [scope.vaultId, ids, after, flatTokens, SEARCH_BATCH, legacySql, queries.length, flatQuery],
+          LIMIT $4`,
+        [scope.vaultId, ids, after, SEARCH_BATCH],
       );
       if (rows.length === 0) break;
       for (const [i, r] of rows.entries()) {
         if (i > 0 && i % SEARCH_YIELD_EVERY === 0) await yieldToEventLoop();
-        let rest = all;
+        let words: WordSet | null = null;
         let searchEnc = r.search_enc;
         if (r.search_score_enc) {
           if (!crypto) throw new KeyRequiredError();
           const s = openScoreOrNull(crypto, r.doc_id, r.search_score_enc);
-          const needBody: number[] = [];
-          for (const qi of all) {
-            const q = queries[qi];
-            // Answers alone unless unopenable, or the query has words and the
-            // row has no token set (the pre-068 rule needs the body).
-            if (s && Array.isArray(s.vector) && !(q.qTokens.length > 0 && (s.tokens === null || legacySql))) {
-              const matched = q.qTokens.length > 0 ? keywordMatchCount(q.qTokens, s.tokens!) : 0;
-              emit(qi, r.doc_id, boosted(q, cosineSimilarity(q.qVec, s.vector), matched));
-            } else {
-              needBody.push(qi);
-            }
+          if (s && typeof s.tokens === "string") words = wordSetOfTokens(s.tokens);
+          else {
+            // Unopenable, or no word set (a very long note): the full row.
+            if (scope.stats) scope.stats.bodyFetches++;
+            searchEnc = await fullSealedRow(db, r.doc_id);
           }
-          if (needBody.length === 0) continue;
-          // Unopenable, or a row that needs its body: the full row, as before.
-          rest = needBody;
-          if (scope.stats) scope.stats.bodyFetches++;
-          searchEnc = await fullSealedRow(db, r.doc_id);
         }
-        if (searchEnc) {
-          // Sealed row: same score from the decrypted fields. No token set means
-          // the pre-068 rule, substring-counted over the same "title body" text.
+        if (!words && searchEnc) {
           if (!crypto) throw new KeyRequiredError();
           const sealed = openSearchRow(crypto, r.doc_id, searchEnc);
-          for (const qi of rest) {
-            const q = queries[qi];
-            const sim = sealed.vector ? cosineSimilarity(q.qVec, sealed.vector) : 0;
-            const matched =
-              sealed.tokens !== null && !legacySql
-                ? keywordMatchCount(q.qTokens, sealed.tokens)
-                : legacySubstringCount(q.qTokens, `${r.title ?? ""} ${sealed.body}`);
-            emit(qi, r.doc_id, boosted(q, sim, matched));
-          }
-          continue;
+          words = sealed.tokens !== null ? wordSetOfTokens(sealed.tokens) : wordSetOfText(`${r.title ?? ""} ${sealed.body}`);
         }
-        for (const qi of rest) {
-          const q = queries[qi];
-          const sim = r.vector ? cosineSimilarity(q.qVec, r.vector) : 0;
-          const matched =
-            r.search_tokens !== null ? keywordMatchCount(q.qTokens, r.search_tokens) : (r.matched_legacy?.[qi] ?? 0);
-          emit(qi, r.doc_id, boosted(q, sim, matched));
-        }
+        if (!words) words = r.search_tokens !== null ? wordSetOfTokens(r.search_tokens) : wordSetOfText(r.plain_text ?? "");
+        for (let qi = 0; qi < queries.length; qi++) emit(qi, r.doc_id, scoreWords(queries[qi].qTokens, words));
       }
       after = rows[rows.length - 1].doc_id;
       if (rows.length < SEARCH_BATCH) break;
     }
   };
 
-  // Keyed: rows on a fresh search page are scored from the page; the rest
-  // (edited since the page was built, never paged, a page that did not open)
-  // from their own rows, exactly as without pages.
-  //
-  // Bounded memory (2026-12 load test): the rows are walked ONCE in doc_id
-  // order through a cursor that already says, per row, which page row (if
-  // any) still matches it; pages are built in that same order, so each page is
-  // fetched and opened when the walk reaches it and dropped after. Before,
-  // every page of the vault was opened up front (about 1 MB per 500 notes:
-  // over a GB for a 717k-note vault) and a score kept for every note.
   const st = scope.stats;
   if (st) st.candidates = docIds.length;
   let t0 = Date.now();
   const anyNotes = docIds.length > 0 || scope.everyLiveDoc;
-  // The column index (search-columns.ts): reads only the buckets and posting
-  // blocks of the query's words. Same scores and order; null = not built yet.
+  // The column index (search-columns.ts): reads only the posting blocks of the
+  // query's words. Same scores and order; null = not built yet.
   let colHits: ColumnHit[][] | null = null;
-  if (crypto && !legacySql && anyNotes) {
+  if (crypto && anyNotes) {
     const cs: ColumnStats = { segments: 0, parts: 0, own: 0, checked: 0, widened: 0 };
     colHits = await columnSearch({
       db: db as Queryable & { connect?: () => Promise<pg.PoolClient>; totalCount?: number },
@@ -978,13 +880,12 @@ async function searchPass(scope: PassScope, queries: PassQuery[]): Promise<NoteS
       st.columnLaps = cs.laps;
     }
   }
-  const usePages = !colHits && !!crypto && !legacySql && anyNotes && (await hasSearchPages(db, "note", crypto));
   if (st) st.pagesMs = Date.now() - t0;
   t0 = Date.now();
   if (colHits) {
     // Already in final order: the place in the list is the tie order.
     colHits.forEach((hits, qi) => hits.forEach((h, i) => scored[qi].offer(h.docId, h.score, i)));
-  } else if (!usePages) {
+  } else if (anyNotes) {
     let pos = -1;
     let last: string | null = null;
     await scoreRows(scope.everyLiveDoc ? null : docIds, (qi, docId, score) => {
@@ -996,65 +897,12 @@ async function searchPass(scope: PassScope, queries: PassQuery[]): Promise<NoteS
       scored[qi].offer(docId, score, pos);
     });
     if (st) st.fromRows = docIds.length;
-  } else {
-    const c = crypto!;
-    let fromPages = 0;
-    let fromRows = 0;
-    // Rows to score from their own blobs, with their place in the walk.
-    let stale: Array<[string, number]> = [];
-    const flushStale = async () => {
-      if (stale.length === 0) return;
-      const posOf = new Map(stale);
-      const ids = stale.map(([id]) => id);
-      stale = [];
-      await scoreRows(ids, (qi, docId, score) => {
-        const p = posOf.get(docId);
-        if (p !== undefined) scored[qi].offer(docId, score, p);
-      });
-    };
-    let open: { pageNo: number; page: SearchPage | null; masks: Array<{ masks: Uint32Array; words: number }> } | null = null;
-    const scratch = new Uint32Array(Math.max(1, ...queries.map((q) => Math.ceil(q.qTokens.length / 32))));
-    let pos = 0;
-    let pagesOpenedMs = 0;
-    await walkPagedRows(db, scope.vaultId, c.generation, scope.everyLiveDoc ? null : docIds, async (r) => {
-      const here = pos++;
-      if (here > 0 && here % SEARCH_YIELD_EVERY === 0) await yieldToEventLoop();
-      if (r.page_no !== null && r.ord !== null) {
-        if (!open || open.pageNo !== r.page_no) {
-          const t = Date.now();
-          const page = await openSearchPage(db, "note", c, r.page_no);
-          open = { pageNo: r.page_no, page, masks: page ? queries.map((q) => vocabMasks(page, q.qTokens)) : [] };
-          pagesOpenedMs += Date.now() - t;
-        }
-        const page = open.page;
-        // The page's own record must still name this row with this stamp.
-        if (page && page.ids[r.ord] === r.doc_id && page.stamps[r.ord] === r.stamp) {
-          const vec = page.vectors.subarray(r.ord * EMBED_DIM, (r.ord + 1) * EMBED_DIM) as unknown as number[];
-          for (const qi of all) {
-            const q = queries[qi];
-            const matched = q.qTokens.length > 0 ? pageMatchCount(page, r.ord, open.masks[qi], scratch) : 0;
-            scored[qi].offer(r.doc_id, boosted(q, cosineSimilarity(q.qVec, vec), matched), here);
-          }
-          fromPages++;
-          return;
-        }
-      }
-      fromRows++;
-      stale.push([r.doc_id, here]);
-      if (stale.length >= SEARCH_BATCH) await flushStale();
-    });
-    await flushStale();
-    if (st) {
-      st.fromPages = fromPages;
-      st.fromRows = fromRows;
-      st.pagesMs += pagesOpenedMs;
-    }
   }
 
   if (st) st.notesMs = Date.now() - t0;
   t0 = Date.now();
   const fileHits = scope.includeFiles
-    ? await searchBlobText(scope, queries, flatTokens, flatQuery)
+    ? await searchBlobText(scope, queries)
     : queries.map(() => [] as NoteSearchHit[]);
   if (st) st.filesMs = Date.now() - t0;
 
@@ -1154,13 +1002,8 @@ function legacySubstringCount(qTokens: string[], text: string): number {
  * "your query scored higher when I added a word that only appears in a file you
  * cannot see" is a slow read of that file).
  */
-async function searchBlobText(
-  scope: PassScope,
-  queries: PassQuery[],
-  flatTokens: string[],
-  flatQuery: number[],
-): Promise<NoteSearchHit[][]> {
-  const { db, legacySql, crypto } = scope;
+async function searchBlobText(scope: PassScope, queries: PassQuery[]): Promise<NoteSearchHit[][]> {
+  const { db, crypto } = scope;
   const fullRows = (only: string[] | null) => db.query<{
     search_enc: Buffer | null;
     search_score_enc: Buffer | null;
@@ -1168,9 +1011,8 @@ async function searchBlobText(
     doc_id: string | null;
     rel_path: string | null;
     filename: string | null;
-    vector: number[] | null;
     search_tokens: string | null;
-    matched_legacy: number[] | null;
+    plain_text: string | null;
     current_path: string | null;
   }>(
     // A sealed row with a score blob sends only that, never the text.
@@ -1182,22 +1024,9 @@ async function searchBlobText(
             b.filename,
             f.path AS current_path,
             -- Plaintext columns only for a plaintext row (see the note query).
-            CASE WHEN bt.search_enc IS NULL AND bt.search_score_enc IS NULL THEN bt.vector END AS vector,
-            CASE WHEN $6::boolean OR bt.search_enc IS NOT NULL OR bt.search_score_enc IS NOT NULL THEN NULL
-                 ELSE bt.search_tokens END AS search_tokens,
-            -- One count per query, in query order.
-            CASE WHEN bt.search_enc IS NULL AND bt.search_score_enc IS NULL
-                  AND (bt.search_tokens IS NULL OR $6::boolean OR b.rel_path ~ '[^\x01-\x7f]') THEN ARRAY(
-              SELECT coalesce(c.n, 0)::int
-                FROM generate_series(0, $7::int - 1) AS g(i)
-                LEFT JOIN (
-                  SELECT t.qi, count(*) AS n
-                    FROM unnest($3::text[], $8::int[]) AS t(tok, qi)
-                   WHERE position(t.tok IN lower(coalesce(b.rel_path, '') || ' ' || bt.content)) > 0
-                   GROUP BY t.qi
-                ) c ON c.qi = g.i
-               ORDER BY g.i
-            ) END AS matched_legacy
+            CASE WHEN bt.search_enc IS NULL AND bt.search_score_enc IS NULL THEN bt.search_tokens END AS search_tokens,
+            CASE WHEN bt.search_enc IS NULL AND bt.search_score_enc IS NULL AND bt.search_tokens IS NULL
+                 THEN bt.content END AS plain_text
        FROM blob_text bt
        JOIN blobs b ON b.id = bt.blob_id AND b.status = 'ready'
        LEFT JOIN files f ON f.id = b.doc_id AND f.vault_id = b.vault_id
@@ -1209,18 +1038,18 @@ async function searchBlobText(
                   SELECT 1 FROM notes nx WHERE nx.id = b.doc_id AND nx.vault_id = $1 AND nx.deleted_at IS NULL))`
               : "b.doc_id = ANY($2::text[])"
           })
-          OR (b.doc_id IS NULL AND $4::boolean AND NOT ${AWAITING_REMOVAL("b")})
+          OR (b.doc_id IS NULL AND $3::boolean AND NOT ${AWAITING_REMOVAL("b")})
         )
-        AND ($9::text[] IS NULL OR bt.blob_id = ANY($9::text[]))
+        AND ($5::text[] IS NULL OR bt.blob_id = ANY($5::text[]))
       ORDER BY bt.blob_id
-      LIMIT $5`,
-    [scope.vaultId, scope.everyLiveDoc ? null : scope.docIds, flatTokens, scope.vaultWideReader, FILE_SEARCH_CAP, legacySql, queries.length, flatQuery, only],
+      LIMIT $4`,
+    [scope.vaultId, scope.everyLiveDoc ? null : scope.docIds, scope.vaultWideReader, FILE_SEARCH_CAP, only],
   );
   type FileRow = Awaited<ReturnType<typeof fullRows>>["rows"][number];
 
-  // Scoring reads the upload path (`b.rel_path`, what the search pages were
-  // built from); the hit names the file where it is NOW (its `files` row), or
-  // a renamed or moved file was reported under its old name.
+  // Scoring reads the upload path (`b.rel_path`, what the index was built
+  // from); the hit names the file where it is NOW (its `files` row), or a
+  // renamed or moved file was reported under its old name.
   const hitOf = (r: { blob_id: string; doc_id: string | null; rel_path: string | null; filename: string | null; current_path?: string | null }, score: number) => {
     const relPath = r.current_path ?? r.rel_path ?? "";
     return {
@@ -1233,70 +1062,38 @@ async function searchBlobText(
       kind: "file" as const,
     } as NoteSearchHit;
   };
-  const scoreFileRow = async (r: FileRow, emit: (qi: number, hit: NoteSearchHit) => void) => {
-    const relPath = r.rel_path ?? "";
-    const nonAsciiPath = /[^\x01-\x7f]/.test(relPath);
-    let scoreRow: SealedScoreRow | null = null;
+  /** A file's words (search-score.ts): its upload path's and its text's. */
+  const wordsOfFile = async (r: FileRow): Promise<WordSet> => {
+    let text: WordSet | null = null;
     let searchEnc = r.search_enc;
     if (r.search_score_enc) {
       if (!crypto) throw new KeyRequiredError();
+      let s: SealedScoreRow | null = null;
       try {
-        scoreRow = openBlobScoreRow(crypto, r.blob_id, r.search_score_enc);
+        s = openBlobScoreRow(crypto, r.blob_id, r.search_score_enc);
       } catch {
-        scoreRow = null;
+        s = null;
       }
-      // Answers alone unless the match needs the text (no token set, legacy
-      // mode, a non-ASCII rel_path): then the full row, as before.
-      if (!(scoreRow && Array.isArray(scoreRow.vector) && scoreRow.tokens !== null && !legacySql && !nonAsciiPath)) {
-        scoreRow = null;
-        searchEnc = await fullBlobTextRow(db, r.blob_id);
-      }
+      if (s && typeof s.tokens === "string") text = wordSetOfTokens(s.tokens);
+      else searchEnc = await fullBlobTextRow(db, r.blob_id);
     }
-    // W3 sealed row: the same formula over the decrypted fields. The SQL
-    // count (no stored set, a non-ASCII rel_path, or legacy mode) becomes the
-    // identical substring count over lower(rel_path || ' ' || body).
-    let sealed: ReturnType<typeof openBlobTextRow> | null = null;
-    if (!scoreRow && searchEnc) {
+    if (!text && searchEnc) {
       if (!crypto) throw new KeyRequiredError();
-      sealed = openBlobTextRow(crypto, r.blob_id, searchEnc);
+      const sealed = openBlobTextRow(crypto, r.blob_id, searchEnc);
+      text = sealed.tokens !== null ? wordSetOfTokens(sealed.tokens) : wordSetOfText(sealed.body);
     }
-    const pathTokens = searchTokenSet(relPath) ?? "";
-    for (let qi = 0; qi < queries.length; qi++) {
-      const q = queries[qi];
-      let vector = r.vector;
-      let matchedSealed: number | null = null;
-      if (scoreRow) {
-        vector = scoreRow.vector;
-        matchedSealed = keywordMatchCount(q.qTokens, `${pathTokens} ${scoreRow.tokens}`);
-      } else if (sealed) {
-        vector = sealed.vector;
-        matchedSealed =
-          sealed.tokens === null || legacySql || nonAsciiPath
-            ? legacySubstringCount(q.qTokens, `${relPath} ${sealed.body}`)
-            : keywordMatchCount(q.qTokens, `${pathTokens} ${sealed.tokens}`);
-      }
-      const sim = vector ? cosineSimilarity(q.qVec, vector) : 0;
-      // rel_path is file metadata, not content: its tokens are matched live, the
-      // extracted text through the stored set. Union of the two = the old
-      // `position(tok IN lower(rel_path || ' ' || content))` (the space is outside
-      // the token alphabet, so no match can straddle it).
-      // Any row the SQL counted (no stored set, or a non-ASCII rel_path) keeps
-      // that count; otherwise both halves here are pure ASCII.
-      const matched =
-        matchedSealed !== null
-          ? matchedSealed
-          : r.matched_legacy !== null || r.search_tokens === null
-          ? (r.matched_legacy?.[qi] ?? 0)
-          : keywordMatchCount(q.qTokens, `${pathTokens} ${r.search_tokens}`);
-      const boost = q.qTokens.length > 0 ? 0.1 * (matched / q.qTokens.length) : 0;
-      emit(qi, hitOf(r, sim + boost));
-    }
+    if (!text) text = r.search_tokens !== null ? wordSetOfTokens(r.search_tokens) : wordSetOfText(r.plain_text ?? "");
+    return fileWordSet(r.rel_path ?? "", text);
+  };
+  const scoreFileRow = async (r: FileRow, emit: (qi: number, hit: NoteSearchHit) => void) => {
+    const words = await wordsOfFile(r);
+    for (let qi = 0; qi < queries.length; qi++) emit(qi, hitOf(r, scoreWords(queries[qi].qTokens, words)));
   };
 
   // Keyed: the file column index (search-columns.ts). Every file the reader
   // may see is a candidate (the row scan below stops at FILE_SEARCH_CAP),
   // with the same scores and order; null = not built yet.
-  if (crypto && !legacySql) {
+  if (crypto) {
     const col = await columnSearch({
       kind: "file",
       db: db as Queryable & { connect?: () => Promise<pg.PoolClient>; totalCount?: number },
@@ -1331,75 +1128,10 @@ async function searchBlobText(
   }
 
   const scored: NoteSearchHit[][] = queries.map(() => []);
-  // Keyed: files on a fresh search page are scored from the page (unless the
-  // live rel_path is non-ASCII, which needs the text); the rest row by row.
-  // The same candidates in the same order and window as the row query.
-  const liveRows = () => db.query<{ blob_id: string; doc_id: string | null; rel_path: string | null; filename: string | null; current_path: string | null; stamp: string }>(
-    `SELECT bt.blob_id, b.doc_id, b.rel_path, b.filename, f.path AS current_path, bt.updated_at::text AS stamp
-       FROM blob_text bt
-       JOIN blobs b ON b.id = bt.blob_id AND b.status = 'ready'
-       LEFT JOIN files f ON f.id = b.doc_id AND f.vault_id = b.vault_id
-      WHERE bt.vault_id = $1
-        AND (
-          (b.doc_id IS NOT NULL AND ${
-          scope.everyLiveDoc
-            ? `$2::text[] IS NULL AND (f.id IS NOT NULL OR EXISTS (
-                SELECT 1 FROM notes nx WHERE nx.id = b.doc_id AND nx.vault_id = $1 AND nx.deleted_at IS NULL))`
-            : "b.doc_id = ANY($2::text[])"
-        })
-          OR (b.doc_id IS NULL AND $3::boolean AND NOT ${AWAITING_REMOVAL("b")})
-        )
-      ORDER BY bt.blob_id
-      LIMIT $4`,
-    [scope.vaultId, scope.everyLiveDoc ? null : scope.docIds, scope.vaultWideReader, FILE_SEARCH_CAP],
-  );
-  // Only the pages that hold a candidate are opened.
-  const live = crypto && !legacySql && (await hasSearchPages(db, "file", crypto)) ? (await liveRows()).rows : null;
-  const pages = live && live.length > 0 ? await loadPages(db, "file", crypto!, live.map((r) => r.blob_id)) : null;
-  if (!live || !pages || pages.rows.size === 0) {
-    const { rows } = await fullRows(null);
-    for (const [i, r] of rows.entries()) {
-      if (i > 0 && i % SEARCH_YIELD_EVERY === 0) await yieldToEventLoop();
-      await scoreFileRow(r, (qi, hit) => scored[qi].push(hit));
-    }
-  } else {
-    const paged = (r: (typeof live)[number]) =>
-      pages.rows.get(r.blob_id)?.stamp === r.stamp && !/[^\x01-\x7f]/.test(r.rel_path ?? "");
-    const stale = live.filter((r) => !paged(r)).map((r) => r.blob_id);
-    const fromRows = new Map<string, NoteSearchHit[]>();
-    if (stale.length > 0) {
-      const { rows } = await fullRows(stale);
-      for (const [i, r] of rows.entries()) {
-        if (i > 0 && i % SEARCH_YIELD_EVERY === 0) await yieldToEventLoop();
-        await scoreFileRow(r, (qi, hit) => {
-          let h = fromRows.get(r.blob_id);
-          if (!h) fromRows.set(r.blob_id, (h = new Array<NoteSearchHit>(queries.length)));
-          h[qi] = hit;
-        });
-      }
-    }
-    const masks = pages.pages.map((page) => queries.map((q) => vocabMasks(page, q.qTokens)));
-    const scratch = new Uint32Array(Math.max(1, ...queries.map((q) => Math.ceil(q.qTokens.length / 32))));
-    for (const [i, r] of live.entries()) {
-      if (i > 0 && i % SEARCH_YIELD_EVERY === 0) await yieldToEventLoop();
-      if (!paged(r)) {
-        const h = fromRows.get(r.blob_id);
-        if (h) for (let qi = 0; qi < queries.length; qi++) if (h[qi]) scored[qi].push(h[qi]);
-        continue;
-      }
-      const at = pages.rows.get(r.blob_id)!;
-      const page = pages.pages[at.page];
-      const vec = page.vectors.subarray(at.row * EMBED_DIM, (at.row + 1) * EMBED_DIM) as unknown as number[];
-      // rel_path tokens are matched live, as in the row path: a query token
-      // counts once if it is in the path's tokens OR the page's.
-      const pathTokens = searchTokenSet(r.rel_path ?? "") ?? "";
-      for (let qi = 0; qi < queries.length; qi++) {
-        const q = queries[qi];
-        const matched = q.qTokens.length > 0 ? pageMatchCountWithPath(page, at.row, masks[at.page][qi], scratch, q.qTokens, pathTokens) : 0;
-        const boost = q.qTokens.length > 0 ? 0.1 * (matched / q.qTokens.length) : 0;
-        scored[qi].push(hitOf(r, cosineSimilarity(q.qVec, vec) + boost));
-      }
-    }
+  const { rows } = await fullRows(null);
+  for (const [i, r] of rows.entries()) {
+    if (i > 0 && i % SEARCH_YIELD_EVERY === 0) await yieldToEventLoop();
+    await scoreFileRow(r, (qi, hit) => scored[qi].push(hit));
   }
   return scored.map((s, qi) => s.sort((a, b) => b.score - a.score).slice(0, queries[qi].k));
 }

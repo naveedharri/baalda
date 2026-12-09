@@ -140,44 +140,25 @@ describe("search_tokens parity (migration 068)", () => {
     }
   });
 
-  it("app path returns the same ordered hits and scores as the SQL path", async () => {
-    for (const q of QUERIES) {
-      const base = { vaultId: vault, query: q, k: 50, readableDocIds: ids, vaultWideReader: true };
-      const sql = await searchNoteIndex({ ...base, keywordMode: "sql" });
-      const app = await searchNoteIndex({ ...base, keywordMode: "app" });
-      expect(app).toEqual(sql);
-    }
-  });
-
-  it("rows without search_tokens fall back to the SQL count", async () => {
+  it("rows without search_tokens are scored from their text, the same", async () => {
+    const before = [];
+    for (const q of QUERIES.slice(0, 4)) before.push(await searchNoteIndex({ vaultId: vault, query: q, k: 50, readableDocIds: ids, vaultWideReader: true }));
     await pool.query("UPDATE note_index SET search_tokens = NULL WHERE doc_id = ANY($1::text[])", [ids.slice(0, 500)]);
-    for (const q of QUERIES.slice(0, 4)) {
-      const base = { vaultId: vault, query: q, k: 50, readableDocIds: ids, vaultWideReader: true };
-      expect(await searchNoteIndex({ ...base, keywordMode: "app" })).toEqual(
-        await searchNoteIndex({ ...base, keywordMode: "sql" }),
-      );
+    for (const [i, q] of QUERIES.slice(0, 4).entries()) {
+      expect(await searchNoteIndex({ vaultId: vault, query: q, k: 50, readableDocIds: ids, vaultWideReader: true })).toEqual(before[i]);
     }
   });
 
   it("a very long query is cut to its first words before it is matched", async () => {
     await pool.query("UPDATE note_index SET search_tokens = NULL WHERE doc_id = ANY($1::text[])", [ids.slice(0, 50)]);
-    const words = Array.from({ length: 5000 }, (_, i) => `zq${i}`).join(" ");
-    let mostWords = 0;
-    const db = {
-      query: (text: string, params?: unknown[]) => {
-        for (const p of params ?? []) {
-          if (Array.isArray(p) && p.some((x) => typeof x === "string" && x.startsWith("zq"))) {
-            mostWords = Math.max(mostWords, p.length);
-          }
-        }
-        return pool.query(text, params as unknown[]);
-      },
-    };
-    for (const keywordMode of ["sql", "app"] as const) {
-      await searchNoteIndex({ vaultId: vault, query: words, k: 10, readableDocIds: ids, vaultWideReader: true, keywordMode, db: db as never });
-    }
-    expect(mostWords).toBeGreaterThan(0);
-    expect(mostWords).toBeLessThanOrEqual(64);
+    const first = Array.from({ length: 64 }, (_, i) => `zq${i}`).join(" ");
+    const base = { vaultId: vault, k: 10, readableDocIds: ids, vaultWideReader: true };
+    // The same query with a word that matches added past the 64th: no effect.
+    const real = (await searchNoteIndex({ ...base, query: QUERIES[0] }))[0];
+    expect(real?.score).toBeGreaterThan(0);
+    const long = await searchNoteIndex({ ...base, query: `${first} ${QUERIES[0]}` });
+    expect(long).toEqual(await searchNoteIndex({ ...base, query: first }));
+    expect(long.every((h) => h.score === 0)).toBe(true);
   });
 
   it("falls back to SQL for Turkish İ, Kelvin K and an over-cap note, finding the same hits", async () => {

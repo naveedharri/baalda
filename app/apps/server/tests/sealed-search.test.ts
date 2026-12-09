@@ -122,9 +122,9 @@ describe("sealed note_index (W3)", () => {
     release();
 
     for (const query of ["revenue plan", "lemon", "engineers designer", "zzz"]) {
-      for (const keywordMode of ["app", "sql"] as const) {
-        const a = await searchNoteIndex({ vaultId: plain.vaultId, query, k: 10, readableDocIds: Object.keys(plain.ids), includeFiles: false, keywordMode });
-        const b = await searchNoteIndex({ vaultId: keyed.vaultId, query, k: 10, readableDocIds: Object.keys(keyed.ids), includeFiles: false, keywordMode, crypto: keyed.crypto });
+      {
+        const a = await searchNoteIndex({ vaultId: plain.vaultId, query, k: 10, readableDocIds: Object.keys(plain.ids), includeFiles: false });
+        const b = await searchNoteIndex({ vaultId: keyed.vaultId, query, k: 10, readableDocIds: Object.keys(keyed.ids), includeFiles: false, crypto: keyed.crypto });
         // Ties keep doc_id order, and doc ids differ between the two copies.
         const norm = (hits: typeof a) =>
           hits.map((h) => [h.score.toFixed(10), h.relPath]).sort((x, y) => (x[0] === y[0] ? x[1].localeCompare(y[1]) : y[0].localeCompare(x[0])));

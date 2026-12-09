@@ -3,10 +3,11 @@ import { randomBytes } from "node:crypto";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pool } from "../src/db/pool.js";
 import { searchNoteIndex } from "../src/index/indexer.js";
-import { cosineSimilarity, embed, tokenize } from "../src/index/embedder.js";
-import { keywordMatchCount, searchTokenSet } from "../src/index/search-tokens.js";
+import { embed } from "../src/index/embedder.js";
+import { searchTokenSet } from "../src/index/search-tokens.js";
+import { fileWords, noteWords, queryWords, ruleScore, tokenWords } from "./helpers/search-rule.js";
 import { openBlobScoreRow, openBlobTextRow, sealBlobScoreRow, sealBlobTextRow } from "../src/index/sealed-index.js";
-import { buildSearchColumns, refreshSearchColumns, setColumnSegDocsForTests, wordRuns } from "../src/index/search-columns.js";
+import { buildSearchColumns, refreshSearchColumns, setColumnSegDocsForTests } from "../src/index/search-columns.js";
 import { makeVkCheck } from "../src/crypto/vk-check.js";
 import { vaultKeyCache } from "../src/crypto/key-cache.js";
 import type { DocCrypto } from "../src/crypto/doc-crypto.js";
@@ -14,12 +15,10 @@ import { resetDb } from "./helpers/db.js";
 import { seedBlob, seedFile, seedOrg, seedVault } from "./helpers/seed.js";
 
 /**
- * File search through the column index must equal the row scan's rule with
- * no cap: every file the reader may see, scored as
- *   cos(embed(q), v) + 0.1 * matched / |q words|
- * where matched counts query words in (upload path words + text words), or,
- * for a non-ASCII path or a row without a word set, as substrings of
- * lower(rel_path + " " + text); stable-sorted by score over blob_id order.
+ * File search through the column index must equal the ranking rule
+ * (helpers/search-rule.ts) with no cap: every file the reader may see, its
+ * words being its upload path's and its text's, stable-sorted by score over
+ * blob_id order.
  */
 
 const WORDS = (
@@ -106,31 +105,21 @@ describe("file search through the column index", () => {
         ORDER BY bt.blob_id`,
       [vaultId, docIds, wide],
     );
-    const text = query.slice(0, 1000);
-    const qVec = embed(text);
-    const qT = Array.from(new Set(tokenize(text))).slice(0, 64);
+    const q = queryWords(query);
     const scored = rows.map((row) => {
-      const relPath = row.rel_path ?? "";
-      const nonAscii = /[^\x01-\x7f]/.test(relPath);
-      const pathTokens = searchTokenSet(relPath) ?? "";
       let s = null;
       try {
         s = row.enc ? openBlobScoreRow(crypto, row.blob_id, row.enc) : null;
       } catch {
         s = null;
       }
-      let vec: number[] | null;
-      let matched: number;
-      if (s && Array.isArray(s.vector) && s.tokens !== null && !nonAscii) {
-        vec = s.vector;
-        matched = keywordMatchCount(qT, `${pathTokens} ${s.tokens}`);
-      } else {
+      let text: Set<string>;
+      if (s && typeof s.tokens === "string") text = tokenWords(s.tokens);
+      else {
         const full = openBlobTextRow(crypto, row.blob_id, row.full!);
-        vec = full.vector;
-        const hay = `${relPath} ${full.body}`.toLowerCase();
-        matched = full.tokens === null || nonAscii ? qT.filter((t) => hay.includes(t)).length : keywordMatchCount(qT, `${pathTokens} ${full.tokens}`);
+        text = full.tokens !== null ? tokenWords(full.tokens) : noteWords(null, full.body);
       }
-      return { blobId: row.blob_id, score: (vec ? cosineSimilarity(qVec, vec) : 0) + (qT.length > 0 ? 0.1 * (matched / qT.length) : 0) };
+      return { blobId: row.blob_id, score: ruleScore(q, fileWords(row.rel_path ?? "", text)) };
     });
     return scored.sort((a, b) => b.score - a.score).slice(0, k).map((h) => [h.blobId, h.score]);
   }
@@ -192,6 +181,5 @@ describe("file search through the column index", () => {
     await buildSearchColumns(crypto, pool, "file");
     const hits = await searchNoteIndex({ vaultId, query: "zebracorn", k: 3, readableDocIds: [], vaultWideReader: true, everyLiveDoc: true, crypto });
     expect(hits[0]?.blobId).toBe(lastBlob);
-    expect(wordRuns("a.b été-x")).toEqual(["a", "b", "été", "x"]);
   }, 300_000);
 });
