@@ -1281,6 +1281,21 @@ const upkeep = new Map<string, { at: number; timer: ReturnType<typeof setTimeout
  */
 const upkeepIdleAt = new Map<string, number>();
 
+/**
+ * Upkeep runs of a vault that threw, in a row. A run that throws used to count
+ * as "work left" and came back every 30 s for as long as a member was
+ * connected: one row that cannot be read made a vault's whole upkeep run 120
+ * times an hour. Now 30 s doubling to the hourly look.
+ */
+const upkeepFailures = new Map<string, number>();
+
+/** The wait after a failed run (exported for tests); counts the failure. */
+export function upkeepFailureDelayMs(vaultId: string): number {
+  const n = upkeepFailures.get(vaultId) ?? 0;
+  upkeepFailures.set(vaultId, Math.min(n + 1, 20));
+  return Math.min(MAINTAIN_IDLE_MS, MAINTAIN_BUSY_MS * 2 ** n);
+}
+
 /** When the first upkeep after a key arrival is due (exported for tests). */
 export function firstUpkeepDelayMs(vaultId: string, now = Date.now()): number {
   const idleAt = upkeepIdleAt.get(vaultId);
@@ -1328,17 +1343,22 @@ async function drainUpkeep(): Promise<void> {
       if (!vaultKeyCache.has(vaultId)) continue; // the next key arrival schedules it again
       searchChanges.delete(vaultId);
       let more = false;
+      let failed = false;
       try {
         more = await maintainVault(vaultId);
+        upkeepFailures.delete(vaultId);
       } catch (err) {
         console.error(`[backfill] vault ${vaultId} failed:`, err);
         more = true;
+        failed = true;
       }
       // "Nothing left" counts only while the key is still held: a run that
       // stopped because the key went away has work it could not look at.
       if (more || !vaultKeyCache.has(vaultId)) upkeepIdleAt.delete(vaultId);
       else upkeepIdleAt.set(vaultId, Date.now());
-      if (vaultKeyCache.has(vaultId)) scheduleVaultUpkeep(vaultId, more ? MAINTAIN_BUSY_MS : MAINTAIN_IDLE_MS);
+      if (vaultKeyCache.has(vaultId)) {
+        scheduleVaultUpkeep(vaultId, failed ? upkeepFailureDelayMs(vaultId) : more ? MAINTAIN_BUSY_MS : MAINTAIN_IDLE_MS);
+      }
     }
   } finally {
     upkeepRunning = false;
@@ -1427,6 +1447,7 @@ export function stopCryptoBackfill(): void {
   for (const { timer: t } of upkeep.values()) clearTimeout(t);
   upkeep.clear();
   upkeepIdleAt.clear();
+  upkeepFailures.clear();
   upkeepQueue.length = 0;
   searchChanges.clear();
   setIndexDeferredHook(null);

@@ -13,6 +13,7 @@ import {
   backfillVault,
   catchUpIndex,
   firstUpkeepDelayMs,
+  upkeepFailureDelayMs,
   encryptionStatus,
   kickVaultBackfill,
   MAINTAIN_BUSY_MS,
@@ -510,6 +511,22 @@ describe("per-vault upkeep schedule (no global timer)", () => {
     for (let i = 0; i < COLUMN_DELTA_ROWS; i++) searchRowsChanged(vaultId);
     await vi.waitFor(() => expect(near(upkeepDueIn(vaultId), MAINTAIN_IDLE_MS)).toBe(true), { timeout: 20_000, interval: 50 });
     await upkeepIdle();
+  });
+
+  it("a vault whose upkeep keeps failing is looked at less and less often, down to hourly", () => {
+    const waits = Array.from({ length: 12 }, () => upkeepFailureDelayMs("vault-that-fails"));
+    expect(waits.slice(0, 4)).toEqual([MAINTAIN_BUSY_MS, MAINTAIN_BUSY_MS * 2, MAINTAIN_BUSY_MS * 4, MAINTAIN_BUSY_MS * 8]);
+    expect(waits[waits.length - 1]).toBe(MAINTAIN_IDLE_MS);
+    // An hour of failing costs a handful of runs, not 120.
+    let t = 0;
+    let runs = 0;
+    for (const w of Array.from({ length: 200 }, () => upkeepFailureDelayMs("another-that-fails"))) {
+      if (t >= 3_600_000) break;
+      t += w;
+      runs++;
+    }
+    expect(runs).toBeLessThanOrEqual(8);
+    expect(upkeepFailureDelayMs("a-third")).toBe(MAINTAIN_BUSY_MS);
   });
 
   it("search changes top the index up within ten minutes, or at once after a batch of them", async () => {
