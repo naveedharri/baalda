@@ -162,6 +162,21 @@ describe("file search through the column index", () => {
     }, 300_000);
   }
 
+  it("a deleted file's text leaves the index at the next look, and a big delete leads to a rebuild", async () => {
+    const r = rng(41);
+    const made: Array<{ blobId: string; fileId: string | null }> = [];
+    for (let i = 0; i < 300; i++) made.push(await addFile(r, i, WORDS.slice(i % 8, (i % 8) + 4).join(" ")));
+    await buildSearchColumns(crypto, pool, "file");
+    const left = async () =>
+      (await pool.query<{ n: number }>("SELECT count(*)::int AS n FROM search_col_docs WHERE vault_id = $1 AND kind = 'file'", [vaultId])).rows[0].n;
+    expect(await left()).toBe(300);
+    const gone = made.filter((_, i) => i % 5 < 2); // 40 %
+    await pool.query("DELETE FROM blob_text WHERE blob_id = ANY($1::text[])", [gone.map((m) => m.blobId)]);
+    expect(await refreshSearchColumns(crypto, pool, { kind: "file" })).toBe("built");
+    expect(await left()).toBe(300 - gone.length);
+    await check(made.flatMap((m) => (m.fileId ? [m.fileId] : [])), "after delete");
+  }, 120_000);
+
   it("finds files past the old 2,000-file window", async () => {
     setColumnSegDocsForTests(null);
     const r = rng(9);

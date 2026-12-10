@@ -4,7 +4,7 @@ import * as Y from "yjs";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pool } from "../src/db/pool.js";
 import { appendUpdate } from "../src/yjs/persistence.js";
-import { indexDoc, newSearchStats, searchNoteIndex } from "../src/index/indexer.js";
+import { indexDoc, newSearchStats, purgeNoteIndex, searchNoteIndex } from "../src/index/indexer.js";
 import { noteWords, queryWords, ruleScore, tokenWords } from "./helpers/search-rule.js";
 import { openScoreRow, openSearchRow } from "../src/index/sealed-index.js";
 import {
@@ -167,6 +167,24 @@ describe("column search index", () => {
       await check(all, scopedOf(all), "rebuilt");
     }, 300_000);
   }
+
+  it("purged notes leave the index: same answers, and a big delete leads to a rebuild", async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 400; i++) ids.push(await addNote(i, WORDS.slice(i % 9, (i % 9) + 4).join(" ")));
+    await reindex(ids);
+    await buildSearchColumns(crypto);
+    const gone = ids.filter((_, i) => i % 5 < 2); // 40 %
+    await pool.query("UPDATE notes SET deleted_at = now() WHERE id = ANY($1::text[])", [gone]);
+    await purgeNoteIndex(gone);
+    const left = async () =>
+      (await pool.query<{ n: number }>("SELECT count(*)::int AS n FROM search_col_docs WHERE vault_id = $1 AND kind = 'note'", [vaultId])).rows[0].n;
+    expect(await left()).toBe(ids.length - gone.length);
+    await check(ids, ids.filter((_, i) => i % 3 === 0), "after purge");
+    // More than a quarter of the entries are dead now: the next look rebuilds.
+    expect(await refreshSearchColumns(crypto, pool)).toBe("built");
+    expect(await left()).toBe(ids.length - gone.length);
+    await check(ids, ids.filter((_, i) => i % 3 === 0), "rebuilt after purge");
+  }, 120_000);
 
   it("widens when the best entries of a segment are gone", async () => {
     setColumnSegDocsForTests(1000);

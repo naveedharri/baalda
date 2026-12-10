@@ -490,6 +490,15 @@ export async function purgeNoteIndex(
   db: Queryable = defaultPool,
 ): Promise<void> {
   if (docIds.length === 0) return;
+  // Their places in the column search index go with them (before the rows
+  // that say which vault they are in): left there, a deleted note still
+  // counted as a live entry, so the index never shrank and the "too many
+  // replaced entries" rebuild never saw a folder delete.
+  await db.query(
+    `DELETE FROM search_col_docs d USING note_index x
+      WHERE x.doc_id = ANY($1::text[]) AND d.vault_id = x.vault_id AND d.kind = 'note' AND d.doc_id = x.doc_id`,
+    [docIds],
+  );
   await db.query("DELETE FROM note_index WHERE doc_id = ANY($1::text[])", [docIds]);
   await db.query("DELETE FROM note_links WHERE from_doc = ANY($1::text[])", [docIds]);
   // What it embedded, recorded before the references go: the drops no live

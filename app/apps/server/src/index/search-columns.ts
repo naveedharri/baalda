@@ -562,6 +562,17 @@ export async function refreshSearchColumns(
     await buildSearchColumns(c, db, kind);
     return "built";
   }
+  if (kind === "file") {
+    // A deleted file's text row goes by cascade on several paths, so its place
+    // here is dropped at the next look (a note's goes with its index row).
+    const { rows: swept } = await db.query<{ seg_no: number }>(
+      `DELETE FROM search_col_docs d WHERE d.vault_id = $1 AND d.kind = 'file'
+          AND NOT EXISTS (SELECT 1 FROM blob_text x WHERE x.blob_id = d.doc_id)
+        RETURNING d.seg_no`,
+      [c.vaultId],
+    );
+    s.placed -= swept.filter((r) => r.seg_no >= 0).length;
+  }
   const dead = s.seg_docs > 0 ? (s.seg_docs - s.placed) / s.seg_docs : 0;
   if (s.generation !== c.generation || s.format !== COLUMN_FORMAT || s.segs >= COLUMN_MAX_SEGMENTS || dead > COLUMN_DEAD_SHARE) {
     await buildSearchColumns(c, db, kind);
