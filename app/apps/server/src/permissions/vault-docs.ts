@@ -610,45 +610,109 @@ async function listDocsInVault(
   // prevented repeated planning; it still grew as the product of both sets.
   // Each path is expanded into its bounded list of ancestor paths and
   // equijoined (prefix EXISTS joins compared every tombstone to every shared
-  // folder, #317). It runs as two small queries from the PERSON's side: first
-  // the deleted folders their grants reach (none, for most people, and then
-  // nothing else runs), then the deleted notes under just those. Expanding
+  // folder, #317). It runs from the PERSON's side: first the deleted folders
+  // their grants reach (none, for most people, and then nothing else runs),
+  // then the deleted notes under just those. Expanding
   // every tombstone and every deleted note of the vault inside the listing
   // query materialized ~390k ancestor rows per call on a vault with 10k
   // deleted notes and 4k deleted folders, and that listing timed out (15 s).
   const deadFolderDocs = async (orgGrants: boolean, groups: string[]): Promise<string[]> => {
-    const { rows: dead } = await db.query<{ path: string; deleted_at: string }>(
-      `WITH RECURSIVE shared_folders AS (
-          SELECT resource_id AS id FROM shares
-           WHERE resource_type = 'folder' AND permission IN ('view', 'edit', 'readonly')
-             AND (
-               (principal_type = 'user' AND principal_id = $1)
-               OR ($4 AND $5 AND principal_type = 'org' AND principal_id = $3)
-               OR (principal_type = 'group' AND principal_id = ANY($6::text[]))
-             )
-       ),
-       subtree AS (
-          SELECT id FROM folders WHERE vault_id = $2 AND id IN (SELECT id FROM shared_folders)
-          UNION
-          SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id AND f.vault_id = $2
-       ),
-       live_paths AS MATERIALIZED (
-          SELECT lower(f.path) AS path FROM folders f JOIN subtree s ON s.id = f.id WHERE f.vault_id = $2
-       ),
-       -- Ancestors are built only at the depths a live path sits at: on paths
-       -- 27 folders deep, every depth cost seconds and found nothing.
-       live_depths AS MATERIALIZED (
-          SELECT DISTINCT cardinality(string_to_array(path, '/')) AS n FROM live_paths
-       )
-       SELECT lower(ft.path) AS path, ft.deleted_at::text AS deleted_at FROM folder_tombstones ft
-        WHERE ft.vault_id = $2
-          AND (ft.id IN (SELECT id FROM shared_folders)
-            OR EXISTS (
-              SELECT 1 FROM live_depths depth
-               WHERE depth.n < cardinality(string_to_array(lower(ft.path), '/'))
-                 AND array_to_string((string_to_array(lower(ft.path), '/'))[1:depth.n], '/') IN (SELECT path FROM live_paths)))`,
-      [userId, vaultId, organizationId, isMember, orgGrants, groups],
+    // Step by step, so no step depends on the planner guessing a set's size:
+    // with one query, a person whose shares covered thousands of folders got a
+    // plan that compared every deleted folder's ancestors with every shared
+    // folder's path one string at a time, and the listing timed out (15 s)
+    // where the old query took 7 s (production copy, 2026-12-09).
+    // 1. The folders their grants name (a handful per person).
+    const { rows: grantRows } = await db.query<{ id: string }>(
+      `SELECT DISTINCT resource_id AS id FROM shares
+        WHERE resource_type = 'folder' AND permission IN ('view', 'edit', 'readonly')
+          AND (
+            (principal_type = 'user' AND principal_id = $1)
+            OR ($3 AND $4 AND principal_type = 'org' AND principal_id = $2)
+            OR (principal_type = 'group' AND principal_id = ANY($5::text[]))
+          )`,
+      [userId, organizationId, isMember, orgGrants, groups],
     );
+    if (grantRows.length === 0) return [];
+    const granted = new Set(grantRows.map((r) => r.id));
+    // 2. The vault's deleted folders (at most a few thousand).
+    const { rows: tombs } = await db.query<{ id: string; path: string; deleted_at: string }>(
+      `SELECT id, lower(path) AS path, deleted_at::text AS deleted_at FROM folder_tombstones WHERE vault_id = $1`,
+      [vaultId],
+    );
+    if (tombs.length === 0) return [];
+    // 3. Every live folder that is a proper ancestor of one of them, by path,
+    // read through the (vault, lower(path)) index; then each is walked up its
+    // parent links here (memoised) to see whether a granted folder is on the
+    // way. Parents whose paths are out of step with their links are read too,
+    // so the answer is exactly "inside a granted folder's subtree".
+    const ancestorPaths = new Set<string>();
+    for (const t of tombs) {
+      if (granted.has(t.id)) continue;
+      const parts = t.path.split("/");
+      for (let n = 1; n < parts.length; n++) ancestorPaths.add(parts.slice(0, n).join("/"));
+    }
+    const folderAt = new Map<string, { parent: string | null; path: string }>();
+    if (ancestorPaths.size > 0) {
+      const { rows } = await db.query<{ id: string; parent_id: string | null; path: string }>(
+        `SELECT f.id, f.parent_id, lower(f.path) AS path
+           FROM unnest($2::text[]) AS a(path)
+           JOIN folders f ON f.vault_id = $1 AND lower(f.path) = a.path`,
+        [vaultId, [...ancestorPaths]],
+      );
+      for (const r of rows) folderAt.set(r.id, { parent: r.parent_id, path: r.path });
+    }
+    const notInVault = new Set<string>();
+    for (;;) {
+      const missing = new Set<string>();
+      for (const f of folderAt.values()) {
+        if (f.parent !== null && !folderAt.has(f.parent) && !notInVault.has(f.parent)) missing.add(f.parent);
+      }
+      if (missing.size === 0) break;
+      const { rows } = await db.query<{ id: string; parent_id: string | null; path: string }>(
+        `SELECT f.id, f.parent_id, lower(f.path) AS path
+           FROM unnest($2::text[]) AS i(id)
+           JOIN folders f ON f.id = i.id AND f.vault_id = $1`,
+        [vaultId, [...missing]],
+      );
+      for (const r of rows) folderAt.set(r.id, { parent: r.parent_id, path: r.path });
+      for (const id of missing) if (!folderAt.has(id)) notInVault.add(id);
+    }
+    const inGranted = new Map<string, boolean>();
+    const underGrant = (id: string): boolean => {
+      const walked: string[] = [];
+      const seen = new Set<string>();
+      let answer = false;
+      for (let cur: string | null = id; cur !== null; ) {
+        const known = inGranted.get(cur);
+        if (known !== undefined) {
+          answer = known;
+          break;
+        }
+        const f = folderAt.get(cur);
+        if (!f || seen.has(cur)) break;
+        seen.add(cur);
+        walked.push(cur);
+        if (granted.has(cur)) {
+          answer = true;
+          break;
+        }
+        cur = f.parent;
+      }
+      for (const w of walked) inGranted.set(w, answer);
+      return answer;
+    };
+    const reached = new Set<string>();
+    for (const [id, f] of folderAt) if (ancestorPaths.has(f.path) && underGrant(id)) reached.add(f.path);
+    const dead: Array<{ path: string; deleted_at: string }> = [];
+    for (const t of tombs) {
+      let hit = granted.has(t.id);
+      if (!hit) {
+        const parts = t.path.split("/");
+        for (let n = 1; n < parts.length && !hit; n++) hit = reached.has(parts.slice(0, n).join("/"));
+      }
+      if (hit) dead.push({ path: t.path, deleted_at: t.deleted_at });
+    }
     if (dead.length === 0) return [];
     const { rows } = await db.query<{ id: string }>(
       `WITH dead AS MATERIALIZED (
