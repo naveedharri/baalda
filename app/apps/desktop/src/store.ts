@@ -3369,9 +3369,10 @@ export const useStore = create<AppStore>((set, get) => ({
       set(status === "synced"
         ? { vaultSyncStatus: status, vaultReadySeen: true }
         : { vaultSyncStatus: status === "idle" ? "offline" : status });
-      // Home/pins can change while disconnected without any file changing.
-      const orgId = get().syncEnabled ? get().session?.activeOrganizationId : null;
-      if (status === "synced" && orgId) void get().loadVaultAppearance(orgId);
+      // Home/pins can change while disconnected without any file changing:
+      // the store subscription at the foot of this file refetches the vault's
+      // look on every change to "synced" (this `set` is what it reacts to). A
+      // second fetch from here made every connect ask twice.
     });
     // The server refused our session at token mint and a fresh session check
     // agreed it is gone (`sync/sessionGuard.ts`). Fires at most once per

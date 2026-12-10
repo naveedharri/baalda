@@ -447,6 +447,25 @@ describe("enableSyncForVault — a first sync that fails for a passing reason ru
   });
 });
 
+describe("the vault's look is fetched once per connect", () => {
+  it("asks once when the channel becomes synced, and again only after a reconnect", async () => {
+    await useStore.getState().initAuth({} as never);
+    const onStatus = sync.setVaultStatusListener.mock.calls.slice(-1)[0]?.[0] as (s: string) => void;
+    expect(onStatus).toBeTypeOf("function");
+    const load = vi.fn(async () => {});
+    useStore.setState({ vault: vault(), session: session(), syncEnabled: true, vaultSyncStatus: "connecting", loadVaultAppearance: load } as never);
+    load.mockClear();
+    onStatus("synced");
+    await flush();
+    expect(load).toHaveBeenCalledTimes(1); // it was two
+    expect(load).toHaveBeenCalledWith(ORG);
+    onStatus("error");
+    onStatus("synced");
+    await flush();
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("attachment entitlement — vault-scoped server verdict", () => {
   it("publishes the explicit verdict and clears it when the vault closes", () => {
     const listener = attachmentEntitlement.listener;
