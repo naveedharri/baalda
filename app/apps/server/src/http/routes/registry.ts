@@ -5,7 +5,7 @@ import { parseState, seedRegistered } from "../../registry/seed-on-register.js";
 import { config } from "../../config.js";
 import { pool } from "../../db/pool.js";
 import { orgRole, vaultOrg } from "../../permissions/lookup.js";
-import { forListingPage } from "../../permissions/set-builds.js";
+import { forListingPage, recentListingSet } from "../../permissions/set-builds.js";
 import {
   canCreateIn,
   canDeleteItem,
@@ -793,7 +793,12 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
       ? await forListingPage(`files\u0000${session.userId}\u0000${vaultId}`, vaultId, page.after === null, () =>
           listReadableDocsInVault(session.userId, vaultId),
         )
-      : await listReadableDocsInVault(session.userId, vaultId);
+      : // Unpaged (the desktop's authorship read, right after its notes listing):
+        // the set that listing just built, when nothing was announced since.
+        (recentListingSet<Awaited<ReturnType<typeof listReadableDocsInVault>>>(
+          `notes\u0000${session.userId}\u0000${vaultId}`,
+          vaultId,
+        ) ?? (await listReadableDocsInVault(session.userId, vaultId)));
     if (page) {
       const { rows: files, nextAfter } = await readablePage(
         async (after, n) =>

@@ -12,6 +12,7 @@ import {
   bumpVaultSetGeneration,
   forListingPage,
   listingSetsHeld,
+  recentListingSet,
   resetSetBuilds,
 } from "../src/permissions/set-builds.js";
 import { resetDb } from "./helpers/db.js";
@@ -199,6 +200,21 @@ describe("readable-set builds: join, slots, listing reuse", () => {
     expect(builds).toBe(4);
   });
 
+  it("a request of the same pass may use a listing's set only while it still stands", async () => {
+    let t = 1_000;
+    const now = () => t;
+    const set = await forListingPage("notes-u-v", "v", true, async () => new Set(["a"]), now);
+    expect(recentListingSet("notes-u-v", "v", now)).toBe(set);
+    expect(recentListingSet("notes-other-v", "v", now)).toBeUndefined();
+    expect(recentListingSet("notes-u-v", "w", now)).toBeUndefined();
+    t += LISTING_SET_TTL_MS + 1;
+    expect(recentListingSet("notes-u-v", "v", now)).toBeUndefined();
+    t = 1_000;
+    expect(recentListingSet("notes-u-v", "v", now)).toBe(set);
+    bumpVaultSetGeneration("v");
+    expect(recentListingSet("notes-u-v", "v", now)).toBeUndefined();
+  });
+
   it("a set built while a change was announced is not kept for later pages", async () => {
     let builds = 0;
     const build = async () => {
@@ -341,4 +357,64 @@ describe("paged listings with a reused set answer what the whole listing does", 
     });
     expect(seen).toEqual([...inA, ...inZ].sort());
   });
+  for (const seed of [5, 13, 34]) {
+    it(`seed ${seed}: the files asked for right after a notes listing are the files of a fresh listing`, async () => {
+      const r = rng(seed);
+      const owner = await signUp(`o${seed}@fa.test`);
+      const member = await signUp(`m${seed}@fa.test`);
+      const org = (await createOrg(owner, "FA", `fa-${seed}`)).id;
+      await seedMember(org, member.userId, "member");
+      const vault = await seedVault(org);
+      const folders: string[] = [];
+      for (let i = 0; i < 8; i++) folders.push(await seedFolder(vault, null, `f${i}`, `f${i}`, owner.userId));
+      for (let i = 0; i < 30; i++) {
+        const k = Math.floor(r() * folders.length);
+        if (r() < 0.5) await seedFile(vault, folders[k]!, `f${k}/x${i}.pdf`);
+        else await seedNote(vault, folders[k]!, `f${k}/n${i}.md`, owner.userId);
+      }
+      for (const f of folders) if (r() < 0.5) await seedShare(org, "folder", f, member.userId, "view");
+      let before: string[] = [];
+      for (const who of [owner, member]) {
+        resetSetBuilds();
+        const fresh = await whole(who, "files", vault);
+        await paged(who, "notes", vault, 7);
+        expect(await whole(who, "files", vault)).toEqual(fresh);
+        before = fresh;
+      }
+      // A share given through the app after the notes listing reaches the files answer.
+      resetSetBuilds();
+      await paged(member, "notes", vault, 7);
+      for (const f of folders) {
+        const res = await app.fetch(
+          new Request("http://local/api/shares", {
+            method: "POST",
+            headers: { ...authHeaders(owner), "content-type": "application/json" },
+            body: JSON.stringify({ resourceType: "folder", resourceId: f, principalType: "user", principalId: member.userId, permission: "view" }),
+          }),
+        );
+        expect(res.status).toBeLessThan(300);
+      }
+      const after = await whole(member, "files", vault);
+      expect(after.length).toBeGreaterThan(before.length);
+      resetSetBuilds();
+      expect(after).toEqual(await whole(member, "files", vault));
+
+      // And the other way, the one that matters: access taken away through the
+      // app after a notes listing is gone from the files answer at once.
+      await paged(member, "notes", vault, 7);
+      const { rows: shares } = await pool.query<{ id: string }>(
+        "SELECT id FROM shares WHERE principal_type = 'user' AND principal_id = $1 AND resource_type = 'folder'",
+        [member.userId],
+      );
+      expect(shares.length).toBeGreaterThan(0);
+      for (const s of shares) {
+        const res = await app.fetch(new Request(`http://local/api/shares/${s.id}`, { method: "DELETE", headers: authHeaders(owner) }));
+        expect(res.status).toBeLessThan(300);
+      }
+      const lost = await whole(member, "files", vault);
+      expect(lost.length).toBeLessThan(after.length);
+      resetSetBuilds();
+      expect(lost).toEqual(await whole(member, "files", vault));
+    });
+  }
 });

@@ -161,6 +161,22 @@ export async function forListingPage<T>(
   return value;
 }
 
+/**
+ * The set a paged listing of this vault built moments ago, if it still stands
+ * (same generation, inside {@link LISTING_SET_TTL_MS}): for a request that
+ * belongs to the same pass of the same app. A desktop's pull lists the notes
+ * (paged) and then asks for the files in one unpaged request, which used to
+ * build the identical set a second time, on every pull of every device (on a
+ * large vault: seconds and tens of MB each). Undefined when there is none, and
+ * the caller builds its own.
+ */
+export function recentListingSet<T>(key: string, vaultId: string, now: () => number = Date.now): T | undefined {
+  const hit = listingSets.get(key);
+  if (!hit || hit.vaultId !== vaultId) return undefined;
+  if (hit.generation !== vaultSetGeneration(vaultId) || now() - hit.builtAt > LISTING_SET_TTL_MS) return undefined;
+  return hit.value as T;
+}
+
 /** Tests only: how many paged listings' sets are held. */
 export function listingSetsHeld(): number {
   return listingSets.size;
