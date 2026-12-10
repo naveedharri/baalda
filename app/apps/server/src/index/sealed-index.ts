@@ -3,7 +3,8 @@
 // Sealed search rows for keyed vaults (W3). One envelope per note_index row,
 // AAD bound to (note_index, search_enc, vaultId, docId), holding everything
 // search needs: the full text (so the pre-068 substring rule still works when
-// a row has no token set), the embedding vector and the token set.
+// a row has no token set), the token set, and a vector that rows written
+// before 2026-12-10 carry and newer ones leave empty (search no longer reads it).
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import type pg from "pg";
 import { pool as defaultPool } from "../db/pool.js";

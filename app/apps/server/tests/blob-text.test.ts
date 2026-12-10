@@ -103,15 +103,15 @@ describe("PUT /vaults/:vaultId/blobs/:blobId/text", () => {
     blob = await uploadBlob(owner.token, vault, bytes, "attachments/q3.xlsx");
   });
 
-  it("stores the text with a vector and answers 204", async () => {
+  it("stores the text, with no vector any more, and answers 204", async () => {
     expect((await putText(owner.token, vault, blob.id, ok())).status).toBe(204);
 
     const row = await textRow(blob.id);
     expect(row.content).toBe("quarterly revenue");
     expect(row.chars).toBe(17);
     expect(row.source).toBe("client");
-    // The same 256-dim embedding notes are ranked with.
-    expect(row.vector).toHaveLength(256);
+    // Search ranks by the words; the 256 numbers are no longer worked out.
+    expect(row.vector).toEqual([]);
   });
 
   it("is idempotent — a second PUT rewrites the one row", async () => {

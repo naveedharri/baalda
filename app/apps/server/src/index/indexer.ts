@@ -22,7 +22,7 @@ import { loadDocState } from "../yjs/persistence.js";
 import { purgeBlobRefs, replaceBlobRefs } from "../blobs/refs.js";
 import { AWAITING_REMOVAL, queueAttachmentCleanup } from "../blobs/attachment-cleanup.js";
 import { cachedRefHeads, refText } from "../blobs/ref-windows.js";
-import { embed, tokenize } from "./embedder.js";
+import { NO_VECTOR, tokenize } from "./embedder.js";
 import { fileWordSet, scoreWords, wordSetOfText, wordSetOfTokens, type WordSet } from "./search-score.js";
 import { columnSearch, type ColumnHit, type ColumnStats } from "./search-columns.js";
 
@@ -53,12 +53,13 @@ import { keywordMatchCount, searchTokenSet, sealedTokenSet } from "./search-toke
 import { wikilinkTitles } from "../text/md-scan.js";
 
 /**
- * Note indexing engine (spec: links + vectors).
+ * Note indexing engine (links + the words search ranks by).
  *
  * Whenever a note's Yjs doc is stored we (re)derive search + graph data:
  *   - extract the note's plain text from the shared Y.Text `content`,
  *   - parse `[[wikilink]]` references into note_links edges,
- *   - compute an embedding vector and upsert note_index.
+ *   - upsert note_index with the text and its word set (no vector since
+ *     2026-12-10: search stopped reading them, see `NO_VECTOR`).
  *
  * Indexing is debounced per doc so a burst of keystroke-sized updates collapses
  * into one DB write. note_index / note_links are a rebuildable cache derived
@@ -286,16 +287,17 @@ async function indexNoteRow(
   );
   const title = pgText(note.title ?? relPathStem(note.rel_path));
   const links = parseWikilinks(content);
-  // Embed title + body so a query matching the title still ranks the note.
-  const vector = embed(`${title ?? ""}\n${content}`);
+  // No vector any more: search ranks by the words (see NO_VECTOR).
+  const vector = NO_VECTOR as number[];
 
   // The excerpts the scoped attachment list reads instead of `content` (#343).
   const heads = await cachedRefHeads(note.vault_id, db);
 
   if (crypto) {
     const tokens = sealedTokenSet(`${title ?? ""} ${content}`) ?? null;
-    // Keyed: content, vector and tokens go ONLY into the sealed `search_enc`
-    // (and vector + tokens again into `search_score_enc`, what ranking opens).
+    // Keyed: content and tokens go ONLY into the sealed `search_enc` (and the
+    // tokens again into `search_score_enc`, what ranking opens). Both keep a
+    // `vector` field, now an empty list, so rows of every age read alike.
     // The plaintext columns are not written, and never nulled here: an old row
     // keeps its stale plaintext until the separate null-out step (W3 rule).
     // The reference excerpt goes sealed into `ref_enc` (never `ref_text`): the
