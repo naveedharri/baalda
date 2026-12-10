@@ -10,6 +10,7 @@
 // When signed out / offline / unmapped, it falls back to a local Awareness and
 // the bridge's normal seed-from-file (pure local-first).
 
+import { enableRetryDelayMs, isTransientEnableFailure } from "./enableRetry";
 import { markAccessTreeStale } from "../accessTreeStale";
 import { isAttachmentWanted, onAttachmentWanted } from "../attachmentArrivals";
 import type { VaultAppearanceSettings } from "../appearanceSettings";
@@ -421,6 +422,9 @@ export type RegistryPullReason =
   | "watcher"
   | "disk-delete-drain"
   | "register-failed"
+  // The last pull failed for a passing reason (server busy, a restart, a
+  // timeout): asked again by itself, backing off (`enableRetry.ts`).
+  | "pull-retry"
   | "revert"
   // #221: the user answered a held bulk delete.
   | "delete-restore"
@@ -1924,6 +1928,7 @@ export class SyncManager implements InboundHost {
           // other half is the channel reaching `synced`). Until both hold, a
           // missing file is a disk that isn't ready, not a delete.
           this.pulledOnce = true;
+          this.clearPullRetry();
           if (changed) this.releasePullBrake();
           else this.registryPullIdleStreak++;
           this.markLive();
@@ -1951,8 +1956,36 @@ export class SyncManager implements InboundHost {
           }
           this.settleAfterPull(scope);
         })
-        .catch((e) => console.warn("[sync] registry pull failed", e));
+        .catch((e) => {
+          console.warn("[sync] registry pull failed", e);
+          this.retryFailedPull(scope, e);
+        });
     }, delay);
+  }
+
+  private pullRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private pullRetryAttempt = 0;
+
+  /**
+   * A pull that failed for a passing reason (503 `server_busy`, a server
+   * restarting, a timeout) is asked again by itself, 5 s doubling to a minute.
+   * Before, nothing asked again until the next frame or file change, so the
+   * teammate's change that pull was for stayed missing on this computer.
+   */
+  private retryFailedPull(scope: VaultScope, e: unknown): void {
+    if (!scope.isCurrent() || !this.enabled || this.pullRetryTimer || !isTransientEnableFailure(e)) return;
+    const wait = enableRetryDelayMs(this.pullRetryAttempt++);
+    this.pullRetryTimer = setTimeout(() => {
+      this.pullRetryTimer = null;
+      if (!scope.isCurrent() || !this.enabled) return;
+      this.handleRegistryChanged("pull-retry");
+    }, wait);
+  }
+
+  private clearPullRetry(): void {
+    if (this.pullRetryTimer) clearTimeout(this.pullRetryTimer);
+    this.pullRetryTimer = null;
+    this.pullRetryAttempt = 0;
   }
 
   /**
@@ -6757,7 +6790,7 @@ export class SyncManager implements InboundHost {
        */
       onPrimed?: () => void;
     },
-  ): Promise<{ ok: boolean; reason?: string; seeded?: boolean; scope?: VaultScope }> {
+  ): Promise<{ ok: boolean; reason?: string; seeded?: boolean; scope?: VaultScope; retryable?: boolean }> {
     if (!session.activeOrganizationId) {
       this.disable();
       return { ok: false, reason: "no active organization" };
@@ -7013,7 +7046,9 @@ export class SyncManager implements InboundHost {
       return { ok: true, seeded, scope };
     } catch (e) {
       if (scope.isCurrent()) this.disable();
-      return { ok: false, reason: e instanceof Error ? e.message : String(e), scope };
+      // A passing failure ("server busy", a restart, a timeout) is run again by
+      // the store; anything else stays off until the user acts (enableRetry.ts).
+      return { ok: false, reason: e instanceof Error ? e.message : String(e), scope, retryable: isTransientEnableFailure(e) };
     }
   }
 
@@ -8201,6 +8236,7 @@ export class SyncManager implements InboundHost {
     this.loggedPhase = null;
     // Timers first: a timer that fires after we've cleared the state below would
     // still see a live `registry`/`attachments` and act on the wrong vault.
+    this.clearPullRetry();
     if (this.registryPullTimer) {
       clearTimeout(this.registryPullTimer);
       this.registryPullTimer = null;

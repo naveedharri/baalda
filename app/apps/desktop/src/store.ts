@@ -69,6 +69,7 @@ import {
 import { readPersonalPins, readPersonalHome, writePersonalPins, writePersonalHome, renamePinnedFolders, togglePinned, effectiveHomeNote, shouldFollowSharedHome, type PinnedItem } from "./lib/pins";
 import { applyEffectiveTheme, type ThemeMode } from "./lib/theme";
 import { syncManager } from "./lib/sync/docSession";
+import { enableRetryDelayMs } from "./lib/sync/enableRetry";
 import { pauseSkillsSync } from "./lib/skills/syncHost";
 import { vaultScopes } from "./lib/sync/vaultScope";
 import { reconcileReport } from "./lib/sync/reconcileReport";
@@ -1347,6 +1348,13 @@ const vaultsConfirmedGone = new Set<string>();
  * another vault" apart from a genuine connection failure.
  */
 let lastSyncRefusal: { kind: "stamp-mismatch"; stampedOrgId: string } | { kind: "vault-key" } | null = null;
+/** The waiting retry of a first sync that failed for a passing reason (enableRetry.ts). */
+let syncEnableRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let syncEnableRetryAttempt = 0;
+function cancelSyncEnableRetry(): void {
+  if (syncEnableRetryTimer) clearTimeout(syncEnableRetryTimer);
+  syncEnableRetryTimer = null;
+}
 
 async function clearVaultStamp(vault: ipc.VaultInfo, orgId: string): Promise<boolean> {
   const tombstone = JSON.stringify({
@@ -1899,6 +1907,8 @@ async function recoverFromFailedServerSwitch(
 }
 
 function leaveVaultSync(): void {
+  // Sync turned off on purpose: a first-sync retry still waiting must not turn it back on.
+  cancelSyncEnableRetry();
   syncManager.disable();
 }
 
@@ -3883,6 +3893,7 @@ export const useStore = create<AppStore>((set, get) => ({
         // drops the invitation that asked for it.
         if (peekPendingInvite()) await consumeQueuedInvite(get, set);
       } else {
+        cancelSyncEnableRetry();
         syncManager.disable();
         set({ syncEnabled: false, billingConfig: null, orgBilling: null, myBilling: null });
         // Same invitation, no session on the new server: raise the sign-in card
@@ -5681,6 +5692,8 @@ export const useStore = create<AppStore>((set, get) => ({
 
   enableSyncForVault: async (opts = {}) => {
     lastSyncRefusal = null;
+    // Any enable supersedes a retry still waiting (enableRetry.ts).
+    cancelSyncEnableRetry();
     const { session, vault } = get();
     // Every refusal below is an ANSWER — sync is not coming for this folder — so
     // each one releases the open gate rather than leaving the first click to
@@ -5768,6 +5781,7 @@ export const useStore = create<AppStore>((set, get) => ({
       // gain by waiting longer.
       resolveSyncGate();
       if (result.ok) {
+        syncEnableRetryAttempt = 0;
         perf.mark("sync-enabled");
         // Broadcast the user's current activity status on this session's presence.
         syncManager.setPresenceStatus(get().activityStatus);
@@ -5794,6 +5808,22 @@ export const useStore = create<AppStore>((set, get) => ({
       } else {
         set({ locks: [] });
         if (result.reason) console.warn("[sync] not enabled:", result.reason);
+        // A passing failure of the first reconcile ("server busy", a server
+        // restarting, a timeout): run the whole enable again by itself, as the
+        // vault-key pause does, instead of leaving sync off until a restart. A
+        // retry never seeds: welcome content is for the first, user-made enable.
+        if (result.retryable) {
+          const wait = enableRetryDelayMs(syncEnableRetryAttempt++);
+          console.warn(`[sync] will try again in ${Math.round(wait / 1000)} s`);
+          cancelSyncEnableRetry(); // two overlapping enables never leave two timers
+          syncEnableRetryTimer = setTimeout(() => {
+            syncEnableRetryTimer = null;
+            if (stale() || get().syncEnabled) return;
+            void get()
+              .enableSyncForVault({ background: opts.background })
+              .catch((e) => console.warn("[sync] enable retry failed", e));
+          }, wait);
+        }
         // W3: paused for the vault key. Nothing on disk was touched; run the
         // whole enable again once the key state is known and safe.
         if (result.reason === VAULT_KEY_PAUSE_REASON) {

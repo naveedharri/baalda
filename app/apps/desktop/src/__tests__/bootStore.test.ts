@@ -314,6 +314,107 @@ describe("enableSyncForVault — background returns at the prime", () => {
   });
 });
 
+describe("enableSyncForVault — a first sync that fails for a passing reason runs again", () => {
+  it("tries again by itself after a 'server busy' answer and ends with sync on", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      sync.enable.mockImplementation(async () => {
+        calls++;
+        return calls === 1 ? { ok: false, reason: "The server is busy. Try again in a moment.", retryable: true } : { ok: true };
+      });
+      useStore.setState({ session: session(), vault: vault() });
+      await useStore.getState().enableSyncForVault({ background: true });
+      await flush();
+      expect(useStore.getState().syncEnabled).toBe(false);
+      expect(calls).toBe(1);
+      await vi.advanceTimersByTimeAsync(6_500);
+      await flush();
+      expect(calls).toBe(2);
+      expect(useStore.getState().syncEnabled).toBe(true);
+      // Nothing else is scheduled once it worked.
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(calls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("backs off while the failures go on, and never seeds on a retry", async () => {
+    vi.useFakeTimers();
+    try {
+      const seen: unknown[] = [];
+      sync.enable.mockImplementation(async (_s, v) => {
+        seen.push((v as { seedIfEmpty?: boolean }).seedIfEmpty);
+        return { ok: false, reason: "HTTP 502", retryable: true };
+      });
+      useStore.setState({ session: session(), vault: vault() });
+      await useStore.getState().enableSyncForVault({ seedIfEmpty: true });
+      await flush();
+      // 5, 10, 20, 40 s (±20%) and then a minute at most.
+      await vi.advanceTimersByTimeAsync(6_100);
+      expect(seen.length).toBe(2);
+      await vi.advanceTimersByTimeAsync(12_100);
+      expect(seen.length).toBe(3);
+      await vi.advanceTimersByTimeAsync(24_100 + 48_100 + 72_100);
+      expect(seen.length).toBe(6);
+      expect(seen[0]).toBe(true);
+      expect(seen.slice(1).every((s) => s !== true)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("signing out cancels a waiting retry (sync turned off on purpose stays off)", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      sync.enable.mockImplementation(async () => {
+        calls++;
+        return { ok: false, reason: "busy", retryable: true };
+      });
+      useStore.setState({ session: session(), vault: vault() });
+      await useStore.getState().enableSyncForVault();
+      expect(calls).toBe(1);
+      await useStore.getState().signOut();
+      // Same vault and org signed back in before the timer: still nothing.
+      useStore.setState({ session: session(), vault: vault() });
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(calls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not retry a refusal, and drops the retry when the vault changes", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      sync.enable.mockImplementation(async () => {
+        calls++;
+        return { ok: false, reason: "You do not have access", retryable: false };
+      });
+      useStore.setState({ session: session(), vault: vault() });
+      await useStore.getState().enableSyncForVault();
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(calls).toBe(1);
+
+      sync.enable.mockImplementation(async () => {
+        calls++;
+        return { ok: false, reason: "busy", retryable: true };
+      });
+      await useStore.getState().enableSyncForVault();
+      expect(calls).toBe(2);
+      // The user opens another vault before the retry is due.
+      useStore.setState({ vault: { ...vault(), path: "/vaults/b", epoch: 2 } as VaultInfo });
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(calls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("attachment entitlement — vault-scoped server verdict", () => {
   it("publishes the explicit verdict and clears it when the vault closes", () => {
     const listener = attachmentEntitlement.listener;
