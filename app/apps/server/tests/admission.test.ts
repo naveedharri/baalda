@@ -43,6 +43,65 @@ describe("heavy-request admission", () => {
     expect(heavyWaitMs("GET", "/health")).toBeNull();
   });
 
+  it("an access check or MCP call is not refused behind a line of listings longer than its wait", async () => {
+    // One slot, each listing holds it 30 ms, the short request may wait 80 ms.
+    // In one first-come line it sat behind ten listings (300 ms) and was
+    // refused; production's code, with no line, answered it.
+    const gate = new Admission(1, 100, 5_000);
+    const order: string[] = [];
+    const run = async (name: string, waitMs?: number) => {
+      const release = await gate.acquire({ waitMs });
+      if (!release) return void order.push(name + ":refused");
+      await new Promise((r) => setTimeout(r, 30));
+      order.push(name);
+      release();
+    };
+    const all = [run("first")];
+    for (let i = 0; i < 10; i++) all.push(run("listing" + i));
+    all.push(run("check", 80));
+    await Promise.all(all);
+    expect(order).not.toContain("check:refused");
+    expect(order.indexOf("check")).toBeLessThan(3);
+    expect(order.filter((o) => o.startsWith("listing")).length).toBe(10);
+    expect(gate.inFlight).toBe(0);
+    expect(gate.queued).toBe(0);
+  });
+
+  it("listings still get their turn while short requests keep coming", async () => {
+    const gate = new Admission(1, 100, 5_000);
+    const held = await gate.acquire();
+    const order: string[] = [];
+    const wait = (name: string, waitMs?: number) =>
+      gate.acquire({ waitMs }).then((release) => {
+        order.push(name);
+        release!();
+      });
+    const all = [wait("L1"), wait("L2")];
+    for (let i = 1; i <= 8; i++) all.push(wait("s" + i, 1_000));
+    await tick();
+    expect(gate.queued).toBe(10);
+    held!();
+    await Promise.all(all);
+    expect(order).toEqual(["s1", "s2", "s3", "L1", "s4", "s5", "s6", "L2", "s7", "s8"]);
+    expect(gate.inFlight).toBe(0);
+  });
+
+  it("a short request that times out or hangs up leaves its own line", async () => {
+    const gate = new Admission(1, 10, 5_000);
+    const held = await gate.acquire();
+    const ac = new AbortController();
+    const gone = gate.acquire({ waitMs: 1_000, signal: ac.signal });
+    const late = gate.acquire({ waitMs: 20 });
+    await tick();
+    expect(gate.queued).toBe(2);
+    ac.abort();
+    expect(await gone).toBeNull();
+    expect(await late).toBeNull();
+    expect(gate.queued).toBe(0);
+    held!();
+    expect(gate.inFlight).toBe(0);
+  });
+
   it("a request whose caller hangs up leaves the line at once", async () => {
     const gate = new Admission(1, 10, 60_000);
     const held = await gate.acquire();

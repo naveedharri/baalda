@@ -54,9 +54,30 @@ export function isHeavyRequest(method: string, path: string): boolean {
   return heavyWaitMs(method, path) !== null;
 }
 
+/**
+ * With both kinds waiting, this many short-wait requests in a row go ahead of
+ * the listings before one listing takes a turn, so neither starves the other.
+ */
+export const SHORT_TURNS_IN_A_ROW = 3;
+
+interface Waiter {
+  go: () => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
 export class Admission {
   private running = 0;
-  private readonly waiting: Array<{ go: () => void; timer: ReturnType<typeof setTimeout> }> = [];
+  /** Listings: they may wait the whole {@link HEAVY_WAIT_MS}. */
+  private readonly waiting: Waiter[] = [];
+  /**
+   * Requests that asked for a shorter wait than the line's own (access checks,
+   * MCP calls). They are served ahead of the listings: behind a line longer
+   * than their wait every one of them waited it out and was refused, while
+   * production's code, with no line at all, answered them (slowly). They are
+   * few, and each still takes one of the same slots, so memory is unchanged.
+   */
+  private readonly waitingShort: Waiter[] = [];
+  private shortRun = 0;
 
   constructor(
     private readonly slots = HEAVY_SLOTS,
@@ -76,27 +97,40 @@ export class Admission {
       this.running++;
       return Promise.resolve(this.releaser());
     }
-    if (this.waiting.length >= this.queueMax) return Promise.resolve(null);
+    if (this.queued >= this.queueMax) return Promise.resolve(null);
+    const wait = Math.min(opts.waitMs ?? this.waitMs, this.waitMs);
+    const line = wait < this.waitMs ? this.waitingShort : this.waiting;
     return new Promise((resolve) => {
       const leave = () => {
         clearTimeout(entry.timer);
         signal?.removeEventListener("abort", leave);
-        const i = this.waiting.indexOf(entry);
-        if (i >= 0) this.waiting.splice(i, 1);
+        const i = line.indexOf(entry);
+        if (i >= 0) line.splice(i, 1);
         resolve(null);
       };
-      const entry = {
+      const entry: Waiter = {
         go: () => {
           clearTimeout(entry.timer);
           signal?.removeEventListener("abort", leave);
           resolve(this.releaser());
         },
-        timer: setTimeout(leave, Math.min(opts.waitMs ?? this.waitMs, this.waitMs)),
+        timer: setTimeout(leave, wait),
       };
       entry.timer.unref?.();
       signal?.addEventListener("abort", leave, { once: true });
-      this.waiting.push(entry);
+      line.push(entry);
     });
+  }
+
+  /** Who goes next: short-wait requests first, a listing after every few. */
+  private nextWaiter(): Waiter | undefined {
+    const shortFirst = this.waitingShort.length > 0 && (this.waiting.length === 0 || this.shortRun < SHORT_TURNS_IN_A_ROW);
+    if (shortFirst) {
+      this.shortRun++;
+      return this.waitingShort.shift();
+    }
+    this.shortRun = 0;
+    return this.waiting.shift();
   }
 
   private releaser(): () => void {
@@ -104,7 +138,7 @@ export class Admission {
     return () => {
       if (done) return;
       done = true;
-      const next = this.waiting.shift();
+      const next = this.nextWaiter();
       // The slot passes straight to the next in line; `running` is unchanged.
       if (next) next.go();
       else this.running--;
@@ -115,7 +149,7 @@ export class Admission {
     return this.running;
   }
   get queued(): number {
-    return this.waiting.length;
+    return this.waiting.length + this.waitingShort.length;
   }
 }
 
