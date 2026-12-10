@@ -1,7 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type pg from "pg";
 import { pool as defaultPool } from "../db/pool.js";
-import { orgRole } from "../permissions/lookup.js";
 import { vaultKeysEnabled } from "../crypto/config.js";
 import { resolveTokenKeys, storeTokenWraps, type HeldKey } from "./token-keys.js";
 
@@ -240,20 +239,28 @@ export async function verifyMcpToken(
   meta?: { client?: string | null },
 ): Promise<McpAuth | null> {
   if (!token || !token.startsWith(PREFIX)) return null;
+  // Membership can be revoked after the token was minted, so it is re-checked
+  // every time, in the same statement as the token: token_hash is UNIQUE and
+  // (organizationId, userId) is UNIQUE on member (migration 011), so this is
+  // at most one row, and role is NULL exactly when orgRole() would say none.
   const { rows } = await db.query<{
     id: string;
     user_id: string;
     organization_id: string;
+    role: string | null;
   }>(
-    "SELECT id, user_id, organization_id FROM mcp_tokens WHERE token_hash = $1",
+    `SELECT t.id, t.user_id, t.organization_id, m.role
+       FROM mcp_tokens t
+       LEFT JOIN LATERAL (
+         SELECT role FROM member
+          WHERE "organizationId" = t.organization_id AND "userId" = t.user_id LIMIT 1
+       ) m ON true
+      WHERE t.token_hash = $1`,
     [hashToken(token)],
   );
   const row = rows[0];
   if (!row) return null;
-
-  // Membership can be revoked after the token was minted — re-check every time.
-  const role = await orgRole(row.organization_id, row.user_id, db);
-  if (!role) return null;
+  if (!row.role) return null;
 
   // Best-effort activity stamp; never block the request on it. use_count is NOT
   // bumped here — that happens per tools/call via bumpMcpTokenUsage so the count

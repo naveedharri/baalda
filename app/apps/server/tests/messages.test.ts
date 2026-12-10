@@ -6,6 +6,7 @@ import { pool } from "../src/db/pool.js";
 import { makeVkCheck } from "../src/crypto/vk-check.js";
 import { VAULT_KEYS_MIN_DESKTOP } from "../src/http/client-version.js";
 import { setMessagesPublisher, type MessagesChangedEvent } from "../src/messages/events.js";
+import { pendingMessages } from "../src/messages/service.js";
 import { testAppDeps } from "./helpers/app.js";
 import { resetDb } from "./helpers/db.js";
 import { authHeaders, createOrg, signUp, type TestUser } from "./helpers/auth.js";
@@ -76,6 +77,29 @@ describe("messages", () => {
     expect((await admin("GET", "/messages")).status).toBe(404);
     vi.stubEnv("BAALDA_ADMIN_TOKEN", "short");
     expect((await admin("GET", "/messages", undefined, "short")).status).toBe(404);
+  });
+
+  it("with no message live, asking reads the messages and nothing about the person", async () => {
+    const s = await setup();
+    const seen: string[] = [];
+    const counting = {
+      query: ((text: string, params?: unknown[]) => {
+        seen.push(text);
+        return pool.query(text, params as unknown[]);
+      }) as typeof pool.query,
+    };
+    expect(await pendingMessages(s.owner.userId, "9.9.9", counting as never)).toEqual([]);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain("app_messages");
+
+    // One live message: the person is read, and the answer is what it was.
+    expect((await admin("POST", "/messages", base("hello"))).status).toBe(201);
+    seen.length = 0;
+    const got = await pendingMessages(s.owner.userId, "9.9.9", counting as never);
+    expect(got.map((m) => m.spec.id)).toEqual(["hello"]);
+    expect(seen.length).toBeGreaterThan(1);
+    // Someone the server does not know still gets nothing.
+    expect(await pendingMessages("no-such-user", "9.9.9", counting as never)).toEqual([]);
   });
 
   it("validates specs strictly", async () => {
