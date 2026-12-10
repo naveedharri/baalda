@@ -1,7 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 import { Hono } from "hono";
 import { describe, expect, it } from "vitest";
-import { Admission, heavyAdmission, isHeavyRequest } from "../src/http/admission.js";
+import {
+  Admission,
+  HEAVY_QUEUE_MAX,
+  HEAVY_SHORT_WAIT_MS,
+  HEAVY_SLOTS,
+  HEAVY_WAIT_MS,
+  heavyAdmission,
+  heavyWaitMs,
+  isHeavyRequest,
+} from "../src/http/admission.js";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
@@ -16,6 +25,53 @@ describe("heavy-request admission", () => {
     expect(isHeavyRequest("GET", "/api/notes/abc/versions")).toBe(false);
     expect(isHeavyRequest("POST", "/api/sync-token")).toBe(false);
     expect(isHeavyRequest("GET", "/health")).toBe(false);
+  });
+
+  it("waits rather than refuses a burst, and answers before the desktop gives up on a listing", () => {
+    // 512 desktops at once on a production copy: 400 places refused ~40% of
+    // the listings production's code only slowed down. The desktop aborts a
+    // listing after 120 s (REGISTRY_LISTING_TIMEOUT_MS).
+    expect(HEAVY_SLOTS + HEAVY_QUEUE_MAX).toBeGreaterThanOrEqual(5_000);
+    expect(HEAVY_WAIT_MS).toBeGreaterThanOrEqual(60_000);
+    expect(HEAVY_WAIT_MS).toBeLessThan(120_000);
+    expect(heavyWaitMs("GET", "/api/notes")).toBe(HEAVY_WAIT_MS);
+    expect(heavyWaitMs("GET", "/api/vaults/v1/blobs")).toBe(HEAVY_WAIT_MS);
+    // Access checks (the desktop gives up after 30 s) and MCP wait less.
+    expect(heavyWaitMs("POST", "/api/vaults/v1/access-check")).toBe(HEAVY_SHORT_WAIT_MS);
+    expect(heavyWaitMs("POST", "/api/mcp")).toBe(HEAVY_SHORT_WAIT_MS);
+    expect(HEAVY_SHORT_WAIT_MS).toBeLessThan(30_000);
+    expect(heavyWaitMs("GET", "/health")).toBeNull();
+  });
+
+  it("a request whose caller hangs up leaves the line at once", async () => {
+    const gate = new Admission(1, 10, 60_000);
+    const held = await gate.acquire();
+    const ac = new AbortController();
+    const gone = gate.acquire({ signal: ac.signal });
+    const next = gate.acquire();
+    await tick();
+    expect(gate.queued).toBe(2);
+    ac.abort();
+    expect(await gone).toBeNull();
+    expect(gate.queued).toBe(1);
+    held!();
+    const r = await next; // the slot went to the one still waiting
+    expect(r).not.toBeNull();
+    r!();
+    expect(gate.inFlight).toBe(0);
+    // Already gone before asking: never queued.
+    const ac2 = new AbortController();
+    ac2.abort();
+    expect(await new Admission(0, 10, 60_000).acquire({ signal: ac2.signal })).toBeNull();
+  });
+
+  it("a shorter wait for the route is honoured", async () => {
+    const gate = new Admission(1, 10, 60_000);
+    await gate.acquire();
+    const t = Date.now();
+    expect(await gate.acquire({ waitMs: 30 })).toBeNull();
+    expect(Date.now() - t).toBeLessThan(1_000);
+    expect(gate.queued).toBe(0);
   });
 
   it("runs up to the slot count, then queues in order and hands each slot on", async () => {
