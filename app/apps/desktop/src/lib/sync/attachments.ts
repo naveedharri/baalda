@@ -2378,6 +2378,10 @@ export class AttachmentSync {
           }
           // Transient (offline, a 5xx). It stays `syncing`: the next pass runs it
           // again, and `error` is reserved for a refusal retrying cannot fix.
+          // That next pass is asked for here, like a failed download's: before,
+          // nothing asked, so files whose upload failed on the network stayed
+          // off the server until some other file changed (8 min measured).
+          if (failed === null || failed >= 500 || failed === 408 || failed === 429) this.transientFailed = true;
           console.error("[attachments] upload failed", a.relPath, e);
         }
       },

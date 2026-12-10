@@ -339,6 +339,36 @@ describe("AttachmentSync.reconcile (two-way)", () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
+  it("an upload that fails on the network is tried again on its own; a refusal is not", async () => {
+    const run = async (error: unknown) => {
+      const { deps, server } = makeDeps([{ relPath: "attachments/a.png", bytes: new Uint8Array([1, 2]) }]);
+      let fail = true;
+      const uploadServer = deps.uploadServer;
+      const delays: number[] = [];
+      const timers: Array<() => void> = [];
+      const setTimeoutImpl = ((cb: () => void, ms?: number) => {
+        delays.push(ms ?? 0);
+        timers.push(cb);
+        return timers.length as unknown as ReturnType<typeof setTimeout>;
+      }) as typeof setTimeout;
+      const sync = new AttachmentSync(
+        { ...deps, uploadServer: (...args) => (fail ? Promise.reject(error) : uploadServer(...args)) },
+        400,
+        setTimeoutImpl,
+        (() => {}) as unknown as typeof clearTimeout,
+      );
+      expect(await sync.reconcile()).toEqual({ uploaded: 0, downloaded: 0 });
+      const asked = delays.filter((d) => d === TRANSIENT_RETRY_MS).length;
+      fail = false;
+      expect(await sync.reconcile()).toEqual({ uploaded: 1, downloaded: 0 });
+      expect(server.size).toBe(1);
+      return asked;
+    };
+    expect(await run(new TypeError("Load failed"))).toBe(1);
+    expect(await run(serverError(503, "server_busy"))).toBe(1);
+    expect(await run(serverError(403, "no_write_access"))).toBe(0);
+  });
+
   it("a pass cut off by the network asks again on its own, backing off until one succeeds", async () => {
     const { deps } = makeDeps();
     let fail = true;
