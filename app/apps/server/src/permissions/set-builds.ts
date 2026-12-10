@@ -112,12 +112,15 @@ export function buildSet(
 }
 
 interface ListingSet {
+  /** Which store this is, so a timer can name it without holding the set. */
+  id: number;
   vaultId: string;
   generation: number;
   builtAt: number;
   value: unknown;
 }
 const listingSets = new Map<string, ListingSet>();
+let lastListingId = 0;
 
 /**
  * Rule 3: the set (or folder visibility) for one page of a paged listing. `firstPage` builds afresh
@@ -140,11 +143,27 @@ export async function forListingPage<T>(
   const value = await build();
   // Remembered only if nothing was announced while it was being built.
   if (vaultSetGeneration(vaultId) === generation) {
+    const id = ++lastListingId;
     listingSets.delete(key);
-    listingSets.set(key, { vaultId, generation, builtAt, value });
+    listingSets.set(key, { id, vaultId, generation, builtAt, value });
     while (listingSets.size > LISTING_SET_MAX) listingSets.delete(listingSets.keys().next().value as string);
+    // Let go of it once no page may use it: kept until pushed out, sixteen
+    // sets of a large vault's ids sat in memory long after their listings
+    // ended (about 80 MB more at rest than before, production copy 2026-12-09).
+    // The timer names the set by key and id only: holding the set itself kept
+    // every pushed-out one alive for its whole minute, and a burst of desktops
+    // reconnecting ran a 512 MB server out of memory (2026-12-10).
+    const expire = setTimeout(() => {
+      if (listingSets.get(key)?.id === id) listingSets.delete(key);
+    }, LISTING_SET_TTL_MS + 1_000);
+    expire.unref?.();
   }
   return value;
+}
+
+/** Tests only: how many paged listings' sets are held. */
+export function listingSetsHeld(): number {
+  return listingSets.size;
 }
 
 /** Tests only. */

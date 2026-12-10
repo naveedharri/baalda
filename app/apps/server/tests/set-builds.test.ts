@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import v8 from "node:v8";
+import vm from "node:vm";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/http/app.js";
 import { pool } from "../src/db/pool.js";
 import {
@@ -9,6 +11,7 @@ import {
   buildSet,
   bumpVaultSetGeneration,
   forListingPage,
+  listingSetsHeld,
   resetSetBuilds,
 } from "../src/permissions/set-builds.js";
 import { resetDb } from "./helpers/db.js";
@@ -28,6 +31,16 @@ function gate() {
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
+
+// A real collection, so a test can tell that nothing still holds a value.
+v8.setFlagsFromString("--expose-gc");
+const gc = vm.runInNewContext("gc") as () => void;
+async function collectGarbage(): Promise<void> {
+  for (let i = 0; i < 3; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+    gc();
+  }
+}
 
 describe("readable-set builds: join, slots, listing reuse", () => {
   beforeEach(() => resetSetBuilds());
@@ -196,6 +209,32 @@ describe("readable-set builds: join, slots, listing reuse", () => {
     await forListingPage("L", "v", true, build);
     await forListingPage("L", "v", false, build);
     expect(builds).toBe(2);
+  });
+
+  it("keeps nothing alive of a listing's set once newer listings pushed it out", async () => {
+    // The timer that drops a set after its time must not hold the set itself:
+    // before, every pushed-out set stayed in memory for its whole minute, and a
+    // burst of desktops reconnecting ran a 512 MB server out of memory
+    // (production copy, 2026-12-10).
+    const ref = await (async () => new WeakRef(await forListingPage("first", "v", true, async () => new Set(["a"]))))();
+    for (let i = 0; i < 40; i++) await forListingPage(`later-${i}`, "v", true, async () => new Set([String(i)]));
+    expect(listingSetsHeld()).toBeLessThan(40);
+    await collectGarbage();
+    expect(ref.deref()).toBeUndefined();
+  });
+
+  it("lets go of a listing's set once no later page may use it", async () => {
+    vi.useFakeTimers();
+    try {
+      await forListingPage("L", "v", true, async () => new Set(["a"]));
+      expect(listingSetsHeld()).toBe(1);
+      await vi.advanceTimersByTimeAsync(LISTING_SET_TTL_MS);
+      expect(listingSetsHeld()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(listingSetsHeld()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
