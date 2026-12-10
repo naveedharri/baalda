@@ -105,6 +105,9 @@ describe("not modified", () => {
       "/api/me/devices/pending",
       `/api/vaults/${vault}/keys/mine`,
       `/api/notes/${rows[0].id}/public-link`,
+      `/api/vaults/${vault}/search?q=a`,
+      "/api/orgs/join-code",
+      "/api/invitations/mine",
     ]) {
       const res = await get(owner, path, "*");
       expect(res.status, path).not.toBe(304);

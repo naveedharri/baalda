@@ -29,11 +29,13 @@ import { inc } from "../metrics/sync-metrics.js";
  * nothing under /api was stored there at all. That is fine for listings (the
  * same names are on disk as files), but not for a note's saved versions (text
  * that stays after the note is deleted or access is removed: "deleted means
- * deleted") or for key material and link tokens. These get `no-store` and no
+ * deleted"), for search answers (they quote note text), or for key material,
+ * link tokens, join codes and invitation ids. These get `no-store` and no
  * ETag, exactly as if this layer did not exist; they are small or rare, so
  * nothing worth saving is lost.
  */
-const KEPT_OFF_DISK = /\/(versions|recovery|trash-content|public-link|keys|devices|tokens|consents)(\/|$)/;
+const KEPT_OFF_DISK =
+  /\/(versions|recovery|key-recovery|trash-content|search|public-link|keys|devices|tokens|consents|join-code|invitations|admin)(\/|$)/;
 
 export function keptOffDisk(path: string): boolean {
   return KEPT_OFF_DISK.test(path);
