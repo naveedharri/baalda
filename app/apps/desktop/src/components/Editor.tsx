@@ -38,6 +38,7 @@ import { agoFromIso, lastEditedTooltip } from "./versionFormat";
 import { noteContentReady, shouldShowNoteSkeleton } from "../lib/editor/noteLoading";
 import { registerLiveView } from "./liveEditorViews";
 import { CheckIcon } from "./CheckIcon";
+import { shouldPublishActivity, type PublishedActivity } from "../lib/presenceActivity";
 
 interface Peer {
   id: string;
@@ -636,6 +637,8 @@ export function Editor() {
       void loadTypes(epoch);
       let propertyKeys: string[] = [];
       const propertyValues = new Map<string, string[]>();
+      /** What this editor last told the others about where the cursor is. */
+      let publishedActivity: PublishedActivity | null = null;
       void ipc
         .listPropertyKeys(epoch)
         .then((rows) => {
@@ -698,7 +701,11 @@ export function Editor() {
           EditorView.updateListener.of((u) => {
             if (!u.selectionSet && !u.docChanged && !u.focusChanged) return;
             const line = u.state.doc.lineAt(u.state.selection.main.head).number;
-            awareness?.setLocalStateField("activity", { line, at: Date.now() });
+            const now = Date.now();
+            // Not on every keystroke: see lib/presenceActivity.ts.
+            if (!shouldPublishActivity(publishedActivity, line, now)) return;
+            publishedActivity = { line, at: now };
+            awareness?.setLocalStateField("activity", publishedActivity);
           }),
           // View-only grants / locks: the editor cannot be typed into (spec
           // 04 §4). Compartmented so a live lock change can reconfigure it.

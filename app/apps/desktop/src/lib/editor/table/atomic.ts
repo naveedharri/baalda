@@ -21,11 +21,33 @@ import { EditorView } from "@codemirror/view";
 class Atom extends RangeValue {}
 const ATOM = new Atom();
 
+/**
+ * Leaf blocks whose children are only inline nodes (and the HTML tree an inline
+ * `HTMLTag` mounts): no block node — `Table`, `FencedCode`, `HTMLBlock` —
+ * can ever sit under one. A whole-tree walk that only acts on block nodes skips
+ * their children instead of visiting every emphasis, link and tag on each
+ * keystroke. Containers (`Blockquote`, lists, `ListItem`, the `Document`) are
+ * NOT here: they hold blocks. Pinned by `__tests__/blockWalkParity.test.ts`.
+ */
+export const INLINE_ONLY_BLOCKS: ReadonlySet<string> = new Set([
+  "Paragraph",
+  "ATXHeading1",
+  "ATXHeading2",
+  "ATXHeading3",
+  "ATXHeading4",
+  "ATXHeading5",
+  "ATXHeading6",
+  "SetextHeading1",
+  "SetextHeading2",
+  "Task",
+]);
+
 /** Every GFM table range in the document. */
 function tableRanges(state: EditorState): RangeSet<Atom> {
   const ranges: Array<ReturnType<Atom["range"]>> = [];
   syntaxTree(state).iterate({
     enter: (node) => {
+      if (INLINE_ONLY_BLOCKS.has(node.name)) return false;
       if (node.name !== "Table") return undefined;
       if (node.to > node.from) ranges.push(ATOM.range(node.from, node.to));
       return false;
