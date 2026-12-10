@@ -459,6 +459,9 @@ async function main() {
 
   const shutdown = async () => {
     console.log("Shutting down…");
+    // First, while the pool is certainly still there: a close below that
+    // hangs or throws must not cost the gathered MCP usage counts.
+    await flushMcpTokenUsage().catch(() => {});
     versionCapture?.stop();
     stopBlobGc();
     stopTrashPurge();

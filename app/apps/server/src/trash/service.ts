@@ -428,17 +428,33 @@ export const PURGE_AFTER_DELETE_MS = 2_000;
 export function purgeDeletedSoon(ids: readonly string[]): void {
   if (ids.length === 0) return;
   const batch = [...ids];
+  // Only the vaults these notes were in: with no vault named, every delete
+  // anywhere on the server re-judged every vault with attachments waiting
+  // (a keyed vault nobody has open waits for its key, so it was judged again
+  // on each one). Other vaults are reached by their own deletes, their upkeep
+  // and the daily sweep.
+  const vaultsOf = async (): Promise<string[]> => {
+    const { rows } = await defaultPool.query<{ vault_id: string }>(
+      "SELECT DISTINCT vault_id FROM notes WHERE id = ANY($1::text[])",
+      [batch],
+    );
+    return rows.map((r) => r.vault_id);
+  };
+  const cleanUp = async (): Promise<void> => {
+    const vaults = await vaultsOf();
+    if (vaults.length > 0) await processAttachmentCleanup(vaults);
+  };
   const t = setTimeout(() => {
     void purgeExpiredTrash(undefined, defaultPool, batch)
-      .then((purged) => (purged.length > 0 ? processAttachmentCleanup() : 0))
+      .then((purged) => (purged.length > 0 ? cleanUp() : undefined))
       .catch((err) => console.error("[trash] purging just-deleted notes failed:", err));
   }, PURGE_AFTER_DELETE_MS);
   if (typeof t.unref === "function") t.unref();
   const late = setTimeout(() => {
     void scrubPurgedContent(batch)
       // A second chance for attachments the first pass deferred (a teammate's
-      // note edited but not yet re-indexed); the hourly sweep is the backstop.
-      .then(() => processAttachmentCleanup())
+      // note edited but not yet re-indexed); the daily sweep is the backstop.
+      .then(() => cleanUp())
       .catch((err) => console.error("[trash] scrubbing late writes failed:", err));
   }, SCRUB_AFTER_DELETE_MS);
   if (typeof late.unref === "function") late.unref();

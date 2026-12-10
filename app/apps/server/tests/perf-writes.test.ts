@@ -132,6 +132,17 @@ describe("MCP token usage is gathered and written together", () => {
     spy.mockRestore();
   });
 
+  it("a flush that fails keeps the counts for the next one", async () => {
+    const { row } = await createMcpToken(auth, "kept");
+    bumpMcpTokenUsage(row.id, 3);
+    const broken = { query: async () => Promise.reject(new Error("pool timeout")) } as unknown as typeof pool;
+    await flushMcpTokenUsage(broken);
+    bumpMcpTokenUsage(row.id, 2); // calls go on while the database is away
+    await flushMcpTokenUsage();
+    const { rows } = await pool.query("SELECT use_count FROM mcp_tokens WHERE id = $1", [row.id]);
+    expect(rows[0].use_count).toBe(5);
+  });
+
   it("an older stamp never moves last_used_at back", async () => {
     const { token, row } = await createMcpToken(auth, "clock");
     await pool.query("UPDATE mcp_tokens SET last_used_at = now() + interval '1 hour' WHERE id = $1", [row.id]);

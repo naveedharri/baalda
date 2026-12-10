@@ -150,7 +150,26 @@ export async function flushMcpTokenUsage(db: Queryable = defaultPool): Promise<v
       ],
     );
   } catch {
-    // Best effort, as the per-call writes were: a lost stamp is a display value.
+    // Keep what was not written (a busy pool, a restart of the database) for
+    // the next flush: dropped, every token's use count lost 30 s of calls for
+    // good. Merged, since calls may have been noted while the write ran.
+    for (const [id, u] of batch) {
+      const cur = pendingUse.get(id);
+      if (!cur) {
+        pendingUse.set(id, u);
+        continue;
+      }
+      if (u.usedAt != null) cur.usedAt = Math.max(cur.usedAt ?? 0, u.usedAt);
+      cur.client ??= u.client;
+      cur.count += u.count;
+    }
+    if (!usageTimer && pendingUse.size > 0) {
+      usageTimer = setTimeout(() => {
+        usageTimer = null;
+        void flushMcpTokenUsage(db);
+      }, MCP_USAGE_FLUSH_MS);
+      usageTimer.unref?.();
+    }
   }
 }
 
