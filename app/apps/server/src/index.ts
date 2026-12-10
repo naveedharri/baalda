@@ -346,8 +346,11 @@ async function main() {
     // moves no row and grants nothing — so it goes out as a meta-only frame,
     // not a structural `registry-changed` that made every subscriber recompute
     // its readable set and re-pull the whole registry per stamped doc (#262).
-    onRegistryChanged: (vaultId) =>
-      void vaultChannel.publishMetaChanged(vaultId).catch(broadcastFailed("meta-changed")),
+    // The stamped note's id lets the channel skip members who cannot read it.
+    onRegistryChanged: (vaultId, _originId, docId) =>
+      void vaultChannel
+        .publishMetaChanged(vaultId, docId ? [docId] : undefined)
+        .catch(broadcastFailed("meta-changed")),
     idleMs: config.versionIdleMs,
     // Activity-triggered daily checkpoint — no scheduler, and the freshness
     // test runs under a per-vault advisory lock so instances don't stampede.

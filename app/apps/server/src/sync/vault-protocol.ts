@@ -653,9 +653,19 @@ export function encodePubsubRegistryChanged(origins: string[] = []): Uint8Array 
 /** Last-edited stamps changed in a vault, and nothing structural. Carries no
  *  origin: the stamp is written by the sync server, which has none. An older
  *  instance decodes the unknown type as null and drops it (a stale "edited by"
- *  for the length of a rolling deploy, nothing worse). */
-export function encodePubsubMetaChanged(): Uint8Array {
-  return new Uint8Array([PS_META_CHANGED]);
+ *  for the length of a rolling deploy, nothing worse).
+ *
+ *  `docIds` names the stamped notes, so a connection that can read none of them
+ *  is not told (its listing would not change). An empty list means "unknown":
+ *  every connection hears it, exactly like the bare one-byte frame older
+ *  instances send and read (they ignore the body). */
+export function encodePubsubMetaChanged(docIds: string[] = []): Uint8Array {
+  if (docIds.length === 0) return new Uint8Array([PS_META_CHANGED]);
+  const body = enc.encode(JSON.stringify(docIds));
+  const out = new Uint8Array(1 + body.length);
+  out[0] = PS_META_CHANGED;
+  out.set(body, 1);
+  return out;
 }
 
 /** The vault's trash or shrink-event listings changed. */
@@ -748,7 +758,7 @@ export type PubsubMessage =
   | { type: "update"; docId: string; update: Uint8Array }
   | { type: "acl-changed"; users: string[] }
   | { type: "registry-changed"; origins: string[] }
-  | { type: "meta-changed" }
+  | { type: "meta-changed"; docIds?: string[] }
   | { type: "activity-changed" }
   | { type: "member-joined"; name: string }
   | { type: "org-changed"; change: OrgChange }
@@ -793,8 +803,20 @@ export function decodePubsub(bytes: Uint8Array): PubsubMessage | null {
         return { type: "registry-changed", origins: [] };
       }
     }
-    case PS_META_CHANGED:
-      return { type: "meta-changed" };
+    case PS_META_CHANGED: {
+      // No ids (the bare frame) ⇒ no `docIds`: every connection hears it.
+      if (bytes.length === 1) return { type: "meta-changed" };
+      try {
+        const parsed: unknown = JSON.parse(dec.decode(bytes.subarray(1)));
+        const docIds = Array.isArray(parsed)
+          ? parsed.filter((d): d is string => typeof d === "string")
+          : [];
+        return docIds.length > 0 ? { type: "meta-changed", docIds } : { type: "meta-changed" };
+      } catch {
+        // Unparseable id list ⇒ fall back to telling everyone.
+        return { type: "meta-changed" };
+      }
+    }
     case PS_ACTIVITY_CHANGED:
       return { type: "activity-changed" };
     case PS_MEMBER_JOINED:

@@ -160,6 +160,9 @@ export const WS_CLOSE_PROTOCOL = 4400;
 
 export const REGISTRY_COALESCE_MS = 120;
 
+/** Most stamped note ids one meta frame names; a window past it goes to everyone. */
+export const META_IDS_MAX = 500;
+
 /** Most docs one `ready.behind` names — the same bound `ready.empty` uses. */
 export const BEHIND_CAP = 2000;
 
@@ -214,7 +217,10 @@ export class VaultChannel {
   /** Pending last-edited-stamp and Activity broadcasts, per vault. Same
    *  coalescing window as the registry: a returning device pushing 40 notes
    *  stamps 40 rows inside a second, and that is one announcement. */
-  private readonly pendingMeta = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly pendingMeta = new Map<
+    string,
+    { timer: ReturnType<typeof setTimeout>; docIds: Set<string>; anonymous: boolean }
+  >();
   private readonly pendingActivity = new Map<string, ReturnType<typeof setTimeout>>();
   /**
    * One memo per delivered pubsub message. Both pubsub implementations hand the
@@ -320,8 +326,46 @@ export class VaultChannel {
    * readable set is left alone and the client is told it may fold the stamp into
    * a throttled pull.
    */
-  async publishMetaChanged(vaultId: string): Promise<void> {
-    this.publishCoalesced(this.pendingMeta, vaultId, encodePubsubMetaChanged);
+  async publishMetaChanged(vaultId: string, docIds?: string[]): Promise<void> {
+    // The stamped notes ride along so a connection that reads none of them is
+    // not sent a frame (it answered with a whole notes listing that could not
+    // change). A window that folds in any announcement without ids, or more ids
+    // than one frame should carry, goes to everyone, as before.
+    const named = docIds && docIds.length > 0 ? docIds : null;
+    if (this.registryCoalesceMs <= 0) {
+      this.sendMeta(vaultId, named ?? []);
+      return;
+    }
+    const pending = this.pendingMeta.get(vaultId);
+    if (pending) {
+      if (!named) pending.anonymous = true;
+      else if (!pending.anonymous) {
+        for (const id of named) pending.docIds.add(id);
+        if (pending.docIds.size > META_IDS_MAX) pending.anonymous = true;
+      }
+      return;
+    }
+    const entry = {
+      timer: setTimeout(() => this.flushMeta(vaultId), this.registryCoalesceMs),
+      docIds: new Set<string>(named ?? []),
+      anonymous: !named || named.length > META_IDS_MAX,
+    };
+    entry.timer.unref?.();
+    this.pendingMeta.set(vaultId, entry);
+  }
+
+  private flushMeta(vaultId: string): void {
+    const entry = this.pendingMeta.get(vaultId);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    this.pendingMeta.delete(vaultId);
+    this.sendMeta(vaultId, entry.anonymous ? [] : [...entry.docIds]);
+  }
+
+  private sendMeta(vaultId: string, docIds: string[]): void {
+    void this.pubsub
+      .publish(vaultTopic(vaultId), encodePubsubMetaChanged(docIds))
+      .catch((err) => console.error("Vault channel publish failed:", err));
   }
 
   /**
@@ -368,17 +412,13 @@ export class VaultChannel {
       if (entry) clearTimeout(entry.timer);
       this.flushRegistry(vaultId);
     }
-    for (const [pending, encode] of [
-      [this.pendingMeta, encodePubsubMetaChanged],
-      [this.pendingActivity, encodePubsubActivityChanged],
-    ] as const) {
-      for (const [vaultId, timer] of [...pending]) {
-        clearTimeout(timer);
-        pending.delete(vaultId);
-        void this.pubsub
-          .publish(vaultTopic(vaultId), encode())
-          .catch((err) => console.error("Vault channel publish failed:", err));
-      }
+    for (const vaultId of [...this.pendingMeta.keys()]) this.flushMeta(vaultId);
+    for (const [vaultId, timer] of [...this.pendingActivity]) {
+      clearTimeout(timer);
+      this.pendingActivity.delete(vaultId);
+      void this.pubsub
+        .publish(vaultTopic(vaultId), encodePubsubActivityChanged())
+        .catch((err) => console.error("Vault channel publish failed:", err));
     }
   }
 
@@ -1457,8 +1497,21 @@ class VaultConnection {
       // A stamp moves no row and grants nothing, so the readable set is NOT
       // recomputed — that recompute, times every subscriber, times every
       // stamped doc, was the bulk of what one returning device cost the vault.
-      // Every subscriber hears it (the stamp has no origin to skip), and a
-      // current client folds it into a throttled pull (#262).
+      // A current client folds it into a throttled pull (#262). The stamp has
+      // no origin to skip; a frame that names its notes skips a connection
+      // that can read none of them (its listing cannot change). Without ids
+      // (an older instance, a mixed or oversized window), before the first
+      // ACL read, or while a refresh is still landing (a note just created or
+      // shared may not be in `readable` yet), everyone hears it as before.
+      if (
+        msg.docIds &&
+        msg.docIds.length > 0 &&
+        this.aclLoaded &&
+        this.aclRefreshApplied >= this.aclRefreshStarted &&
+        !msg.docIds.some((id) => this.readable.has(id))
+      ) {
+        return;
+      }
       this.send({ t: "registry", meta: true });
       return;
     }
