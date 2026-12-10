@@ -396,7 +396,7 @@ describe("team skills", () => {
     await json(req(admin, "DELETE", `/orgs/${orgId}/skills/${c.id}`));
 
     const m = (await json(req(member, "GET", "/skills/manifest"))).body;
-    expect(typeof m.serverTime).toBe("string");
+    expect(m.serverTime).toBeUndefined(); // a changing field would defeat the 304
     expect(m.orgs.map((o: any) => [o.orgName, o.role, o.orgSlug])).toEqual([
       ["Empty Team", "member", "empty-team"],
       ["Skills Team", "member", "skills-team"],

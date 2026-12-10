@@ -88,6 +88,38 @@ describe("not modified", () => {
     expect(res.status).not.toBe(304);
   });
 
+  it("the skills list a desktop asks for every few minutes answers 304 when nothing changed", async () => {
+    const first = await get(owner, "/api/skills/manifest");
+    expect(first.status).toBe(200);
+    const tag = first.headers.get("etag")!;
+    await new Promise((r) => setTimeout(r, 20)); // a later moment: no clock in the answer
+    const again = await get(owner, "/api/skills/manifest", tag);
+    expect(again.status).toBe(304);
+  });
+
+  it("saved versions, keys and link tokens are never left in the webview's cache", async () => {
+    const { rows } = await pool.query<{ id: string }>("SELECT id FROM notes WHERE vault_id = $1 LIMIT 1", [vault]);
+    for (const path of [
+      `/api/notes/${rows[0].id}/versions`,
+      "/api/me/keys",
+      "/api/me/devices/pending",
+      `/api/vaults/${vault}/keys/mine`,
+      `/api/notes/${rows[0].id}/public-link`,
+    ]) {
+      const res = await get(owner, path, "*");
+      expect(res.status, path).not.toBe(304);
+      expect(res.headers.get("etag"), path).toBeNull();
+      if (res.status === 200) expect(res.headers.get("cache-control"), path).toBe("no-store");
+    }
+    // The listings still are.
+    expect((await get(owner, `/api/notes?vaultId=${vault}`)).headers.get("etag")).toMatch(/^W\/"/);
+  });
+
+  it("lets the app read Retry-After", async () => {
+    const res = await get(owner, `/api/notes?vaultId=${vault}`);
+    expect(res.headers.get("access-control-expose-headers")?.toLowerCase()).toContain("retry-after");
+  });
+
   it("errors and non-JSON answers are left alone", async () => {
     const res = await get(owner, `/api/notes?vaultId=no-such-vault`, "*");
     expect(res.status).not.toBe(304);

@@ -23,6 +23,22 @@ import { inc } from "../metrics/sync-metrics.js";
  * fails), dropping only the body's own.
  */
 
+/**
+ * Answers the webview must not keep. An ETag with `no-cache` is what lets the
+ * webview store a body in its cache folder on disk, and before this layer
+ * nothing under /api was stored there at all. That is fine for listings (the
+ * same names are on disk as files), but not for a note's saved versions (text
+ * that stays after the note is deleted or access is removed: "deleted means
+ * deleted") or for key material and link tokens. These get `no-store` and no
+ * ETag, exactly as if this layer did not exist; they are small or rare, so
+ * nothing worth saving is lost.
+ */
+const KEPT_OFF_DISK = /\/(versions|recovery|trash-content|public-link|keys|devices|tokens|consents)(\/|$)/;
+
+export function keptOffDisk(path: string): boolean {
+  return KEPT_OFF_DISK.test(path);
+}
+
 /** Bodies above this are passed through untouched (hashing them is not worth it). */
 export const NOT_MODIFIED_MAX_BYTES = 8 * 1024 * 1024;
 
@@ -47,6 +63,10 @@ export function notModified(): MiddlewareHandler {
     await next();
     if (c.req.method !== "GET" || c.res.status !== 200) return;
     if (excluded(c.req.path)) return;
+    if (keptOffDisk(c.req.path)) {
+      if (!c.res.headers.has("cache-control")) c.header("Cache-Control", "no-store");
+      return;
+    }
     const res = c.res;
     const type = res.headers.get("content-type") ?? "";
     if (!type.includes("application/json")) return;

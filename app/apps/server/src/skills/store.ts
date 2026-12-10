@@ -655,7 +655,9 @@ export async function skillsManifest(userId: string): Promise<SkillsManifest> {
       source: s.source ?? null,
     });
   }
-  return { serverTime: new Date().toISOString(), orgs: out };
+  // No server time in the answer: no desktop ever read it, and a field that
+  // changes on every call made every 2-minute poll a full 200 instead of a 304.
+  return { orgs: out };
 }
 
 // ---- MCP reads (published only) ----

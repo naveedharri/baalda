@@ -323,6 +323,9 @@ export function createApp(given: AppDeps): Hono {
         "X-Baalda-Docs",
         "X-Baalda-Bytes",
         "ETag",
+        // "Server busy, try again in N seconds": without this the webview hides
+        // it and the app falls back to its own, shorter, waits.
+        "Retry-After",
       ],
       // Lets the webview reuse a preflight instead of sending an OPTIONS before
       // every call: without it half of all requests were preflights. Browsers
