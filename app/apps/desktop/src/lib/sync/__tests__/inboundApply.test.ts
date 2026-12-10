@@ -30,10 +30,17 @@ vi.mock("../../ipc", () => ({
 }));
 vi.mock("../../vault/seed", () => ({ seedWelcomeContent: vi.fn(async () => {}) }));
 
-import { ACCESS_CHECK_MAX, type ApiClient } from "../../api";
+import { ACCESS_CHECK_MAX, ApiError, type ApiClient } from "../../api";
 import * as ipc from "../../ipc";
 import type { TreeNode } from "../../ipc";
-import { CHANGED_ON_DISK, OWN_DELETE_TTL_MS, OWN_REMOVAL_TTL_MS, VaultRegistry, type InboundHost } from "../registry";
+import {
+  CHANGED_ON_DISK,
+  OWN_DELETE_TTL_MS,
+  OWN_REMOVAL_TTL_MS,
+  VaultRegistry,
+  setAccessCheckRetryDelaysForTests,
+  type InboundHost,
+} from "../registry";
 import { sha256Hex } from "../../bridge/adapter";
 import { reconcileReport } from "../reconcileReport";
 
@@ -237,7 +244,7 @@ interface ServerState {
   /** Answer this many access-check calls, then throw — the partial-answer case. */
   accessCheckFailAfter?: number;
   /** Per-call answers, consumed in order before `accessCheck` applies. */
-  accessCheckSeq?: Array<"confirm" | "grant">;
+  accessCheckSeq?: Array<"confirm" | "grant" | "busy">;
 }
 
 function fakeApi(state: ServerState) {
@@ -270,6 +277,8 @@ function fakeApi(state: ServerState) {
     accessCheck: vi.fn(async (_vaultId: string, docIds: string[]) => {
       const mode = state.accessCheckSeq?.shift() ?? state.accessCheck ?? "confirm";
       if (mode === "fail") throw new Error("network down");
+      // The server's load gate: "not now", not "no".
+      if (mode === "busy") throw new ApiError(503, "The server is busy. Try again shortly");
       // The real route answers 400 above `ACCESS_CHECK_MAX`, and the client reads
       // a 400 as "no answer" — so a fake that silently accepted any size would
       // hide exactly the bug this models.
@@ -2035,7 +2044,7 @@ describe("whole-vault Private reaches the member's disk", () => {
       /** Half the notes in a nested `Docs/Guides` subfolder. */
       nested?: boolean;
       /** Per-call answers of the resolver, consumed in order. */
-      accessCheckSeq?: Array<"confirm" | "grant">;
+      accessCheckSeq?: Array<"confirm" | "grant" | "busy">;
       /** Access changes again once this many files have left the disk. */
       signalAfterDeletes?: number;
       /** Notes in the vault (default {@link N}); past 64 a removal runs in chunks. */
@@ -2311,6 +2320,33 @@ describe("whole-vault Private reaches the member's disk", () => {
     expect(
       r.reg.failures().some((f) => f.reason.includes("could not confirm the access change")),
     ).toBe(true);
+  });
+
+  it("asks again when the second opinion is 'server busy', then removes", async () => {
+    setAccessCheckRetryDelaysForTests([1, 1, 1]);
+    try {
+      const r = await afterPrivate(true, { accessCheckSeq: ["busy", "busy", "confirm"] });
+      expect(vi.mocked(r.api.accessCheck)).toHaveBeenCalledTimes(3);
+      expect(r.disk.notes.size).toBe(0);
+      expect(r.reg.failures()).toEqual([]);
+    } finally {
+      setAccessCheckRetryDelaysForTests(null);
+    }
+  });
+
+  it("still removes nothing when 'server busy' never ends, or the answer after it is a grant", async () => {
+    setAccessCheckRetryDelaysForTests([1, 1, 1]);
+    try {
+      const r = await afterPrivate(true, { accessCheckSeq: ["busy", "busy", "busy", "busy"] });
+      expect(vi.mocked(r.api.accessCheck)).toHaveBeenCalledTimes(4);
+      expect(r.disk.notes.size).toBe(N);
+      expect(r.disk.deleted).toEqual([]);
+      const g = await afterPrivate(true, { accessCheckSeq: ["busy", "grant"] });
+      expect(g.disk.notes.size).toBe(N);
+      expect(g.disk.deleted).toEqual([]);
+    } finally {
+      setAccessCheckRetryDelaysForTests(null);
+    }
   });
 
   it("removes every revoked file outright, unseen work included (D7)", async () => {
@@ -3115,7 +3151,7 @@ describe("a revoked note leaves the vault unless this device proves unsent edits
     noDiskBase?: boolean;
     indexId?: string;
     copyFails?: boolean;
-    accessCheckSeq?: Array<"confirm" | "grant">;
+    accessCheckSeq?: Array<"confirm" | "grant" | "busy">;
     accessCheck?: "confirm" | "grant" | "fail";
     /** The file was edited on disk after the doc last agreed with it. */
     fileAhead?: boolean;

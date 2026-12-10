@@ -130,6 +130,13 @@ import { isHeldCreateCode } from "./createRefusals";
 import { isSafeTreeBinaryRelPath } from "./attachments";
 import { NOT_CREATOR_DETAIL, NOT_CREATOR_MESSAGE, isNotCreatorCode, notCreatorCodeOf } from "./deletePolicy";
 import { vaultScopes, type VaultScope, type VaultScopeSource } from "./vaultScope";
+import { isTransientEnableFailure } from "./enableRetry";
+
+/** Waits before re-asking an access check the server did not answer (2, 5, 10 s). */
+let accessCheckRetryDelaysMs: number[] = [2_000, 5_000, 10_000];
+export function setAccessCheckRetryDelaysForTests(ms: number[] | null): void {
+  accessCheckRetryDelaysMs = ms ?? [2_000, 5_000, 10_000];
+}
 
 export interface DocMapping {
   vaultId: string;
@@ -3146,7 +3153,7 @@ export class VaultRegistry {
 
   private async confirmRevocations(vaultId: string, plan: InboundPlan): Promise<void> {
     const asked = new Set(plan.needsAccessCheck);
-    let confirmed: Set<string>;
+    let confirmed = new Set<string>();
     try {
       // Chunked, because the route refuses more than `ACCESS_CHECK_MAX` ids with
       // a 400 — and a 400 reads here as "no answer", so one oversized request
@@ -3156,14 +3163,29 @@ export class VaultRegistry {
       // A throw on ANY slice fails the WHOLE group, not just that slice: the
       // answers are corroboration for one decision, and acting on the half we
       // happened to get back would delete files on a partial second opinion.
-      confirmed = new Set<string>();
-      const ids = [...asked];
-      for (let i = 0; i < ids.length; i += ACCESS_CHECK_MAX) {
-        const slice = ids.slice(i, i + ACCESS_CHECK_MAX);
-        for (const docId of await this.api.accessCheck(vaultId, slice)) {
-          confirmed.add(docId);
+      // A check the server answered "not now" (503 `server_busy`, a restart, a
+      // timeout) is asked again a few times within this pass: leaving the group
+      // was safe, but nothing asked again until the next access change, so the
+      // files stayed with someone who had lost access (2026-12-10 five-app test).
+      for (let attempt = 0; ; attempt++) {
+        try {
+          confirmed = new Set<string>();
+          const ids = [...asked];
+          for (let i = 0; i < ids.length; i += ACCESS_CHECK_MAX) {
+            const slice = ids.slice(i, i + ACCESS_CHECK_MAX);
+            for (const docId of await this.api.accessCheck(vaultId, slice)) {
+              confirmed.add(docId);
+            }
+            if (this.stopRun()) throw new Error("vault changed during the access check");
+          }
+          break;
+        } catch (e) {
+          const wait = accessCheckRetryDelaysMs[attempt];
+          if (wait === undefined || !isTransientEnableFailure(e) || this.stopRun()) throw e;
+          console.warn(`[sync] access check not answered (${reasonOf(e)}); asking again in ${Math.round(wait / 1000)} s`);
+          await new Promise((r) => setTimeout(r, wait));
+          if (this.stopRun()) throw e;
         }
-        if (this.stopRun()) throw new Error("vault changed during the access check");
       }
     } catch (e) {
       for (const t of plan.trash) {
