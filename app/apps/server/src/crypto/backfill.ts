@@ -1334,7 +1334,9 @@ async function drainUpkeep(): Promise<void> {
         console.error(`[backfill] vault ${vaultId} failed:`, err);
         more = true;
       }
-      if (more) upkeepIdleAt.delete(vaultId);
+      // "Nothing left" counts only while the key is still held: a run that
+      // stopped because the key went away has work it could not look at.
+      if (more || !vaultKeyCache.has(vaultId)) upkeepIdleAt.delete(vaultId);
       else upkeepIdleAt.set(vaultId, Date.now());
       if (vaultKeyCache.has(vaultId)) scheduleVaultUpkeep(vaultId, more ? MAINTAIN_BUSY_MS : MAINTAIN_IDLE_MS);
     }
