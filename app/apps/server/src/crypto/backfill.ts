@@ -1270,6 +1270,23 @@ export const MAINTAIN_BUSY_MS = BACKFILL_TICK_MS;
 export const MAINTAIN_IDLE_MS = 60 * 60_000;
 
 const upkeep = new Map<string, { at: number; timer: ReturnType<typeof setTimeout> }>();
+/**
+ * When each vault's last upkeep ended with nothing left to do. Every vault
+ * channel connect is a key arrival, and each one used to book a full run a
+ * minute later: a vault whose members come and go all day was looked over
+ * after every connect, finding nothing each time (about fifteen statements,
+ * two of them counting the vault's whole search index). A key arriving within
+ * the hour of such a run leaves the next look where the hourly booking has
+ * it; new work books itself (search changes, notes deferred without a key).
+ */
+const upkeepIdleAt = new Map<string, number>();
+
+/** When the first upkeep after a key arrival is due (exported for tests). */
+export function firstUpkeepDelayMs(vaultId: string, now = Date.now()): number {
+  const idleAt = upkeepIdleAt.get(vaultId);
+  if (idleAt === undefined) return MAINTAIN_FIRST_MS;
+  return Math.max(MAINTAIN_FIRST_MS, idleAt + MAINTAIN_IDLE_MS - now);
+}
 const upkeepQueue: string[] = [];
 let upkeepRunning = false;
 const searchChanges = new Map<string, number>();
@@ -1317,6 +1334,8 @@ async function drainUpkeep(): Promise<void> {
         console.error(`[backfill] vault ${vaultId} failed:`, err);
         more = true;
       }
+      if (more) upkeepIdleAt.delete(vaultId);
+      else upkeepIdleAt.set(vaultId, Date.now());
       if (vaultKeyCache.has(vaultId)) scheduleVaultUpkeep(vaultId, more ? MAINTAIN_BUSY_MS : MAINTAIN_IDLE_MS);
     }
   } finally {
@@ -1395,7 +1414,7 @@ export function startCryptoBackfill(): void {
   // vault's upkeep.
   unsubscribeAcquire = vaultKeyCache.onAcquire((vaultId) => {
     void kickVaultBackfill(vaultId);
-    scheduleVaultUpkeep(vaultId, MAINTAIN_FIRST_MS);
+    scheduleVaultUpkeep(vaultId, firstUpkeepDelayMs(vaultId));
   });
   timer = true;
 }
@@ -1405,6 +1424,7 @@ export function stopCryptoBackfill(): void {
   stopping = true;
   for (const { timer: t } of upkeep.values()) clearTimeout(t);
   upkeep.clear();
+  upkeepIdleAt.clear();
   upkeepQueue.length = 0;
   searchChanges.clear();
   setIndexDeferredHook(null);

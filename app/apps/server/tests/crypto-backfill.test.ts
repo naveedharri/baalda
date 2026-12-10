@@ -12,6 +12,7 @@ import {
   backfillTick,
   backfillVault,
   catchUpIndex,
+  firstUpkeepDelayMs,
   encryptionStatus,
   kickVaultBackfill,
   MAINTAIN_BUSY_MS,
@@ -487,6 +488,28 @@ describe("per-vault upkeep schedule (no global timer)", () => {
     await vi.waitFor(() => expect(near(upkeepDueIn(vaultId), MAINTAIN_IDLE_MS)).toBe(true), { timeout: 30_000, interval: 50 });
     await upkeepIdle();
     expect((await encryptionStatus(vaultId)).total).toBe(0);
+  });
+
+  it("a member connecting after a run that found nothing does not bring the next run forward", async () => {
+    const { vaultId } = await plaintextVault(1);
+    const c = await keyQuietly(vaultId);
+    scheduleVaultUpkeep(vaultId, 0);
+    await vi.waitFor(() => expect(near(upkeepDueIn(vaultId), MAINTAIN_IDLE_MS)).toBe(true), { timeout: 30_000, interval: 50 });
+    await upkeepIdle();
+    for (let i = 0; i < 5; i++) {
+      // Five teammates open the app (or one laptop wakes five times).
+      const release = vaultKeyCache.acquire(vaultId, c.key, 1);
+      await new Promise((r) => setTimeout(r, 0));
+      release();
+    }
+    expect(near(upkeepDueIn(vaultId), MAINTAIN_IDLE_MS)).toBe(true);
+    expect(firstUpkeepDelayMs(vaultId)).toBeGreaterThan(MAINTAIN_IDLE_MS - 60_000);
+    // An hour after that run a key arrival is a minute away again.
+    expect(firstUpkeepDelayMs(vaultId, Date.now() + MAINTAIN_IDLE_MS)).toBe(MAINTAIN_FIRST_MS);
+    // New work still books itself at once.
+    for (let i = 0; i < COLUMN_DELTA_ROWS; i++) searchRowsChanged(vaultId);
+    await vi.waitFor(() => expect(near(upkeepDueIn(vaultId), MAINTAIN_IDLE_MS)).toBe(true), { timeout: 20_000, interval: 50 });
+    await upkeepIdle();
   });
 
   it("search changes top the index up within ten minutes, or at once after a batch of them", async () => {
