@@ -93,6 +93,9 @@ beforeEach(() => {
 
 describe("SyncManager — a failed pull is retried", () => {
   it("asks again by itself after 'server busy', backing off, and stops once a pull works", async () => {
+    // The waits are somewhere between half and the whole of 5 s, 10 s, 20 s;
+    // pinned to the whole here so the steps below land between them.
+    const random = vi.spyOn(Math, "random").mockReturnValue(1);
     const sm = await enabled();
     let fail = true;
     fakeRegistry.pull.mockReset().mockImplementation(async () => {
@@ -102,7 +105,7 @@ describe("SyncManager — a failed pull is retried", () => {
     sm.handleRegistryChanged("registry-frame");
     await vi.advanceTimersByTimeAsync(3_000);
     expect(fakeRegistry.pull.mock.calls.length).toBe(1);
-    // No frame, no file change: the retry alone asks (5 s, 10 s ±20%).
+    // No frame, no file change: the retry alone asks (5 s, then 10 s).
     await vi.advanceTimersByTimeAsync(7_000);
     expect(fakeRegistry.pull.mock.calls.length).toBe(2);
     await vi.advanceTimersByTimeAsync(13_000);
@@ -114,6 +117,7 @@ describe("SyncManager — a failed pull is retried", () => {
     expect(fakeRegistry.pull.mock.calls.length).toBe(4);
     sm.disable();
     vi.useRealTimers();
+    random.mockRestore();
   });
 
   it("does not retry a refusal, and a retry never outlives the session", async () => {

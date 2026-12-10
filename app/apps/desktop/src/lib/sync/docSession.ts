@@ -11,6 +11,7 @@
 // the bridge's normal seed-from-file (pure local-first).
 
 import { enableRetryDelayMs, isTransientEnableFailure } from "./enableRetry";
+import { localBatchRetryDelayMs } from "./localChangeRetry";
 import { markAccessTreeStale } from "../accessTreeStale";
 import { isAttachmentWanted, onAttachmentWanted } from "../attachmentArrivals";
 import type { VaultAppearanceSettings } from "../appearanceSettings";
@@ -35,7 +36,7 @@ import {
   type SessionInfo,
 } from "../api";
 import * as ipc from "../ipc";
-import { runClosedAppEdits } from "./closedAppEdits";
+import { runClosedAppEdits, runUntilAnswered } from "./closedAppEdits";
 import { hintUpdateAvailable } from "../updateHint";
 import { isNoteExt } from "../formats";
 import { markOnce } from "../perf";
@@ -875,6 +876,8 @@ export class SyncManager implements InboundHost {
   private localDrainWaiters: Array<() => void> = [];
   /** The closed-app edits pass ran for this vault open (#284). */
   private closedEditsScanned = false;
+  /** Batches of local changes the server failed in a row (localChangeRetry.ts). */
+  private localBatchFailedRounds = 0;
   /** The editor's lock view, supplied by the store (#284). */
   private readOnlyPathCheck?: () => Promise<(relPath: string) => boolean>;
   private localChangeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2127,7 +2130,11 @@ export class SyncManager implements InboundHost {
   private async scanClosedAppEdits(scope: VaultScope): Promise<void> {
     if (this.closedEditsScanned || this.rootMissing) return;
     this.closedEditsScanned = true;
-    await this.closedEditsPass(scope);
+    // Until it was answered: one refused request used to end it for the session.
+    await runUntilAnswered(() => this.closedEditsPass(scope), {
+      isCurrent: () => scope.isCurrent() && this.enabled,
+      wait: (attempt) => new Promise((resolve) => setTimeout(resolve, enableRetryDelayMs(attempt))),
+    });
   }
 
   /** Registered folders still on disk that a `tree` event named: their files
@@ -2162,8 +2169,13 @@ export class SyncManager implements InboundHost {
     await this.closedEditsPass(scope, under);
   }
 
-  private async closedEditsPass(scope: VaultScope, only?: (relPath: string) => boolean): Promise<void> {
+  /** Resolves false when the pass stopped without an answer (run it again). */
+  private async closedEditsPass(scope: VaultScope, only?: (relPath: string) => boolean): Promise<boolean> {
+    let answered = true;
     const result = await runClosedAppEdits({
+      onUnanswered: () => {
+        answered = false;
+      },
       isLive: () => this.liveSince != null,
       isCurrent: () => scope.isCurrent() && this.enabled,
       mappedNotes: () => (only ? this.registry.mappedNotes().filter((n) => only(n.relPath)) : this.registry.mappedNotes()),
@@ -2200,6 +2212,7 @@ export class SyncManager implements InboundHost {
       if (only) console.info(`[sync] ${result.queued} notes under a folder changed on disk are going out`);
       else this.note("info", "closed-app-edits-done", `Queued ${result.queued} notes edited while closed`);
     }
+    return answered;
   }
 
   /**
@@ -4845,8 +4858,15 @@ export class SyncManager implements InboundHost {
       // is a leftover, not a failure: the per-doc pull still has to determine
       // whether there is any unsendable local edit at all.
       const retryable = result.failures.filter((f) => !f.permanent);
-      if (retryable.length > 0) {
-        requeue(retryable.map((f) => ({ docId: f.docId, relPath: f.relPath })));
+      if (retryable.length > 0 && scope.isCurrent()) {
+        // Backing off, not every 2 s: see localChangeRetry.ts.
+        for (const f of retryable) {
+          if (!this.localChanges.has(f.docId)) this.localChanges.set(f.docId, f.relPath);
+        }
+        if (this.channelDown) this.localChangesAwaitChannel = true;
+        else this.armLocalChangeDrain(scope, localBatchRetryDelayMs(this.localBatchFailedRounds++));
+      } else if (retryable.length === 0) {
+        this.localBatchFailedRounds = 0;
       }
 
       pending = this.batchLeftovers(result, notes);
@@ -8318,6 +8338,7 @@ export class SyncManager implements InboundHost {
     this.closedChangesChecked = false;
     this.closedChangesNotice = false;
     this.closedEditsScanned = false;
+    this.localBatchFailedRounds = 0;
     this.settleLocalDrainWaiters();
     this.emitStructureNotice();
     // The next vault starts un-live: its own reconcile + channel decide.
@@ -8876,7 +8897,12 @@ export class SyncManager implements InboundHost {
           return;
         }
         this.handleRegistryChanged("registry-frame");
-        this.notifyActivityChanged(scope);
+        // No Activity refetch here: its listings (shrink events, paused sync,
+        // invitation dates) do not move with a create, rename, move or delete,
+        // and the server sends its own `activity` frame when they do. Before,
+        // every structural change cost every member's app three requests, one
+        // of them rebuilding the vault's readable set (the Trash it was for is
+        // gone).
         // A teammate may be waiting for the vault key. Throttled: every
         // structural change in a busy vault used to cost each app four requests.
         vaultKeysFrameNudge();

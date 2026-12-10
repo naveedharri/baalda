@@ -629,7 +629,7 @@ describe("a live import — the local-change drain", () => {
 
   /** Past the debounce, every retry backoff and the requeue's retry window. */
   async function settleRetries() {
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 40; i++) {
       await vi.advanceTimersByTimeAsync(500);
       await flush();
     }
@@ -659,6 +659,35 @@ describe("a live import — the local-change drain", () => {
         .sort(),
     );
     expect(connects.order).toEqual([]);
+    vi.useRealTimers();
+  });
+
+  it("a teammate's structural change does not refetch Activity; the server's own notice does", async () => {
+    const sm = new SyncManager();
+    await liveVault(sm);
+    const heard = vi.fn();
+    sm.setActivityChangedListener(heard);
+    engineHooks.opts?.onRegistryChanged?.(false);
+    engineHooks.opts?.onRegistryChanged?.(true);
+    await flush();
+    expect(heard).not.toHaveBeenCalled();
+    engineHooks.opts?.onActivityChanged?.();
+    expect(heard).toHaveBeenCalledTimes(1);
+  });
+
+  it("a batch the server keeps failing is sent again later and later, not every 2 s", async () => {
+    vi.useFakeTimers();
+    const sm = new SyncManager();
+    await liveVault(sm);
+    apiHooks.failAttempts = 6; // two whole rounds fail (three attempts each)
+    await externalEdits(sm, true);
+    await settleRetries(); // 20 s: the first retry (15 s after the failure) ran and failed too
+    expect(apiHooks.failAttempts).toBe(0);
+    expect(apiHooks.pushes).toEqual([]);
+    await settleRetries(); // 40 s: the second retry waits 30 s after the first, so not yet
+    expect(apiHooks.pushes).toEqual([]);
+    await settleRetries(); // 60 s
+    expect(apiHooks.pushes).toHaveLength(1);
     vi.useRealTimers();
   });
 

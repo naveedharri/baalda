@@ -5,6 +5,7 @@ import {
   CLOSED_EDIT_CHUNK,
   EMPTY_SHA256,
   runClosedAppEdits,
+  runUntilAnswered,
   type ClosedAppEditsDeps,
   type DiskDrift,
 } from "../closedAppEdits";
@@ -302,5 +303,63 @@ describe("closed-app edit ingest merges with server edits (#284)", () => {
     expect(merged.split("local line").length - 1).toBe(1);
     expect(merged.split("server line").length - 1).toBe(1);
     expect(merged.split("first line").length - 1).toBe(1);
+  });
+});
+
+describe("runUntilAnswered", () => {
+  it("runs the pass again after an unanswered try, backing off, and stops once answered", async () => {
+    const waits: number[] = [];
+    let calls = 0;
+    const done = await runUntilAnswered(
+      async () => {
+        calls++;
+        if (calls === 2) throw new Error("listing failed");
+        return calls >= 4;
+      },
+      { isCurrent: () => true, wait: async (attempt) => void waits.push(attempt) },
+    );
+    expect(done).toBe(true);
+    expect(calls).toBe(4);
+    expect(waits).toEqual([0, 1, 2]);
+  });
+
+  it("an answered first try waits for nothing", async () => {
+    const waits: number[] = [];
+    expect(await runUntilAnswered(async () => true, { isCurrent: () => true, wait: async (a) => void waits.push(a) })).toBe(true);
+    expect(waits).toEqual([]);
+  });
+
+  it("gives up after the cap, and at once when the vault was left", async () => {
+    let calls = 0;
+    expect(await runUntilAnswered(async () => (calls++, false), { isCurrent: () => true, wait: async () => {}, maxRetries: 3 })).toBe(false);
+    expect(calls).toBe(4);
+    calls = 0;
+    expect(await runUntilAnswered(async () => (calls++, false), { isCurrent: () => false, wait: async () => {} })).toBe(false);
+    expect(calls).toBe(1);
+  });
+
+  it("the pass says so when the lock view could not be read", async () => {
+    let unanswered = 0;
+    const out = await runClosedAppEdits({
+      isLive: () => true,
+      isCurrent: () => true,
+      mappedNotes: () => [{ docId: "d1", relPath: "a.md" }],
+      listDrift: async () => [{ docId: "d1", path: "a.md", sha256: "changed" }],
+      openDocId: () => null,
+      isPermanentFailure: () => false,
+      pathForDocId: () => "a.md",
+      readOnlyPaths: async () => {
+        throw new Error("503");
+      },
+      canEdit: async () => true,
+      docText: async () => "doc",
+      fileText: async () => "file",
+      recordBase: async () => {},
+      enqueue: () => {},
+      waitForDrain: async () => {},
+      onUnanswered: () => unanswered++,
+    });
+    expect(out).toBeNull();
+    expect(unanswered).toBe(1);
   });
 });

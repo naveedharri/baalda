@@ -43,7 +43,14 @@ export function useLiveInvitations(): void {
 
   useEffect(() => {
     if (!signedIn) return;
-    const onFocus = () => void useStore.getState().refreshUserInvitations();
+    // At most once a minute: switching windows back and forth used to ask each time.
+    let last = 0;
+    const onFocus = () => {
+      const now = Date.now();
+      if (now - last < INVITATION_POLL_MS) return;
+      last = now;
+      void useStore.getState().refreshUserInvitations();
+    };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [signedIn]);

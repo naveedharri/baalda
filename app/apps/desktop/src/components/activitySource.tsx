@@ -553,7 +553,12 @@ export function ActivityHost(): null {
       if (document.visibilityState === "visible") request();
     };
     syncManager.setActivityChangedListener(whenVisible);
-    const id = window.setInterval(whenVisible, REFRESH_INTERVAL_MS);
+    // The safety net runs only for the window in use: an app left open behind
+    // other windows used to ask three listings every ten minutes all day, and
+    // coming back to it refetches anyway (the focus listener below).
+    const id = window.setInterval(() => {
+      if (document.hasFocus()) whenVisible();
+    }, REFRESH_INTERVAL_MS);
     document.addEventListener("visibilitychange", whenVisible);
     window.addEventListener("focus", whenVisible);
     return () => {
