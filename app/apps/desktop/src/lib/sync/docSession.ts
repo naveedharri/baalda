@@ -728,6 +728,8 @@ export class SyncManager implements InboundHost {
   private binaryDeletes: BinaryDeleteQueue | null = null;
   /** The vault generation everything below belongs to; null while disabled. */
   private scope: VaultScope | null = null;
+  /** One per `enable` call; tells a replaced attempt from one merely turned off. */
+  private enableAttempt = 0;
 
   // Vault-wide background sync (spec 05): the engine (one WS to /vault-sync)
   // feeds the store, which keeps every authorized doc current on disk without
@@ -6792,6 +6794,9 @@ export class SyncManager implements InboundHost {
       onPrimed?: () => void;
     },
   ): Promise<{ ok: boolean; reason?: string; seeded?: boolean; scope?: VaultScope; retryable?: boolean; superseded?: boolean }> {
+    // Counted before anything else: a failure reads as replaced only when a
+    // NEWER enable began, never when sync was simply turned off meanwhile.
+    const attempt = ++this.enableAttempt;
     if (!session.activeOrganizationId) {
       this.disable();
       return { ok: false, reason: "no active organization" };
@@ -7046,19 +7051,24 @@ export class SyncManager implements InboundHost {
       }
       return { ok: true, seeded, scope };
     } catch (e) {
-      // Read before `disable`: another enable (or a teardown) took over while
-      // this one was still waiting on the server. Its late failure says nothing
-      // about the session running now, so the store must neither turn sync off
-      // for it nor run the enable again (which would tear that session down).
-      const superseded = !scope.isCurrent();
-      if (!superseded) this.disable();
+      // Read before `disable`. A NEWER enable began while this one was still
+      // waiting on the server: its late failure says nothing about the session
+      // running now, so the store must neither turn sync off for it nor run
+      // the enable again (which would tear that session down).
+      const superseded = attempt !== this.enableAttempt;
+      // Sync was turned off meanwhile (sign-out, a server switch, leaving the
+      // vault) and nothing replaced it: this is a plain failure the store
+      // records as "off", but nothing of this attempt is left to tear down and
+      // it must not come back by itself.
+      const current = scope.isCurrent();
+      if (current) this.disable();
       // A passing failure ("server busy", a restart, a timeout) is run again by
       // the store; anything else stays off until the user acts (enableRetry.ts).
       return {
         ok: false,
         reason: e instanceof Error ? e.message : String(e),
         scope,
-        retryable: !superseded && isTransientEnableFailure(e),
+        retryable: current && isTransientEnableFailure(e),
         superseded,
       };
     }

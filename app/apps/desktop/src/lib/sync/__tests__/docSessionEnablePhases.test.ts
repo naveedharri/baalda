@@ -520,4 +520,60 @@ describe("SyncManager.enable — the prime window", () => {
     expect(result.ok).toBe(true);
     expect(sm.isEnabled()).toBe(true);
   });
+
+  describe("a reconcile that fails late", () => {
+    const busy = () => Object.assign(new Error("the listing timed out"), { name: "TimeoutError" });
+    const vault = { orgId: "org-a", name: "a", path: "/vaults/a", epoch: 1 };
+    const newManager = () => {
+      const sm = new SyncManager();
+      sm.setEarlyVaultChannelCheck(() => false);
+      sm.setVaultKeyGate(async () => "proceed");
+      return sm;
+    };
+
+    it("replaced by a newer enable: reported as replaced, and the newer session is left running", async () => {
+      const first = gate();
+      fakeRegistry.reconcile.mockImplementationOnce(async () => {
+        await first.waited;
+        throw busy();
+      });
+      const sm = newManager();
+      const older = sm.enable(session(), vault);
+      await flush();
+      const newer = await sm.enable(session(), vault);
+      expect(newer.ok).toBe(true);
+      first.open();
+      const out = await older;
+      expect(out).toMatchObject({ ok: false, superseded: true, retryable: false });
+      // The late failure did not tear the newer session down.
+      expect(newer.scope?.isCurrent()).toBe(true);
+    });
+
+    it("turned off meanwhile with nothing after it: a plain failure that does not come back by itself", async () => {
+      const first = gate();
+      fakeRegistry.reconcile.mockImplementationOnce(async () => {
+        await first.waited;
+        throw busy();
+      });
+      const sm = newManager();
+      const enabling = sm.enable(session(), vault);
+      await flush();
+      sm.disable();
+      first.open();
+      const out = await enabling;
+      expect(out.ok).toBe(false);
+      expect(out.superseded).toBe(false);
+      expect(out.retryable).toBe(false);
+    });
+
+    it("still current: turned off and asked again", async () => {
+      fakeRegistry.reconcile.mockImplementationOnce(async () => {
+        throw busy();
+      });
+      const sm = newManager();
+      const out = await sm.enable(session(), vault);
+      expect(out).toMatchObject({ ok: false, superseded: false, retryable: true });
+      expect(out.scope?.isCurrent()).toBe(false);
+    });
+  });
 });
