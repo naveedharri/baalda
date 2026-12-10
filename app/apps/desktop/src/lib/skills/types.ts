@@ -134,7 +134,8 @@ export interface ManifestOrg {
   skills: ManifestSkill[];
 }
 export interface SkillsManifest {
-  serverTime: string;
+  /** Sent by servers before 0.1.121; never read. */
+  serverTime?: string;
   orgs: ManifestOrg[];           // EVERY org the user is a member of, even with zero skills
 }
 

@@ -18,6 +18,7 @@ import { getKeychainString, joinSecretName, setKeychainString } from "./store";
 import { runFreshAccountKey, type FreshKeyResult } from "./recovery";
 import { reportSavedFlagOnce } from "./reportSavedFlag";
 import { oweKeyPrompt } from "./keyPromptOwed";
+import { createFrameNudge } from "./frameNudge";
 import {
   createVaultKeySession,
   type AccountKeysState,
@@ -178,12 +179,15 @@ export const SERVICE_INTERVAL_MS = 2 * 60 * 1000;
 /**
  * The server's features, or a THROW when `/health` gave no answer. Unknown must
  * never read as "no vault keys": that would lift the open-time pause on a flaky
- * network. A known answer is reused for a minute.
+ * network. A known answer is reused for {@link FEATURE_MEMO_MS}: the list
+ * changes only when the server is updated, and at a minute every 2-minute key
+ * check asked `/health` again (a fifth of an idle app's requests).
  */
+export const FEATURE_MEMO_MS = 10 * 60 * 1000;
 let featureMemo: { url: string; at: number; set: ReadonlySet<string> } | null = null;
 async function knownFeatures(): Promise<ReadonlySet<string>> {
   const url = api.getBaseUrl();
-  if (featureMemo && featureMemo.url === url && Date.now() - featureMemo.at < 60_000) return featureMemo.set;
+  if (featureMemo && featureMemo.url === url && Date.now() - featureMemo.at < FEATURE_MEMO_MS) return featureMemo.set;
   const health = await api.getHealth().catch(() => null);
   if (!health) throw new Error("server features unknown");
   featureMemo = { url, at: Date.now(), set: new Set(health.features) };
@@ -519,6 +523,12 @@ export function vaultKeysNudge(): void {
     });
 }
 
+const frameNudge = createFrameNudge(() => vaultKeysNudge());
+/** A teammate's structural change: look for people waiting, at most twice per burst. */
+export function vaultKeysFrameNudge(): void {
+  frameNudge.nudge();
+}
+
 /** The vault's sync channel started: key it, then keep servicing requests. */
 export function vaultKeysOpened(opts: { userId: string; vaultId: string; orgId: string }): void {
   const c = sessionFor(opts.userId);
@@ -537,6 +547,7 @@ export function vaultKeysClosed(): void {
   blockedVaults.clear();
   lastStates.clear();
   for (const id of wasBlocked) for (const cb of blockListeners) cb(id, false);
+  frameNudge.cancel();
   if (!current) return;
   if (current.timer) clearInterval(current.timer);
   current.timer = null;

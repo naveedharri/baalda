@@ -5776,6 +5776,9 @@ export const useStore = create<AppStore>((set, get) => ({
       // `syncManager.enable` already dropped its own work if the scope went stale;
       // this guard keeps the STORE from claiming sync is on for the wrong vault.
       if (stale()) return;
+      // A newer enable for this same vault replaced this one while it waited
+      // on the server: that one owns the state, the gate and any retry.
+      if (!result.ok && result.superseded) return;
       set({ syncEnabled: result.ok });
       // Either outcome is an answer: nothing is left for a waiting open to
       // gain by waiting longer.

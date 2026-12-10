@@ -344,6 +344,7 @@ describe("enableSyncForVault — a first sync that fails for a passing reason ru
     vi.useFakeTimers();
     try {
       const seen: unknown[] = [];
+      vi.spyOn(Math, "random").mockReturnValue(1); // the longest wait of each step
       sync.enable.mockImplementation(async (_s, v) => {
         seen.push((v as { seedIfEmpty?: boolean }).seedIfEmpty);
         return { ok: false, reason: "HTTP 502", retryable: true };
@@ -351,7 +352,7 @@ describe("enableSyncForVault — a first sync that fails for a passing reason ru
       useStore.setState({ session: session(), vault: vault() });
       await useStore.getState().enableSyncForVault({ seedIfEmpty: true });
       await flush();
-      // 5, 10, 20, 40 s (±20%) and then a minute at most.
+      // 5, 10, 20, 40 s and then a minute at most.
       await vi.advanceTimersByTimeAsync(6_100);
       expect(seen.length).toBe(2);
       await vi.advanceTimersByTimeAsync(12_100);
@@ -360,6 +361,37 @@ describe("enableSyncForVault — a first sync that fails for a passing reason ru
       expect(seen.length).toBe(6);
       expect(seen[0]).toBe(true);
       expect(seen.slice(1).every((s) => s !== true)).toBe(true);
+    } finally {
+      vi.mocked(Math.random).mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("a replaced attempt's late failure neither turns sync off nor runs it again", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      let failFirst: (r: unknown) => void = () => {};
+      sync.enable.mockImplementation(async () => {
+        calls++;
+        if (calls === 1) return new Promise<{ ok: boolean }>((r) => (failFirst = r as (v: unknown) => void));
+        return { ok: true };
+      });
+      useStore.setState({ session: session(), vault: vault() });
+      const first = useStore.getState().enableSyncForVault();
+      await flush();
+      // The same vault is enabled again (its key arrived, a re-hydrate) and works.
+      await useStore.getState().enableSyncForVault();
+      await flush();
+      expect(calls).toBe(2);
+      expect(useStore.getState().syncEnabled).toBe(true);
+      // Only now does the first attempt's listing come back "server busy".
+      failFirst({ ok: false, reason: "The server is busy. Try again in a moment.", retryable: false, superseded: true });
+      await first;
+      await flush();
+      expect(useStore.getState().syncEnabled).toBe(true);
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(calls).toBe(2);
     } finally {
       vi.useRealTimers();
     }

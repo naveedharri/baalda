@@ -47,9 +47,11 @@ export const SKILLS_FEATURE = "skills";
 /**
  * The live frame only covers the OPEN vault, so a Required skill in another
  * vault arrives on this poll or when the app comes back to the front. One
- * metadata-only manifest request (a fixed few queries) every 2 minutes.
+ * metadata-only manifest request (a fixed few queries) every 10 minutes: the
+ * open vault's changes are pushed, and at 2 minutes this poll was a quarter of
+ * everything an idle app asked the server (2026-12-10).
  */
-export const SKILLS_POLL_MS = 2 * 60 * 1000;
+export const SKILLS_POLL_MS = 10 * 60 * 1000;
 /** Coming back to the app checks again, at most this often. */
 export const SKILLS_FOCUS_MIN_GAP_MS = 30 * 1000;
 export const SKILLS_FRAME_DEBOUNCE_MS = 500;

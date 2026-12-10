@@ -34,8 +34,10 @@ export const ENABLE_RETRY_PATIENT_MS = 300_000;
 
 /**
  * 5 s, 10 s, 20 s, 40 s, then every minute; after ten tries (about 8 min)
- * every 5 min, since each try is a full listing. Each ±20% so a crowd that
- * failed together spreads out.
+ * every 5 min, since each try is a full listing. Each wait is somewhere between
+ * half and the whole of that (like the vault channel's reconnect), so a crowd
+ * that failed together (every app, when the server restarts) comes back spread
+ * over the wait instead of in one wave: at ±20% the first wave was 2 s wide.
  */
 export function enableRetryDelayMs(attempt: number, random: () => number = Math.random): number {
   const a = Math.max(0, attempt);
@@ -43,5 +45,5 @@ export function enableRetryDelayMs(attempt: number, random: () => number = Math.
     a >= ENABLE_RETRY_PATIENT_AFTER
       ? ENABLE_RETRY_PATIENT_MS
       : Math.min(ENABLE_RETRY_MAX_MS, ENABLE_RETRY_FIRST_MS * 2 ** Math.min(10, a));
-  return Math.round(base * (0.8 + 0.4 * random()));
+  return Math.round(base * (0.5 + 0.5 * random()));
 }

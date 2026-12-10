@@ -21,12 +21,23 @@ describe("isTransientEnableFailure", () => {
 });
 
 describe("enableRetryDelayMs", () => {
-  it("5, 10, 20, 40 s, then a minute, then every 5 min after ten tries, ±20%", () => {
-    expect([0, 1, 2, 3, 4, 9, 10, 50].map((a) => enableRetryDelayMs(a, () => 0.5))).toEqual([
+  it("at most 5, 10, 20, 40 s, then a minute, then every 5 min after ten tries", () => {
+    expect([0, 1, 2, 3, 4, 9, 10, 50].map((a) => enableRetryDelayMs(a, () => 1))).toEqual([
       5000, 10000, 20000, 40000, 60000, 60000, 300000, 300000,
     ]);
-    expect(enableRetryDelayMs(0, () => 0)).toBe(4000);
-    expect(enableRetryDelayMs(0, () => 1)).toBe(6000);
-    expect(enableRetryDelayMs(9, () => 1)).toBe(ENABLE_RETRY_MAX_MS * 1.2);
+  });
+  it("spreads a crowd over the second half of each wait", () => {
+    expect(enableRetryDelayMs(0, () => 0)).toBe(2500);
+    expect(enableRetryDelayMs(0, () => 0.5)).toBe(3750);
+    expect(enableRetryDelayMs(9, () => 0)).toBe(ENABLE_RETRY_MAX_MS / 2);
+    // A thousand apps that failed in the same second: the first wave is at
+    // least 2 s wide and no 250 ms slice holds more than a fifth of them.
+    let seed = 7;
+    const random = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+    const waits = Array.from({ length: 1000 }, () => enableRetryDelayMs(0, random));
+    expect(Math.max(...waits) - Math.min(...waits)).toBeGreaterThan(2000);
+    const slices = new Map<number, number>();
+    for (const w of waits) slices.set(Math.floor(w / 250), (slices.get(Math.floor(w / 250)) ?? 0) + 1);
+    expect(Math.max(...slices.values())).toBeLessThan(200);
   });
 });

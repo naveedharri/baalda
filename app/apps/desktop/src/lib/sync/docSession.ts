@@ -56,6 +56,7 @@ import {
   VAULT_KEY_PAUSE_REASON,
   vaultKeysClosed,
   vaultKeysNudge,
+  vaultKeysFrameNudge,
   vaultKeysOpened,
 } from "../vaultKeys/runtime";
 import { colorForUser, presenceUser } from "../presence/color";
@@ -6790,7 +6791,7 @@ export class SyncManager implements InboundHost {
        */
       onPrimed?: () => void;
     },
-  ): Promise<{ ok: boolean; reason?: string; seeded?: boolean; scope?: VaultScope; retryable?: boolean }> {
+  ): Promise<{ ok: boolean; reason?: string; seeded?: boolean; scope?: VaultScope; retryable?: boolean; superseded?: boolean }> {
     if (!session.activeOrganizationId) {
       this.disable();
       return { ok: false, reason: "no active organization" };
@@ -7045,10 +7046,21 @@ export class SyncManager implements InboundHost {
       }
       return { ok: true, seeded, scope };
     } catch (e) {
-      if (scope.isCurrent()) this.disable();
+      // Read before `disable`: another enable (or a teardown) took over while
+      // this one was still waiting on the server. Its late failure says nothing
+      // about the session running now, so the store must neither turn sync off
+      // for it nor run the enable again (which would tear that session down).
+      const superseded = !scope.isCurrent();
+      if (!superseded) this.disable();
       // A passing failure ("server busy", a restart, a timeout) is run again by
       // the store; anything else stays off until the user acts (enableRetry.ts).
-      return { ok: false, reason: e instanceof Error ? e.message : String(e), scope, retryable: isTransientEnableFailure(e) };
+      return {
+        ok: false,
+        reason: e instanceof Error ? e.message : String(e),
+        scope,
+        retryable: !superseded && isTransientEnableFailure(e),
+        superseded,
+      };
     }
   }
 
@@ -8855,7 +8867,9 @@ export class SyncManager implements InboundHost {
         }
         this.handleRegistryChanged("registry-frame");
         this.notifyActivityChanged(scope);
-        vaultKeysNudge(); // a teammate may be waiting for the vault key
+        // A teammate may be waiting for the vault key. Throttled: every
+        // structural change in a busy vault used to cost each app four requests.
+        vaultKeysFrameNudge();
         // An open person Access tab re-reads its tree (a teammate's new file
         // or folder, an MCP create).
         markAccessTreeStale();
