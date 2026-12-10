@@ -49,6 +49,8 @@ export function setReadableCacheTtl(ms: number): void {
 const MAX_ENTRIES = 500;
 
 interface Entry {
+  /** Which store this is, so a timer can name it without holding the set. */
+  id: number;
   at: number;
   value: Promise<Set<string>>;
   /** Bumped by invalidation, so a build that started before it is not stored. */
@@ -56,6 +58,7 @@ interface Entry {
 }
 
 const entries = new Map<string, Entry>();
+let lastEntryId = 0;
 const generations = new Map<string, number>();
 
 function genOf(vaultId: string): number {
@@ -76,15 +79,30 @@ async function cached(
   const gen = genOf(vaultId);
   const hit = entries.get(key);
   if (hit && hit.generation === gen && now - hit.at < ttlMs) return hit.value;
+  // Expired entries are never served, so they go now: kept until 500 newer
+  // ones pushed them out, the sets of a large vault's members (several MB
+  // each) filled the 512 MB heap (production copy, 2026-12-10). Entries sit
+  // in the order they were stored, so the expired ones are at the front.
+  for (const [k, e] of entries) {
+    if (now - e.at < ttlMs) break;
+    entries.delete(k);
+  }
   const value = build();
-  const entry: Entry = { at: now, value, generation: gen };
+  const id = ++lastEntryId;
   entries.delete(key);
-  entries.set(key, entry);
+  entries.set(key, { id, at: now, value, generation: gen });
   while (entries.size > MAX_ENTRIES) entries.delete(entries.keys().next().value as string);
+  // The callbacks below name the entry by key and id only. Holding the entry
+  // kept every pushed-out set in memory until its timer fired, and a burst of
+  // desktops reconnecting ran a 512 MB server out of memory (2026-12-10).
+  const dropIfStill = () => {
+    if (entries.get(key)?.id === id) entries.delete(key);
+  };
+  // And once its time is up even when nothing else is stored after it.
+  const expire = setTimeout(dropIfStill, ttlMs + 1_000);
+  expire.unref?.();
   // A failed build is never served to the next caller.
-  value.catch(() => {
-    if (entries.get(key) === entry) entries.delete(key);
-  });
+  value.catch(dropIfStill);
   return value;
 }
 
@@ -115,6 +133,11 @@ export function invalidateReadableCache(vaultId: string): void {
   for (const key of [...entries.keys()]) {
     if (key.includes(suffix)) entries.delete(key);
   }
+}
+
+/** Tests only: how many sets are held. */
+export function readableCacheSize(): number {
+  return entries.size;
 }
 
 /** Tests only. */
