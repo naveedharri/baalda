@@ -11,9 +11,9 @@
 // once per vault, keyed by the sha256 of its kind and JSON; a checkpoint lists
 // its pieces in order. Daily checkpoints of a quiet vault reuse every piece.
 //
-// Read page by page in ONE repeatable-read view (never one statement: a
-// 2.7M-folder vault could not be built within the statement timeout, and
-// JSONB stops at 256 MB), and published atomically: the pieces are written
+// Read page by page in ONE repeatable-read view (never one statement: a very
+// large vault could not be built within the statement timeout, and JSONB stops
+// at 256 MB), and published atomically: the pieces are written
 // first, then the checkpoint row and its piece list in a single statement, so
 // a crash leaves unreferenced pieces (swept later), never a checkpoint with
 // half a structure (a revert treats a missing note as one to remove).

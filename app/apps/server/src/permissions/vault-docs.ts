@@ -230,8 +230,8 @@ const USER_DECISION_CTE = `
      -- a row of theirs holds 'denied'. So the walk starts at those rows and
      -- goes down through folders with no row of theirs; a deeper grant stops
      -- it, a deeper deny is a start of its own. It used to walk EVERY folder
-     -- of the vault from the root on every listing (2026-12 load test: 5 s on
-     -- a 2.7M-folder vault). UNION, not UNION ALL: overlapping starts meet.
+     -- of the vault from the root on every listing. UNION, not UNION ALL:
+     -- overlapping starts meet.
      SELECT f.id, 'denied'::text AS perm
        FROM folders f
        JOIN user_rows u ON u.resource_type = 'folder' AND u.resource_id = f.id AND u.permission = 'denied'
@@ -614,14 +614,13 @@ async function listDocsInVault(
   // their grants reach (none, for most people, and then nothing else runs),
   // then the deleted notes under just those. Expanding
   // every tombstone and every deleted note of the vault inside the listing
-  // query materialized ~390k ancestor rows per call on a vault with 10k
-  // deleted notes and 4k deleted folders, and that listing timed out (15 s).
+  // query materialized an ancestor row per tombstone and ancestor on every
+  // call, and on a vault with many deletions that listing timed out.
   const deadFolderDocs = async (orgGrants: boolean, groups: string[]): Promise<string[]> => {
     // Step by step, so no step depends on the planner guessing a set's size:
     // with one query, a person whose shares covered thousands of folders got a
     // plan that compared every deleted folder's ancestors with every shared
-    // folder's path one string at a time, and the listing timed out (15 s)
-    // where the old query took 7 s (production copy, 2026-12-09).
+    // folder's path one string at a time, and the listing timed out.
     // 1. The folders their grants name (a handful per person).
     const { rows: grantRows } = await db.query<{ id: string }>(
       `SELECT DISTINCT resource_id AS id FROM shares
@@ -1052,8 +1051,8 @@ export interface VaultFolderRow {
  * shared note/folder is never missing a link.
  *
  * Which folders of a vault a person sees, worked out without reading every
- * folder row: on a vault of millions of folders that list alone ran the server
- * out of memory (2026-12 load test). Either "every folder except these" (a
+ * folder row, which on a very large vault is a lot of memory. Either "every
+ * folder except these" (a
  * whole-vault reader: only their hidden folders are read) or "only these" (a
  * scoped member: the ids the database walks to). {@link listVisibleFolders}
  * and the paged `GET /api/folders` both apply it, so there is one rule.

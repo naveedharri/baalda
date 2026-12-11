@@ -107,8 +107,7 @@ describe("readable-cache", () => {
   it("keeps nothing alive of a set it let go of, even while that set's timer waits", async () => {
     // The timer that drops a set at the end of its time must not hold the set
     // itself: before, every pushed-out set stayed in memory until its timer
-    // fired, and a burst of desktops reconnecting ran a 512 MB server out of
-    // memory (production copy, 2026-12-10).
+    // fired.
     const ref = await (async () => new WeakRef(await cache.readableDocsForActivity("u1", "v1", db, 1_000)))();
     // Past its time: storing the next set lets go of it.
     await cache.readableDocsForActivity("u2", "v1", db, 1_000 + cache.READABLE_CACHE_TTL_MS);

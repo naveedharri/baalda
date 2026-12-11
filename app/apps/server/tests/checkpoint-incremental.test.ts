@@ -11,7 +11,7 @@ import { seedNote, seedOrg, seedVault } from "./helpers/seed.js";
 import { readCheckpointStructure } from "../src/versions/structure-chunks.js";
 
 /**
- * Incremental daily checkpoints (2026-12 load test): a note whose stored
+ * Incremental daily checkpoints: a note whose stored
  * history has not moved keeps the previous checkpoint's text instead of being
  * read again. The rule it must keep is the plain one: every checkpoint holds,
  * for each live note, exactly the text a full read gives at capture time (the

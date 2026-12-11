@@ -621,8 +621,8 @@ export async function searchNoteIndex(opts: {
   /**
    * The caller's readable set is EVERY live note and file of the vault (it
    * holds `readsWholeVault`). The rows are then filtered by vault alone, never
-   * by sending the whole id list (717k ids per query, sorted per search, for
-   * the largest vault at 10×). Same candidates: a whole-vault reader's set is
+   * by sending the whole id list (sorted again per search, and as long as the
+   * vault). Same candidates: a whole-vault reader's set is
    * exactly the live notes plus the files rows.
    */
   everyLiveDoc?: boolean;

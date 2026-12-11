@@ -11,9 +11,8 @@ import { inc } from "../metrics/sync-metrics.js";
  * exact body) and `Cache-Control: private, no-cache`. The webview's own HTTP
  * cache keeps the body and asks again with `If-None-Match`; when the body
  * would be byte-identical this answers 304 with no body, and the webview hands
- * the kept body to `fetch` as a plain 200, so no desktop code changes. The
- * listings were about 45% of all bytes the production server sent, mostly
- * unchanged repeats.
+ * the kept body to `fetch` as a plain 200, so no desktop code changes. Most
+ * listings are unchanged repeats.
  *
  * Never stale: `no-cache` makes the webview ask every time, and the server
  * still builds the answer for THIS caller before comparing, so a different

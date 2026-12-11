@@ -647,7 +647,7 @@ export const HELLO_QUEUE_MAX = 5_000;
  * A connection that waits longer than this is closed and reconnects later.
  * Long on purpose: a waiting socket is paused and costs next to nothing, the
  * desktop has no deadline of its own for `ready`, and a close only sends it
- * to the back of the queue (2026-12 restart storm: at 2 min, 1,440 of 1,500).
+ * to the back of the queue.
  */
 export const HELLO_WAIT_MS = 600_000;
 
@@ -764,9 +764,8 @@ class VaultConnection {
       }, HELLO_TIMEOUT_MS);
     };
     // A hello carries the client's whole manifest, and answering it holds that
-    // and the readable set until `ready`. Only so many are answered at once
-    // (2026-12 load test: hundreds of reconnects at once ran the server out of
-    // memory); the rest wait with their socket paused, so an unread hello stays
+    // and the readable set until `ready`. Only so many are answered at once;
+    // the rest wait with their socket paused, so an unread hello stays
     // in the network buffers, not on our heap.
     const gate = deps.helloGate;
     if (!gate) {

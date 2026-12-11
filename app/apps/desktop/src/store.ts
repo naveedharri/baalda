@@ -2232,8 +2232,7 @@ export const REGISTRY_REFRESH_GAP_MS = 250;
  * look) go out at once for a first change, then once the changes have been
  * quiet this long, and at least every {@link REGISTRY_SERVER_MAX_WAIT_MS} while
  * they keep coming. Neither changes when notes arrive; a teammate's burst
- * spread over a few seconds asked for both on every sidebar refresh (2-7 times
- * per computer per 20 notes, measured).
+ * spread over a few seconds asked for both on every sidebar refresh.
  */
 export const REGISTRY_SERVER_QUIET_MS = 1_500;
 export const REGISTRY_SERVER_MAX_WAIT_MS = 5_000;

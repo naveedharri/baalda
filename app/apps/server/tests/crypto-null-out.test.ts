@@ -386,7 +386,7 @@ describe("plaintext null-out + converting compaction (W3)", () => {
     const c = await keyVault(vaultId);
     expect(await backfillVault(vaultId, FAST)).toBe("complete");
     const before = await reads(vaultId, docIds, blobId, c);
-    // The pool answers like production's 15 s limit on a big vault: every
+    // The pool answers like a short statement limit on a big vault: every
     // whole-vault count it is asked runs out of time. A count on a connection
     // of its own (its own, longer limit) is answered.
     const timedOut = () => Object.assign(new Error("canceling statement due to statement timeout"), { code: "57014" });

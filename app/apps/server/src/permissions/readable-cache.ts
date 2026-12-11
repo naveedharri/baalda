@@ -80,8 +80,8 @@ async function cached(
   const hit = entries.get(key);
   if (hit && hit.generation === gen && now - hit.at < ttlMs) return hit.value;
   // Expired entries are never served, so they go now: kept until 500 newer
-  // ones pushed them out, the sets of a large vault's members (several MB
-  // each) filled the 512 MB heap (production copy, 2026-12-10). Entries sit
+  // ones pushed them out, the sets of a large vault's members took far more
+  // memory than needed. Entries sit
   // in the order they were stored, so the expired ones are at the front.
   for (const [k, e] of entries) {
     if (now - e.at < ttlMs) break;
@@ -93,8 +93,7 @@ async function cached(
   entries.set(key, { id, at: now, value, generation: gen });
   while (entries.size > MAX_ENTRIES) entries.delete(entries.keys().next().value as string);
   // The callbacks below name the entry by key and id only. Holding the entry
-  // kept every pushed-out set in memory until its timer fired, and a burst of
-  // desktops reconnecting ran a 512 MB server out of memory (2026-12-10).
+  // kept every pushed-out set in memory until its timer fired.
   const dropIfStill = () => {
     if (entries.get(key)?.id === id) entries.delete(key);
   };

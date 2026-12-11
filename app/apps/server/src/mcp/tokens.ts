@@ -95,8 +95,7 @@ export async function createMcpToken(
 
 // ── usage stamps, written in batches ───────────────────────────────────────
 // Every MCP request stamped `last_used_at` and every tool call bumped
-// `use_count`: two row updates per call (over 6M in production, each a dead
-// row to vacuum). They are gathered here and written together every
+// `use_count`: two row updates per call (each a dead row to vacuum). They are gathered here and written together every
 // {@link MCP_USAGE_FLUSH_MS}; every reader of these columns in this process
 // flushes first, so what it shows is exact.
 

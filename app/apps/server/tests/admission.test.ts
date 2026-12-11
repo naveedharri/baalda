@@ -28,8 +28,7 @@ describe("heavy-request admission", () => {
   });
 
   it("waits rather than refuses a burst, and answers before the desktop gives up on a listing", () => {
-    // 512 desktops at once on a production copy: 400 places refused ~40% of
-    // the listings production's code only slowed down. The desktop aborts a
+    // A burst of desktops must wait, not be refused. The desktop aborts a
     // listing after 120 s (REGISTRY_LISTING_TIMEOUT_MS).
     expect(HEAVY_SLOTS + HEAVY_QUEUE_MAX).toBeGreaterThanOrEqual(5_000);
     expect(HEAVY_WAIT_MS).toBeGreaterThanOrEqual(60_000);
@@ -46,7 +45,7 @@ describe("heavy-request admission", () => {
   it("an access check or MCP call is not refused behind a line of listings longer than its wait", async () => {
     // One slot, each listing holds it 30 ms, the short request may wait 80 ms.
     // In one first-come line it sat behind ten listings (300 ms) and was
-    // refused; production's code, with no line, answered it.
+    // refused.
     const gate = new Admission(1, 100, 5_000);
     const order: string[] = [];
     const run = async (name: string, waitMs?: number) => {

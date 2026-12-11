@@ -220,9 +220,8 @@ async function readablePage<T extends Record<string, unknown>>(
 /**
  * Up to this many readable ids, a listing asks the database for exactly those
  * rows (`id = ANY`) instead of reading the vault's rows in order and dropping
- * the hidden ones here. Measured on a copy (2026-12-11): a member who sees one
- * folder of a 717,410-note vault had every row read, 144 queries per listing
- * (2-4 s, 40+ MB); with the ids it is one query (9-100 ms). Past about one page
+ * the hidden ones here: a member who sees one folder of a big vault had every
+ * row of the vault read; with the ids it is one query. Past about one page
  * it stops paying (every page sorts all the ids again), so a member who sees
  * more keeps the ordered read. The same rows either way: the filter here stays.
  */

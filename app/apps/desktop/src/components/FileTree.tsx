@@ -266,8 +266,8 @@ const ICON_TRASH = (
 
 // The tree's two registry-derived selectors run on EVERY store write (sync
 // progress alone is ~20 a second during a run). Built fresh each time, the
-// server-folder one copied, sorted and joined every folder path: ~50-70 ms per
-// write at 270,000 folders (today's largest vaults). Rebuilt now only when the
+// server-folder one copied, sorted and joined every folder path, which is slow
+// on very large vaults. Rebuilt now only when the
 // registry's lists moved (`VersionedMap`); the strings are the same.
 let foldersKeyCache: { v: number; key: string } = { v: -1, key: "" };
 function serverFoldersKeyOf(): string {

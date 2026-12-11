@@ -668,8 +668,7 @@ export function createShareRoutes(deps: ShareDeps): Hono {
           )
           -- Per row, not per vault: a handful of share rows each probe their
           -- item by id, instead of the whole vault's folders, notes and files
-          -- being read to test membership (2026-12 load test: 3.5 s per call
-          -- on a 717k-note vault).
+          -- being read to test membership.
           AND (
             (s.resource_type = 'folder' AND EXISTS
                (SELECT 1 FROM folders f WHERE f.id = s.resource_id AND f.vault_id = $1))

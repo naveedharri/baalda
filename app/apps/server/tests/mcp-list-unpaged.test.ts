@@ -14,7 +14,7 @@ import { resetDb } from "./helpers/db.js";
 import { seedFolder, seedMember, seedNote, seedOrg, seedShare, seedUser, seedUserVaultGrant, seedVault } from "./helpers/seed.js";
 
 /**
- * An unpaged list_notes is read in chunks (2026-12 load test) and refused past
+ * An unpaged list_notes is read in chunks and refused past
  * a bound. Chunked, it must answer exactly what one read did: same notes, same
  * order, same permissions, for an owner and for a member who sees only shared
  * folders (hidden notes falling on chunk edges), with and without filters.

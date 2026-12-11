@@ -229,9 +229,7 @@ describe("readable-set builds: join, slots, listing reuse", () => {
 
   it("keeps nothing alive of a listing's set once newer listings pushed it out", async () => {
     // The timer that drops a set after its time must not hold the set itself:
-    // before, every pushed-out set stayed in memory for its whole minute, and a
-    // burst of desktops reconnecting ran a 512 MB server out of memory
-    // (production copy, 2026-12-10).
+    // before, every pushed-out set stayed in memory for its whole minute.
     const ref = await (async () => new WeakRef(await forListingPage("first", "v", true, async () => new Set(["a"]))))();
     for (let i = 0; i < 40; i++) await forListingPage(`later-${i}`, "v", true, async () => new Set([String(i)]));
     expect(listingSetsHeld()).toBeLessThan(40);

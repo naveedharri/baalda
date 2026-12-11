@@ -123,7 +123,7 @@ export const BACKFILL_TICK_MS = 30_000;
 /**
  * A completed vault is re-counted at most this often (late plaintext rows). A
  * keyed vault refuses plaintext writes, so this is a safety net; hourly it was
- * 10% of all production database time (a full count of six tables per vault).
+ * a needless full count of six tables per vault.
  */
 export const BACKFILL_RECHECK_MS = 24 * 60 * 60_000;
 /**

@@ -5,8 +5,7 @@
 // Search ranks every candidate by its words (search-score.ts): how many query
 // words are words of the note or file, how many are found inside one of its
 // words, and how many distinct words it has. Scoring every candidate means
-// opening every row's word set: about 1.2 s for a 72k-note vault, growing with
-// the vault. This index gives the SAME numbers while reading only what the
+// opening every row's word set, which grows with the vault. This index gives the SAME numbers while reading only what the
 // query touches: the word sets become one vocabulary and posting lists per
 // segment, each segment keeps every entry's distinct-word count, and only the
 // posting blocks of words that contain a query word are opened. A query word

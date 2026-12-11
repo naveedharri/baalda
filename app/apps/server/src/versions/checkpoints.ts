@@ -297,8 +297,8 @@ async function captureCheckpointKeyed(
   const carried: string[] = [];
   // The structure as shared pieces (versions/structure-chunks.ts): read page
   // by page in one consistent view, stored once per vault, and published with
-  // the checkpoint row in one statement. Never one JSONB (2026-12 load test: a
-  // 2.7M-folder vault could not be built within the statement timeout).
+  // the checkpoint row in one statement. Never one JSONB: a very large vault's
+  // could not be built within the statement timeout.
   const built = await buildStructurePieces(db as Queryable & { connect?: () => Promise<pg.PoolClient> }, vaultId);
   await publishChunkedCheckpoint(
     db,
@@ -320,10 +320,10 @@ async function captureCheckpointKeyed(
   const skippedEmpty: string[] = [];
   const skippedOversized: string[] = [];
   const SAMPLE = 5;
-  // Incremental (2026-12 load test): a note whose stored history has not
+  // Incremental: a note whose stored history has not
   // moved since the previous checkpoint keeps that checkpoint's text, so a
   // day's capture reads only the notes that changed instead of every note of
-  // the vault (717k loads a day for the largest vault at 10×). Only with a
+  // the vault. Only with a
   // writer whose content IS the database (`isLive`): a live note's text may
   // be ahead of its rows, so it is always read, and never marked for reuse.
   const incremental = typeof opts.docWriter.isLive === "function";

@@ -721,10 +721,8 @@ export const LIST_NOTES_MAX_PAGE = 5000;
 export const LIST_NOTES_SCAN_CHUNK = 1000;
 /**
  * An unpaged list_notes is read and resolved this many notes at a time (the
- * answer is the same), and refused past {@link LIST_NOTES_UNPAGED_MAX} notes:
- * at 10× production (a 717k-note vault) the whole list, its access answers and
- * the JSON twice over were more than the server's memory (2026-12 load test).
- * Production's largest vault holds 71,741 notes, under the bound.
+ * answer is the same), and refused past {@link LIST_NOTES_UNPAGED_MAX} notes,
+ * since the whole list, its access answers and the JSON grow with the vault.
  */
 export const LIST_NOTES_UNPAGED_MAX = 100_000;
 let unpagedChunk = 5000;
@@ -841,8 +839,8 @@ export async function listNotes(
     // Paged: fetch one past what the page still needs, so a full page knows
     // whether a readable note follows it.
     // The first chunk is just the page (+1): most callers read everything they
-    // list, and resolving 1000 notes for a page of 200 was most of MCP's
-    // database time in the 2026-12 load test. Hidden notes that keep a page
+    // list, and resolving 1000 notes for a page of 200 was wasted work.
+    // Hidden notes that keep a page
     // short make later chunks the full scan size.
     const want = paged ? Math.max(pageSize - out.length + 1, after === firstAfter ? 0 : LIST_NOTES_SCAN_CHUNK) : unpagedChunk;
     params.push(want);
