@@ -2103,6 +2103,11 @@ export class SyncManager implements InboundHost {
     return this.attachments?.localOnlyPaths() ?? [];
   }
 
+  /** Changes whenever {@link localOnlyFilePaths} may answer differently. */
+  localOnlyFilesVersion(): number {
+    return this.attachments?.localOnlyVersion() ?? -1;
+  }
+
   hasPendingAttachmentReconcile(): boolean {
     return this.attachments?.hasPendingReconcile() ?? false;
   }

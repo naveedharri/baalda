@@ -21,6 +21,7 @@
 //   • honest — a per-item failure is retried with backoff and then RECORDED
 //     (`failures()`), so a vault with failures can never report fully synced.
 
+import { VersionedMap } from "../versionedMap";
 import { UnmaterializablePaths, isWindowsHost, strippedServerIndex, windowsStrip } from "./windowsPaths";
 import { NO_RULES, type SyncRuleSet } from "../syncRules/match";
 import { formatFor, setEnabledOptIns, type OptInGroup } from "../formats";
@@ -944,7 +945,7 @@ export class VaultRegistry {
   /** Lazy case-folded view of `byPath` (lowercased path → the path as mapped).
    *  Null = not built / invalidated; see `canonicalNotePath`. */
   private byPathCi: Map<string, string> | null = null;
-  private folderByPath = new Map<string, string>();
+  private folderByPath = new VersionedMap<string, string>();
   /**
    * Folders awaiting removal, path → last server id. Includes revocations and
    * deleted folders whose removal failed on disk.
@@ -956,7 +957,7 @@ export class VaultRegistry {
    * gated, empty-only removal is retried; dropped once the folder is gone or
    * listed again. Persisted so a failed removal retries after restart.
    */
-  private revokedFolders = new Map<string, string>();
+  private revokedFolders = new VersionedMap<string, string>();
   /** Folder paths (pathKey) the server refused to register with
    *  `no_write_access` during the current pass. */
   private noWriteFolderRefusals = new Set<string>();
@@ -1274,7 +1275,7 @@ export class VaultRegistry {
    * (and its backoff with it) when its path registers or leaves the disk;
    * wholesale on `reset`.
    */
-  private heldRefused = new Map<
+  private heldRefused = new VersionedMap<
     string,
     { failure: RegistryFailure; at: number; attempts: number; baseMs: number }
   >();
@@ -1310,7 +1311,7 @@ export class VaultRegistry {
   private parkedFiles = new Map<string, string>();
   /** Binaries a teammate moved into a hidden folder: id → the VISIBLE path
    *  this device keeps them at, unsynced and tagged Local. */
-  private frozenFiles = new Map<string, string>();
+  private frozenFiles = new VersionedMap<string, string>();
   /**
    * Paths the same-path conflict step ({@link resolveSamePathConflicts}) just
    * moved a local file away from or onto, with the time it did so.
@@ -7819,7 +7820,7 @@ export class VaultRegistry {
       const movedFiles = [...this.fileByPath]
         .filter(([rp]) => ring.some((f) => within(rp, f.path)))
         .map(([rp, id]) => ({ from: rp, to: move(rp), id }));
-      this.folderByPath = remap(this.folderByPath);
+      this.folderByPath = new VersionedMap(remap(this.folderByPath));
       this.byPath = remap(this.byPath);
       this.fileByPath = remap(this.fileByPath);
       // The blob mirror keeps its own path → id cache: untold, its next pass
@@ -8034,7 +8035,7 @@ export class VaultRegistry {
       }
       return out;
     };
-    this.folderByPath = move(this.folderByPath);
+    this.folderByPath = new VersionedMap(move(this.folderByPath));
     this.byPath = move(this.byPath);
     this.fileByPath = move(this.fileByPath);
     for (const [id, rp] of this.baselineDocs) {
@@ -8120,7 +8121,7 @@ export class VaultRegistry {
       // The maps may belong to a different vault by now — remapping them would
       // rewrite that vault's paths with this one's move.
       if (this.stale() || this.serverVaultId !== vaultId) return fail(null);
-      this.folderByPath = remapPrefix(this.folderByPath, oldPath, newPath);
+      this.folderByPath = new VersionedMap(remapPrefix(this.folderByPath, oldPath, newPath));
       this.byPath = remapPrefix(this.byPath, oldPath, newPath);
       // The server moved the subtree's `files` rows too (`planFolderMove`), so
       // the binaries under it keep their registrations at the new paths.
@@ -8337,6 +8338,17 @@ export class VaultRegistry {
     return [...this.folderByPath.keys()];
   }
 
+  /** Changes whenever {@link mappedFolderPaths} may answer differently. */
+  mappedFoldersVersion(): number {
+    return this.folderByPath.version;
+  }
+
+  /** Changes whenever {@link heldRefusals}, {@link frozenFilePaths} or
+   *  {@link keptFolderPaths} may answer differently. */
+  localOnlyVersion(): string {
+    return `${this.heldRefused.version}.${this.frozenFiles.version}.${this.revokedFolders.version}`;
+  }
+
   /** Registered folder paths at or under `path`, deepest first. */
   mappedFoldersUnder(path: string): string[] {
     const root = pathKey(path);
@@ -8423,7 +8435,7 @@ export class VaultRegistry {
         }
       }
       if (this.stale() || this.serverVaultId !== vaultId) return;
-      this.folderByPath = dropPrefix(this.folderByPath, path);
+      this.folderByPath = new VersionedMap(dropPrefix(this.folderByPath, path));
       this.byPath = dropPrefix(this.byPath, path);
       this.rebuildByDocId();
       this.prunePushed();

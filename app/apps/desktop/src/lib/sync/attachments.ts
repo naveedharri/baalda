@@ -65,6 +65,7 @@
 // back to the legacy `POST /api/vaults/:id/blobs` and remembers, so exactly one
 // upload pays for the probe.
 
+import { VersionedMap } from "../versionedMap";
 import { isHiddenName } from "../syncRules/folders";
 import { UnmaterializablePaths } from "./windowsPaths";
 import { announceAttachmentArrived } from "../attachmentArrivals";
@@ -1620,11 +1621,16 @@ export class AttachmentSync {
   /** Tree binaries on this disk the server does not hold and no pass will
    *  send: never synced (an empty file on an older server, a rule's leftovers)
    *  or kept after access ended. The sidebar flags them Local, never green. */
-  private localOnlyFiles = new Map<string, "unsynced" | "kept">();
+  private localOnlyFiles = new VersionedMap<string, "unsynced" | "kept">();
 
   /** See {@link localOnlyFiles}: each path with why it is local. */
   localOnlyPaths(): Array<[path: string, why: "unsynced" | "kept"]> {
     return [...this.localOnlyFiles];
+  }
+
+  /** Changes whenever {@link localOnlyPaths} may answer differently. */
+  localOnlyVersion(): number {
+    return this.localOnlyFiles.version;
   }
 
   /** A trailing publish owed during a pass (see {@link publishFileStates}). */
@@ -2226,7 +2232,7 @@ export class AttachmentSync {
         if (b.relPath && b.sha256) held.add(`${pathKey(b.relPath)}\0${b.sha256}`);
       }
       this.fileStates = new Map<string, DocSyncState>();
-      this.localOnlyFiles = new Map<string, "unsynced" | "kept">();
+      this.localOnlyFiles = new VersionedMap<string, "unsynced" | "kept">();
       for (const a of local) {
         if (isUnderAttachments(a.relPath)) continue;
         if (this.unreadable.has(pathKey(a.relPath))) {

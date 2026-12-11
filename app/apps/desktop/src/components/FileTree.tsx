@@ -263,6 +263,39 @@ const ICON_TRASH = (
   </TreeSvg>
 );
 
+
+// The tree's two registry-derived selectors run on EVERY store write (sync
+// progress alone is ~20 a second during a run). Built fresh each time, the
+// server-folder one copied, sorted and joined every folder path: ~50-70 ms per
+// write at 270,000 folders (today's largest vaults). Rebuilt now only when the
+// registry's lists moved (`VersionedMap`); the strings are the same.
+let foldersKeyCache: { v: number; key: string } = { v: -1, key: "" };
+function serverFoldersKeyOf(): string {
+  const v = syncManager.registry.mappedFoldersVersion();
+  if (foldersKeyCache.v !== v) foldersKeyCache = { v, key: syncManager.registry.mappedFolderPaths().sort().join("\u0000") };
+  return foldersKeyCache.key;
+}
+let localOnlyKeyCache: { v: string; key: string } = { v: "", key: "" };
+/** New notes and folders the server refused (#414), files kept unsynced, kept folders and files: one string. */
+function localOnlyKeyOf(): string {
+  const v = `${syncManager.registry.localOnlyVersion()}|${syncManager.localOnlyFilesVersion()}`;
+  if (localOnlyKeyCache.v === v) return localOnlyKeyCache.key;
+  const key = [
+    // Each entry is "path\u0001why", so the row can say WHY it is local.
+    ...syncManager.registry.heldRefusals().map((f) => `${f.path}\u0001refused`),
+    // Kept here unsynced: a teammate moved it into a folder this vault's
+    // sync rules hide (#401).
+    ...syncManager.registry.frozenFilePaths().map((p) => `${p}\u0001unsynced`),
+    // Folders kept after access ended: they still hold unsynced files.
+    ...syncManager.registry.keptFolderPaths().map((p) => `${p}\u0001kept`),
+    // Files the server does not hold: never synced, or kept after access
+    // ended. They used to read "synced" and turn their folders green.
+    ...syncManager.localOnlyFilePaths().map(([p, why]) => `${p}\u0001${why === "kept" ? "keptFile" : "unsynced"}`),
+  ].join("\u0000");
+  localOnlyKeyCache = { v, key };
+  return key;
+}
+
 export function FileTree() {
   const tree = useStore((s) => s.tree);
   const emptyView = useEmptyVaultView();
@@ -447,27 +480,10 @@ export function FileTree() {
   // computer only (#414). Read in the selector, as one string, so any store
   // change that follows a registry pass (every refusal is recorded by one)
   // picks a new list up without re-rendering the tree when nothing moved.
-  const localOnlyKey = useStore((s) =>
-    s.syncEnabled
-      ? [
-          // Each entry is "path\u0001why", so the row can say WHY it is local.
-          ...syncManager.registry.heldRefusals().map((f) => `${f.path}\u0001refused`),
-          // Kept here unsynced: a teammate moved it into a folder this vault's
-          // sync rules hide (#401).
-          ...syncManager.registry.frozenFilePaths().map((p) => `${p}\u0001unsynced`),
-          // Folders kept after access ended: they still hold unsynced files.
-          ...syncManager.registry.keptFolderPaths().map((p) => `${p}\u0001kept`),
-          // Files the server does not hold: never synced, or kept after access
-          // ended. They used to read "synced" and turn their folders green.
-          ...syncManager.localOnlyFilePaths().map(([p, why]) => `${p}\u0001${why === "kept" ? "keptFile" : "unsynced"}`),
-        ].join("\u0000")
-      : "",
-  );
+  const localOnlyKey = useStore((s) => (s.syncEnabled ? localOnlyKeyOf() : ""));
   // Folders the server holds, so an empty one still gets its green dot. One
   // string, read like `localOnlyKey`: a new list only when a pass changed it.
-  const serverFoldersKey = useStore((s) =>
-    s.syncEnabled ? syncManager.registry.mappedFolderPaths().sort().join("\u0000") : "",
-  );
+  const serverFoldersKey = useStore((s) => (s.syncEnabled ? serverFoldersKeyOf() : ""));
   // Waiting for the vault's key: nothing can be confirmed, so no marks (the
   // same reading as offline; the banner says why).
   const keyLocked = useVaultKeyBlocked();
