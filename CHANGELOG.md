@@ -99,7 +99,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ### Changed
 - **The graph opens on Ring.** Ring is the default shape; saved graph settings keep their tuned values and move to
   Ring once.
-- **0.1.121 (silent).** The server stays steady and uses less memory under heavy load, search ranks by exact words and opens only what it needs, background work runs when something calls for it, old unencrypted copies are removed after 7 days instead of 30, and the app sends fewer requests and redraws less.
+- **0.1.121 (silent).** Performance, reliability and search improvements.
 - **0.1.120 (silent).** Security updates.
 - **0.1.118 (silent).** Attachment downloads no longer overload the server (#343), public link pages show the
   note's files (#434), pinned rows hold the star, the graph opens on Ring, and view-only notes get a cleaner status chip.
