@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, type CSSProperties } from "react";
 import { MoreDotsIcon } from "./MoreDotsIcon";
 import { useStore } from "../store";
+import { useShallow } from "zustand/react/shallow";
 import { requestNewDashboard as dispatchNewDashboard, type DashboardCreationIntent } from "../lib/homeEvents";
 import { mergePins, visiblePinnedItems, pinKey, effectiveHomeNote, isHomeNavigation } from "../lib/pins";
 import { displayName } from "../lib/notePath";
@@ -24,8 +25,46 @@ const onError = (e: unknown) => toast(e instanceof Error ? e.message : String(e)
 /** One empty list, so a vault with no shared pins keeps the memos below warm. */
 const NO_PINS: never[] = [];
 
+type AppState = ReturnType<typeof useStore.getState>;
+// Both sections used to read the WHOLE store and re-rendered on every write
+// (sync progress, file dots, presence…, 20+ a second during a sync). They now
+// subscribe to exactly the fields they show.
+const pickHome = (s: AppState) => ({
+  homeSectionHidden: s.homeSectionHidden,
+  personalHomeDocId: s.personalHomeDocId,
+  syncEnabled: s.syncEnabled,
+  session: s.session,
+  vaultAppearance: s.vaultAppearance,
+  titles: s.titles,
+  members: s.members,
+  homeNavigationPath: s.homeNavigationPath,
+  openNote: s.openNote,
+  activeVirtualTab: s.activeVirtualTab,
+  openHome: s.openHome,
+  setHome: s.setHome,
+  setHomeSectionHidden: s.setHomeSectionHidden,
+});
+const pickPinned = (s: AppState) => ({
+  ...pickHome(s),
+  personalPins: s.personalPins,
+  vault: s.vault,
+  tree: s.tree,
+  automaticItemColors: s.automaticItemColors,
+  treeSort: s.treeSort,
+  folderSorts: s.folderSorts,
+  itemOrder: s.itemOrder,
+  docIdByPath: s.docIdByPath,
+  itemColors: s.itemColors,
+  locks: s.locks,
+  lifts: s.lifts,
+  vaultPresence: s.vaultPresence,
+  revealRequest: s.revealRequest,
+  openNoteByPath: s.openNoteByPath,
+  togglePin: s.togglePin,
+});
+
 export function HomeSection() {
-  const st = useStore();
+  const st = useStore(useShallow(pickHome));
   const home = effectiveHomeNote(st);
   const menu = useRef<HTMLDetailsElement>(null);
   const orgId = st.syncEnabled ? st.session?.activeOrganizationId : null;
@@ -77,7 +116,7 @@ export function HomeSection() {
 }
 
 export function PinnedSection() {
-  const st = useStore();
+  const st = useStore(useShallow(pickPinned));
   const orgId = st.syncEnabled ? st.session?.activeOrganizationId : null;
   const shared = (orgId ? st.vaultAppearance[orgId]?.pinnedItems : undefined) ?? NO_PINS;
   const canManage = !!orgId && st.members.some((member) => member.userId === st.session?.user.id && (member.role === "owner" || member.role === "admin"));
