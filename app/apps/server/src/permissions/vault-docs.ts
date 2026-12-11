@@ -846,8 +846,10 @@ async function listDocsInVault(
       );
       return new Set(rows.map((r) => r.id));
     });
-    // `reachable` is edited below; the shared set must stay untouched.
-    reachable = new Set(all);
+    // `reachable` is edited below; a shared set must stay untouched. One read
+    // just for this call is ours to edit (it was copied too: a second set of
+    // every id in the vault per build).
+    reachable = shared ? new Set(all) : all;
   } else {
     // A personal `denied` drops org item grants too (resolver
     // `personalVaultLevel`): only per-user shares reach the person.
@@ -1088,8 +1090,15 @@ export async function folderVisibility(
         })).folders
       : (await reach).folders;
   let readableOnce: Promise<Set<string>> | null = null;
+  // Through the shared build on the pool, so the notes listing the desktop
+  // sends beside this one joins it: a member's set was built twice per pull.
   const readableHereOnce = () =>
-    (readableOnce ??= listDocsInVault(userId, vaultId, db, { deleted: false, reach }));
+    (readableOnce ??=
+      db === defaultPool
+        ? buildSet(`live\u0000${userId}\u0000${vaultId}`, vaultId, true, () =>
+            listDocsInVault(userId, vaultId, db, { deleted: false, reach }),
+          )
+        : listDocsInVault(userId, vaultId, db, { deleted: false, reach }));
   // Item Private withdraws the team grant, but explicit per-user grants still
   // reach their subtree, exactly as they do for notes. Empty folders have no
   // readable note to bring them into the tree, so this must be folder-based.

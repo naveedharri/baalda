@@ -217,6 +217,26 @@ async function readablePage<T extends Record<string, unknown>>(
   }
 }
 
+/**
+ * Up to this many readable ids, a listing asks the database for exactly those
+ * rows (`id = ANY`) instead of reading the vault's rows in order and dropping
+ * the hidden ones here. Measured on a copy (2026-12-11): a member who sees one
+ * folder of a 717,410-note vault had every row read, 144 queries per listing
+ * (2-4 s, 40+ MB); with the ids it is one query (9-100 ms). Past about one page
+ * it stops paying (every page sorts all the ids again), so a member who sees
+ * more keeps the ordered read. The same rows either way: the filter here stays.
+ */
+export const ID_FILTER_MAX = 5000;
+let idFilterMax = ID_FILTER_MAX;
+/** Tests: force either read (0 = always the ordered read). */
+export function setIdFilterMaxForTests(n?: number): void {
+  idFilterMax = n ?? ID_FILTER_MAX;
+}
+
+function idFilter(ids: Set<string>): string[] | null {
+  return ids.size <= idFilterMax ? [...ids] : null;
+}
+
 /** Byte-wise string order — the JS twin of `COLLATE "C"`, used where a page is
  *  cut in memory (folders) so it matches the SQL-side cut (notes, files). A
  *  locale collation is not a stable total order across libc versions, and a
@@ -732,15 +752,17 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
       page.after === null,
       () => folderVisibility(session.userId, vaultId),
     );
+    const onlyFolders = visibility?.kind === "only" ? idFilter(visibility.ids) : null;
     const { rows: window, nextAfter } = await readablePage(
       async (after, n) =>
         (
           await pool.query(
             `SELECT id, vault_id, parent_id, name, path, sort, created_by, created_at, color
                FROM folders
-              WHERE vault_id = $1 AND ($3::text IS NULL OR path COLLATE "C" > $3::text)
+              WHERE vault_id = $1${onlyFolders ? " AND id = ANY($4::text[])" : ""}
+                AND ($3::text IS NULL OR path COLLATE "C" > $3::text)
               ORDER BY path COLLATE "C" LIMIT $2`,
-            [vaultId, n, after],
+            onlyFolders ? [vaultId, n, after, onlyFolders] : [vaultId, n, after],
           )
         ).rows,
       (f) => f.path as string,
@@ -799,14 +821,15 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
           `notes\u0000${session.userId}\u0000${vaultId}`,
           vaultId,
         ) ?? (await listReadableDocsInVault(session.userId, vaultId)));
+    const onlyFiles = idFilter(readable);
     if (page) {
       const { rows: files, nextAfter } = await readablePage(
         async (after, n) =>
           (
             await pool.query(
-              `${SELECT} AND ($3::text IS NULL OR path COLLATE "C" > $3::text)
+              `${SELECT}${onlyFiles ? " AND id = ANY($4::text[])" : ""} AND ($3::text IS NULL OR path COLLATE "C" > $3::text)
                 ORDER BY path COLLATE "C" LIMIT $2`,
-              [vaultId, n, after],
+              onlyFiles ? [vaultId, n, after, onlyFiles] : [vaultId, n, after],
             )
           ).rows,
         (f) => f.path as string,
@@ -815,7 +838,10 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
       );
       return c.json({ files, nextAfter });
     }
-    const { rows } = await pool.query(`${SELECT} ORDER BY path`, [vaultId]);
+    const { rows } = await pool.query(
+      `${SELECT}${onlyFiles ? " AND id = ANY($2::text[])" : ""} ORDER BY path`,
+      onlyFiles ? [vaultId, onlyFiles] : [vaultId],
+    );
     return c.json({ files: rows.filter((f) => readable.has(f.id)) });
   });
 
@@ -1173,14 +1199,15 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
       : await listReadableDocsInVault(session.userId, vaultId);
     let notes: Array<Record<string, unknown>>;
     let nextAfter: string | null = null;
+    const onlyNotes = idFilter(readable);
     if (page) {
       ({ rows: notes, nextAfter } = await readablePage(
         async (after, n) =>
           (
             await pool.query(
-              `${SELECT} AND ($3::text IS NULL OR n.rel_path COLLATE "C" > $3::text)
+              `${SELECT}${onlyNotes ? " AND n.id = ANY($4::text[])" : ""} AND ($3::text IS NULL OR n.rel_path COLLATE "C" > $3::text)
                 ORDER BY n.rel_path COLLATE "C" LIMIT $2`,
-              [vaultId, n, after],
+              onlyNotes ? [vaultId, n, after, onlyNotes] : [vaultId, n, after],
             )
           ).rows,
         (n) => n.rel_path as string,
@@ -1188,7 +1215,12 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
         page,
       ));
     } else {
-      notes = (await pool.query(`${SELECT} ORDER BY n.rel_path`, [vaultId])).rows.filter((n) => readable.has(n.id));
+      notes = (
+        await pool.query(
+          `${SELECT}${onlyNotes ? " AND n.id = ANY($2::text[])" : ""} ORDER BY n.rel_path`,
+          onlyNotes ? [vaultId, onlyNotes] : [vaultId],
+        )
+      ).rows.filter((n) => readable.has(n.id));
     }
     const more = nextAfter !== null;
     // Private-by-default: notes the caller can't read are hidden (title/path
