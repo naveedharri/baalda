@@ -46,6 +46,12 @@ export const HOT_DOC_CAP = 100;
 export const STREAM_WINDOW_MS = 2_000;
 /** A doc kept resident that way is let go this long after its last update. */
 export const STREAM_IDLE_MS = 5_000;
+/**
+ * While the updates keep coming, its file is written at least this often: a
+ * resident's write waits for a pause (the egest debounce restarts on every
+ * update), and the cold path it replaces wrote every update at once.
+ */
+export const STREAM_MAX_LAG_MS = 1_000;
 const RECENT_CAP = 64;
 /** How long state-vector writes are coalesced before hitting SQLite. */
 const SV_FLUSH_MS = 1_000;
@@ -216,6 +222,8 @@ export class VaultDocStore implements DocUpdateSink {
   private readonly lastColdAt = new Map<string, number>();
   /** Docs kept resident because updates kept coming: their idle timers. */
   private readonly streamIdle = new Map<string, ReturnType<typeof setTimeout>>();
+  /** When each kept doc's file was last written on purpose (see STREAM_MAX_LAG_MS). */
+  private readonly streamFlushedAt = new Map<string, number>();
 
   /** Updates for docs the registry could not resolve yet, oldest first. Never
    *  written anywhere until the doc_id maps to a path — see `settleParked`. */
@@ -381,7 +389,14 @@ export class VaultDocStore implements DocUpdateSink {
       entry.bridge.applyRemote(update);
       entry.touch = ++this.touchSeq;
       this.rememberSv(docId, Y.encodeStateVector(entry.bridge.doc));
-      if (this.streamIdle.has(docId)) this.armStreamIdle(docId, entry.bridge);
+      if (this.streamIdle.has(docId)) {
+        this.armStreamIdle(docId, entry.bridge);
+        const now = this.now();
+        if (now - (this.streamFlushedAt.get(docId) ?? 0) >= STREAM_MAX_LAG_MS) {
+          this.streamFlushedAt.set(docId, now);
+          void entry.bridge.flushEgest().catch(() => {});
+        }
+      }
       return;
     }
     await this.enqueueCold(docId, update);
@@ -401,6 +416,18 @@ export class VaultDocStore implements DocUpdateSink {
       void this.demote(docId);
     }, STREAM_IDLE_MS);
     this.streamIdle.set(docId, timer);
+  }
+
+  /**
+   * The doc is no longer (or not only) a kept stream: something took it over
+   * (a promote: an upload, a local change) or it left the hot tier. Its idle
+   * timer must never let go of a bridge someone else now holds.
+   */
+  private forgetStream(docId: string): void {
+    const t = this.streamIdle.get(docId);
+    if (t !== undefined) this.clearT(t);
+    this.streamIdle.delete(docId);
+    this.streamFlushedAt.delete(docId);
   }
 
   /** True while a cold apply for this doc ended within {@link STREAM_WINDOW_MS}. */
@@ -432,6 +459,7 @@ export class VaultDocStore implements DocUpdateSink {
     await this.coldChains.get(docId)?.catch(() => {});
     const entry = this.hot.get(docId);
     if (entry) {
+      this.forgetStream(docId);
       this.hot.delete(docId);
       const i = this.recent.indexOf(docId);
       if (i !== -1) this.recent.splice(i, 1);
@@ -456,6 +484,7 @@ export class VaultDocStore implements DocUpdateSink {
     const entry = this.hot.get(docId);
     // A pinned bridge carries an upload's provider: never pulled from under it.
     if (!entry || entry.pinned) return false;
+    this.forgetStream(docId);
     this.hot.delete(docId);
     const i = this.recent.indexOf(docId);
     if (i !== -1) this.recent.splice(i, 1);
@@ -514,6 +543,7 @@ export class VaultDocStore implements DocUpdateSink {
   drop(docId: string): void {
     const entry = this.hot.get(docId);
     if (entry) {
+      this.forgetStream(docId);
       this.hot.delete(docId);
       // Flush any pending write, then tear down — access is gone, so stop syncing.
       void this.retireHeld(docId, entry.bridge);
@@ -553,6 +583,7 @@ export class VaultDocStore implements DocUpdateSink {
     const markRecent = opts.markRecent ?? true;
     const existing = this.hot.get(docId);
     if (existing) {
+      this.forgetStream(docId);
       existing.touch = ++this.touchSeq;
       if (opts.pin) existing.pinned = true;
       if (markRecent) this.markRecent(docId);
@@ -597,6 +628,7 @@ export class VaultDocStore implements DocUpdateSink {
     // but the await above is a real window and this is cheap).
     const already = this.hot.get(docId);
     if (already) {
+      this.forgetStream(docId);
       already.touch = ++this.touchSeq;
       if (opts.pin) already.pinned = true;
       if (opts.markRecent ?? true) this.markRecent(docId);
@@ -630,6 +662,7 @@ export class VaultDocStore implements DocUpdateSink {
   async demote(docId: string): Promise<void> {
     const entry = this.hot.get(docId);
     if (!entry) return;
+    this.forgetStream(docId);
     this.hot.delete(docId);
     this.rememberSv(docId, Y.encodeStateVector(entry.bridge.doc));
     await this.retireHeld(docId, entry.bridge);
@@ -671,6 +704,7 @@ export class VaultDocStore implements DocUpdateSink {
     this.overflowed.clear();
     for (const t of this.streamIdle.values()) this.clearT(t);
     this.streamIdle.clear();
+    this.streamFlushedAt.clear();
     this.lastColdAt.clear();
     await Promise.all([
       ...entries.map((e) => this.retire(e.bridge)),
@@ -962,6 +996,7 @@ export class VaultDocStore implements DocUpdateSink {
       ) {
         this.hot.set(docId, { path, bridge, touch: ++this.touchSeq, pinned: false });
         kept = true;
+        this.streamFlushedAt.set(docId, this.now());
         this.armStreamIdle(docId, bridge);
         this.evictIfNeeded();
       }
@@ -991,6 +1026,7 @@ export class VaultDocStore implements DocUpdateSink {
       }
       if (lruId == null) break;
       const e = this.hot.get(lruId)!;
+      this.forgetStream(lruId);
       this.hot.delete(lruId);
       // Keep the svCache entry so the manifest stays cheap after eviction.
       void this.retireHeld(lruId, e.bridge);

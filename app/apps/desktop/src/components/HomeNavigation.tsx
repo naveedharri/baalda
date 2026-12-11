@@ -109,7 +109,9 @@ export function PinnedSection() {
   // This section reads the whole store, so it renders on every store write
   // (sync progress, file dots, presence…): both walks only when their inputs move.
   const userId = st.session?.user.id;
-  const locks = useMemo(() => lockScopesByPath(st.tree, st.locks, userId, st.lifts), [st.tree, st.locks, userId, st.lifts]);
+  // `docIdByPath`: the lock rows name server ids, resolved through the registry,
+  // so a mapping that lands without a tree change must recompute them.
+  const locks = useMemo(() => lockScopesByPath(st.tree, st.locks, userId, st.lifts), [st.tree, st.locks, userId, st.lifts, st.docIdByPath]);
   const rows = useMemo(
     () => visiblePinnedItems(shared, st.personalPins, st.titles, (path) => Boolean(st.tree && nodeAt(st.tree, path))),
     [shared, st.personalPins, st.titles, st.tree],

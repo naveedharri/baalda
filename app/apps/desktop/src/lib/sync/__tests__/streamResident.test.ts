@@ -138,6 +138,49 @@ describe("a teammate typing in a closed note", () => {
     await store.destroyAll();
   });
 
+  it("a promote takes the kept note over: the idle timer never closes it under its new owner", async () => {
+    const { store, advance } = harness();
+    const t = teammate();
+    for (let i = 0; i < 3; i++) {
+      await store.applyUpdate("d", t.type(999, `p${i}`));
+      await advance(200);
+    }
+    const kept = store.hotBridge("d");
+    expect(kept).not.toBeNull();
+    // A local edit / an upload opens it as a resident of its own.
+    const owned = await store.promote("d", "n.md");
+    expect(owned).toBe(kept);
+    await advance(STREAM_IDLE_MS + 1);
+    await store.applyUpdate("d", t.type(999, "q"));
+    await advance(STREAM_IDLE_MS + 1);
+    expect(store.hotBridge("d")).toBe(owned);
+    await store.destroyAll();
+  });
+
+  it("writes the file at least once a second while a teammate keeps typing", async () => {
+    const { store, advance, fs } = harness();
+    const t = teammate();
+    for (let i = 0; i < 3; i++) {
+      await store.applyUpdate("d", t.type(999, `w${i} `));
+      await advance(200);
+    }
+    expect(store.hotBridge("d")).not.toBeNull();
+    // Frames every 200 ms: the egest debounce (real timers here, 300 ms) would
+    // never get its pause.
+    for (let i = 0; i < 12; i++) {
+      await store.applyUpdate("d", t.type(999, `more${i} `));
+      await advance(200);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    const onDisk = fs.get("n.md") ?? "";
+    // Within one second's worth of frames (5 of them) of the teammate's text.
+    expect(onDisk.length).toBeGreaterThan(0);
+    expect(t.text().startsWith(onDisk)).toBe(true);
+    expect(t.text().length - onDisk.length).toBeLessThanOrEqual("more11 ".length * 5);
+    await store.destroyAll();
+  });
+
   for (const seed of [1, 2, 3, 4, 5, 6]) {
     it(`random typing, pauses and idle let-gos end with the teammate's text on disk and in the store (seed ${seed})`, async () => {
       let s = seed;
