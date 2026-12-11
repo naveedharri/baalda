@@ -520,6 +520,13 @@ export function goneFolderRetryDelay(attempt: number, elapsedMs: number): number
   return Math.min(DISK_DELETE_GRACE_MS * 2 ** Math.max(0, attempt - 1), 10_000);
 }
 
+/** Two presence entries that say exactly the same thing (every field). */
+function samePeer(a: VaultPeer, b: VaultPeer): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof VaultPeer>;
+  for (const k of keys) if (a[k] !== b[k]) return false;
+  return true;
+}
+
 export class SyncManager implements InboundHost {
   registry = new VaultRegistry(api);
 
@@ -8616,6 +8623,11 @@ export class SyncManager implements InboundHost {
   private handleVaultPresence(peer: VaultPeer): void {
     // Never show ourselves in the sidebar — you know where you are.
     if (this.presence && peer.userId === this.presence.id) return;
+    // A frame that changes nothing (a reconnect's re-announce, a presence
+    // round, a member joining) used to hand the sidebar a fresh roster, and
+    // every row of the tree re-rendered for it.
+    const prev = this.vaultPresence.get(peer.userId);
+    if (peer.docId === null ? !prev : prev && samePeer(prev, peer)) return;
     if (peer.docId === null) this.vaultPresence.delete(peer.userId);
     else this.vaultPresence.set(peer.userId, peer);
     this.onVaultPresence?.([...this.vaultPresence.values()]);

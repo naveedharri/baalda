@@ -106,6 +106,8 @@ export interface LocalAttachment {
  * quiet period.
  */
 export const UPLOAD_QUIET_MS = 3_000;
+/** At most one sidebar file-dot update per this many ms during a pass. */
+export const FILE_STATES_GAP_MS = 100;
 /** How many extra passes one failed offline-rename move may ask for. */
 const MOVE_RETRY_MAX = 3;
 /** How soon a pass held back by a failed deleted-files listing asks again. */
@@ -1625,8 +1627,39 @@ export class AttachmentSync {
     return [...this.localOnlyFiles];
   }
 
-  /** Hand the current map to the UI. One emission, whole map. */
-  private publishFileStates(): void {
+  /** A trailing publish owed during a pass (see {@link publishFileStates}). */
+  private fileStatesTimer: ReturnType<typeof setTimeout> | null = null;
+  private fileStatesAt = 0;
+
+  /**
+   * Hand the current map to the UI. One emission, whole map.
+   *
+   * During a pass at most one every {@link FILE_STATES_GAP_MS}, and once more
+   * when the pass ends (`now` and the end of {@link reconcile}): each transfer
+   * moves its file twice (syncing, then synced), and every emission copies the
+   * map and has the sidebar re-credit every note and file up its folders, so a
+   * pass over many small files repainted the tree tens of times a second.
+   */
+  private publishFileStates(now = false): void {
+    const since = Date.now() - this.fileStatesAt;
+    if (this.running && !now && since < FILE_STATES_GAP_MS) {
+      // Anything that lasts past the gap still shows (a transfer you can watch
+      // goes queued → syncing → synced); only states over within it are merged.
+      this.fileStatesTimer ??= this.setTimeoutImpl(() => {
+        this.fileStatesTimer = null;
+        this.emitFileStates();
+      }, FILE_STATES_GAP_MS - since);
+      return;
+    }
+    if (this.fileStatesTimer) {
+      this.clearTimeoutImpl(this.fileStatesTimer);
+      this.fileStatesTimer = null;
+    }
+    this.emitFileStates();
+  }
+
+  private emitFileStates(): void {
+    this.fileStatesAt = Date.now();
     this.deps.onFileStates?.(Object.fromEntries(this.fileStates));
   }
 
@@ -1714,6 +1747,8 @@ export class AttachmentSync {
       } while (this.rerun && this.current());
     } finally {
       this.running = false;
+      // The dots as the pass left them, at once (a throttled one is owed).
+      if (this.fileStatesTimer) this.publishFileStates(true);
     }
     if (this.transientFailed) this.retryTransient();
     else this.transientStreak = 0;
@@ -3120,7 +3155,7 @@ export class AttachmentSync {
     if (!this.attachmentSyncBlocked) {
       this.attachmentSyncBlocked = true;
       this.fileStates.clear();
-      this.publishFileStates();
+      this.publishFileStates(true);
       this.deps.onEntitlementBlocked?.(true);
       if (announce) {
         this.deps.notify?.(
@@ -3779,9 +3814,9 @@ export class AttachmentSync {
     // The dots belong to the vault this mirror was built for. A stopped mirror
     // has nothing to say about them — and the paths it was holding are about to
     // mean a different vault's files.
-    if (this.fileStates.size > 0) {
+    if (this.fileStates.size > 0 || this.fileStatesTimer) {
       this.fileStates = new Map();
-      this.publishFileStates();
+      this.publishFileStates(true);
     }
   }
 

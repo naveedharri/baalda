@@ -21,6 +21,8 @@ export function requestNewDashboard(kind?: "link", intent?: DashboardCreationInt
   dispatchNewDashboard(kind, intent);
 }
 const onError = (e: unknown) => toast(e instanceof Error ? e.message : String(e), "error");
+/** One empty list, so a vault with no shared pins keeps the memos below warm. */
+const NO_PINS: never[] = [];
 
 export function HomeSection() {
   const st = useStore();
@@ -77,7 +79,7 @@ export function HomeSection() {
 export function PinnedSection() {
   const st = useStore();
   const orgId = st.syncEnabled ? st.session?.activeOrganizationId : null;
-  const shared = orgId ? st.vaultAppearance[orgId]?.pinnedItems ?? [] : [];
+  const shared = (orgId ? st.vaultAppearance[orgId]?.pinnedItems : undefined) ?? NO_PINS;
   const canManage = !!orgId && st.members.some((member) => member.userId === st.session?.user.id && (member.role === "owner" || member.role === "admin"));
   const pins = mergePins(shared, st.personalPins);
   const pinSignature = JSON.stringify(pins);
@@ -104,8 +106,14 @@ export function PinnedSection() {
   const automatic = useMemo(() => st.automaticItemColors
     ? automaticTreeColors(st.session?.user.id ?? "local", st.session?.activeOrganizationId ?? st.vault?.path ?? "vault", applyOrder(sortTree(st.tree?.children ?? [], st.treeSort, st.folderSorts), "", st.itemOrder), st.docIdByPath, st.itemColors)
     : {}, [st.automaticItemColors, st.session?.user.id, st.session?.activeOrganizationId, st.vault?.path, st.tree, st.treeSort, st.folderSorts, st.itemOrder, st.docIdByPath, st.itemColors]);
-  const locks = lockScopesByPath(st.tree, st.locks, st.session?.user.id, st.lifts);
-  const rows = visiblePinnedItems(shared, st.personalPins, st.titles, (path) => Boolean(st.tree && nodeAt(st.tree, path)));
+  // This section reads the whole store, so it renders on every store write
+  // (sync progress, file dots, presence…): both walks only when their inputs move.
+  const userId = st.session?.user.id;
+  const locks = useMemo(() => lockScopesByPath(st.tree, st.locks, userId, st.lifts), [st.tree, st.locks, userId, st.lifts]);
+  const rows = useMemo(
+    () => visiblePinnedItems(shared, st.personalPins, st.titles, (path) => Boolean(st.tree && nodeAt(st.tree, path))),
+    [shared, st.personalPins, st.titles, st.tree],
+  );
   if (!rows.length) return null;
   return <section className="pinned-section" aria-label="Pinned notes and folders">
     <div className="pinned-label">Pinned</div>

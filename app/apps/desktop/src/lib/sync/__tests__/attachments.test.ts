@@ -986,9 +986,18 @@ describe("AttachmentSync per-file state (store.fileSyncState)", () => {
   });
 
   it("walks a new file queued → syncing → synced across its upload", async () => {
+    // An upload long enough to watch: dots over within FILE_STATES_GAP_MS are
+    // merged into the next one (a pass over many small files repainted the tree
+    // tens of times a second).
     const { deps, emissions } = withStates(
       [{ relPath: "Team/deck.pptx", bytes: new Uint8Array([1, 2, 3]) }],
       () => SINGLE_INTENT,
+      {
+        putFile: async () => {
+          await new Promise((r) => setTimeout(r, 250));
+          return { status: 204, etag: '"etag-1"' };
+        },
+      },
     );
     await new AttachmentSync(deps).reconcile();
 
