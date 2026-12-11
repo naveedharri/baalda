@@ -130,7 +130,7 @@ vi.mock("../lib/ipc", () => ({
 
 import type { VaultInfo } from "../lib/ipc";
 import { ApiError } from "../lib/api";
-import { REGISTRY_REFRESH_GAP_MS, requestJoinWithCode, useStore } from "../store";
+import { REGISTRY_REFRESH_GAP_MS, REGISTRY_SERVER_QUIET_MS, REGISTRY_SERVER_MAX_WAIT_MS, requestJoinWithCode, useStore } from "../store";
 
 const ORG = "org-a";
 
@@ -483,13 +483,19 @@ describe("a burst of registry changes refreshes the sidebar twice, not once per 
       for (let i = 0; i < 19; i++) onChanged();
       expect(tree).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(REGISTRY_REFRESH_GAP_MS);
-      expect([tree, titles, settings, look].map((f) => f.mock.calls.length)).toEqual([2, 2, 2, 2]); // it was 20 each
+      expect([tree, titles].map((f) => f.mock.calls.length)).toEqual([2, 2]); // it was 20 each
+      // The server reads: the first at once, the next once the changes go quiet.
+      expect([settings, look].map((f) => f.mock.calls.length)).toEqual([1, 1]);
+      await vi.advanceTimersByTimeAsync(REGISTRY_SERVER_QUIET_MS);
+      expect([settings, look].map((f) => f.mock.calls.length)).toEqual([2, 2]);
       // Nothing more is owed: the gap passes quietly.
       await vi.advanceTimersByTimeAsync(REGISTRY_REFRESH_GAP_MS * 3);
       expect(tree).toHaveBeenCalledTimes(2);
-      // A later change is again at once.
+      // A later change is again at once (the server reads too, once they are quiet).
+      await vi.advanceTimersByTimeAsync(REGISTRY_SERVER_QUIET_MS);
       onChanged();
       expect(tree).toHaveBeenCalledTimes(3);
+      expect(settings).toHaveBeenCalledTimes(3);
       // One arriving during a trailing run's own gap is not lost.
       onChanged();
       await vi.advanceTimersByTimeAsync(REGISTRY_REFRESH_GAP_MS);
@@ -498,6 +504,38 @@ describe("a burst of registry changes refreshes the sidebar twice, not once per 
       expect(tree).toHaveBeenCalledTimes(5);
       await vi.advanceTimersByTimeAsync(REGISTRY_REFRESH_GAP_MS * 3);
       expect(tree).toHaveBeenCalledTimes(5);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("a teammate's burst spread over seconds asks the server twice, not once per refresh", () => {
+  it("keeps the sidebar live but sends the vault's settings and look only at the start, after the quiet, and every 5 s at most", async () => {
+    vi.useFakeTimers();
+    try {
+      await useStore.getState().initAuth({} as never);
+      const onChanged = sync.setRegistryListener.mock.calls.slice(-1)[0]?.[0] as () => void;
+      const tree = vi.fn(async () => {});
+      const titles = vi.fn(async () => {});
+      const settings = vi.fn(async () => {});
+      const look = vi.fn(async () => {});
+      useStore.setState({ vault: vault(), session: session(), syncEnabled: true, refreshTree: tree, refreshTitles: titles, refreshVaultSettings: settings, loadVaultAppearance: look } as never);
+      look.mockClear();
+      // 20 notes landing one every 300 ms (6 s).
+      for (let i = 0; i < 20; i++) {
+        onChanged();
+        await vi.advanceTimersByTimeAsync(300);
+      }
+      expect(tree.mock.calls.length).toBeGreaterThanOrEqual(15); // the sidebar followed every note
+      // At once, then once at the 5 s cap.
+      expect(settings).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(REGISTRY_SERVER_QUIET_MS + REGISTRY_REFRESH_GAP_MS);
+      // And once after the quiet: never more than three for the whole burst.
+      expect(settings).toHaveBeenCalledTimes(3);
+      expect(look).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(REGISTRY_SERVER_MAX_WAIT_MS * 2);
+      expect(settings).toHaveBeenCalledTimes(3);
     } finally {
       vi.useRealTimers();
     }

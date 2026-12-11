@@ -2227,6 +2227,16 @@ function scheduleAuthRetry(get: () => AppStore): void {
 
 /** How long registry-change signals after the first share one refresh. */
 export const REGISTRY_REFRESH_GAP_MS = 250;
+/**
+ * The two SERVER reads a registry change asks for (the vault's settings and its
+ * look) go out at once for a first change, then once the changes have been
+ * quiet this long, and at least every {@link REGISTRY_SERVER_MAX_WAIT_MS} while
+ * they keep coming. Neither changes when notes arrive; a teammate's burst
+ * spread over a few seconds asked for both on every sidebar refresh (2-7 times
+ * per computer per 20 notes, measured).
+ */
+export const REGISTRY_SERVER_QUIET_MS = 1_500;
+export const REGISTRY_SERVER_MAX_WAIT_MS = 5_000;
 
 export const useStore = create<AppStore>((set, get) => ({
   vault: null,
@@ -3388,14 +3398,37 @@ export const useStore = create<AppStore>((set, get) => ({
     });
     // A teammate's folder/note change has been pulled into the registry — reflect
     // it in the sidebar tree + title index live.
-    const onRegistryChanged = () => {
-      void get().refreshTree();
-      void get().refreshTitles();
-      // The root-freeze latch rides the same signal the server already sends
-      // when it changes, so a teammate flipping it reaches this app live.
+    // The root-freeze latch rides the same signal the server already sends
+    // when it changes, so a teammate flipping it reaches this app live; the
+    // look follows folder renames (pinned folders). See REGISTRY_SERVER_QUIET_MS.
+    let serverReadTimer: ReturnType<typeof setTimeout> | null = null;
+    let serverReadOwedSince = 0;
+    let serverReadAt = -Infinity;
+    const runServerReads = () => {
+      serverReadAt = Date.now();
+      serverReadOwedSince = 0;
       void get().refreshVaultSettings();
       const orgId = get().syncEnabled ? get().session?.activeOrganizationId : null;
       if (orgId) void get().loadVaultAppearance(orgId);
+    };
+    const serverReads = () => {
+      const now = Date.now();
+      if (!serverReadTimer && now - serverReadAt >= REGISTRY_SERVER_QUIET_MS) {
+        runServerReads();
+        return;
+      }
+      if (!serverReadOwedSince) serverReadOwedSince = now;
+      if (serverReadTimer) clearTimeout(serverReadTimer);
+      const wait = Math.min(REGISTRY_SERVER_QUIET_MS, Math.max(0, serverReadOwedSince + REGISTRY_SERVER_MAX_WAIT_MS - now));
+      serverReadTimer = setTimeout(() => {
+        serverReadTimer = null;
+        runServerReads();
+      }, wait);
+    };
+    const onRegistryChanged = () => {
+      void get().refreshTree();
+      void get().refreshTitles();
+      serverReads();
     };
     // The first signal runs at once; signals in the next REGISTRY_REFRESH_GAP_MS
     // share ONE more run when it ends. A teammate's burst of small notes
