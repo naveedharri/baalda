@@ -2225,6 +2225,9 @@ function scheduleAuthRetry(get: () => AppStore): void {
   }, delay);
 }
 
+/** How long registry-change signals after the first share one refresh. */
+export const REGISTRY_REFRESH_GAP_MS = 250;
+
 export const useStore = create<AppStore>((set, get) => ({
   vault: null,
   tree: null,
@@ -3385,7 +3388,7 @@ export const useStore = create<AppStore>((set, get) => ({
     });
     // A teammate's folder/note change has been pulled into the registry — reflect
     // it in the sidebar tree + title index live.
-    syncManager.setRegistryListener(() => {
+    const onRegistryChanged = () => {
       void get().refreshTree();
       void get().refreshTitles();
       // The root-freeze latch rides the same signal the server already sends
@@ -3393,6 +3396,29 @@ export const useStore = create<AppStore>((set, get) => ({
       void get().refreshVaultSettings();
       const orgId = get().syncEnabled ? get().session?.activeOrganizationId : null;
       if (orgId) void get().loadVaultAppearance(orgId);
+    };
+    // The first signal runs at once; signals in the next REGISTRY_REFRESH_GAP_MS
+    // share ONE more run when it ends. A teammate's burst of small notes
+    // signals once per note as each file lands: 20 notes were 20 whole
+    // sidebar and title reads and 40 requests on every other computer.
+    let registryRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+    let registryRefreshOwed = false;
+    syncManager.setRegistryListener(() => {
+      if (registryRefreshTimer) {
+        registryRefreshOwed = true;
+        return;
+      }
+      onRegistryChanged();
+      const arm = () => {
+        registryRefreshTimer = setTimeout(() => {
+          registryRefreshTimer = null;
+          if (!registryRefreshOwed) return;
+          registryRefreshOwed = false;
+          onRegistryChanged();
+          arm();
+        }, REGISTRY_REFRESH_GAP_MS);
+      };
+      arm();
     });
     // A teammate changed shares (lock/unlock, grant/revoke). Fresh lock
     // knowledge is what lets the editor open a just-locked note read-only from

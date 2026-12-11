@@ -130,7 +130,7 @@ vi.mock("../lib/ipc", () => ({
 
 import type { VaultInfo } from "../lib/ipc";
 import { ApiError } from "../lib/api";
-import { requestJoinWithCode, useStore } from "../store";
+import { REGISTRY_REFRESH_GAP_MS, requestJoinWithCode, useStore } from "../store";
 
 const ORG = "org-a";
 
@@ -463,6 +463,44 @@ describe("the vault's look is fetched once per connect", () => {
     onStatus("synced");
     await flush();
     expect(load).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("a burst of registry changes refreshes the sidebar twice, not once per note", () => {
+  it("runs the first at once, then one more for everything in the gap, and again for a later one", async () => {
+    vi.useFakeTimers();
+    try {
+      await useStore.getState().initAuth({} as never);
+      const onChanged = sync.setRegistryListener.mock.calls.slice(-1)[0]?.[0] as () => void;
+      const tree = vi.fn(async () => {});
+      const titles = vi.fn(async () => {});
+      const settings = vi.fn(async () => {});
+      const look = vi.fn(async () => {});
+      useStore.setState({ vault: vault(), session: session(), syncEnabled: true, refreshTree: tree, refreshTitles: titles, refreshVaultSettings: settings, loadVaultAppearance: look } as never);
+      look.mockClear();
+      onChanged();
+      expect(tree).toHaveBeenCalledTimes(1); // at once
+      for (let i = 0; i < 19; i++) onChanged();
+      expect(tree).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(REGISTRY_REFRESH_GAP_MS);
+      expect([tree, titles, settings, look].map((f) => f.mock.calls.length)).toEqual([2, 2, 2, 2]); // it was 20 each
+      // Nothing more is owed: the gap passes quietly.
+      await vi.advanceTimersByTimeAsync(REGISTRY_REFRESH_GAP_MS * 3);
+      expect(tree).toHaveBeenCalledTimes(2);
+      // A later change is again at once.
+      onChanged();
+      expect(tree).toHaveBeenCalledTimes(3);
+      // One arriving during a trailing run's own gap is not lost.
+      onChanged();
+      await vi.advanceTimersByTimeAsync(REGISTRY_REFRESH_GAP_MS);
+      onChanged();
+      await vi.advanceTimersByTimeAsync(REGISTRY_REFRESH_GAP_MS);
+      expect(tree).toHaveBeenCalledTimes(5);
+      await vi.advanceTimersByTimeAsync(REGISTRY_REFRESH_GAP_MS * 3);
+      expect(tree).toHaveBeenCalledTimes(5);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
