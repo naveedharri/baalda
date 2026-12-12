@@ -3018,7 +3018,8 @@ export class ApiClient {
   async completeOAuthConsent(id: string, vkHeader: string): Promise<void> {
     await this.request("POST", `/api/oauth/consents/${encodeURIComponent(id)}/complete`, {
       body: {},
-      headers: { [VAULT_KEY_HEADER]: vkHeader },
+      // Empty when the server holds every collection's key itself.
+      ...(vkHeader ? { headers: { [VAULT_KEY_HEADER]: vkHeader } } : {}),
     });
   }
 

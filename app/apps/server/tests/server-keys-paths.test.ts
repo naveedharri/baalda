@@ -26,7 +26,7 @@ import { appendUpdate } from "../src/yjs/persistence.js";
 import { makeVkCheck } from "../src/crypto/vk-check.js";
 import { vaultKeyCache } from "../src/crypto/key-cache.js";
 import { pendingKeyCache } from "../src/crypto/conversion.js";
-import { setMasterKeyForTests } from "../src/crypto/master-key.js";
+import { masterKeyFingerprint, setMasterKeyForTests } from "../src/crypto/master-key.js";
 import { depositServerKey, resetServerKeysForTests } from "../src/crypto/server-keys.js";
 import { CLIENT_VERSION_HEADER, VAULT_KEYS_MIN_DESKTOP } from "../src/http/client-version.js";
 import { resetMcpBadTokens } from "../src/http/routes/mcp.js";
@@ -134,7 +134,14 @@ describe("paths with no key of their own, on a vault the server holds the key of
     await resetDb();
     resetMcpBadTokens();
     resetServerKeysForTests();
-    setMasterKeyForTests(randomBytes(32));
+    const master = randomBytes(32);
+    setMasterKeyForTests(master);
+    // What a boot does: record it as the current key (writes need it).
+    await pool.query(
+      `INSERT INTO server_secret_fingerprints (name, fingerprint) VALUES ('vault_master_key', $1)
+       ON CONFLICT (name) DO UPDATE SET fingerprint = EXCLUDED.fingerprint`,
+      [masterKeyFingerprint(master)],
+    );
     noApps();
   });
   afterEach(() => setMasterKeyForTests(null));

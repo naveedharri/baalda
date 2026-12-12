@@ -38,7 +38,7 @@ import {
   unwrapServer,
   wrapForServer,
 } from "../src/crypto/server-keys.js";
-import { consentNeedsDesktop } from "../src/mcp/oauth-consent.js";
+import { completeConsent, consentNeedsDesktop } from "../src/mcp/oauth-consent.js";
 import { keysForMint } from "../src/mcp/token-keys.js";
 import { loadDocState } from "../src/yjs/persistence.js";
 import { VAULT_KEYS_MIN_DESKTOP } from "../src/http/client-version.js";
@@ -113,6 +113,15 @@ const WORDS = ["minutes", "budget", "launch", "hiring", "roadmap", "secret", "of
 
 const MASTER = randomBytes(32);
 
+/** What a boot does: record the key in use as the current one (writes need it). */
+async function recordMaster(key: Buffer): Promise<void> {
+  await pool.query(
+    `INSERT INTO server_secret_fingerprints (name, fingerprint) VALUES ('vault_master_key', $1)
+     ON CONFLICT (name) DO UPDATE SET fingerprint = EXCLUDED.fingerprint`,
+    [masterKeyFingerprint(key)],
+  );
+}
+
 describe("server-held vault keys", () => {
   beforeEach(async () => {
     vi.stubEnv("BAALDA_VAULT_KEYS", "on");
@@ -121,6 +130,7 @@ describe("server-held vault keys", () => {
     vaultKeyCache.clear();
     resetServerKeysForTests();
     setMasterKeyForTests(MASTER);
+    await recordMaster(MASTER);
   });
   afterEach(() => {
     stopServerKeys();
@@ -133,7 +143,30 @@ describe("server-held vault keys", () => {
   });
 
   describe("master key at boot", () => {
-    beforeEach(() => setMasterKeyForTests(null));
+    beforeEach(async () => {
+      setMasterKeyForTests(null);
+      await pool.query("DELETE FROM server_secret_fingerprints WHERE name = 'vault_master_key'");
+    });
+
+    it("never generates one on a server that already has encrypted vaults, or on the managed service", async () => {
+      await setup(); // an encrypted vault, no master key set
+      await expect(resolveMasterKeyAtBoot(pool)).rejects.toBeInstanceOf(MasterKeyError);
+      expect((await pool.query("SELECT 1 FROM server_secrets WHERE name = 'vault_master_key'")).rowCount).toBe(0);
+      await resetDb();
+      vi.stubEnv("BAALDA_DEPLOYMENT", "cloud");
+      await expect(resolveMasterKeyAtBoot(pool)).rejects.toBeInstanceOf(MasterKeyError);
+      expect((await pool.query("SELECT 1 FROM server_secrets WHERE name = 'vault_master_key'")).rowCount).toBe(0);
+      vi.stubEnv("BAALDA_DEPLOYMENT", "self-hosted");
+      expect(await resolveMasterKeyAtBoot(pool)).toBe("generated");
+    });
+
+    it("an empty key file stops the start", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "mk-"));
+      const f = join(dir, "key");
+      writeFileSync(f, "\n");
+      vi.stubEnv("VAULT_MASTER_KEY_FILE", f);
+      await expect(resolveMasterKeyAtBoot(pool)).rejects.toBeInstanceOf(MasterKeyError);
+    });
 
     it("is off while vault keys are off", async () => {
       vi.stubEnv("BAALDA_VAULT_KEYS", "off");
@@ -171,7 +204,7 @@ describe("server-held vault keys", () => {
       vi.stubEnv("VAULT_MASTER_KEY_FILE", join(dir, "key"));
       vi.stubEnv("VAULT_MASTER_KEY_PREVIOUS", a.toString("base64"));
       expect(await resolveMasterKeyAtBoot(pool)).toBe("env");
-      expect(await rewrapUnderCurrent(pool)).toEqual({ moved: 1, unreadable: 0 });
+      expect(await rewrapUnderCurrent(pool)).toEqual({ moved: 1, unreadable: 0, unknownKey: 0 });
       const row = (await pool.query("SELECT master_fp FROM vault_server_keys WHERE vault_id = $1", [s.vaultId])).rows[0];
       expect(row.master_fp).toBe(masterKeyFingerprint(b));
 
@@ -185,7 +218,7 @@ describe("server-held vault keys", () => {
       await expect(resolveMasterKeyAtBoot(pool)).rejects.toBeInstanceOf(MasterKeyError);
     });
 
-    it("a key generated before one was set moves to the set key, then leaves the database", async () => {
+    it("a key generated before one was set moves to the set key, then leaves the database on the next boot", async () => {
       expect(await resolveMasterKeyAtBoot(pool)).toBe("generated");
       const s = await setup();
       expect(await depositServerKey(s.vaultId, s.vk, 1, pool)).toBe("stored");
@@ -195,9 +228,14 @@ describe("server-held vault keys", () => {
       await startServerKeys(pool);
       const row = (await pool.query("SELECT master_fp FROM vault_server_keys WHERE vault_id = $1", [s.vaultId])).rows[0];
       expect(row.master_fp).toBe(masterKeyFingerprint(set));
-      expect((await pool.query("SELECT 1 FROM server_secrets WHERE name = 'vault_master_key'")).rowCount).toBe(0);
+      // Kept for one more boot: an instance still running on it may have wrapped one meanwhile.
+      expect((await pool.query("SELECT 1 FROM server_secrets WHERE name = 'vault_master_key'")).rowCount).toBe(1);
       vaultKeyCache.clear();
       expect((await serverVaultKey(s.vaultId, pool, { hold: false }))?.key.equals(s.vk)).toBe(true);
+      stopServerKeys();
+      expect(await resolveMasterKeyAtBoot(pool)).toBe("env");
+      await startServerKeys(pool);
+      expect((await pool.query("SELECT 1 FROM server_secrets WHERE name = 'vault_master_key'")).rowCount).toBe(0);
       // And the next boot, with only the set key, is fine.
       stopServerKeys();
       expect(await resolveMasterKeyAtBoot(pool)).toBe("env");
@@ -320,8 +358,18 @@ describe("server-held vault keys", () => {
     expect(features).toContain("server-keys");
     expect(features).not.toContain("vault-keys");
 
-    // Forced off even while one lacks a copy.
+    // Once every vault had a copy, it never comes back, even for a vault that
+    // lacks one later (a vault the server keyed has no wrap for an older app).
     await setup();
+    await refreshKeyCoverage(pool);
+    expect(clientHeldKeysAdvertised(pool)).toBe(false);
+    resetServerKeysForTests(); // another instance, or a restart: read from the database
+    await refreshKeyCoverage(pool);
+    expect(clientHeldKeysAdvertised(pool)).toBe(false);
+
+    // Forced off even while one lacks a copy (before it was ever complete).
+    await pool.query("DELETE FROM server_secrets WHERE name = 'client_held_keys_retired'");
+    resetServerKeysForTests();
     await refreshKeyCoverage(pool);
     expect(clientHeldKeysAdvertised(pool)).toBe(true);
     vi.stubEnv("CLIENT_HELD_VAULT_KEYS", "off");
@@ -395,6 +443,109 @@ describe("server-held vault keys", () => {
     });
     expect(await (await post(s.owner, `/vaults/${s.vaultId}/keys/deposit`, {}, s.vk)).json()).toEqual({ keyed: true, held: true });
     expect(await (await post(s.owner, `/vaults/${s.vaultId}/keys/deposit`, {})).json()).toEqual({ keyed: true, held: true });
+  });
+
+  it("an instance whose master key is no longer the current one writes no key (a rolling deploy changing it)", async () => {
+    const s = await setup();
+    const plain = await setup({ keyed: false });
+    vi.stubEnv("CLIENT_HELD_VAULT_KEYS", "off");
+    // The new instance recorded another key; this one still runs on MASTER.
+    await recordMaster(randomBytes(32));
+    expect(await depositServerKey(s.vaultId, s.vk, 1, pool)).not.toBe("stored");
+    expect(await keyVaultOnServer(plain.vaultId, pool)).toBe("off");
+    expect((await pool.query("SELECT count(*)::int AS n FROM vault_server_keys")).rows[0].n).toBe(0);
+    expect((await pool.query("SELECT vk_check FROM vaults WHERE id = $1", [plain.vaultId])).rows[0].vk_check).toBeNull();
+  });
+
+  it("a key generated before VAULT_MASTER_KEY was set is deleted only on a boot that finds nothing under it", async () => {
+    setMasterKeyForTests(null);
+    await pool.query("DELETE FROM server_secret_fingerprints WHERE name = 'vault_master_key'");
+    expect(await resolveMasterKeyAtBoot(pool)).toBe("generated");
+    const s = await setup();
+    expect(await depositServerKey(s.vaultId, s.vk, 1, pool)).toBe("stored"); // under the generated key
+    const stored = async () => (await pool.query("SELECT count(*)::int AS n FROM server_secrets WHERE name = 'vault_master_key'")).rows[0].n;
+
+    vi.stubEnv("VAULT_MASTER_KEY", randomBytes(32).toString("base64"));
+    expect(await resolveMasterKeyAtBoot(pool)).toBe("env");
+    await startServerKeys(pool);
+    stopServerKeys();
+    // Moved, but the generated key stays one more boot (an old instance may
+    // still have wrapped one under it meanwhile).
+    expect(await stored()).toBe(1);
+    expect((await serverVaultKey(s.vaultId, pool))?.key.equals(s.vk)).toBe(true);
+
+    expect(await resolveMasterKeyAtBoot(pool)).toBe("env");
+    await startServerKeys(pool);
+    expect(await stored()).toBe(0);
+    vaultKeyCache.clear();
+    expect((await serverVaultKey(s.vaultId, pool))?.key.equals(s.vk)).toBe(true);
+  });
+
+  it("refuses to start rather than lose keys wrapped under a master key it was not given", async () => {
+    setMasterKeyForTests(null);
+    await pool.query("DELETE FROM server_secret_fingerprints WHERE name = 'vault_master_key'");
+    const a = randomBytes(32);
+    const b = randomBytes(32);
+    vi.stubEnv("VAULT_MASTER_KEY", a.toString("base64"));
+    await resolveMasterKeyAtBoot(pool);
+    const s = await setup();
+    expect(await depositServerKey(s.vaultId, s.vk, 1, pool)).toBe("stored"); // under A
+    // Rotation to B recorded, but this row was never moved (written late by
+    // an instance still on A), and then A was dropped from _PREVIOUS.
+    vi.stubEnv("VAULT_MASTER_KEY", b.toString("base64"));
+    vi.stubEnv("VAULT_MASTER_KEY_PREVIOUS", a.toString("base64"));
+    await resolveMasterKeyAtBoot(pool);
+    vi.stubEnv("VAULT_MASTER_KEY_PREVIOUS", "");
+    await resolveMasterKeyAtBoot(pool);
+    await expect(startServerKeys(pool)).rejects.toBeInstanceOf(MasterKeyError);
+    // With A named again it starts and moves the row.
+    stopServerKeys();
+    vi.stubEnv("VAULT_MASTER_KEY_PREVIOUS", a.toString("base64"));
+    await resolveMasterKeyAtBoot(pool);
+    await startServerKeys(pool);
+    expect((await pool.query("SELECT master_fp FROM vault_server_keys")).rows[0].master_fp).toBe(masterKeyFingerprint(b));
+  });
+
+  it("a stored copy that does not open is replaced by a computer presenting the right key", async () => {
+    const s = await setup();
+    expect(await depositServerKey(s.vaultId, s.vk, 1, pool)).toBe("stored");
+    await pool.query("UPDATE vault_server_keys SET wrapped = $2 WHERE vault_id = $1", [s.vaultId, randomBytes(60)]);
+    vaultKeyCache.clear();
+    expect(await serverVaultKey(s.vaultId, pool)).toBeNull();
+    expect(await depositServerKey(s.vaultId, s.vk, 1, pool)).toBe("stored");
+    vaultKeyCache.clear();
+    expect((await serverVaultKey(s.vaultId, pool))?.key.equals(s.vk)).toBe(true);
+  });
+
+  it("once the server keys vaults itself, no computer makes a key (keys/init, keys/pending, keys/mine)", async () => {
+    const plain = await setup({ keyed: false });
+    await refreshKeyCoverage(pool); // nothing lacks a copy: the old way is over
+    expect(clientHeldKeysAdvertised(pool)).toBe(false);
+    const mine = await app.request(`/api/vaults/${plain.vaultId}/keys/mine`, {
+      headers: { ...authHeaders(plain.owner), "x-baalda-version": VAULT_KEYS_MIN_DESKTOP },
+    });
+    expect(((await mine.json()) as { conversionAllowed?: boolean }).conversionAllowed).toBe(false);
+    const fake = b64(randomBytes(48));
+    const init = await post(plain.owner, `/vaults/${plain.vaultId}/keys/init`, { vkCheck: fake, generation: 1, sealedVkForSelf: fake });
+    expect(init.status).toBe(409);
+    expect(((await init.json()) as { code: string }).code).toBe("server_keys");
+    const pending = await post(plain.owner, `/vaults/${plain.vaultId}/keys/pending`, { vkCheck: fake, generation: 1 }, randomBytes(32));
+    expect(pending.status).toBe(409);
+    await keyingIdle();
+    expect(await serverHoldsKeys([plain.vaultId], pool)).toBe(true);
+  });
+
+  it("an AI connection's consent finishes with the server's copies and no key from the app", async () => {
+    const s = await setup();
+    const id = `consent-${Date.now()}`;
+    await pool.query(
+      `INSERT INTO oauth_consents (id, user_id, client_id, organization_id, expires_at)
+       VALUES ($1, $2, 'client', $3, now() + interval '10 minutes')`,
+      [id, s.owner.userId, s.orgId],
+    );
+    expect(await completeConsent(id, s.owner.userId, "", pool)).toEqual({ ok: false, status: 409, code: "key_required" });
+    await depositServerKey(s.vaultId, s.vk, 1, pool);
+    expect(await completeConsent(id, s.owner.userId, "", pool)).toEqual({ ok: true });
   });
 
   it("the recovery import: lists vaults without a server copy and keeps only a key that opens the check", async () => {

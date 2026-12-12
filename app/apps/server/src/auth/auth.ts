@@ -328,9 +328,10 @@ export const auth = betterAuth({
         },
         // Every sign-in is noted; one made while another is live asks the
         // person's other computers in a notice (http/routes/computers.ts).
-        // Never throws.
+        // Never throws, and the sign-in never waits for it.
+        // Not awaited: a slow database must not slow anyone's sign-in.
         after: async (session) => {
-          await noteSessionCreated(session as { id: string; userId: string; userAgent?: string | null });
+          void noteSessionCreated(session as { id: string; userId: string; userAgent?: string | null });
         },
       },
     },

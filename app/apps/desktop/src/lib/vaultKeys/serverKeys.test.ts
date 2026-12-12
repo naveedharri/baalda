@@ -18,6 +18,9 @@ const mem = new Map<string, string>();
 const fake = {
   keys: new Map<string, Uint8Array>(),
   gateCalls: [] as string[],
+  ensureCalls: [] as string[],
+  onKeyRead: null as null | (() => void),
+  keyServer: null as string | null,
   state: { state: "awaiting" } as unknown as VaultKeyState,
 };
 vi.mock("./session", () => ({
@@ -29,7 +32,10 @@ vi.mock("./session", () => ({
     pendingDevices: async () => [],
     adoptFromSecret: async () => "none",
     holdsVaultKey: async () => false,
-    ensureVaultKey: async () => fake.state,
+    ensureVaultKey: async (v: string) => {
+      fake.ensureCalls.push(v);
+      return fake.state;
+    },
     convertVault: async () => "waiting-ready",
     serviceAllKeyRequests: async () => ({ sealed: [], refused: [], keyChanged: [] }),
     openGate: async (v: string) => {
@@ -45,7 +51,12 @@ vi.mock("./store", () => ({
   getKeychainString: async () => null,
   setKeychainString: async () => {},
   joinSecretName: (s: string) => s,
-  getVaultKey: async (_server: string, vaultId: string) => fake.keys.get(vaultId) ?? null,
+  getVaultKey: async (server: string, vaultId: string) => {
+    fake.onKeyRead?.();
+    // The keychain keeps keys per server.
+    if (fake.keyServer && server !== fake.keyServer) return null;
+    return fake.keys.get(vaultId) ?? null;
+  },
 }));
 
 const rt = await import("./runtime");
@@ -66,6 +77,9 @@ describe("server-held vault keys", () => {
     mem.clear();
     fake.keys.clear();
     fake.gateCalls.length = 0;
+    fake.ensureCalls.length = 0;
+    fake.onKeyRead = null;
+    fake.keyServer = null;
     vi.restoreAllMocks();
     rt.vaultKeysClosed();
   });
@@ -119,6 +133,52 @@ describe("server-held vault keys", () => {
     expect(await gate("u6", "vault-e")).toBe("paused");
     expect(deposit).not.toHaveBeenCalled();
     expect(fake.gateCalls).toEqual(["vault-e"]);
+  });
+
+  it("a first answer that never came is asked again: the vault unblocks once the server holds it", async () => {
+    server(["vault-keys", "server-keys"]);
+    const deposit = vi.spyOn(api, "depositVaultKey").mockRejectedValueOnce(new Error("offline"));
+    expect(await gate("u8", "vault-late")).toBe("paused");
+    expect(rt.isVaultKeyBlocked("vault-late")).toBe(true);
+    deposit.mockResolvedValue({ keyed: true, held: true });
+    rt.vaultKeysNudge();
+    await vi.waitFor(() => expect(rt.isVaultKeyBlocked("vault-late")).toBe(false));
+    expect(rt.isServerHeldVault("vault-late")).toBe(true);
+  });
+
+  it("a key refusal on a vault the server holds asks the server again, never the old path", async () => {
+    server(["vault-keys", "server-keys"]);
+    const deposit = vi.spyOn(api, "depositVaultKey").mockResolvedValue({ keyed: true, held: true });
+    rt.vaultKeysOpened({ userId: "u9", vaultId: "vault-h", orgId: "org-h" });
+    expect(await gate("u9", "vault-h")).toBe("proceed");
+    await vi.waitFor(() => expect(rt.isServerHeldVault("vault-h")).toBe(true));
+    fake.ensureCalls.length = 0;
+    deposit.mockClear();
+    expect(await rt.vaultKeysEnsure("vault-h")).toBe(true);
+    expect(deposit).toHaveBeenCalledTimes(1);
+    // Unanswered: still held, and nothing that could wait for a teammate runs.
+    deposit.mockRejectedValueOnce(new Error("offline"));
+    expect(await rt.vaultKeysEnsure("vault-h")).toBe(false);
+    expect(fake.ensureCalls).toEqual([]);
+    expect(rt.isVaultKeyBlocked("vault-h")).toBe(false);
+  });
+
+  it("never hands a key to another server than the one it belongs to (a switch while the keychain is read)", async () => {
+    const url = server(["vault-keys", "server-keys"]);
+    fake.keys.set("vault-s", new Uint8Array(32).fill(9));
+    fake.keyServer = url;
+    const deposit = vi.spyOn(api, "depositVaultKey").mockResolvedValue({ keyed: true, held: true });
+    let switched = false;
+    vi.spyOn(api, "getBaseUrl").mockImplementation(() => (switched ? "http://another-server.test" : url));
+    // The person switches servers while this computer's key is read.
+    fake.onKeyRead = () => void (switched = true);
+    await rt.handOverHeldKeys("u10", ["vault-s"]);
+    expect(deposit).not.toHaveBeenCalled();
+    // The same at the open gate.
+    switched = false;
+    rt.vaultKeysClosed();
+    await gate("u10", "vault-s");
+    expect(deposit.mock.calls.filter((c) => c[1] !== null)).toEqual([]);
   });
 
   it("hands over other held keys once, and asks again when the server did not keep one", async () => {

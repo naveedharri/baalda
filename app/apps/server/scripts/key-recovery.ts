@@ -42,6 +42,25 @@ function fail(msg: string): never {
   process.exit(1);
 }
 
+/**
+ * Every request carries the admin token, and grant/import carry a vault key:
+ * only over https (or to this computer), and never after a redirect (fetch
+ * would carry these headers to whatever host it was sent on to).
+ */
+function adminFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    fail(`Not a server address: ${url}`);
+  }
+  const local = u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "[::1]";
+  if (u.protocol !== "https:" && !(u.protocol === "http:" && local)) {
+    fail("The server address must start with https:// (http:// only for this computer)");
+  }
+  return fetch(u, { ...init, redirect: "error" });
+}
+
 function readPrivateKey(file: string): Buffer {
   const key = Buffer.from(readFileSync(file, "utf8").trim(), "base64");
   if (key.length !== 32) fail(`${file} is not a recovery private key`);
@@ -57,7 +76,7 @@ type Listing = {
 
 async function listing(server: string, vaultId: string): Promise<Listing> {
   const token = process.env.KEY_RECOVERY_ADMIN_TOKEN ?? fail("Set KEY_RECOVERY_ADMIN_TOKEN");
-  const res = await fetch(`${server.replace(/\/$/, "")}/api/admin/key-recovery/${encodeURIComponent(vaultId)}`, {
+  const res = await adminFetch(`${server.replace(/\/$/, "")}/api/admin/key-recovery/${encodeURIComponent(vaultId)}`, {
     headers: { [ADMIN_HEADER]: token },
   });
   if (res.status === 404) fail("Not found: wrong vault id, wrong admin token, or recovery is off on that server");
@@ -111,7 +130,7 @@ async function main(): Promise<void> {
       priv.fill(0);
     }
     const sealed = Buffer.from(sealVkTo(new Uint8Array(Buffer.from(member.publicKey, "base64")), new Uint8Array(vk)));
-    const res = await fetch(`${server.replace(/\/$/, "")}/api/admin/key-recovery/${encodeURIComponent(vaultId)}/grant`, {
+    const res = await adminFetch(`${server.replace(/\/$/, "")}/api/admin/key-recovery/${encodeURIComponent(vaultId)}/grant`, {
       method: "POST",
       headers: {
         [ADMIN_HEADER]: process.env.KEY_RECOVERY_ADMIN_TOKEN!,
@@ -138,7 +157,7 @@ async function main(): Promise<void> {
     let after = "";
     try {
       for (;;) {
-        const res = await fetch(`${base}/api/admin/key-recovery-missing?after=${encodeURIComponent(after)}`, {
+        const res = await adminFetch(`${base}/api/admin/key-recovery-missing?after=${encodeURIComponent(after)}`, {
           headers: { [ADMIN_HEADER]: token },
         });
         if (res.status === 404) fail("Not found: wrong admin token, or recovery or server-held keys are off there");
@@ -168,7 +187,7 @@ async function main(): Promise<void> {
             vk.fill(0);
             continue;
           }
-          const put = await fetch(`${base}/api/admin/key-recovery/${encodeURIComponent(v.vaultId)}/server-key`, {
+          const put = await adminFetch(`${base}/api/admin/key-recovery/${encodeURIComponent(v.vaultId)}/server-key`, {
             method: "POST",
             headers: { [ADMIN_HEADER]: token, "x-baalda-vk": vk.toString("base64") },
           });

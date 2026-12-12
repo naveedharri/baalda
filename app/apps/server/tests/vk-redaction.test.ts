@@ -12,6 +12,8 @@ import { zeroAuthKeys } from "../src/http/routes/mcp.js";
 import { __setMailerForTests } from "../src/email/mailer.js";
 import { makeVkCheck } from "../src/crypto/vk-check.js";
 import { VAULT_KEYS_MIN_DESKTOP } from "../src/http/client-version.js";
+import { masterKeyFingerprint, resolveMasterKeyAtBoot, setMasterKeyForTests } from "../src/crypto/master-key.js";
+import { resetServerKeysForTests } from "../src/crypto/server-keys.js";
 import { testAppDeps } from "./helpers/app.js";
 import { resetDb } from "./helpers/db.js";
 import { authHeaders, createOrg, signUp } from "./helpers/auth.js";
@@ -168,5 +170,65 @@ describe("vault keys never reach the logs", () => {
     expect(key.equals(Buffer.alloc(32))).toBe(true);
     expect(auth.vaultKeys.size).toBe(0);
     zeroAuthKeys(null);
+  });
+
+  it("server-held keys: a deposit, an admin import, the stored copy and a bad master key setting never log or echo a key", async () => {
+    vi.stubEnv("BAALDA_VAULT_KEYS", "on");
+    vi.stubEnv("VAULT_KEY_CONVERSION", "on");
+    const admin = "b".repeat(40);
+    vi.stubEnv("KEY_RECOVERY_PUBLIC_KEY", randomBytes(32).toString("base64"));
+    vi.stubEnv("KEY_RECOVERY_ADMIN_TOKEN", admin);
+    await resetDb();
+    resetServerKeysForTests();
+    const master = randomBytes(32);
+    setMasterKeyForTests(master);
+    await pool.query(
+      `INSERT INTO server_secret_fingerprints (name, fingerprint) VALUES ('vault_master_key', $1)
+       ON CONFLICT (name) DO UPDATE SET fingerprint = EXCLUDED.fingerprint`,
+      [masterKeyFingerprint(master)],
+    );
+    const app = createApp(testAppDeps());
+    const owner = await signUp(`held-${Date.now()}@redaction.test`);
+    const org = await createOrg(owner, "Held", `held-${Date.now()}`);
+    const vaultId = await seedVault(org.id);
+    const vk = randomBytes(32);
+    await pool.query("UPDATE vaults SET vk_check = $2, key_generation = 1 WHERE id = $1", [vaultId, makeVkCheck(vk, vaultId)]);
+    const logged = captureLogs();
+    const bodies: string[] = [];
+    const wrong = randomBytes(32);
+    for (const key of [wrong, vk]) {
+      const r = await app.request(`/api/vaults/${vaultId}/keys/deposit`, {
+        method: "POST",
+        headers: { ...authHeaders(owner), "content-type": "application/json", "x-baalda-version": VAULT_KEYS_MIN_DESKTOP, [VK_HEADER]: key.toString("base64") },
+        body: "{}",
+      });
+      bodies.push(await r.text());
+      const a = await app.request(`/api/admin/key-recovery/${vaultId}/server-key`, {
+        method: "POST",
+        headers: { "x-baalda-recovery-admin": admin, [VK_HEADER]: key.toString("base64") },
+      });
+      bodies.push(await a.text());
+    }
+    // Health and the missing-keys listing never carry a key either.
+    bodies.push(await (await app.request("/health")).text());
+    bodies.push(await (await app.request("/api/admin/key-recovery-missing", { headers: { "x-baalda-recovery-admin": admin } })).text());
+    // A malformed master key setting names the setting, never the value.
+    setMasterKeyForTests(null);
+    const bad = randomBytes(31).toString("base64");
+    vi.stubEnv("VAULT_MASTER_KEY", bad);
+    const err = await resolveMasterKeyAtBoot(pool).then(
+      () => "",
+      (e: Error) => `${e.message}\n${e.stack}`,
+    );
+    expect(err).toContain("VAULT_MASTER_KEY");
+    vi.stubEnv("VAULT_MASTER_KEY", master.toString("base64"));
+    vi.stubEnv("VAULT_MASTER_KEY_PREVIOUS", `${bad},x`);
+    const err2 = await resolveMasterKeyAtBoot(pool).then(
+      () => "",
+      (e: Error) => `${e.message}\n${e.stack}`,
+    );
+    const all = [...logged, ...bodies, err, err2].join("\n");
+    for (const s of [...forms(vk), ...forms(wrong), ...forms(master), bad]) expect(all.includes(s)).toBe(false);
+    setMasterKeyForTests(null);
   });
 });

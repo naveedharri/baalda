@@ -33,6 +33,8 @@ const NAME = "vault_master_key";
 export interface MasterKey {
   key: Buffer;
   fingerprint: string;
+  /** The key generated into `server_secrets` (superseded by VAULT_MASTER_KEY). */
+  stored?: boolean;
 }
 
 export class MasterKeyError extends Error {}
@@ -63,12 +65,16 @@ function setting(name: string): string | null {
   if (direct) return direct;
   const path = (process.env[`${name}_FILE`] ?? "").trim();
   if (!path) return null;
+  let text: string;
   try {
-    const text = readFileSync(path, "utf8").trim();
-    return text || null;
+    text = readFileSync(path, "utf8").trim();
   } catch {
     throw new MasterKeyError(`${name}_FILE names a file the server cannot read`);
   }
+  // An empty file is a mistake, not "unset": treated as unset, a first boot
+  // would quietly generate a key into the database instead.
+  if (!text) throw new MasterKeyError(`${name}_FILE names an empty file`);
+  return text;
 }
 
 function asMaster(key: Buffer): MasterKey {
@@ -120,7 +126,7 @@ export async function resolveMasterKeyAtBoot(
     // set key, and is then deleted (`forgetSupersededStoredKey`).
     const stored = await readStored(db);
     if (stored && !stored.equals(envKey)) {
-      older.push(asMaster(stored));
+      older.push({ ...asMaster(stored), stored: true });
       storedSuperseded = true;
     }
   } else {
@@ -134,7 +140,24 @@ export async function resolveMasterKeyAtBoot(
           "VAULT_MASTER_KEY is not set, but vault keys were wrapped under a master key before: set the same key again",
         );
       }
+      // Generating one is only for a server with nothing encrypted yet. A key
+      // generated into the database sits beside the vault keys it wraps in
+      // every backup taken from then on, and setting a key later cannot take
+      // it back out of those backups (the vault keys themselves never change).
+      // So a server that already has encrypted vaults, or one declared as the
+      // managed service, refuses to start until the key is set.
+      if (process.env.BAALDA_DEPLOYMENT === "cloud") {
+        throw new MasterKeyError("VAULT_MASTER_KEY must be set (BAALDA_DEPLOYMENT=cloud never generates one)");
+      }
+      const { rows: keyed } = await db.query("SELECT 1 FROM vaults WHERE vk_check IS NOT NULL LIMIT 1");
+      if (keyed.length > 0) {
+        throw new MasterKeyError(
+          "VAULT_MASTER_KEY must be set: this server already has encrypted vaults, and a key generated into the database would be in every backup beside them",
+        );
+      }
       // Two instances booting at once: the first insert wins, both use it.
+      // (The value travels as a query parameter: a database set to log
+      // statements with their parameters would log it. Set the key instead.)
       await db.query(
         "INSERT INTO server_secrets (name, value) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING",
         [NAME, randomBytes(KEY_BYTES)],
@@ -172,10 +195,20 @@ export async function resolveMasterKeyAtBoot(
   return source;
 }
 
+/** Fingerprint of the key this server generated before VAULT_MASTER_KEY was set, if still stored. */
+export function supersededStoredFingerprint(): string | null {
+  if (!storedSuperseded) return null;
+  return previous.find((p) => p.fingerprint !== current?.fingerprint && p.stored)?.fingerprint ?? null;
+}
+
 /**
- * After the re-wrap left nothing under it: delete the key this server had
- * generated for itself before VAULT_MASTER_KEY was set, so the database no
- * longer holds a key next to what it wraps.
+ * Delete the key this server generated for itself before VAULT_MASTER_KEY
+ * was set, so the database no longer holds a key next to what it wraps. The
+ * caller does this only on a boot that found NO row under it before its
+ * re-wrap: during a rolling deploy an instance still running on the old key
+ * may wrap one more key under it after the first re-wrap (its writes are
+ * refused once the fingerprint record moved, but one already in flight can
+ * land); that row is moved at the next boot, and the key goes then.
  */
 export async function forgetSupersededStoredKey(db: Queryable = defaultPool): Promise<boolean> {
   if (!storedSuperseded) return false;
@@ -183,6 +216,9 @@ export async function forgetSupersededStoredKey(db: Queryable = defaultPool): Pr
   storedSuperseded = false;
   return true;
 }
+
+/** The fingerprint the database records as current (writes are allowed only under it). */
+export const MASTER_FINGERPRINT_NAME = NAME;
 
 /** The key new wraps are made under, or null (vault keys off, or not resolved). */
 export function currentMasterKey(): MasterKey | null {

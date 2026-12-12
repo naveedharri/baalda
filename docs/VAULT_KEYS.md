@@ -18,10 +18,19 @@ The feature is **off by default**. With it off, the server behaves exactly as it
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `VAULT_MASTER_KEY` | generated | Base64 of 32 random bytes (`openssl rand -base64 32`). Wraps every vault key (AES-256-GCM, bound to the vault and key generation; table `vault_server_keys`). **Set it yourself and keep a copy offline**: without it every encrypted note, backups included, is unreadable. Unset with vault keys on, the server generates one on first start and keeps it in the database (`server_secrets`), which works but means a stolen database includes it. Setting it later is safe: the generated key is used to move every wrapped key to the set one, then deleted from the database. |
+| `VAULT_MASTER_KEY` | generated | Base64 of 32 random bytes (`openssl rand -base64 32`). Wraps every vault key (AES-256-GCM, bound to the vault and key generation; table `vault_server_keys`). **Set it yourself and keep a copy offline**: without it every encrypted note, backups included, is unreadable. Unset with vault keys on, the server generates one on first start and keeps it in the database (`server_secrets`), which works but means a stolen database includes it. A server that already has encrypted vaults (or runs with `BAALDA_DEPLOYMENT=cloud`) refuses to start without it instead of generating one. Setting it later moves every wrapped key to the set one at start and deletes the generated one on the next start that finds nothing left under it, but **backups taken while the generated key was in the database still hold both**: they stay readable until the vault keys themselves are replaced. |
 | `VAULT_MASTER_KEY_FILE` | unset | A file holding the key instead (a mounted secret). |
-| `VAULT_MASTER_KEY_PREVIOUS` | unset | To change the key: set the new one and name the old one(s) here (comma-separated). At start every wrapped key moves to the new one; remove the old one afterwards. The server records the key's fingerprint and refuses to start with a different key that is not named here, or with none. |
+| `VAULT_MASTER_KEY_PREVIOUS` | unset | To change the key: set the new one and name the old one(s) here (comma-separated). At start every wrapped key moves to the new one; remove the old one only after a start that logged nothing left to move. The server records the key's fingerprint and refuses to start with a different key that is not named here, or with none, and refuses to start while any wrapped key is under a master key it was not given (rather than lose it). Only an instance running on the recorded key writes new wrapped keys, so an old instance still running during a change writes none. |
 | `CLIENT_HELD_VAULT_KEYS` | on | `off` stops listing `vault-keys` in `GET /health` at once (see below). |
+
+**Order for an existing server.** (1) Set `VAULT_MASTER_KEY` (and save a copy offline) BEFORE the first
+start of this version, so no key is ever generated into the database. (2) Start this version: computers,
+tokens and links hand over keys as they are used. (3) If `KEY_RECOVERY_PUBLIC_KEY` is set, run the
+`import-all` below (dry run first) for vaults nobody opens; keep the recovery key set until then. (4) Once
+every keyed vault has a server copy, the server says so once in its log and the old way ends for good (it
+does not come back even if a vault later lacks a copy). `CLIENT_HELD_VAULT_KEYS=off` ends it by hand: do that only once the log lists no vault lacking a copy,
+because after it older apps stop presenting keys, and a vault the server has no copy of stays closed to
+them until a newer app that still holds its key hands it over.
 
 **How the server gets each key.** New vaults (and vaults that were never keyed) are keyed by the server
 itself, before their first note is stored. For a vault keyed earlier by a member's computer, the server keeps
@@ -34,16 +43,23 @@ opens can be given its key from the offline recovery copies:
 **Older desktops.** While any keyed vault has no server copy yet, `GET /health` still lists `vault-keys`
 (beside `server-keys`), so older desktops keep presenting and handing over keys as before; new desktops skip
 every key step for each vault the server already holds. Once every keyed vault has a server copy (or
-`CLIENT_HELD_VAULT_KEYS=off`), `vault-keys` is no longer listed: older desktops then treat keys as off and
-simply sync, the server keys new vaults itself, and a desktop too old for vault keys may sync a vault the
-server holds the key of.
+`CLIENT_HELD_VAULT_KEYS=off`), `vault-keys` is no longer listed, for good (recorded in the database, so
+every instance and restart agrees): older desktops then treat keys as off and
+simply sync, the server keys new vaults itself (and refuses `keys/init` and `keys/pending` with 409
+`server_keys`, so no computer makes a second key), and a desktop too old for vault keys may sync a vault
+the server holds the key of. While `vault-keys` is listed, the server logs the vaults still lacking a copy
+every 10 minutes (ids only).
 
 **MCP, agents and public links** use the server's key when the token or link carries none, so a token made
 without the app, an OAuth connection approved in the browser and a public link all work with no app open.
 
-**New sign-ins.** Separately from keys: a sign-in made while the account is already signed in elsewhere asks
-the person's other computers in a short notice (and sends one email). "Sign it out" ends that sign-in at
-once. Account Settings → Profile → Your computers lists every sign-in. It never blocks a sign-in.
+**New sign-ins.** Separately from keys: a sign-in made while the account is already signed in elsewhere
+(used in the last 30 days) asks the person's other computers in a short notice (and sends one email, at
+most three an hour). "Sign it out" ends that sign-in at once, on every server instance. Account Settings →
+Profile → Your computers lists every sign-in. It never blocks or slows a sign-in. A new sign-in nobody has
+answered yet (14 days) cannot sign out the older ones (`/me/computers`, Better Auth's revoke routes, a
+password change that signs others out: 403 `sign_in_not_confirmed`), so a stranger who got in cannot
+sign the owner out to hide; "Forgot password" still signs everyone out.
 
 The sections below describe the client-held design that came before; it stays in place for vaults the
 server holds no copy of yet, and is removed in a later release.

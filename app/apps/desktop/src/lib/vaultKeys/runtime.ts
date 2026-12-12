@@ -211,13 +211,23 @@ export function isServerHeldVault(vaultId: string): boolean {
 async function settleServerHeld(vaultId: string): Promise<boolean> {
   const serverUrl = api.getBaseUrl();
   const vk = await getVaultKey(serverUrl, vaultId).catch(() => null);
+  // The server may have changed while the keychain was read: never send one
+  // server's key to another.
+  if (api.getBaseUrl() !== serverUrl) return false;
   const r = await api.depositVaultKey(vaultId, vk ? toBase64(vk) : null);
-  if (r.held) {
+  if (!r.held) serverHeld.delete(`${serverUrl}|${vaultId}`);
+  if (r.held && api.getBaseUrl() === serverUrl) {
     serverHeld.add(`${serverUrl}|${vaultId}`);
     if (vk) markHandedOver(`${serverUrl}|${vaultId}`);
+    // Clears a block an earlier answer left (a gate that timed out before this
+    // answer came, a key refusal): the listeners restart the paused sync.
+    noteVaultKeyState(vaultId, SERVER_HELD_STATE);
   }
   return r.held;
 }
+
+/** What a vault the server holds counts as here: nothing to wait for. */
+const SERVER_HELD_STATE: VaultKeyState = { state: "disabled" };
 
 async function knownFeatures(): Promise<ReadonlySet<string>> {
   const url = api.getBaseUrl();
@@ -278,6 +288,7 @@ export function handOverHeldKeys(userId: string, extraVaultIds: string[] = []): 
       try {
         const vk = await getVaultKey(serverUrl, vaultId);
         if (!vk) continue;
+        if (api.getBaseUrl() !== serverUrl) return; // changed while the keychain was read
         const r = await api.depositVaultKey(vaultId, toBase64(vk));
         if (!r.keyed || r.held) markHandedOver(entry);
       } catch (e) {
@@ -467,13 +478,25 @@ async function runOnce(): Promise<void> {
   const c = current;
   if (!c?.vaultId) return;
   const vaultId = c.vaultId;
+  if (!isServerHeldVault(vaultId)) {
+    // Ask again every run: a first answer that failed (offline, a busy
+    // server), an app running since before the server held keys, or a key a
+    // teammate's computer handed over since, must not leave this vault on the
+    // old path waiting for a teammate.
+    await knownFeatures().catch(() => null);
+    if (featureMemo?.serverKeys && featureMemo.url === api.getBaseUrl()) {
+      await settleServerHeld(vaultId).catch(() => false);
+    }
+  }
   if (isServerHeldVault(vaultId)) {
-    // The server holds this vault's key: no prompts, no approvals. A key this
-    // computer still keeps is still given, quietly, to teammates whose older
-    // app waits for one.
+    // The server holds this vault's key: no prompts, no approvals.
+    noteVaultKeyState(vaultId, SERVER_HELD_STATE);
+    // A key this computer still keeps is still given, quietly, to teammates
+    // whose older app waits for one, here and in its other vaults.
     if (await c.session.holdsVaultKey(vaultId).catch(() => false)) {
       await c.session.serviceAllKeyRequests(vaultId).catch(() => undefined);
     }
+    await serviceOtherVaults(c, vaultId).catch(() => undefined);
     return;
   }
   const account = await c.session.ensureAccountKeys();
@@ -774,6 +797,20 @@ export function markVaultKeyUnknown(vaultId: string): void {
 export async function vaultKeysEnsure(vaultId: string): Promise<boolean> {
   const c = current;
   if (!c) return false;
+  if (isServerHeldVault(vaultId) || serverHoldsVaultKeys()) {
+    // A server that holds keys answered key_required: ask it again (handing
+    // over this computer's key, if any) instead of the old path, which could
+    // block the vault waiting for a teammate although the server has the key.
+    let answered = true;
+    const held = await settleServerHeld(vaultId).catch(() => {
+      answered = false;
+      return false;
+    });
+    if (held) return true;
+    // No answer: a held vault stays held (the 2-minute run asks again); only
+    // a server that SAID it lacks the key sends this vault down the old path.
+    if (!answered && isServerHeldVault(vaultId)) return false;
+  }
   const state = await c.session.ensureVaultKey(vaultId);
   noteVaultKeyState(vaultId, state);
   emit({ kind: "vault", vaultId, state });

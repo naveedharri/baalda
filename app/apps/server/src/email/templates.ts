@@ -168,13 +168,7 @@ export function invitationReminderEmail(input: {
 }
 
 /**
- * To a vault's owner when a member leaves on their own (#121). Purely
- * informational — there is nothing for the owner to do — so no button. Names
- * the shares that were dropped, because that is the one side effect the owner
- * might otherwise go looking for.
- */
-/**
- * A sign-in on a computer this account had not used before. Says what to do
+ * A new sign-in while the account was signed in elsewhere. Says what to do
  * when it wasn't them; never a location or an address.
  */
 export function newSignInEmail(input: { to: string; computer: string; when: Date }): MailMessage {
@@ -195,6 +189,12 @@ export function newSignInEmail(input: { to: string; computer: string; when: Date
   return { to: input.to, subject, text, html };
 }
 
+/**
+ * To a vault's owner when a member leaves on their own (#121). Purely
+ * informational — there is nothing for the owner to do — so no button. Names
+ * the shares that were dropped, because that is the one side effect the owner
+ * might otherwise go looking for.
+ */
 export function memberLeftEmail(input: {
   to: string;
   organizationName: string;

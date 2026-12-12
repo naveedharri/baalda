@@ -59,7 +59,7 @@ import { createOrgRoutes } from "./routes/orgs.js";
 import { AGENT_ACCOUNTS_FEATURE, createAgentRoutes } from "./routes/agents.js";
 import { createVaultKeyRoutes } from "./routes/vault-keys.js";
 import { createKeyRecoveryRoutes } from "./routes/key-recovery.js";
-import { createComputerRoutes } from "./routes/computers.js";
+import { createComputerRoutes, isUnconfirmedSignIn, SIGN_IN_NOT_CONFIRMED } from "./routes/computers.js";
 import { createMessageRoutes, MESSAGES_FEATURE } from "./routes/messages.js";
 import { createMcpKeyRoutes } from "./routes/mcp-keys.js";
 import { vaultKeyHeader } from "../crypto/transport.js";
@@ -548,8 +548,27 @@ export function createApp(given: AppDeps): Hono {
   // the old password's unlock key, so it can never open again: clear it (the
   // reset path does the same in `onPasswordReset`). Session read BEFORE the
   // handler, which may revoke it (`revokeOtherSessions`).
+  // A new sign-in nobody has answered yet may not end the account's older
+  // sign-ins (http/routes/computers.ts): a stranger who got in must not be able
+  // to sign the owner out and bury the notice about themselves. "Forgot
+  // password" (which signs every computer out) stays open to everyone.
+  for (const path of ["/api/auth/revoke-session", "/api/auth/revoke-sessions", "/api/auth/revoke-other-sessions"]) {
+    app.post(path, async (c) => {
+      const r = await auth.api.getSession({ headers: c.req.raw.headers }).catch(() => null);
+      const sid = (r?.session as { id?: string } | undefined)?.id;
+      if (sid && (await isUnconfirmedSignIn(sid))) return c.json(SIGN_IN_NOT_CONFIRMED, 403);
+      return auth.handler(c.req.raw);
+    });
+  }
   app.post("/api/auth/change-password", async (c) => {
     const session = await getSession(c);
+    const wantsRevoke = ((await c.req.raw.clone().json().catch(() => null)) as { revokeOtherSessions?: unknown } | null)
+      ?.revokeOtherSessions === true;
+    if (wantsRevoke) {
+      const r = await auth.api.getSession({ headers: c.req.raw.headers }).catch(() => null);
+      const sid = (r?.session as { id?: string } | undefined)?.id;
+      if (sid && (await isUnconfirmedSignIn(sid))) return c.json(SIGN_IN_NOT_CONFIRMED, 403);
+    }
     const res = await auth.handler(c.req.raw);
     if (res.ok && session) {
       await clearPasswordWrap(session.userId).catch((err: unknown) =>

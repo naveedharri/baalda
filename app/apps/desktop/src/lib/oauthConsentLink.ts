@@ -49,6 +49,9 @@ export function linkMatchesServer(link: OAuthConsentLink, serverUrl: string): bo
 
 type KeyApi = Pick<ApiClient, "vaultKeyFor" | "ensureVaultKeyFor">;
 
+/** Collections whose key the server holds itself: no key is sent for them. */
+export type ServerHeld = (vaultId: string) => boolean;
+
 /**
  * `X-Baalda-VK` for every collection of the consent's vault, as
  * `vaultId=<b64>` pairs; null when this device does not hold one of them.
@@ -59,15 +62,20 @@ export async function consentKeyHeader(
   /** True for a collection this device knows belongs to ANOTHER vault: the
    *  server's list is not trusted to pull in keys the prompt never named. */
   belongsElsewhere: (vaultId: string) => boolean = () => false,
+  serverHeld: ServerHeld = () => false,
 ): Promise<string | null> {
   if (!Array.isArray(vaultIds) || vaultIds.length > 16) return null;
   const parts: string[] = [];
   for (const id of vaultIds) {
     if (typeof id !== "string" || !id || belongsElsewhere(id)) return null;
+    // The server opens this one with its own copy: nothing to send, and never
+    // the old path (which could wait for a teammate for a key it already has).
+    if (serverHeld(id)) continue;
     let vk = api.vaultKeyFor(id);
     if (!vk && (await api.ensureVaultKeyFor(id))) vk = api.vaultKeyFor(id);
     if (!vk) return null;
     parts.push(`${id}=${vk}`);
   }
-  return parts.length > 0 ? parts.join(",") : null;
+  // Every collection held by the server: an empty header (the server uses its copies).
+  return parts.length > 0 ? parts.join(",") : vaultIds.length > 0 ? "" : null;
 }

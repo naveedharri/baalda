@@ -202,6 +202,9 @@ export function createKeyRecoveryRoutes(): Hono {
     try {
       const r = await depositServerKey(vaultId, vk, state.generation, pool);
       if (r === "refused") return c.json({ error: "The vault key does not match this vault", code: "key_required" }, 409);
+      // Not kept (no master key here, or the write failed): say so, so the
+      // import counts it as not done and a rerun picks it up.
+      if (r === "off" || r === "error") return c.json({ error: "The server could not keep the key", code: "not_stored" }, 503);
       if (r === "stored") console.log(`[key-recovery] server key kept for vault ${vaultId} generation ${state.generation}`);
       return c.json({ stored: r === "stored", held: true }, 201);
     } finally {

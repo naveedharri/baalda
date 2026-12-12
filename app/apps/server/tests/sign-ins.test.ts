@@ -108,8 +108,50 @@ describe("new sign-in notice", () => {
       body: JSON.stringify({ name: "Ana's laptop", platform: "macos" }),
     });
     expect(res.status).toBe(200);
+    // A sign-in can't name itself ("Ana's MacBook" would invite "It was me"):
+    // the label comes from the platform only.
     const names = (await list(first)).map((c) => (c.thisComputer ? "me" : c.name));
-    expect(names.sort()).toEqual(["Ana's laptop", "me"]);
+    expect(names.sort()).toEqual(["a Mac", "me"]);
+  });
+
+  it("a new sign-in nobody answered can't sign out the older ones; they can sign it out", async () => {
+    const owner = await signUp("ola@signins.test");
+    const stranger = await signIn("ola@signins.test", "curl/8.0");
+    await flush();
+    const ownerId = (await list(stranger)).find((c) => !c.thisComputer)!.id;
+    const del = await app.request(`/api/me/computers/${ownerId}`, { method: "DELETE", headers: authHeaders(stranger) });
+    expect(del.status).toBe(403);
+    expect((await answer(stranger, ownerId, false)).status).toBe(403);
+    for (const path of ["/api/auth/revoke-other-sessions", "/api/auth/revoke-sessions"]) {
+      const r = await app.request(path, {
+        method: "POST",
+        headers: { ...authHeaders(stranger), "content-type": "application/json", origin: "http://localhost:3010" },
+        body: "{}",
+      });
+      expect(r.status).toBe(403);
+    }
+    const pw = await app.request("/api/auth/change-password", {
+      method: "POST",
+      headers: { ...authHeaders(stranger), "content-type": "application/json", origin: "http://localhost:3010" },
+      body: JSON.stringify({ currentPassword: "password12345", newPassword: "password99999", revokeOtherSessions: true }),
+    });
+    expect(pw.status).toBe(403);
+    // The owner is still signed in, and can sign the stranger out.
+    expect((await app.request("/api/me/computers", { headers: authHeaders(owner) })).status).toBe(200);
+    const strangerId = (await list(owner)).find((c) => !c.thisComputer)!.id;
+    expect((await answer(owner, strangerId, false)).status).toBe(200);
+    expect((await app.request("/api/me/computers", { headers: authHeaders(stranger) })).status).toBe(401);
+  });
+
+  it("a sign-in left unused for a long time does not make the next one look new", async () => {
+    const pat = await signUp("ida@signins.test");
+    await flush();
+    await pool.query(`UPDATE session SET "updatedAt" = now() - interval '40 days' WHERE "userId" = $1`, [pat.userId]);
+    const again = await signIn("ida@signins.test", "x");
+    await flush();
+    expect(mails).toHaveLength(0);
+    const r = await pool.query("SELECT needs_answer FROM sign_ins s JOIN session x ON x.id = s.session_id WHERE x.token = $1", [again.token]);
+    expect(r.rows[0]?.needs_answer ?? false).toBe(false);
   });
 
   it("at most three emails an hour, and sign-ins never fail", async () => {

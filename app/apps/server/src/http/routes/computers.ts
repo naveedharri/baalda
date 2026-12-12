@@ -13,7 +13,7 @@
 // others reconnect). The app only names its own session (`/seen`). Nothing
 // here ever refuses a sign-in, so nobody can be locked out by it.
 //
-// POST   /api/me/computers/seen          { name?, platform? }  names the caller's session
+// POST   /api/me/computers/seen          { platform? }  names the caller's session
 // GET    /api/me/computers               live sign-ins, newest use first
 // POST   /api/me/computers/:id/answer    { mine: boolean }
 // DELETE /api/me/computers/:id           sign that one out
@@ -30,6 +30,12 @@ type Queryable = Pick<pg.Pool, "query">;
 
 /** An unanswered notice is shown for this long. */
 export const NOTICE_DAYS = 14;
+/**
+ * Only another sign-in used this recently makes a new one "new": a session
+ * left behind (an offline sign-out, a reinstall) would otherwise announce the
+ * person's own sign-in on their only computer, to nobody.
+ */
+export const ACTIVE_DAYS = 30;
 const PLATFORMS = new Set(["macos", "windows", "linux", "other"]);
 /** At most this many new-sign-in emails per account per hour. */
 const signInMail = new MailThrottle(60 * 60_000, 3);
@@ -72,10 +78,11 @@ export async function noteSessionCreated(
       `INSERT INTO sign_ins (session_id, user_id, platform, needs_answer)
        VALUES ($1, $2, $3,
                EXISTS (SELECT 1 FROM session x
-                        WHERE x."userId" = $2 AND x.id <> $1 AND x."expiresAt" > now()))
+                        WHERE x."userId" = $2 AND x.id <> $1 AND x."expiresAt" > now()
+                          AND x."updatedAt" > now() - make_interval(days => $4)))
        ON CONFLICT (session_id) DO NOTHING
        RETURNING needs_answer AS needs, (SELECT email FROM "user" WHERE id = $2) AS email`,
-      [session.id, session.userId, platformOf(session.userAgent)],
+      [session.id, session.userId, platformOf(session.userAgent), ACTIVE_DAYS],
     );
     const row = rows[0];
     if (!row?.needs) return false;
@@ -103,6 +110,22 @@ interface Target {
   live: boolean;
   newerThanCaller: boolean;
 }
+
+/**
+ * The caller is itself a new sign-in nobody has answered yet (within the
+ * notice's days). It may not sign out sign-ins older than it: a stranger who
+ * got in must not be able to sign the owner out and bury the notice about
+ * themselves. The owner's older computers can always sign it out.
+ */
+export async function isUnconfirmedSignIn(sessionId: string, db: Queryable = pool): Promise<boolean> {
+  const { rows } = await db.query(
+    `SELECT 1 FROM sign_ins
+      WHERE session_id = $1 AND needs_answer AND answered_at IS NULL
+        AND created_at > now() - make_interval(days => $2)`,
+    [sessionId, NOTICE_DAYS],
+  );
+  return rows.length > 0;
+}
 async function targetOf(userId: string, callerSession: string, id: string): Promise<Target | null> {
   const { rows } = await pool.query<{ live: boolean; newer: boolean }>(
     `SELECT t."expiresAt" > now() AS live,
@@ -128,6 +151,11 @@ async function signOut(userId: string, id: string): Promise<boolean> {
   return (rowCount ?? 0) > 0;
 }
 
+export const SIGN_IN_NOT_CONFIRMED = {
+  error: "This sign-in is new: sign out other computers from one signed in earlier, or after it was confirmed",
+  code: "sign_in_not_confirmed",
+};
+
 export function createComputerRoutes(): Hono {
   const routes = new Hono();
 
@@ -135,7 +163,9 @@ export function createComputerRoutes(): Hono {
     const s = await sessionOf(c);
     if (!s) return c.json({ error: "Authentication required" }, 401);
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
-    const name = typeof body?.name === "string" && body.name.trim() ? body.name.trim().slice(0, 80) : null;
+    // No free-text name: a stranger's script could call its sign-in "Naveed's
+    // MacBook" and invite "It was me". The label comes from the platform only.
+    const name = null;
     const platform = typeof body?.platform === "string" && PLATFORMS.has(body.platform) ? body.platform : null;
     // Only the caller's own session; one made before this existed is recorded
     // quietly (never announced).
@@ -194,7 +224,10 @@ export function createComputerRoutes(): Hono {
     if (id === s.sessionId) return c.json({ error: "This is the computer you are using", code: "own_computer" }, 409);
     const t = await targetOf(s.userId, s.sessionId, id);
     if (!t?.live) return c.json({ error: "Unknown sign-in" }, 404);
-    if (!body.mine) return c.json({ signedOut: await signOut(s.userId, id) });
+    if (!body.mine) {
+      if (!t.newerThanCaller && (await isUnconfirmedSignIn(s.sessionId))) return c.json(SIGN_IN_NOT_CONFIRMED, 403);
+      return c.json({ signedOut: await signOut(s.userId, id) });
+    }
     // "Yes, it's me" only from a sign-in made before it.
     if (!t.newerThanCaller) return c.json({ error: "Answer from a computer signed in earlier", code: "not_older" }, 403);
     await pool.query(
@@ -212,6 +245,7 @@ export function createComputerRoutes(): Hono {
     if (id === s.sessionId) return c.json({ error: "This is the computer you are using", code: "own_computer" }, 409);
     const t = await targetOf(s.userId, s.sessionId, id);
     if (!t) return c.json({ error: "Unknown sign-in" }, 404);
+    if (!t.newerThanCaller && (await isUnconfirmedSignIn(s.sessionId))) return c.json(SIGN_IN_NOT_CONFIRMED, 403);
     return c.json({ signedOut: await signOut(s.userId, id) });
   });
 

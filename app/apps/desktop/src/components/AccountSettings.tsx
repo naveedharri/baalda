@@ -279,8 +279,13 @@ function YourComputers() {
                     setError(null);
                     try {
                       await signOutSignIn(r.id);
-                    } catch {
-                      setError("Could not sign it out. Try again.");
+                    } catch (e) {
+                      const code = (e as { body?: { code?: unknown } } | null)?.body?.code;
+                      setError(
+                        code === "sign_in_not_confirmed"
+                          ? "This computer was signed in only recently, so it can't sign out the others yet. Do it from a computer that was signed in before, or reset your password: that signs out every computer."
+                          : "Could not sign it out. Try again.",
+                      );
                     }
                     await load();
                   }}

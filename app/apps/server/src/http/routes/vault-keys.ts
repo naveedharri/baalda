@@ -26,7 +26,14 @@ import { vaultKeysEnabled } from "../../crypto/config.js";
 import { VK_HEADER, decodeVk, requireVaultKey } from "../../crypto/transport.js";
 import { vaultKeyCache } from "../../crypto/key-cache.js";
 import { verifyVk } from "../../crypto/vk-check.js";
-import { depositServerKey, keyVaultOnServer, serverHoldsKeys, serverKeysOn } from "../../crypto/server-keys.js";
+import {
+  depositServerKey,
+  keyVaultOnServer,
+  keyVaultSoon,
+  serverHoldsKeys,
+  serverKeyingAllowed,
+  serverKeysOn,
+} from "../../crypto/server-keys.js";
 import { loadVkCheck } from "../../crypto/transport.js";
 import { encryptionProgress } from "../../crypto/null-out.js";
 import { recoveryPublicKey } from "../../crypto/key-recovery.js";
@@ -166,6 +173,14 @@ export function createVaultKeyRoutes(): Hono {
       return c.json({ error: "vkCheck, generation and sealedVkForSelf are required", code: "invalid_argument" }, 400);
     }
     const generation = body.generation as number;
+    if (serverKeyingAllowed()) {
+      // The server keys vaults itself now: a key made on one computer would
+      // reach nobody else (no computer seals keys any more). An older app
+      // whose feature list is a few minutes stale gets this; it then syncs
+      // the vault unkeyed and the server keys it.
+      keyVaultSoon(vaultId);
+      return c.json({ error: "The server keys this vault itself", code: "server_keys" }, 409);
+    }
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
@@ -324,7 +339,8 @@ export function createVaultKeyRoutes(): Hono {
       return c.json({
         keyed: false,
         ...(share[0] ? { pendingShare: share[0].sealed_vk.toString("base64") } : {}),
-        conversionAllowed: gate && encryptionRequested,
+        // Once the server keys vaults itself, no computer does.
+        conversionAllowed: gate && encryptionRequested && !serverKeyingAllowed(),
         encryptionRequested,
         otherMembersWithKeys: others[0]?.n ?? 0,
         // The launch safety net is a way back too (crypto/key-recovery.ts).

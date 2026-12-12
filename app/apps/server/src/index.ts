@@ -143,9 +143,23 @@ async function main() {
   // One of a person's sign-ins was ended ("Sign it out"): close their
   // live sockets; the signed-out computer fails at the token mint, the
   // others reconnect at once.
+  // Sent over the pub/sub, so every server instance closes its own (with
+  // several instances, or during a rolling deploy, the signed-out computer may
+  // be connected to another one than the one that took the click).
+  const SIGNED_OUT_TOPIC = "signed-out";
+  await pubsub.subscribe(SIGNED_OUT_TOPIC, (payload) => {
+    const userId = new TextDecoder().decode(payload);
+    if (!userId) return;
+    try {
+      // (`sync` is created below; a message arriving before that finds nothing to close.)
+      disconnectUserEverywhere(sync, userId);
+      vaultChannel.reconnectUser(userId);
+    } catch (err) {
+      console.error("[sign-ins] closing connections failed:", (err as Error).message);
+    }
+  });
   setSignedOutPublisher((userId) => {
-    disconnectUserEverywhere(sync, userId);
-    vaultChannel.reconnectUser(userId);
+    void pubsub.publish(SIGNED_OUT_TOPIC, new TextEncoder().encode(userId)).catch(broadcastFailed("signed-out"));
   });
   // A removed/departed member's vault-channel sockets are told and closed.
   setMemberRemovedPublisher((vaultId, orgId, userId, reason) => {

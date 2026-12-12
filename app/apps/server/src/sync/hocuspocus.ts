@@ -534,12 +534,6 @@ export function disconnectDoc(
   server.hocuspocus.closeConnections(formatDocName(vaultId, docId));
 }
 
-/**
- * Close every live socket ONE user holds on any doc in a vault. Used when the
- * shrink burst brake engages (#252): the client reconnects, and
- * `onAuthenticate` re-admits it read-only for as long as the hold lasts.
- * Returns how many connections were closed.
- */
 /** Close every per-doc socket of `userId` (a computer of theirs was signed out). */
 export function disconnectUserEverywhere(server: Server<SyncContext>, userId: string): number {
   let closed = 0;
@@ -554,6 +548,12 @@ export function disconnectUserEverywhere(server: Server<SyncContext>, userId: st
   return closed;
 }
 
+/**
+ * Close every live socket ONE user holds on any doc in a vault. Used when the
+ * shrink burst brake engages (#252): the client reconnects, and
+ * `onAuthenticate` re-admits it read-only for as long as the hold lasts.
+ * Returns how many connections were closed.
+ */
 export function disconnectUserInVault(
   server: Server<SyncContext>,
   vaultId: string,

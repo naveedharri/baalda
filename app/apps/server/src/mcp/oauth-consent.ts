@@ -17,7 +17,7 @@ import { decodeVk } from "../crypto/transport.js";
 import { verifyVk } from "../crypto/vk-check.js";
 import { CONSENT_TTL_MS, hasConsentKeys, holdConsentKeys } from "./oauth-grant-keys.js";
 import { orgVaultChecks } from "./token-keys.js";
-import { serverHoldsKeys } from "../crypto/server-keys.js";
+import { serverHoldsKeys, serverVaultKey } from "../crypto/server-keys.js";
 
 type Queryable = Pick<pg.Pool, "query">;
 
@@ -174,7 +174,9 @@ export type CompleteResult = { ok: true } | { ok: false; status: 404 | 409; code
 /**
  * The desktop finishes a consent: every keyed vault of the org
  * must be covered by a presented key that verifies (`X-Baalda-VK`: one bare
- * base64 key, or `vaultId=<b64>` pairs). Nothing is stored unless all verify.
+ * base64 key, or `vaultId=<b64>` pairs) or by the server's own copy (a
+ * desktop sends none for a vault the server holds). Nothing is stored unless
+ * every vault is covered.
  */
 export async function completeConsent(
   id: string,
@@ -193,16 +195,27 @@ export async function completeConsent(
     if (key) offered.push({ vaultId: named ? part.slice(0, eq) : null, key });
   }
   const keys: Array<{ vaultId: string; key: Buffer; generation: number }> = [];
+  const ownCopies: Buffer[] = [];
   for (const v of checks) {
     const hit = offered.find((o) => (o.vaultId === null || o.vaultId === v.vaultId) && verifyVk(o.key, v.vaultId, v.check));
-    if (!hit) {
-      for (const o of offered) o.key.fill(0);
-      return { ok: false, status: 409, code: "key_required" };
+    if (hit) {
+      keys.push({ vaultId: v.vaultId, key: hit.key, generation: v.generation });
+      continue;
     }
-    keys.push({ vaultId: v.vaultId, key: hit.key, generation: v.generation });
+    const held = await serverVaultKey(v.vaultId, db, { hold: false });
+    if (held && held.generation === v.generation) {
+      ownCopies.push(held.key);
+      keys.push({ vaultId: v.vaultId, key: held.key, generation: v.generation });
+      continue;
+    }
+    held?.key.fill(0);
+    for (const o of offered) o.key.fill(0);
+    for (const k of ownCopies) k.fill(0);
+    return { ok: false, status: 409, code: "key_required" };
   }
   holdConsentKeys(id, keys); // copies
   for (const o of offered) o.key.fill(0);
+  for (const k of ownCopies) k.fill(0);
   await db.query("UPDATE oauth_consents SET approved_at = now() WHERE id = $1 AND user_id = $2", [id, userId]);
   return { ok: true };
 }

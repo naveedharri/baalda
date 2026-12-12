@@ -68,4 +68,15 @@ describe("oauth-consent deep link", () => {
     expect(await consentKeyHeader(["v1", "v3"], api)).toBeNull();
     expect(await consentKeyHeader([], api)).toBeNull();
   });
+
+  it("presents no key for a vault the server holds itself, and an empty header when it holds them all", async () => {
+    const keys: Record<string, string> = { v1: "K1" };
+    const api = { vaultKeyFor: (id: string) => keys[id] ?? null, ensureVaultKeyFor: async () => false };
+    const held = (id: string) => id === "v2" || id === "v3";
+    // v2 has no key on this computer, but the server holds it: no longer a refusal.
+    expect(await consentKeyHeader(["v1", "v2"], api, undefined, held)).toBe("v1=K1");
+    expect(await consentKeyHeader(["v2", "v3"], api, undefined, held)).toBe("");
+    // Not held and not on this computer: still refused.
+    expect(await consentKeyHeader(["v1", "v4"], api, undefined, held)).toBeNull();
+  });
 });

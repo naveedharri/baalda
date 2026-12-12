@@ -28,7 +28,15 @@ import { pool as defaultPool } from "../db/pool.js";
 import { vaultKeysEnabled } from "./config.js";
 import { aadFor, KEY_BYTES, open, seal } from "./envelope.js";
 import { vaultKeyCache } from "./key-cache.js";
-import { forgetSupersededStoredKey, currentMasterKey, knownMasterFingerprints, masterKeyFor } from "./master-key.js";
+import {
+  forgetSupersededStoredKey,
+  currentMasterKey,
+  knownMasterFingerprints,
+  masterKeyFor,
+  MasterKeyError,
+  MASTER_FINGERPRINT_NAME,
+  supersededStoredFingerprint,
+} from "./master-key.js";
 import { loadVkCheck } from "./transport.js";
 import { makeVkCheck, verifyVk } from "./vk-check.js";
 import { conversionFlagOn, vaultHasKeyMaterial } from "./conversion.js";
@@ -82,7 +90,18 @@ export function unwrapServer(wrapped: Buffer, fingerprint: string, vaultId: stri
 /** Deposits made this process lifetime: a busy vault costs one query, not one per request. */
 const deposited = new Set<string>();
 
-export type DepositResult = "stored" | "held" | "refused" | "off";
+/**
+ * Only the instance whose master key the database records as current may
+ * write a wrap. During a rolling deploy that changes the key, the instance
+ * still running on the old one would otherwise wrap keys under a key the new
+ * one is about to delete (unreadable for good once it is gone). `FOR SHARE`
+ * holds the record while the write runs, so the new instance's switch waits
+ * for a write in flight and its re-wrap then sees it.
+ */
+const CURRENT_KEY_GUARD = `EXISTS (SELECT 1 FROM server_secret_fingerprints
+                                   WHERE name = '${MASTER_FINGERPRINT_NAME}' AND fingerprint = $3 FOR SHARE)`;
+
+export type DepositResult = "stored" | "held" | "refused" | "off" | "error";
 
 /**
  * Keep `vk` (generation `generation`) for `vaultId`, wrapped under the
@@ -103,35 +122,68 @@ export async function depositServerKey(
     const { wrapped, fingerprint } = wrapForServer(vk, vaultId, generation);
     const memo = `${vaultId}|${generation}|${fingerprint}`;
     if (deposited.has(memo)) return "held";
-    const { rowCount } = await db.query(
-      `INSERT INTO vault_server_keys (vault_id, generation, master_fp, wrapped) VALUES ($1, $2, $3, $4)
-       ON CONFLICT (vault_id, generation) DO UPDATE
-         SET master_fp = EXCLUDED.master_fp, wrapped = EXCLUDED.wrapped, created_at = now()
-       WHERE NOT (vault_server_keys.master_fp = ANY($5::text[]))`,
-      [vaultId, generation, fingerprint, wrapped, knownMasterFingerprints()],
+    // A stored copy counts only when it opens the vault's check: one a known
+    // master key cannot open, or that opens to another key, is replaced.
+    const { rows } = await db.query<{ wrapped: Buffer; master_fp: string }>(
+      "SELECT wrapped, master_fp FROM vault_server_keys WHERE vault_id = $1 AND generation = $2",
+      [vaultId, generation],
     );
-    deposited.add(memo);
+    const have = rows[0];
+    if (have) {
+      const opened = unwrapServer(have.wrapped, have.master_fp, vaultId, generation);
+      const good = opened !== null && verifyVk(opened, vaultId, state.vkCheck);
+      opened?.fill(0);
+      if (good) {
+        deposited.add(memo);
+        return "held";
+      }
+    }
+    const { rowCount } = have
+      ? await db.query(
+          `UPDATE vault_server_keys SET master_fp = $3, wrapped = $4, created_at = now()
+            WHERE vault_id = $1 AND generation = $2 AND master_fp = $5 AND wrapped = $6 AND ${CURRENT_KEY_GUARD}`,
+          [vaultId, generation, fingerprint, wrapped, have.master_fp, have.wrapped],
+        )
+      : await db.query(
+          `INSERT INTO vault_server_keys (vault_id, generation, master_fp, wrapped)
+           SELECT $1, $2, $3, $4 WHERE ${CURRENT_KEY_GUARD}
+           ON CONFLICT (vault_id, generation) DO NOTHING`,
+          [vaultId, generation, fingerprint, wrapped],
+        );
     if ((rowCount ?? 0) > 0) {
-      lacking = null; // the advertised features may change now
+      deposited.add(memo);
+      coverageMayHaveChanged();
       return "stored";
     }
-    return "held";
+    // Lost a race with another writer, or this instance's key is no longer
+    // the current one: say what the database holds now.
+    return (await serverHoldsKeys([vaultId], db)) ? "held" : "refused";
   } catch (err) {
     console.error(`[server-keys] deposit for vault ${vaultId} failed: ${(err as Error).message}`);
-    return "refused";
+    return "error";
   }
 }
 
 /** The key cache just received a verified key for `vaultId`: keep a server copy. */
-async function depositFromCache(vaultId: string, db: Queryable = defaultPool): Promise<void> {
+async function depositFromCache(vaultId: string, db: Queryable = defaultPool, attempt = 0): Promise<void> {
   const held = vaultKeyCache.get(vaultId);
   if (!held) return;
+  let result: DepositResult;
   try {
-    await depositServerKey(vaultId, held.key, held.generation, db);
+    result = await depositServerKey(vaultId, held.key, held.generation, db);
   } finally {
     held.key.fill(0);
   }
+  // A database error (a deploy, a blip): try again while the key is still in
+  // the cache. The acquire event fires only when the cache entry is created,
+  // and a vault kept open by older desktops would otherwise never get its copy.
+  if (result === "error" && attempt < DEPOSIT_RETRIES && unsubscribe) {
+    const t = setTimeout(() => void depositFromCache(vaultId, db, attempt + 1), DEPOSIT_RETRY_MS * (attempt + 1));
+    t.unref?.();
+  }
 }
+const DEPOSIT_RETRIES = 5;
+const DEPOSIT_RETRY_MS = 60_000;
 
 /**
  * The key for `vaultId` at its current generation, from the cache or the
@@ -161,16 +213,40 @@ export async function serverVaultKey(
     [vaultId, state.generation],
   );
   const row = rows[0];
-  if (!row) return null;
+  if (!row) {
+    forgetDeposits(vaultId);
+    return null;
+  }
   const vk = unwrapServer(row.wrapped, row.master_fp, vaultId, state.generation);
-  if (!vk) return null;
+  if (!vk) {
+    forgetDeposits(vaultId);
+    return null;
+  }
   if (!verifyVk(vk, vaultId, state.vkCheck)) {
     vk.fill(0);
+    forgetDeposits(vaultId); // a computer presenting the right key replaces it
     console.error(`[server-keys] the stored key of vault ${vaultId} does not open its check`);
     return null;
   }
+  const m = currentMasterKey();
+  if (m && row.master_fp !== m.fingerprint) {
+    // Under a previous master key (written by an instance still on it during
+    // a rotation): move it now rather than at the next boot.
+    const next = wrapForServer(vk, vaultId, state.generation);
+    void db
+      .query(
+        `UPDATE vault_server_keys SET master_fp = $3, wrapped = $4
+          WHERE vault_id = $1 AND generation = $2 AND master_fp = $5 AND ${CURRENT_KEY_GUARD}`,
+        [vaultId, state.generation, next.fingerprint, next.wrapped, row.master_fp],
+      )
+      .catch(() => undefined);
+  }
   if (opts.hold !== false) vaultKeyCache.holdForRequest(vaultId, vk, state.generation);
   return { key: vk, generation: state.generation };
+}
+
+function forgetDeposits(vaultId: string): void {
+  for (const m of deposited) if (m.startsWith(`${vaultId}|`)) deposited.delete(m);
 }
 
 /** Whether the server holds the current key of every one of `vaultIds` that is keyed. */
@@ -193,19 +269,56 @@ export async function serverHoldsKeys(vaultIds: string[], db: Queryable = defaul
 const LACKING_TTL_MS = 60_000;
 let lacking: { at: number; value: boolean } | null = null;
 let lackingRefresh: Promise<void> | null = null;
+/**
+ * Once every keyed vault had a server copy, the client-held protocol is over
+ * for good (recorded in `server_secrets`, so every instance and every later
+ * boot agrees). It never comes back: a vault this server keyed itself has no
+ * wrap for any computer, so an older app that saw `vault-keys` again would
+ * wait for a key nobody can give it.
+ */
+const RETIRED_NAME = "client_held_keys_retired";
+let retired = false;
+let lackingLoggedAt = 0;
+const LACKING_LOG_MS = 10 * 60_000;
+
+/** A deposit or keying changed what the server holds: recount on the next ask. */
+function coverageMayHaveChanged(): void {
+  if (lacking) lacking = { at: 0, value: lacking.value };
+}
 
 /** Recount whether some keyed vault (of a live org) lacks a server copy. */
 export async function refreshKeyCoverage(db: Queryable = defaultPool): Promise<boolean> {
-  const { rows } = await db.query<{ lacking: boolean }>(
-    `SELECT EXISTS (
-       SELECT 1 FROM vaults v JOIN organization o ON o.id = v.organization_id
-        WHERE v.vk_check IS NOT NULL
-          AND NOT EXISTS (SELECT 1 FROM vault_server_keys k
-                           WHERE k.vault_id = v.id AND k.generation = coalesce(v.key_generation, 1)
-                             AND k.master_fp = ANY($1::text[]))) AS lacking`,
+  if (!retired) {
+    const { rows: r } = await db.query("SELECT 1 FROM server_secrets WHERE name = $1", [RETIRED_NAME]);
+    if (r.length > 0) retired = true;
+  }
+  if (retired) {
+    lacking = { at: Date.now(), value: false };
+    return false;
+  }
+  const { rows } = await db.query<{ id: string }>(
+    `SELECT v.id FROM vaults v JOIN organization o ON o.id = v.organization_id
+      WHERE v.vk_check IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM vault_server_keys k
+                         WHERE k.vault_id = v.id AND k.generation = coalesce(v.key_generation, 1)
+                           AND k.master_fp = ANY($1::text[]))
+      LIMIT 21`,
     [knownMasterFingerprints()],
   );
-  const value = rows[0]?.lacking === true;
+  const value = rows.length > 0;
+  if (!value && serverKeysOn()) {
+    await db.query(
+      "INSERT INTO server_secrets (name, value) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING",
+      [RETIRED_NAME, Buffer.from("1")],
+    );
+    retired = true;
+    console.info("[server-keys] every encrypted vault's key is on the server: older apps stop the key steps for good");
+  } else if (value && Date.now() - lackingLoggedAt > LACKING_LOG_MS) {
+    // Which vaults keep the old key steps on, so they can be looked at.
+    lackingLoggedAt = Date.now();
+    const shown = rows.slice(0, 20).map((r) => r.id).join(", ");
+    console.info(`[server-keys] vaults without a server copy yet (${rows.length > 20 ? "more than 20" : rows.length}): ${shown}`);
+  }
   lacking = { at: Date.now(), value };
   return value;
 }
@@ -219,12 +332,14 @@ function clientModeForcedOff(): boolean {
  * desktops follow)? Yes while vault keys are on and either the server holds no
  * master key or some keyed vault has no server copy yet (so their devices keep
  * presenting, and depositing, their keys). `CLIENT_HELD_VAULT_KEYS=off` ends
- * it regardless. Answers from a count at most a minute old; unknown = yes.
+ * it regardless, and so does full coverage once reached (for good). Answers
+ * from a count at most a minute old; a failed count keeps the last answer;
+ * never counted yet = yes.
  */
 export function clientHeldKeysAdvertised(db: Queryable = defaultPool): boolean {
   if (!vaultKeysEnabled()) return false;
   if (!serverKeysOn()) return true;
-  if (clientModeForcedOff()) return false;
+  if (clientModeForcedOff() || retired) return false;
   if ((!lacking || Date.now() - lacking.at > LACKING_TTL_MS) && !lackingRefresh) {
     lackingRefresh = refreshKeyCoverage(db)
       .then(() => undefined)
@@ -271,16 +386,27 @@ export async function keyVaultOnServer(vaultId: string, db: ClientSource = defau
     };
     if (!v) return await answer("unknown");
     if (v.vk_check) return await answer("already");
+    const m = currentMasterKey();
+    const { rows: cur } = await client.query(
+      "SELECT 1 FROM server_secret_fingerprints WHERE name = $1 AND fingerprint = $2 FOR SHARE",
+      [MASTER_FINGERPRINT_NAME, m?.fingerprint ?? ""],
+    );
+    // An instance whose master key is no longer the current one (a rolling
+    // deploy that changes it) keys nothing: its wrap could outlive its key.
+    if (cur.length === 0) return await answer("off");
     if (!v.encryption_requested_at && !conversionFlagOn()) return await answer("not-requested");
     if (await vaultHasKeyMaterial(vaultId, client)) return await answer("key-material");
     const check = makeVkCheck(vk, vaultId, 1);
     const { wrapped, fingerprint } = wrapForServer(vk, vaultId, 1);
     await client.query("UPDATE vaults SET vk_check = $2, key_generation = 1 WHERE id = $1", [vaultId, check]);
-    await client.query(
+    const stored = await client.query(
       `INSERT INTO vault_server_keys (vault_id, generation, master_fp, wrapped) VALUES ($1, 1, $2, $3)
-       ON CONFLICT (vault_id, generation) DO UPDATE SET master_fp = EXCLUDED.master_fp, wrapped = EXCLUDED.wrapped`,
+       ON CONFLICT (vault_id, generation) DO NOTHING`,
       [vaultId, fingerprint, wrapped],
     );
+    // A leftover copy for a vault with no check: never replaced (it may be
+    // the only copy of a key some rows are sealed under).
+    if ((stored.rowCount ?? 0) === 0) return await answer("key-material");
     await client.query(
       `INSERT INTO vault_crypto_state (vault_id, phase, generation) VALUES ($1, 'keyed', 1)
        ON CONFLICT (vault_id) DO UPDATE SET phase = 'keyed', generation = 1, updated_at = now()`,
@@ -344,16 +470,23 @@ export async function keyingIdle(): Promise<void> {
 // ── master key rotation ────────────────────────────────────────────────────
 
 /** Move every wrap made under a previous master key to the current one. */
-export async function rewrapUnderCurrent(db: Queryable = defaultPool): Promise<{ moved: number; unreadable: number }> {
+export async function rewrapUnderCurrent(
+  db: Queryable = defaultPool,
+): Promise<{ moved: number; unreadable: number; unknownKey: number }> {
   const m = currentMasterKey();
-  if (!m) return { moved: 0, unreadable: 0 };
+  if (!m) return { moved: 0, unreadable: 0, unknownKey: 0 };
   const { rows } = await db.query<{ vault_id: string; generation: number; master_fp: string; wrapped: Buffer }>(
     "SELECT vault_id, generation, master_fp, wrapped FROM vault_server_keys WHERE master_fp <> $1",
     [m.fingerprint],
   );
   let moved = 0;
   let unreadable = 0;
+  let unknownKey = 0;
   for (const r of rows) {
+    if (!masterKeyFor(r.master_fp)) {
+      unknownKey++;
+      continue;
+    }
     const vk = unwrapServer(r.wrapped, r.master_fp, r.vault_id, r.generation);
     if (!vk) {
       unreadable++;
@@ -363,7 +496,9 @@ export async function rewrapUnderCurrent(db: Queryable = defaultPool): Promise<{
       const next = wrapForServer(vk, r.vault_id, r.generation);
       const { rowCount } = await db.query(
         `UPDATE vault_server_keys SET master_fp = $4, wrapped = $5
-          WHERE vault_id = $1 AND generation = $2 AND master_fp = $3`,
+          WHERE vault_id = $1 AND generation = $2 AND master_fp = $3
+            AND EXISTS (SELECT 1 FROM server_secret_fingerprints
+                         WHERE name = '${MASTER_FINGERPRINT_NAME}' AND fingerprint = $4 FOR SHARE)`,
         [r.vault_id, r.generation, r.master_fp, next.fingerprint, next.wrapped],
       );
       moved += rowCount ?? 0;
@@ -372,9 +507,9 @@ export async function rewrapUnderCurrent(db: Queryable = defaultPool): Promise<{
     }
   }
   if (unreadable > 0) {
-    console.error(`[server-keys] ${unreadable} stored vault keys open with no known master key; their vaults need a key again`);
+    console.error(`[server-keys] ${unreadable} stored vault keys do not open under their master key; a computer holding the key replaces them`);
   }
-  return { moved, unreadable };
+  return { moved, unreadable, unknownKey };
 }
 
 // ── lifecycle ──────────────────────────────────────────────────────────────
@@ -384,13 +519,36 @@ let unsubscribe: (() => void) | null = null;
 /** Started only from `index.ts`, after the master key is settled. */
 export async function startServerKeys(db: Queryable = defaultPool): Promise<void> {
   if (!serverKeysOn() || unsubscribe) return;
+  // The generated key goes only on a boot that finds nothing under it BEFORE
+  // moving anything (see forgetSupersededStoredKey).
+  const superseded = supersededStoredFingerprint();
+  let underSuperseded = 0;
+  if (superseded) {
+    const { rows } = await db.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM vault_server_keys WHERE master_fp = $1",
+      [superseded],
+    );
+    underSuperseded = rows[0]?.n ?? 0;
+  }
   const r = await rewrapUnderCurrent(db);
+  if (r.unknownKey > 0) {
+    // Starting would lose these keys for good: a master key they were wrapped
+    // under is no longer named (VAULT_MASTER_KEY_PREVIOUS dropped too early).
+    throw new MasterKeyError(
+      `${r.unknownKey} stored vault keys are wrapped under a master key this server was not given: name it again in VAULT_MASTER_KEY_PREVIOUS`,
+    );
+  }
   if (r.moved > 0) console.info(`[server-keys] moved ${r.moved} stored vault keys to the current master key`);
-  if (r.unreadable === 0 && (await forgetSupersededStoredKey(db))) {
+  if (superseded && underSuperseded === 0 && r.unreadable === 0 && (await forgetSupersededStoredKey(db))) {
     console.info("[server-keys] VAULT_MASTER_KEY is set: the key generated before it was deleted from the database");
   }
   unsubscribe = vaultKeyCache.onAcquire((vaultId) => void depositFromCache(vaultId, db));
   await refreshKeyCoverage(db).catch(() => undefined);
+}
+
+/** The client-held protocol is over for good on this server (every key on the server once). */
+export function clientHeldKeysRetired(): boolean {
+  return retired;
 }
 
 export function stopServerKeys(): void {
@@ -402,6 +560,8 @@ export function stopServerKeys(): void {
 export function resetServerKeysForTests(): void {
   deposited.clear();
   lacking = null;
+  retired = false;
+  lackingLoggedAt = 0;
   keyingTried.clear();
   keyingQueue.length = 0;
 }
