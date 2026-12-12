@@ -45,7 +45,8 @@ opens can be given its key from the offline recovery copies:
 every key step for each vault the server already holds. Once every keyed vault has a server copy (or
 `CLIENT_HELD_VAULT_KEYS=off`), `vault-keys` is no longer listed, for good (recorded in the database, so
 every instance and restart agrees): older desktops then treat keys as off and
-simply sync, the server keys new vaults itself (and refuses `keys/init` and `keys/pending` with 409
+simply sync, the server keys new vaults itself, and an unkeyed vault the first time an app or an AI tool
+uses it (an AI tool's call waits for that keying, so its write is sealed at once and never refused) (and refuses `keys/init` and `keys/pending` with 409
 `server_keys`, so no computer makes a second key), and a desktop too old for vault keys may sync a vault
 the server holds the key of. While `vault-keys` is listed, the server logs the vaults still lacking a copy
 every 10 minutes (ids only).

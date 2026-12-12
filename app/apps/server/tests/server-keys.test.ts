@@ -28,6 +28,7 @@ import {
   depositServerKey,
   keyingIdle,
   keyVaultOnServer,
+  keyVaultSoon,
   refreshKeyCoverage,
   resetServerKeysForTests,
   rewrapUnderCurrent,
@@ -40,6 +41,8 @@ import {
 } from "../src/crypto/server-keys.js";
 import { completeConsent, consentNeedsDesktop } from "../src/mcp/oauth-consent.js";
 import { keysForMint } from "../src/mcp/token-keys.js";
+import { createMcpToken } from "../src/mcp/tokens.js";
+import { createDocWriter } from "../src/mcp/doc-writer.js";
 import { loadDocState } from "../src/yjs/persistence.js";
 import { VAULT_KEYS_MIN_DESKTOP } from "../src/http/client-version.js";
 import { testAppDeps } from "./helpers/app.js";
@@ -533,6 +536,104 @@ describe("server-held vault keys", () => {
     expect(pending.status).toBe(409);
     await keyingIdle();
     expect(await serverHoldsKeys([plain.vaultId], pool)).toBe(true);
+  });
+
+  it("an AI tool's use of a vault not keyed yet gets it keyed by the server, like an app's", async () => {
+    const plain = await setup({ keyed: false });
+    const keyed = async () =>
+      (await pool.query("SELECT vk_check IS NOT NULL AS k FROM vaults WHERE id = $1", [plain.vaultId])).rows[0].k as boolean;
+    await refreshKeyCoverage(pool);
+    expect(clientHeldKeysAdvertised(pool)).toBe(false);
+    const { token } = await createMcpToken({ userId: plain.owner.userId, organizationId: plain.orgId }, "made before keying", pool, []);
+    await keyingIdle();
+    expect(await keyed()).toBe(false);
+    // An app whose AI writes are stored, as on a real server.
+    const writing = createApp(
+      testAppDeps({ docWriter: createDocWriter({ hocuspocus: { documents: new Map() } } as unknown as Parameters<typeof createDocWriter>[0]) }),
+    );
+    const call = await writing.request("/api/mcp", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "create_note", arguments: { vaultId: plain.orgId, relPath: "ai.md", content: "from an AI tool" } } }),
+    });
+    expect(call.status).toBe(200);
+    // The first write itself goes through, already sealed: it never races the keying.
+    const body = JSON.stringify(await call.json());
+    expect(body).not.toContain("isError\":true");
+    expect(body).toContain("ai.md");
+    expect(await keyed()).toBe(true);
+    expect(await serverHoldsKeys([plain.vaultId], pool)).toBe(true);
+    let rows = { rows: [{ plain: 0, sealed: 0 }] } as { rows: { plain: number; sealed: number }[] };
+    for (let i = 0; i < 50 && rows.rows[0].plain + rows.rows[0].sealed === 0; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      rows = await pool.query(
+      `SELECT (SELECT count(*) FROM doc_updates u JOIN notes n ON n.id = u.doc_id
+                 WHERE n.vault_id = $1 AND u.update IS NOT NULL)::int
+             + (SELECT count(*) FROM doc_snapshots s JOIN notes n ON n.id = s.doc_id
+                 WHERE n.vault_id = $1 AND s.snapshot IS NOT NULL)::int AS plain,
+              (SELECT count(*) FROM doc_updates u JOIN notes n ON n.id = u.doc_id
+                 WHERE n.vault_id = $1 AND u.update_enc IS NOT NULL)::int
+             + (SELECT count(*) FROM doc_snapshots s JOIN notes n ON n.id = s.doc_id
+                 WHERE n.vault_id = $1 AND s.snapshot_enc IS NOT NULL)::int AS sealed`,
+      [plain.vaultId],
+    );
+    }
+    expect(rows.rows[0].plain).toBe(0);
+    expect(rows.rows[0].sealed).toBeGreaterThan(0);
+  });
+
+  it("an AI write right after an app started keying the vault waits for it and goes through sealed", async () => {
+    const plain = await setup({ keyed: false });
+    const keyed = async () =>
+      (await pool.query("SELECT vk_check IS NOT NULL AS k FROM vaults WHERE id = $1", [plain.vaultId])).rows[0].k as boolean;
+    await refreshKeyCoverage(pool);
+    expect(clientHeldKeysAdvertised(pool)).toBe(false);
+    const { token } = await createMcpToken({ userId: plain.owner.userId, organizationId: plain.orgId }, "made before keying", pool, []);
+    await keyingIdle();
+    expect(await keyed()).toBe(false);
+    // An app's request started keying a moment before; the keying is held
+    // open (the vault row locked) while the AI write arrives.
+    const holder = await pool.connect();
+    await holder.query("BEGIN");
+    await holder.query("SELECT 1 FROM vaults WHERE id = $1 FOR UPDATE", [plain.vaultId]);
+    keyVaultSoon(plain.vaultId);
+    // An app whose AI writes are stored, as on a real server.
+    const writing = createApp(
+      testAppDeps({ docWriter: createDocWriter({ hocuspocus: { documents: new Map() } } as unknown as Parameters<typeof createDocWriter>[0]) }),
+    );
+    const pending = writing.request("/api/mcp", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "create_note", arguments: { vaultId: plain.orgId, relPath: "ai.md", content: "from an AI tool" } } }),
+    });
+    await new Promise((r) => setTimeout(r, 300));
+    await holder.query("COMMIT");
+    holder.release();
+    const call = await pending;
+    expect(call.status).toBe(200);
+    // The first write itself goes through, already sealed: it never races the keying.
+    const body = JSON.stringify(await call.json());
+    expect(body).not.toContain("isError\":true");
+    expect(body).toContain("ai.md");
+    expect(await keyed()).toBe(true);
+    expect(await serverHoldsKeys([plain.vaultId], pool)).toBe(true);
+    let rows = { rows: [{ plain: 0, sealed: 0 }] } as { rows: { plain: number; sealed: number }[] };
+    for (let i = 0; i < 50 && rows.rows[0].plain + rows.rows[0].sealed === 0; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      rows = await pool.query(
+      `SELECT (SELECT count(*) FROM doc_updates u JOIN notes n ON n.id = u.doc_id
+                 WHERE n.vault_id = $1 AND u.update IS NOT NULL)::int
+             + (SELECT count(*) FROM doc_snapshots s JOIN notes n ON n.id = s.doc_id
+                 WHERE n.vault_id = $1 AND s.snapshot IS NOT NULL)::int AS plain,
+              (SELECT count(*) FROM doc_updates u JOIN notes n ON n.id = u.doc_id
+                 WHERE n.vault_id = $1 AND u.update_enc IS NOT NULL)::int
+             + (SELECT count(*) FROM doc_snapshots s JOIN notes n ON n.id = s.doc_id
+                 WHERE n.vault_id = $1 AND s.snapshot_enc IS NOT NULL)::int AS sealed`,
+      [plain.vaultId],
+    );
+    }
+    expect(rows.rows[0].plain).toBe(0);
+    expect(rows.rows[0].sealed).toBeGreaterThan(0);
   });
 
   it("an AI connection's consent finishes with the server's copies and no key from the app", async () => {

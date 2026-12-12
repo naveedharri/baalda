@@ -62,7 +62,7 @@ import { registerCtx, registerFile } from "../registry/batch-ops.js";
 import { vaultKeysEnabled } from "../crypto/config.js";
 import { KeyRequiredError, KEY_REQUIRED_CODE, loadVkCheck } from "../crypto/transport.js";
 import { verifyVk } from "../crypto/vk-check.js";
-import { serverVaultKey } from "../crypto/server-keys.js";
+import { keyVaultNow, serverVaultKey } from "../crypto/server-keys.js";
 import type { DocCrypto } from "../crypto/doc-crypto.js";
 import { openBlobTextRow } from "../index/sealed-index.js";
 
@@ -120,8 +120,17 @@ const KEY_REQUIRED_MESSAGE =
  */
 async function vaultCrypto(auth: McpAuth, vaultId: string): Promise<DocCrypto | undefined> {
   if (!vaultKeysEnabled()) return undefined;
-  const state = await loadVkCheck(vaultId);
-  if (!state) return undefined;
+  let state = await loadVkCheck(vaultId);
+  if (!state) {
+    // Not keyed yet: once the server keys vaults itself, an AI tool's use keys
+    // it too (like an app's), so a vault used only through a connector does
+    // not stay unencrypted. Keyed BEFORE this call goes on, so its write is
+    // sealed at once; started beside it, the write raced the keying and was
+    // refused key_required. Not allowed or refused: unkeyed, as before.
+    await keyVaultNow(vaultId);
+    state = await loadVkCheck(vaultId);
+    if (!state) return undefined;
+  }
   const held = auth.vaultKeys?.get(vaultId);
   if (held && held.generation === state.generation) return { vaultId, key: held.key, generation: held.generation };
   // The token carries no key for this vault (made before it was keyed, or

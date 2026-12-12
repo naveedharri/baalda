@@ -433,6 +433,7 @@ export const KEYING_RETRY_MS = 10 * 60_000;
 const keyingTried = new Map<string, number>();
 const keyingQueue: string[] = [];
 let keyingRunning = false;
+let keyingCurrent: string | null = null;
 
 /**
  * Something used an unkeyed vault: key it on the server soon, one vault at a
@@ -449,15 +450,40 @@ export function keyVaultSoon(vaultId: string, db: ClientSource = defaultPool): v
   void drainKeying(db);
 }
 
+/**
+ * Like {@link keyVaultSoon}, but waits for the keying itself (one short
+ * transaction; the sealing of older rows still runs later in the background).
+ * For a caller about to write that should write sealed at once instead of
+ * racing the keying (an AI tool's call). Same 10-minute spacing per vault.
+ */
+export async function keyVaultNow(vaultId: string, db: ClientSource = defaultPool): Promise<void> {
+  if (!serverKeyingAllowed(db)) return;
+  const at = keyingTried.get(vaultId);
+  if (at !== undefined && Date.now() - at < KEYING_RETRY_MS) {
+    // Tried a moment ago by an app's request: if that keying is still queued
+    // or running, wait for it, so the caller reads the vault as it ends up
+    // (skipped, its write would race the keying all the same).
+    while (keyingCurrent === vaultId || keyingQueue.includes(vaultId)) await new Promise((r) => setTimeout(r, 10));
+    return;
+  }
+  keyingTried.set(vaultId, Date.now());
+  if (keyingTried.size > 50_000) keyingTried.clear();
+  const r = await keyVaultOnServer(vaultId, db);
+  if (r === "keyed") console.info(`[server-keys] vault ${vaultId} keyed on the server`);
+}
+
 async function drainKeying(db: ClientSource): Promise<void> {
   if (keyingRunning) return;
   keyingRunning = true;
   try {
     for (let id = keyingQueue.shift(); id !== undefined; id = keyingQueue.shift()) {
+      keyingCurrent = id;
       const r = await keyVaultOnServer(id, db);
+      keyingCurrent = null;
       if (r === "keyed") console.info(`[server-keys] vault ${id} keyed on the server`);
     }
   } finally {
+    keyingCurrent = null;
     keyingRunning = false;
   }
 }
