@@ -102,6 +102,9 @@ export interface ClosedAppEditsDeps {
   waitForDrain: () => Promise<void>;
   chunkSize?: number;
   log?: (message: string) => void;
+  /** The pass stopped for want of an answer (the lock view could not be read):
+   *  nothing was judged, so the caller should run it again later. */
+  onUnanswered?: () => void;
 }
 
 export interface ClosedAppEditsResult {
@@ -183,6 +186,7 @@ export async function runClosedAppEdits(deps: ClosedAppEditsDeps): Promise<Close
       lockedPath = await deps.readOnlyPaths();
     } catch (e) {
       deps.log?.(`closed-app edits: could not read locks, pushing nothing (${String(e)})`);
+      deps.onUnanswered?.();
       return null;
     }
     if (!deps.isCurrent()) return null;
@@ -244,4 +248,30 @@ export async function runClosedAppEdits(deps: ClosedAppEditsDeps): Promise<Close
     await deps.waitForDrain();
   }
   return { drifted: drift.length, queued, skipped, refilled, readOnly, converged, chunks };
+}
+
+/** Tries after the first before the pass is left to the next vault open. */
+export const CLOSED_EDITS_MAX_RETRIES = 6;
+
+/**
+ * Run the closed-app edits pass until it was answered. It used to get ONE try
+ * per vault open: a "server busy", a 5xx or a network blip at the moment the
+ * vault went live (when every listing is being asked at once) left every edit
+ * made while the app was closed on this computer only, until each note was
+ * opened or changed again or the app was relaunched. `run` resolves false (or
+ * throws) when it stopped without judging anything; `wait(attempt)` is the
+ * backoff between tries.
+ */
+export async function runUntilAnswered(
+  run: () => Promise<boolean>,
+  opts: { isCurrent: () => boolean; wait: (attempt: number) => Promise<void>; maxRetries?: number },
+): Promise<boolean> {
+  const max = opts.maxRetries ?? CLOSED_EDITS_MAX_RETRIES;
+  for (let attempt = 0; ; attempt++) {
+    const answered = await run().catch(() => false);
+    if (answered) return true;
+    if (!opts.isCurrent() || attempt >= max) return false;
+    await opts.wait(attempt);
+    if (!opts.isCurrent()) return false;
+  }
 }

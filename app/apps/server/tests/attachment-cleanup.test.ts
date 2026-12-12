@@ -5,7 +5,7 @@ import { resetDb } from "./helpers/db.js";
 import { seedBlob, seedNote, seedOrg, seedVault } from "./helpers/seed.js";
 import { flushBlobRefsAnnouncements, replaceBlobRefs, setBlobRefsNotifier } from "../src/blobs/refs.js";
 import { BLOB_REFS_VERSION, processAttachmentCleanup } from "../src/blobs/attachment-cleanup.js";
-import { purgeExpiredTrash } from "../src/trash/service.js";
+import { purgeDeletedSoon, purgeExpiredTrash, PURGE_AFTER_DELETE_MS } from "../src/trash/service.js";
 import { purgeNoteIndex } from "../src/index/indexer.js";
 
 /**
@@ -62,6 +62,33 @@ describe("attachments of a purged note", () => {
     expect(await blobAt("attachments/only-a.png")).toBe(0);
     expect(await blobAt("attachments/wiki.png")).toBe(0);
     expect(await blobAt("attachments/shared.png")).toBe(1);
+  });
+
+  it("a delete looks only at its own vault's waiting attachments", async () => {
+    // Another vault with an attachment waiting (ready to go, not yet looked at).
+    const first = vaultId;
+    const otherOrg = await seedOrg("Other Co", `other-${randomUUID().slice(0, 8)}`);
+    const other = await seedVault(otherOrg);
+    await pool.query("UPDATE vaults SET blob_refs_version = $2 WHERE id = $1", [other, BLOB_REFS_VERSION]);
+    await seedBlob(other, otherOrg, "attachments/theirs.png");
+    vaultId = other;
+    const theirs = await noteWith("T.md", "![t](/attachments/theirs.png)");
+    await deleteAndPurge(theirs);
+    vaultId = first;
+    const waiting = async () =>
+      (await pool.query("SELECT 1 FROM attachment_cleanup WHERE vault_id = $1", [other])).rows.length;
+    expect(await waiting()).toBe(1);
+
+    await seedBlob(vaultId, orgId, "attachments/mine.png");
+    const mine = await noteWith("M.md", "![m](/attachments/mine.png)");
+    await pool.query("UPDATE notes SET deleted_at = now(), purge_after = now() WHERE id = $1", [mine]);
+    await purgeNoteIndex([mine]);
+    purgeDeletedSoon([mine]);
+    await new Promise((r) => setTimeout(r, PURGE_AFTER_DELETE_MS + 1_000));
+
+    expect(await blobAt("attachments/mine.png")).toBe(0); // its own vault: done
+    expect(await waiting()).toBe(1); // the other vault was not judged by this delete
+    expect(await processAttachmentCleanup([other])).toBe(1); // and is still handled by its own pass
   });
 
   it("waits while a keyed vault is still re-indexing, then removes", async () => {

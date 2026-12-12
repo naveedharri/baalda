@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { blobsDeleted } from "../blobs/gc.js";
 import type pg from "pg";
 import { softDeleteSet } from "../trash/retention.js";
 
@@ -834,6 +835,7 @@ export async function deleteFolderCascade(
       "DELETE FROM files WHERE id = ANY($1::text[]) AND vault_id = $2",
       [deletedFileIds, folder.vault_id],
     );
+    blobsDeleted();
   }
   await db.query("DELETE FROM folders WHERE id = $1", [folderId]);
   return {

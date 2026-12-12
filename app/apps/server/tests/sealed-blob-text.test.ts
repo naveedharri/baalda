@@ -82,9 +82,9 @@ describe("sealed blob_text (W3)", () => {
 
     const crypto = { vaultId: keyedVault, key: vk, generation: 1 };
     for (const query of ["revenue north", "q3", "nothing here"]) {
-      for (const keywordMode of ["app", "sql"] as const) {
-        const a = await searchNoteIndex({ vaultId: plainVault, query, k: 5, readableDocIds: [], vaultWideReader: true, keywordMode });
-        const b = await searchNoteIndex({ vaultId: keyedVault, query, k: 5, readableDocIds: [], vaultWideReader: true, keywordMode, crypto });
+      {
+        const a = await searchNoteIndex({ vaultId: plainVault, query, k: 5, readableDocIds: [], vaultWideReader: true });
+        const b = await searchNoteIndex({ vaultId: keyedVault, query, k: 5, readableDocIds: [], vaultWideReader: true, crypto });
         expect(b.map((h) => [h.relPath, h.score.toFixed(10)])).toEqual(a.map((h) => [h.relPath, h.score.toFixed(10)]));
       }
     }

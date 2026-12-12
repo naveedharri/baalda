@@ -12,9 +12,21 @@ import {
   backfillTick,
   backfillVault,
   catchUpIndex,
+  firstUpkeepDelayMs,
+  upkeepFailureDelayMs,
   encryptionStatus,
   kickVaultBackfill,
+  MAINTAIN_BUSY_MS,
+  MAINTAIN_FIRST_MS,
+  MAINTAIN_IDLE_MS,
+  scheduleVaultUpkeep,
+  searchRowsChanged,
+  startCryptoBackfill,
+  stopCryptoBackfill,
+  upkeepDueIn,
+  upkeepIdle,
 } from "../src/crypto/backfill.js";
+import { COLUMN_DELTA_AGE_MS, COLUMN_DELTA_ROWS } from "../src/index/search-columns.js";
 import { indexDoc, searchNoteIndex } from "../src/index/indexer.js";
 import { openBlobTextRow, openSearchRow, sealSearchRow } from "../src/index/sealed-index.js";
 import { resolveText, storeNoteText } from "../src/versions/texts.js";
@@ -117,9 +129,6 @@ describe("vault crypto backfill (W3)", () => {
     backfillHooks.tamper = (_t, s) => s;
   });
   afterEach(() => vi.unstubAllEnvs());
-  afterAll(async () => {
-    await pool.end();
-  });
 
   it("seals every row, reads are identical before/after, plaintext is kept", async () => {
     const { vaultId, docIds, blobId } = await plaintextVault();
@@ -430,5 +439,153 @@ describe("vault crypto backfill (W3)", () => {
       other.release();
     }
     expect(await backfillVault(vaultId, FAST)).toBe("complete");
+  });
+});
+
+afterAll(async () => {
+  await pool.end();
+});
+
+describe("per-vault upkeep schedule (no global timer)", () => {
+  beforeEach(async () => {
+    vi.stubEnv("BAALDA_VAULT_KEYS", "on");
+    await resetDb();
+    vaultKeyCache.clear();
+    startCryptoBackfill();
+  });
+  afterEach(() => {
+    stopCryptoBackfill();
+    vi.unstubAllEnvs();
+  });
+
+  const near = (ms: number | null, want: number) => ms !== null && ms <= want && ms > want - 5_000;
+
+  it("nothing is booked for a vault until its key arrives; the arrival books one run a minute later", async () => {
+    const { vaultId } = await plaintextVault(1);
+    const c = await keyVault(vaultId, false);
+    expect(upkeepDueIn(vaultId)).toBeNull();
+    vaultKeyCache.acquire(vaultId, c.key, 1);
+    // Listeners hear about the key a moment later (a microtask).
+    await new Promise((r) => setTimeout(r, 0));
+    expect(near(upkeepDueIn(vaultId), MAINTAIN_FIRST_MS)).toBe(true);
+    await upkeepIdle();
+  });
+
+  /** The key held with no arrival run beside the test's own (that run would hold the vault's lock). */
+  async function keyQuietly(vaultId: string) {
+    stopCryptoBackfill();
+    const c = await keyVault(vaultId);
+    await new Promise((r) => setTimeout(r, 0));
+    startCryptoBackfill();
+    return c;
+  }
+
+  it("an upkeep run seals the vault, then books the next one an hour on", async () => {
+    const { vaultId } = await plaintextVault(2);
+    await keyQuietly(vaultId);
+    expect((await encryptionStatus(vaultId)).total).toBeGreaterThan(0);
+    scheduleVaultUpkeep(vaultId, 0);
+    // The run fires, seals, and books the next one an hour on.
+    await vi.waitFor(() => expect(near(upkeepDueIn(vaultId), MAINTAIN_IDLE_MS)).toBe(true), { timeout: 30_000, interval: 50 });
+    await upkeepIdle();
+    expect((await encryptionStatus(vaultId)).total).toBe(0);
+  });
+
+  it("a member connecting after a run that found nothing does not bring the next run forward", async () => {
+    const { vaultId } = await plaintextVault(1);
+    const c = await keyQuietly(vaultId);
+    scheduleVaultUpkeep(vaultId, 0);
+    await vi.waitFor(() => expect(near(upkeepDueIn(vaultId), MAINTAIN_IDLE_MS)).toBe(true), { timeout: 30_000, interval: 50 });
+    await upkeepIdle();
+    for (let i = 0; i < 5; i++) {
+      // Five teammates open the app (or one laptop wakes five times).
+      const release = vaultKeyCache.acquire(vaultId, c.key, 1);
+      await new Promise((r) => setTimeout(r, 0));
+      release();
+    }
+    expect(near(upkeepDueIn(vaultId), MAINTAIN_IDLE_MS)).toBe(true);
+    expect(firstUpkeepDelayMs(vaultId)).toBeGreaterThan(MAINTAIN_IDLE_MS - 60_000);
+    // An hour after that run a key arrival is a minute away again.
+    expect(firstUpkeepDelayMs(vaultId, Date.now() + MAINTAIN_IDLE_MS)).toBe(MAINTAIN_FIRST_MS);
+    // New work still books itself at once.
+    for (let i = 0; i < COLUMN_DELTA_ROWS; i++) searchRowsChanged(vaultId);
+    await vi.waitFor(() => expect(near(upkeepDueIn(vaultId), MAINTAIN_IDLE_MS)).toBe(true), { timeout: 20_000, interval: 50 });
+    await upkeepIdle();
+  });
+
+  it("a vault whose upkeep keeps failing is looked at less and less often, down to hourly", () => {
+    const waits = Array.from({ length: 12 }, () => upkeepFailureDelayMs("vault-that-fails"));
+    expect(waits.slice(0, 4)).toEqual([MAINTAIN_BUSY_MS, MAINTAIN_BUSY_MS * 2, MAINTAIN_BUSY_MS * 4, MAINTAIN_BUSY_MS * 8]);
+    expect(waits[waits.length - 1]).toBe(MAINTAIN_IDLE_MS);
+    // An hour of failing costs a handful of runs, not 120.
+    let t = 0;
+    let runs = 0;
+    for (const w of Array.from({ length: 200 }, () => upkeepFailureDelayMs("another-that-fails"))) {
+      if (t >= 3_600_000) break;
+      t += w;
+      runs++;
+    }
+    expect(runs).toBeLessThanOrEqual(8);
+    expect(upkeepFailureDelayMs("a-third")).toBe(MAINTAIN_BUSY_MS);
+  });
+
+  it("search changes top the index up within ten minutes, or at once after a batch of them", async () => {
+    const { vaultId } = await plaintextVault(1);
+    await keyQuietly(vaultId);
+    searchRowsChanged(vaultId);
+    expect(near(upkeepDueIn(vaultId), COLUMN_DELTA_AGE_MS)).toBe(true);
+    for (let i = 1; i < COLUMN_DELTA_ROWS - 1; i++) searchRowsChanged(vaultId);
+    expect(near(upkeepDueIn(vaultId), COLUMN_DELTA_AGE_MS)).toBe(true);
+    searchRowsChanged(vaultId);
+    // The batch is full: run now (the booking is taken off as it fires).
+    await vi.waitFor(() => expect(near(upkeepDueIn(vaultId), MAINTAIN_IDLE_MS)).toBe(true), { timeout: 20_000, interval: 50 });
+    await upkeepIdle();
+  });
+
+  it("indexing a note under the key books the search index top-up", async () => {
+    const orgId = await seedOrg("Hook", `hook-${Date.now()}`);
+    const vaultId = await seedVault(orgId);
+    const c = await keyQuietly(vaultId);
+    const docId = await seedNote(vaultId, null, "hooked.md");
+    const doc = new Y.Doc();
+    await appendUpdate(docId, edit(doc, "heron survey\n"), pool, 1000, c);
+    doc.destroy();
+    expect(upkeepDueIn(vaultId)).toBeNull();
+    expect(await indexDoc(docId, pool)).toBe(true);
+    expect(near(upkeepDueIn(vaultId), COLUMN_DELTA_AGE_MS)).toBe(true);
+  });
+
+  it("a vault another runner holds is looked at again in 30 s, not an hour", async () => {
+    const { vaultId } = await plaintextVault(1);
+    await keyQuietly(vaultId);
+    const other = await pool.connect();
+    try {
+      await other.query("SELECT pg_advisory_lock(hashtextextended($1, 0))", [`crypto-backfill:${vaultId}`]);
+      scheduleVaultUpkeep(vaultId, 0);
+      await vi.waitFor(() => expect(near(upkeepDueIn(vaultId), MAINTAIN_BUSY_MS)).toBe(true), { timeout: 20_000, interval: 50 });
+      await upkeepIdle();
+    } finally {
+      await other.query("SELECT pg_advisory_unlock(hashtextextended($1, 0))", [`crypto-backfill:${vaultId}`]);
+      other.release();
+    }
+  });
+
+  it("a vault whose key is gone when its run comes due is dropped, not rebooked", async () => {
+    const { vaultId } = await plaintextVault(1);
+    await keyQuietly(vaultId);
+    vaultKeyCache.clear();
+    scheduleVaultUpkeep(vaultId, 0);
+    await new Promise((r) => setTimeout(r, 50));
+    await upkeepIdle();
+    expect(upkeepDueIn(vaultId)).toBeNull();
+    expect((await encryptionStatus(vaultId)).total).toBeGreaterThan(0);
+  });
+
+  it("stopping clears every booking", async () => {
+    const { vaultId } = await plaintextVault(1);
+    await keyQuietly(vaultId);
+    scheduleVaultUpkeep(vaultId, 60_000);
+    stopCryptoBackfill();
+    expect(upkeepDueIn(vaultId)).toBeNull();
   });
 });

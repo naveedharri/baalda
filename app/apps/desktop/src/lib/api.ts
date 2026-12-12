@@ -1544,6 +1544,8 @@ export const ACCESS_CHECK_TIMEOUT_MS = 30_000;
  * trigger retries.
  */
 export const REGISTRY_LISTING_TIMEOUT_MS = 120_000;
+/** Folders per page of the registry pull's folder listing (the server allows up to 5000). */
+export const FOLDER_PAGE_LIMIT = 5000;
 
 // The two things a person can actually act on. Kept as constants so the dialog
 // and Settings → Connection say the same words for the same failure.
@@ -3384,15 +3386,33 @@ export class ApiClient {
    */
   async listFolderRegistry(
     vaultId: string,
+    opts: { limit?: number } = {},
   ): Promise<{ folders: RegisteredFolder[]; tombstones: string[] | null }> {
-    const { data } = await this.request<{
-      folders: RegisteredFolder[];
-      tombstones?: string[];
-    }>("GET", "/api/folders", { query: { vaultId }, timeoutMs: REGISTRY_LISTING_TIMEOUT_MS });
-    return {
-      folders: data.folders ?? [],
-      tombstones: Array.isArray(data.tombstones) ? data.tombstones : null,
-    };
+    // Paged like the notes listing ({@link listNoteRegistryPaged}): the
+    // biggest vaults hold hundreds of thousands of folders, and one response
+    // with all of them was tens of MB for the server to build on every pull.
+    // Tombstones ride the last page; a server that does not page answers
+    // everything at once with no `nextAfter`, which ends the loop.
+    const limit = opts.limit ?? FOLDER_PAGE_LIMIT;
+    const folders: RegisteredFolder[] = [];
+    let tombstones: string[] | null = null;
+    let after: string | undefined;
+    for (let page = 0; page < 2000; page++) {
+      const { data } = await this.request<{
+        folders: RegisteredFolder[];
+        tombstones?: string[];
+        nextAfter?: string | null;
+      }>("GET", "/api/folders", {
+        query: { vaultId, limit: String(limit), after },
+        timeoutMs: REGISTRY_LISTING_TIMEOUT_MS,
+      });
+      folders.push(...(data.folders ?? []));
+      tombstones = Array.isArray(data.tombstones) ? data.tombstones : null;
+      const next = typeof data.nextAfter === "string" ? data.nextAfter : null;
+      if (!next || next === after) break;
+      after = next;
+    }
+    return { folders, tombstones };
   }
 
   async createFolder(input: {

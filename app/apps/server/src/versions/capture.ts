@@ -53,8 +53,17 @@ export const PINNED_PRE_SHRINK = 10;
 /** How long a `pre-shrink` version stays pinned (matches the shrink feed's window). */
 export const PRE_SHRINK_PIN_DAYS = 30;
 /** Re-broadcast a stamp to the vault at most this often for the same editor.
- *  (The row itself is written every time — see the module comment.) */
+ *  (The row itself is written far more often: see {@link STAMP_MIN_GAP_MS}.) */
 const STAMP_THROTTLE_MS = 60_000;
+/**
+ * While edits to one note keep coming from one editor, its row is written at
+ * most this often (decided 2026-12-10), whoever is typing. The first edit of a
+ * burst is written at once; what arrives inside the gap is written when the gap
+ * ends, naming the last editor, so the row is exact again this long after the
+ * last edit. Before, every stored update (every keystroke) was its own
+ * `UPDATE notes`.
+ */
+export const STAMP_MIN_GAP_MS = 1_000;
 /**
  * Writes whose origin means "a client is uploading content it already has", not
  * "a person is editing". A bulk SEED arms no idle-capture timer: the doc is
@@ -249,7 +258,7 @@ export async function stampLastEdited(
 export interface VersionCaptureDeps {
   docWriter: Pick<DocWriter, "peekContent">;
   /** Broadcast so open sidebars re-pull and show the new "edited by" line. */
-  onRegistryChanged?: (vaultId: string, originId: string | null) => void;
+  onRegistryChanged?: (vaultId: string, originId: string | null, docId?: string) => void;
   /**
    * Lazy daily vault checkpoint, invoked (throttled) on vault activity. Injected
    * rather than imported so this module stays free of the checkpoint machinery;
@@ -269,6 +278,8 @@ export interface VersionCaptureDeps {
   db?: Queryable;
   /** Override the idle window (tests). */
   idleMs?: number;
+  /** Test hook: {@link STAMP_MIN_GAP_MS}. */
+  stampGapMs?: number;
   /** Key cache whose acquisitions retry deferred keyed captures (tests). */
   keyCache?: Pick<VaultKeyCache, "onAcquire" | "has">;
   /** Override {@link KEY_DEFER_RETRY_MS} (tests). */
@@ -328,9 +339,23 @@ export function createVersionCapture(deps: VersionCaptureDeps): VersionCapture {
   const vaultShrunkAt = new Map<string, number>();
   /** Bulk sources, keyed by vaultId. */
   const vaultNotices = new Map<string, Notice>();
-  /** Live sources, keyed by docId. Cleared with the doc's session, exactly as
-   *  the throttle state did when it lived ON the session. */
-  const docNotices = new Map<string, Notice>();
+  /** Live sources, keyed by docId, then by editor: when each was last
+   *  announced for that note. Per editor, because two people typing in one
+   *  note used to count as "the editor changed" on every keystroke, and each
+   *  notice is a notes listing by every reader's app. Cleared with the doc's
+   *  session. */
+  const docNotices = new Map<string, Map<string, number>>();
+  const stampGapMs = deps.stampGapMs ?? STAMP_MIN_GAP_MS;
+  /** Notes stamped within the last gap, by docId: who was written, and what
+   *  arrived since and is owed one write when the gap ends. */
+  const stampGates = new Map<
+    string,
+    {
+      timer: ReturnType<typeof setTimeout>;
+      /** The latest edit inside the gap: its editor is who the row will name. */
+      owed?: { vaultId: string; userId: string; notify: boolean; wholeVault: boolean };
+    }
+  >();
   const topUpDebounceMs = deps.topUpDebounceMs ?? TOPUP_DEBOUNCE_MS;
   /** Cached top-up window per vault; `window: null` caches "none open". */
   const topUpWindows = new Map<
@@ -591,13 +616,65 @@ export function createVersionCapture(deps: VersionCaptureDeps): VersionCapture {
     docId: string,
     userId: string,
     notify: boolean,
+    /** The notice stands for a whole push (many notes), not this one note:
+     *  it names no note, so every member hears it, as before. */
+    wholeVault = false,
   ): Promise<void> {
     try {
       const stamped = await stampLastEdited(docId, userId, db);
-      if (stamped && notify) deps.onRegistryChanged?.(vaultId, null);
+      if (stamped && notify) deps.onRegistryChanged?.(vaultId, null, wholeVault ? undefined : docId);
     } catch (err) {
       console.error(`[versions] last-edited stamp failed for ${docId}:`, err);
     }
+  }
+
+  /** Start a note's gap: nothing more is written for it until the gap ends. */
+  function openStampGate(docId: string): void {
+    const timer = setTimeout(() => {
+      const gate = stampGates.get(docId);
+      if (!gate || gate.timer !== timer) return;
+      const owed = gate.owed;
+      if (!owed) {
+        stampGates.delete(docId);
+        return;
+      }
+      // Edits arrived inside the gap: write once now, and keep the gate for
+      // the ones still coming.
+      openStampGate(docId);
+      void stamp(owed.vaultId, docId, owed.userId, owed.notify, owed.wholeVault);
+    }, stampGapMs);
+    // A pending stamp must never hold the process open.
+    if (typeof timer.unref === "function") timer.unref();
+    stampGates.set(docId, { timer });
+  }
+
+  /**
+   * The row write for one edit: at once for the first edit of a burst, else
+   * once when the note's gap ends ({@link STAMP_MIN_GAP_MS}), naming whoever
+   * edited last inside it. One gate per note, whoever types: two people in one
+   * note are still one write per gap.
+   */
+  function stampSoon(vaultId: string, docId: string, userId: string, notify: boolean, wholeVault: boolean): void {
+    const gate = stampGates.get(docId);
+    if (gate && notify) {
+      // An edit that is announced (an editor's first on this note, at most
+      // once a minute each) is written at once, so the notice never runs
+      // ahead of the row. It is newer than anything the gap still owed.
+      gate.owed = undefined;
+      void stamp(vaultId, docId, userId, notify, wholeVault);
+      return;
+    }
+    if (gate) {
+      gate.owed = {
+        vaultId,
+        userId,
+        notify: notify || gate.owed?.notify === true,
+        wholeVault: (notify && wholeVault) || gate.owed?.wholeVault === true,
+      };
+      return;
+    }
+    openStampGate(docId);
+    void stamp(vaultId, docId, userId, notify, wholeVault);
   }
 
   return {
@@ -629,10 +706,12 @@ export function createVersionCapture(deps: VersionCaptureDeps): VersionCapture {
         session.timer = timer;
       }
 
-      // Stamp the row on every edit — `notes.updated_at` is how a script or an
-      // agent asks "did my write land", and it has to be true (#104). The
-      // vault-wide re-pull this used to gate is what stays throttled: announce
-      // immediately when the editor changes hands, else at most once a minute.
+      // Stamp the row for every edit — `notes.updated_at` is how a script or an
+      // agent asks "did my write land", and it has to be true (#104): at once
+      // for the first edit, then at most once a second while more keep coming
+      // (`stampSoon`). The vault-wide re-pull this used to gate is what stays
+      // throttled: announce immediately when the editor changes hands, else at
+      // most once a minute.
       // The sidebar's "edited by X, <time>" is therefore up to 60 s behind the
       // row, exactly as it already was.
       //
@@ -645,12 +724,21 @@ export function createVersionCapture(deps: VersionCaptureDeps): VersionCapture {
       // (keying that by vault swallowed the human's edit for up to 60 s).
       if (userId) {
         const perVault = VAULT_STAMP_SOURCES.has(source ?? "");
-        const notices = perVault ? vaultNotices : docNotices;
-        const key = perVault ? vaultId : docId;
-        const last = notices.get(key);
-        const notify = !last || last.userId !== userId || now - last.at > STAMP_THROTTLE_MS;
-        if (notify) notices.set(key, { userId, at: now });
-        void stamp(vaultId, docId, userId, notify);
+        let notify: boolean;
+        if (perVault) {
+          const last = vaultNotices.get(vaultId);
+          notify = !last || last.userId !== userId || now - last.at > STAMP_THROTTLE_MS;
+          if (notify) vaultNotices.set(vaultId, { userId, at: now });
+        } else {
+          // Per editor: each person's first edit of this note announces at
+          // once, then at most once a minute, however their edits interleave.
+          let byEditor = docNotices.get(docId);
+          if (!byEditor) docNotices.set(docId, (byEditor = new Map()));
+          const at = byEditor.get(userId);
+          notify = at === undefined || now - at > STAMP_THROTTLE_MS;
+          if (notify) byEditor.set(userId, now);
+        }
+        stampSoon(vaultId, docId, userId, notify, perVault);
       }
 
       // Lazy daily checkpoint: activity-triggered, no scheduler. The real
@@ -747,6 +835,13 @@ export function createVersionCapture(deps: VersionCaptureDeps): VersionCapture {
       vaultShrunkAt.clear();
       vaultNotices.clear();
       docNotices.clear();
+      // What a gap still owes is written now (the pool outlives this call at
+      // shutdown), so a restart never leaves a row behind its last edit.
+      for (const [docId, gate] of stampGates) {
+        clearTimeout(gate.timer);
+        if (gate.owed) void stamp(gate.owed.vaultId, docId, gate.owed.userId, gate.owed.notify, gate.owed.wholeVault);
+      }
+      stampGates.clear();
       for (const pending of topUpPending.values()) {
         if (pending.timer) clearTimeout(pending.timer);
       }

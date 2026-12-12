@@ -37,14 +37,11 @@ use serde::Serialize;
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
-/// How long the thread parks when there is nothing to do. Short enough that the
-/// stop flag is seen promptly on a vault switch, long enough to be free.
-const IDLE_TICK: Duration = Duration::from_millis(200);
 
 /// Coalescing for the `files-indexed` event: emit after this many files, or this
 /// often, whichever comes first. Dropping 200 documents into a vault must not
@@ -96,6 +93,10 @@ impl ExtractWorker {
 impl Drop for ExtractWorker {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        // The idle thread blocks in `recv` (no polling tick), and the senders
+        // outlive this drop (our own `queue`, plus clones held elsewhere), so
+        // wake it explicitly: an empty batch is never sent by `enqueue`.
+        let _ = self.queue.tx.send(Vec::new());
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
@@ -115,13 +116,12 @@ pub fn start(vault: PathBuf, index: Arc<Mutex<Index>>, app: AppHandle) -> Extrac
         let mut last_emit = Instant::now();
 
         loop {
-            if thread_stop.load(Ordering::Relaxed) {
-                return;
-            }
-            match rx.recv_timeout(IDLE_TICK) {
-                Ok(paths) => push(&mut queue, &mut queued, paths),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return,
+            // The queue is always empty here (the drain below runs it dry), so
+            // park until work or the stop wake arrives. Nothing is left to
+            // flush: `done` is emitted at the end of every drain.
+            match next_work(&rx, &thread_stop) {
+                Some(paths) => push(&mut queue, &mut queued, paths),
+                None => return,
             }
             // Take whatever else is already waiting, so one drain covers a whole
             // burst rather than re-entering the loop per message.
@@ -168,6 +168,21 @@ pub fn start(vault: PathBuf, index: Arc<Mutex<Index>>, app: AppHandle) -> Extrac
         stop,
         thread: Some(thread),
     }
+}
+
+/// Block until the next batch arrives. `None` = stop: the stop flag is set
+/// (the drop sends an empty batch to wake us) or every sender is gone. Blocking
+/// rather than polling keeps an idle vault from waking the thread 5 times a
+/// second; the stop is seen as soon as the drop's wake lands.
+fn next_work(rx: &Receiver<Vec<PathBuf>>, stop: &AtomicBool) -> Option<Vec<PathBuf>> {
+    if stop.load(Ordering::Relaxed) {
+        return None;
+    }
+    let paths = rx.recv().ok()?;
+    if stop.load(Ordering::Relaxed) {
+        return None;
+    }
+    Some(paths)
 }
 
 fn push(queue: &mut VecDeque<PathBuf>, queued: &mut HashSet<PathBuf>, paths: Vec<PathBuf>) {
@@ -312,6 +327,35 @@ pub fn run(
 mod tests {
     use super::*;
     use std::io::{Cursor, Write};
+
+    /// The idle wait blocks (no polling tick): with the stop flag already set
+    /// and nothing sent, it is still parked; the drop's empty wake ends it.
+    #[test]
+    fn idle_wait_blocks_until_work_or_the_stop_wake() {
+        let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
+        let stop = Arc::new(AtomicBool::new(false));
+
+        tx.send(vec![PathBuf::from("/v/a.pdf")]).unwrap();
+        assert_eq!(next_work(&rx, &stop), Some(vec![PathBuf::from("/v/a.pdf")]));
+
+        let thread_stop = stop.clone();
+        let waiter = std::thread::spawn(move || next_work(&rx, &thread_stop));
+        std::thread::sleep(Duration::from_millis(50));
+        stop.store(true, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(!waiter.is_finished(), "an idle worker must block, not poll the flag");
+        let woke = Instant::now();
+        tx.send(Vec::new()).unwrap();
+        assert_eq!(waiter.join().unwrap(), None);
+        assert!(woke.elapsed() < Duration::from_millis(200));
+    }
+
+    #[test]
+    fn idle_wait_ends_when_every_sender_is_gone() {
+        let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
+        drop(tx);
+        assert_eq!(next_work(&rx, &AtomicBool::new(false)), None);
+    }
 
     fn docx_bytes(text: &str) -> Vec<u8> {
         let mut buf = Vec::new();

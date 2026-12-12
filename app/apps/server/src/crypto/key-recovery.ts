@@ -27,8 +27,6 @@ export { openRecoveryCopy, recoveryKeyFingerprint, sealForRecovery } from "./rec
 
 type Queryable = Pick<pg.Pool, "query">;
 
-const PURGE_INTERVAL_MS = 60 * 60 * 1000;
-
 let warnedBadKey = false;
 
 /** The recovery public key (raw 32 bytes), or null when the safety net is off. */
@@ -89,7 +87,6 @@ export async function purgeRecoveryCopies(db: Queryable = defaultPool): Promise<
 }
 
 let unsubscribe: (() => void) | null = null;
-let purgeTimer: ReturnType<typeof setInterval> | null = null;
 
 async function purgeIfOff(): Promise<void> {
   if (recoveryPublicKey()) return;
@@ -101,7 +98,10 @@ async function purgeIfOff(): Promise<void> {
   }
 }
 
-/** Started from index.ts: deposit on every key acquire while on; purge while off. */
+/**
+ * Started from index.ts: deposit on every key acquire while on; purge once at
+ * start while off (nothing deposits while it is off, so once is enough).
+ */
 export function startKeyRecovery(): void {
   const pub = recoveryPublicKey();
   if (pub) {
@@ -109,13 +109,9 @@ export function startKeyRecovery(): void {
     unsubscribe ??= vaultKeyCache.onAcquire((vaultId) => void depositRecoveryCopy(vaultId));
   }
   void purgeIfOff();
-  purgeTimer ??= setInterval(() => void purgeIfOff(), PURGE_INTERVAL_MS);
-  purgeTimer.unref?.();
 }
 
 export function stopKeyRecovery(): void {
   unsubscribe?.();
   unsubscribe = null;
-  if (purgeTimer) clearInterval(purgeTimer);
-  purgeTimer = null;
 }

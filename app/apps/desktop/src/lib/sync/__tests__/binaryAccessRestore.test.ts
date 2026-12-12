@@ -69,7 +69,14 @@ function mirror(server: ServerBlob[], extra: Partial<AttachmentSyncDeps> = {}) {
 
 describe("AttachmentSync — a download the user can see", () => {
   it("announces the wave, counts it, and badges the path before the bytes land", async () => {
-    const { sync, log } = mirror([{ id: "b1", relPath: REPORT, sha256: "sha-docx" }]);
+    // A download long enough to watch (dots over within FILE_STATES_GAP_MS are
+    // merged into the next one).
+    const { sync, log } = mirror([{ id: "b1", relPath: REPORT, sha256: "sha-docx" }], {
+      downloadServer: async () => {
+        await new Promise((r) => setTimeout(r, 250));
+        return new Uint8Array([1, 2, 3]);
+      },
+    });
 
     const result = await sync.reconcile();
 

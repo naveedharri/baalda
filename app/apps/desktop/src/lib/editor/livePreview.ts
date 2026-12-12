@@ -77,6 +77,7 @@ import {
   tokenOwner,
 } from "./reveal";
 import { type ResolveAsset, renderEmbeddedHtml } from "./sanitizeHtml";
+import { INLINE_ONLY_BLOCKS } from "./table/atomic";
 import { TableWidget } from "./table/TableWidget";
 import { TASK_RE } from "./tasks";
 import { wikilinkRe } from "./wikilinks";
@@ -831,6 +832,9 @@ function buildBlockDecorations(
     enter: (node) => {
       // Nothing decorates inside the frontmatter region (see frontmatter.ts).
       if (inFrontmatter(node.from, node.to)) return false;
+      // Paragraphs and headings hold only inline nodes, none of which this
+      // walk acts on: don't descend into them (see INLINE_ONLY_BLOCKS).
+      if (INLINE_ONLY_BLOCKS.has(node.name)) return false;
       // Record the selection-dependent candidates for the memo before the
       // branches decide anything, so the bookkeeping stays out of the rendering
       // logic. Over-recording (a non-html fence) only costs a rebuild.

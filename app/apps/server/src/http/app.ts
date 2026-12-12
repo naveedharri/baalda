@@ -1,4 +1,6 @@
 import { getSession } from "./session.js";
+import { bumpVaultSetGeneration } from "../permissions/set-builds.js";
+import { heavyAdmission } from "./admission.js";
 import { auditRequestActor, attributeMembershipEvent } from "../audit/access.js";
 import { accessAuditRoutes } from "./routes/access-audit.js";
 import { Hono } from "hono";
@@ -7,6 +9,7 @@ import { NOTES_WITH_STATE_FEATURE } from "../registry/seed-on-register.js";
 import { FOLDER_CYCLE_FEATURE, FOLDER_DELETE_IF_EMPTY_FEATURE, FOLDER_SWAP_FEATURE } from "../registry/tree-ops.js";
 import { BOOTSTRAP_ONLY_FEATURE } from "./routes/bootstrap.js";
 import { compress } from "hono/compress";
+import { notModified } from "./not-modified.js";
 import { cors } from "hono/cors";
 import { requestBodyLimit } from "./body-limits.js";
 import { oAuthDiscoveryMetadata, oAuthProtectedResourceMetadata } from "better-auth/plugins";
@@ -254,7 +257,22 @@ function isManagedService(): boolean {
   }
 }
 
-export function createApp(deps: AppDeps): Hono {
+export function createApp(given: AppDeps): Hono {
+  // Every access or structure change a route reports moves the vault's
+  // readable-set generation first, whatever the caller wired behind it
+  // (`permissions/set-builds.ts`): a set built before the change is never
+  // joined or reused after it.
+  const deps: AppDeps = {
+    ...given,
+    onAclChanged: (vaultId, users) => {
+      bumpVaultSetGeneration(vaultId);
+      given.onAclChanged(vaultId, users);
+    },
+    onRegistryChanged: (vaultId, originId) => {
+      bumpVaultSetGeneration(vaultId);
+      given.onRegistryChanged(vaultId, originId);
+    },
+  };
   const app = new Hono();
 
   // CORS must run before any route (incl. Better Auth) so cross-origin browser
@@ -305,12 +323,22 @@ export function createApp(deps: AppDeps): Hono {
         "X-Baalda-Docs",
         "X-Baalda-Bytes",
         "ETag",
+        // "Server busy, try again in N seconds": without this the webview hides
+        // it and the app falls back to its own, shorter, waits.
+        "Retry-After",
       ],
+      // Lets the webview reuse a preflight instead of sending an OPTIONS before
+      // every call: without it half of all requests were preflights. Browsers
+      // cap it (WebKit 10 min, Chromium 2 h); the answer never varies by user.
+      maxAge: 7200,
     }),
   );
 
   // Every request body is bounded before a route reads it (http/body-limits.ts).
   app.use("*", requestBodyLimit());
+
+  // Listings and MCP calls take turns once many run at once (http/admission.ts).
+  app.use("/api/*", heavyAdmission());
 
   // Baseline safety headers on everything this server answers, where a route
   // did not set its own: no type sniffing, no address of our pages (a reset
@@ -356,6 +384,10 @@ export function createApp(deps: AppDeps): Hono {
     if (c.req.path.startsWith("/api/blobs/")) return next();
     return compressor(c, next);
   });
+
+  // Inside compression, so the hash is of the plain JSON and a 304 has no body
+  // to compress (http/not-modified.ts).
+  app.use("/api/*", notModified());
 
   // `features`: what this server accepts beyond the base protocol, so a desktop
   // can pick a path with one call per server URL instead of wasting a chunk on

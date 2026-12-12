@@ -1,4 +1,5 @@
 import { sealBlobScoreRow, sealBlobTextRow } from "../../index/sealed-index.js";
+import { searchRowWritten } from "../../index/indexer.js";
 import { docCryptoOf, refuseKeyIncapableClient, requireVaultKey } from "../../crypto/transport.js";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { Readable, Transform } from "node:stream";
@@ -20,7 +21,7 @@ import { getSession } from "../session.js";
 import { relAssetPath } from "../../render/note-html.js";
 import { config } from "../../config.js";
 import { pgText } from "../../db/text.js";
-import { embed } from "../../index/embedder.js";
+import { NO_VECTOR } from "../../index/embedder.js";
 import { searchTokenSet, sealedTokenSet } from "../../index/search-tokens.js";
 import { ByteBudget } from "../../blobs/admission.js";
 import {
@@ -29,7 +30,7 @@ import {
   MAX_INFLIGHT_UPLOAD_BYTES,
 } from "../../blobs/config.js";
 import { objectKey, uploadObjectKey } from "../../blobs/keys.js";
-import { objectStillReferenced } from "../../blobs/gc.js";
+import { objectStillReferenced, blobsDeleted, uploadPending } from "../../blobs/gc.js";
 import { docsReferencing } from "../../blobs/refs.js";
 import { refsAreCurrent } from "../../blobs/attachment-cleanup.js";
 import { effectivePermission } from "../../permissions/resolver.js";
@@ -798,6 +799,7 @@ export async function retireSupersededDocBlobs(docId: string | null, keepBlobId:
     );
     await client.query("COMMIT");
     if (rowCount) {
+      blobsDeleted();
       console.info(`[blobs] retired ${rowCount} superseded row(s) for file ${docId}`);
     }
   } catch (err) {
@@ -1280,6 +1282,7 @@ blobRoutes.post("/vaults/:vaultId/blobs/intent", async (c) => {
         session.userId, docId, pending ? JSON.stringify(pending) : null],
     );
     row = inserted.rows[0];
+    if (row) uploadPending();
     if (!row) {
       // Someone finished uploading this content between the dedupe read and the
       // insert. The winner's row is the answer, not a 409.
@@ -1678,12 +1681,14 @@ async function completeWithRegistration(
       );
       if (!twin[0]) throw err;
       await client.query("DELETE FROM blobs WHERE id = $1 AND status = 'pending'", [row.id]);
+      blobsDeleted();
       return { kind: "ready", out, blob: twin[0] };
     }
   });
 
   if (done.kind === "refused") {
     await pool.query("DELETE FROM blobs WHERE id = $1 AND status = 'pending'", [row.id]);
+    blobsDeleted();
     return registerRefusal(c, done.out, vaultId);
   }
   const { out, blob } = done;
@@ -1758,6 +1763,7 @@ blobRoutes.post("/blobs/:id/complete", async (c) => {
   const reject = async (error: string, code: string) => {
     await dropUploadedObject(store, row, key);
     await pool.query("DELETE FROM blobs WHERE id = $1 AND status = 'pending'", [row.id]);
+    blobsDeleted();
     return c.json({ error, code }, 400);
   };
 
@@ -1830,6 +1836,7 @@ blobRoutes.post("/blobs/:id/complete", async (c) => {
         // pending row goes with it so it stops holding the dedupe slot.
         await dropUploadedObject(store, row, key);
         await pool.query("DELETE FROM blobs WHERE id = $1 AND status = 'pending'", [row.id]);
+        blobsDeleted();
         return c.json(quota, 402);
       }
     }
@@ -1990,7 +1997,7 @@ blobRoutes.put("/vaults/:vaultId/blobs/:blobId/text", async (c) => {
   if (!vkr.ok) return vkr.response;
   const textCrypto = docCryptoOf(vaultId, vkr);
   if (textCrypto) {
-    const vector = embed(stored);
+    const vector = NO_VECTOR as number[];
     const tokens = sealedTokenSet(stored) ?? null;
     await pool.query(
       `INSERT INTO blob_text (blob_id, vault_id, doc_id, chars, content, source, updated_at, search_enc, search_score_enc)
@@ -2013,6 +2020,7 @@ blobRoutes.put("/vaults/:vaultId/blobs/:blobId/text", async (c) => {
         sealBlobScoreRow(textCrypto, row.id, { vector, tokens }),
       ],
     );
+    searchRowWritten(vaultId);
     return c.body(null, 204);
   }
 
@@ -2028,7 +2036,7 @@ blobRoutes.put("/vaults/:vaultId/blobs/:blobId/text", async (c) => {
            source = EXCLUDED.source,
            updated_at = now(),
            search_tokens = EXCLUDED.search_tokens`,
-    [row.id, vaultId, row.doc_id, chars, stored, JSON.stringify(embed(stored)), source, searchTokenSet(stored)],
+    [row.id, vaultId, row.doc_id, chars, stored, JSON.stringify(NO_VECTOR), source, searchTokenSet(stored)],
   );
 
   return c.body(null, 204);
@@ -2451,6 +2459,7 @@ blobRoutes.delete("/blobs/:id", async (c) => {
   }
 
   await pool.query("DELETE FROM blobs WHERE id = $1", [row.id]);
+  blobsDeleted();
   await purgeBlobText(row.id);
 
   return c.body(null, 204);
@@ -2474,6 +2483,7 @@ export async function deleteDocBlobs(docId: string, vaultId: string): Promise<nu
     "DELETE FROM blobs WHERE doc_id = $1 AND vault_id = $2 RETURNING id",
     [docId, vaultId],
   );
+  if (rows.length > 0) blobsDeleted();
   for (const row of rows) await purgeBlobText(row.id);
   return rows.length;
 }

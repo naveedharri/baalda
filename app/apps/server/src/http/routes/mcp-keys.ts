@@ -41,6 +41,7 @@ import { verifyVk } from "../../crypto/vk-check.js";
 import { verifyAllowMac } from "../../crypto/token-wrap.js";
 import { orgRole, vaultOrg } from "../../permissions/lookup.js";
 import { getSession } from "../session.js";
+import { flushMcpTokenUsage } from "../../mcp/tokens.js";
 import { KEYING_REQUIRES_ADMIN, mayKeyVault } from "./vault-keys.js";
 
 const MAX_ENTRIES = 2000;
@@ -146,6 +147,7 @@ async function reviewCandidates(orgId: string, vaultId: string): Promise<ReviewC
   const excludedSql = (kind: string, idCol: string, vaultParam = "$2") =>
     `EXISTS (SELECT 1 FROM vault_conversion_exclusions x
               WHERE x.vault_id = ${vaultParam} AND x.kind = '${kind}' AND x.item_id = ${idCol})`;
+  await flushMcpTokenUsage(pool);
   const { rows: tokens } = await pool.query<Row>(
     `SELECT t.id, t.token_hash AS hash, t.name AS label, ${creator} AS created_by,
             t.created_at, t.last_used_at,

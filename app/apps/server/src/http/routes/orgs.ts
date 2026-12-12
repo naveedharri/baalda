@@ -1,4 +1,5 @@
 import { setAuditActor, withAuditActor } from "../../audit/access.js";
+import { blobsDeleted } from "../../blobs/gc.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { Hono } from "hono";
 import { pool } from "../../db/pool.js";
@@ -502,6 +503,7 @@ async function deleteVaultEverywhere(
     // org_join_codes, mcp_tokens, public_links.
     await client.query("DELETE FROM organization WHERE id = $1", [orgId]);
     await client.query("COMMIT");
+    blobsDeleted();
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;

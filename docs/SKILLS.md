@@ -601,7 +601,7 @@ Rules:
 `startSkillsSync({ api, getServerUrl, userId }) → () => void`, active only when signed in and the
 server advertises `skills` (an unreadable `/health` skips the run; only a server that answered
 without `skills` is "needs an update"). Runs: at start (launch/sign-in, after `skillsTargets()` re-detect), on any
-`skills-changed` frame (debounced 500 ms; the frame only triggers a manifest refetch), every 2 min (and on coming back to the app); a failed install is held for 10 min between tries and given up after 3 retries for that version (until Check now or a restart),
+`skills-changed` frame (debounced 500 ms; the frame only triggers a manifest refetch), every 10 min (and on coming back to the app); a failed install is held for 10 min between tries and given up after 3 retries for that version (until Check now or a restart),
 and on "Check now". One run at a time (a request during a run queues one trailing run). Server or
 account switch: App's effect (keyed on user id + server URL) stops the host and starts a new one.
 

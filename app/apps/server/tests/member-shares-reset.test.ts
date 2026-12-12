@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/http/app.js";
 import { recordingAppDeps } from "./helpers/app.js";
 import { pool } from "../src/db/pool.js";
+import { listReadableDocsInVault } from "../src/permissions/vault-docs.js";
 import { resetDb } from "./helpers/db.js";
 import { authHeaders, createOrg, signUp, type TestUser } from "./helpers/auth.js";
 import {
@@ -115,6 +116,36 @@ describe("member shares reset", () => {
     expect(body).toEqual({ removed: 1, disconnectedDocs: 0 });
     expect(rec.disconnected).toHaveLength(0);
     expect((await pool.query(`SELECT 1 FROM member_access_snapshots`)).rows.length).toBe(snapsBefore);
+  });
+
+  it("kicks lost docs even while the member's own app is listing the vault", async () => {
+    // A readable set that began building before the reset committed (their
+    // app listing the vault) must not answer "what can they still read".
+    const { owner, orgId, vaultId } = await setup();
+    const m = await addMember(orgId, "m@reset.test");
+    const folder = await seedFolder(vaultId, null, "F", "F", owner.userId);
+    await pool.query(
+      `INSERT INTO notes (id, doc_id, vault_id, folder_id, rel_path, title, created_by)
+       SELECT 'race-' || g, 'race-' || g, $1, $2, 'F/n' || g || '.md', 'n' || g, $3 FROM generate_series(1, 400) g`,
+      [vaultId, folder, owner.userId],
+    );
+    await sealVault(orgId);
+    for (let round = 0; round < 8; round++) {
+      rec.reset();
+      await seedShare(orgId, "folder", folder, m.userId, "edit");
+      let stop = false;
+      const listing = (async () => {
+        while (!stop) {
+          void listReadableDocsInVault(m.userId, vaultId).catch(() => {});
+          await new Promise((r) => setTimeout(r, 1));
+        }
+      })();
+      const body = (await (await reset(owner, orgId, m.userId)).json()) as { removed: number; disconnectedDocs: number };
+      stop = true;
+      await listing;
+      expect(body.removed).toBe(1);
+      expect(body.disconnectedDocs).toBe(400);
+    }
   });
 
   it("is a no-op with nothing to remove", async () => {

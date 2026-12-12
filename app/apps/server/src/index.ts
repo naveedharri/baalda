@@ -22,10 +22,8 @@ import {
 import { publishUserEvent, setUserEventPublisher } from "./sync/user-events.js";
 import { setMessagesPublisher } from "./messages/events.js";
 import { backfillIndex, setLiveDocLookup } from "./index/indexer.js";
-import { backfillRefWindows } from "./blobs/ref-windows.js";
 import { startBlobGc, stopBlobGc } from "./blobs/gc.js";
 import { startTrashPurge, stopTrashPurge } from "./trash/scheduler.js";
-import { startTokenFill, stopTokenFill } from "./index/token-fill.js";
 import { startKeyRecovery, stopKeyRecovery } from "./crypto/key-recovery.js";
 import { resolvePepperAtBoot } from "./auth/pepper-boot.js";
 import { startCryptoBackfill, stopCryptoBackfill } from "./crypto/backfill.js";
@@ -35,6 +33,7 @@ import { setTrashActivityPublisher } from "./trash/activity.js";
 import { startInvitationSweep, stopInvitationSweep } from "./invitations/scheduler.js";
 import { setInvitationActivityPublisher } from "./invitations/sweep.js";
 import { pool } from "./db/pool.js";
+import { flushMcpTokenUsage } from "./mcp/tokens.js";
 import { invalidateReadableCache } from "./permissions/readable-cache.js";
 import { createDocWriter } from "./mcp/doc-writer.js";
 import { createVersionCapture, isFirstContent, type VersionCapture } from "./versions/capture.js";
@@ -347,8 +346,11 @@ async function main() {
     // moves no row and grants nothing — so it goes out as a meta-only frame,
     // not a structural `registry-changed` that made every subscriber recompute
     // its readable set and re-pull the whole registry per stamped doc (#262).
-    onRegistryChanged: (vaultId) =>
-      void vaultChannel.publishMetaChanged(vaultId).catch(broadcastFailed("meta-changed")),
+    // The stamped note's id lets the channel skip members who cannot read it.
+    onRegistryChanged: (vaultId, _originId, docId) =>
+      void vaultChannel
+        .publishMetaChanged(vaultId, docId ? [docId] : undefined)
+        .catch(broadcastFailed("meta-changed")),
     idleMs: config.versionIdleMs,
     // Activity-triggered daily checkpoint — no scheduler, and the freshness
     // test runs under a per-vault advisory lock so instances don't stampede.
@@ -420,12 +422,10 @@ async function main() {
   // Index any pre-existing notes missing from note_index (best-effort, async).
   backfillIndex()
     .then((n) => n > 0 && console.log(`Indexer: backfilled ${n} note(s).`))
-    .catch((err) => console.error("Indexer backfill failed:", err))
-    // Reference excerpts for notes indexed before migration 063 (#343).
-    .then(() => backfillRefWindows())
-    .catch((err) => console.error("Reference excerpt backfill failed:", err));
+    .catch((err) => console.error("Indexer backfill failed:", err));
 
-  // Attachment lifecycle. Three sweeps on one `unref`ed timer, each serialized
+  // Attachment lifecycle. Three sweeps, run after the deletes and uploads that
+  // call for them (plus once after start and a 6 h backstop), each serialized
   // across instances by its own advisory lock:
   //   · abandoned uploads — a `pending` blob row holds its content's dedupe
   //     slot, so leaving them would make a later upload of the same bytes adopt
@@ -434,13 +434,11 @@ async function main() {
   //     already removed without knowing an object store exists;
   //   · unreferenced attachments, only when BLOB_GC_ENABLED says so.
   startBlobGc();
-  // Trash retention: notes past `purge_after` lose their CRDT, versions and row.
+  // Safety net for deleted notes whose purge right after the delete was missed
+  // (a crash): once after start, then daily.
   startTrashPurge();
-  // Keyword sets for unkeyed vaults' rows indexed before migration 068, so
-  // their search stops counting words over every body in SQL.
-  startTokenFill();
-  // W3: seals a keyed vault's pre-existing plaintext rows while a member's
-  // key is held. No-op with BAALDA_VAULT_KEYS off.
+  // W3: a keyed vault's upkeep (sealing, plaintext clean-up, search index),
+  // booked only while a member's key is held. No-op with BAALDA_VAULT_KEYS off.
   startCryptoBackfill();
   // Launch safety net: recovery copies of vault keys sealed to an offline key
   // while KEY_RECOVERY_PUBLIC_KEY is set; unset, every copy is deleted.
@@ -464,10 +462,12 @@ async function main() {
 
   const shutdown = async () => {
     console.log("Shutting down…");
+    // First, while the pool is certainly still there: a close below that
+    // hangs or throws must not cost the gathered MCP usage counts.
+    await flushMcpTokenUsage().catch(() => {});
     versionCapture?.stop();
     stopBlobGc();
     stopTrashPurge();
-    stopTokenFill();
     stopKeyRecovery();
     stopCryptoBackfill();
     stopLapseScheduler();
@@ -477,6 +477,7 @@ async function main() {
     vaultWss.close();
     await pubsub.close();
     await sync.destroy();
+    await flushMcpTokenUsage().catch(() => {});
     process.exit(0);
   };
   process.on("SIGINT", shutdown);

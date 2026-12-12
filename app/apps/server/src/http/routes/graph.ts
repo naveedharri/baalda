@@ -10,7 +10,7 @@ import { docCryptoOf, requireVaultKey } from "../../crypto/transport.js";
  * Read-only views over the note index (spec: links + vectors).
  *
  *  - GET /api/vaults/:vaultId/graph  → nodes + wikilink edges for a graph view.
- *  - GET /api/vaults/:vaultId/search → semantic + keyword search over notes
+ *  - GET /api/vaults/:vaultId/search → word search over notes
  *    AND over the text extracted from the vault's files (`kind` tells them
  *    apart).
  *
@@ -115,8 +115,8 @@ graphRoutes.get("/vaults/:vaultId/graph", async (c) => {
   return c.json({ nodes, links });
 });
 
-// Search: cosine similarity between embed(q) and each note's stored vector,
-// plus a small keyword-match boost. Sorted by score desc, capped at k.
+// Search: ranked by the query's words (index/search-score.ts). Sorted by score
+// desc, capped at k.
 graphRoutes.get("/vaults/:vaultId/search", async (c) => {
   const session = await getSession(c);
   if (!session) return c.json({ error: "Authentication required" }, 401);
@@ -136,11 +136,12 @@ graphRoutes.get("/vaults/:vaultId/search", async (c) => {
   // Restrict the candidate set to readable notes: the score is computed over
   // note content, so scoring unreadable notes would be a content oracle.
   // Mirrors the MCP search tool. Owner/admin + Open vaults see everything.
-  const readable = await listReadableDocsInVault(session.userId, vaultId);
   // Vault-wide read is what decides whether the hash-named `attachments/`
   // blobs (which have no doc of their own) are searchable for this caller —
-  // the same answer `canReadAttachment` gives when one is downloaded.
+  // the same answer `canReadAttachment` gives when one is downloaded. Such a
+  // reader is searched by vault alone, so its id list is never built.
   const wholeVault = await readsWholeVault(pool, session.userId, vaultId);
+  const readable = wholeVault ? [] : await listReadableDocsInVault(session.userId, vaultId);
 
   // Scoring lives in index/indexer.ts, which walks the vault in keyset batches
   // and keeps only {docId, score} per note — note bodies and embedding vectors
@@ -152,6 +153,7 @@ graphRoutes.get("/vaults/:vaultId/search", async (c) => {
     k,
     readableDocIds: readable,
     vaultWideReader: wholeVault,
+    everyLiveDoc: wholeVault,
     crypto: docCryptoOf(vaultId, vkr),
   });
 

@@ -143,6 +143,9 @@ const CHUNK_GAP: Duration = Duration::from_millis(2);
 pub struct VaultWatcher {
     _watcher: RecommendedWatcher,
     stop: Arc<AtomicBool>,
+    /// Wakes the drain thread for a stop: while nothing is pending it blocks in
+    /// `recv` (no polling tick), and `_watcher`'s sender outlives our drop.
+    wake: mpsc::Sender<Vec<PathBuf>>,
     drain: Option<std::thread::JoinHandle<()>>,
     /// The tier-2 extraction thread. Declared last so it is dropped (stopped and
     /// joined) after the drain thread that feeds it, and never while that thread
@@ -162,10 +165,12 @@ impl VaultWatcher {
 impl Drop for VaultWatcher {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        // The thread may be parked in `recv_timeout`; it wakes within DEBOUNCE
-        // and sees the flag. Dropping `_watcher` first would also disconnect the
-        // channel, but field drop order is declaration order, so signal
-        // explicitly rather than depending on it.
+        // The thread may be parked in `recv` (idle) or `recv_timeout` (a batch
+        // collecting); an empty batch wakes it at once and it sees the flag.
+        // Dropping `_watcher` first would also disconnect the channel, but field
+        // drop order is declaration order, so signal explicitly rather than
+        // depending on it.
+        let _ = self.wake.send(Vec::new());
         if let Some(h) = self.drain.take() {
             let _ = h.join();
         }
@@ -226,6 +231,7 @@ pub fn start(
     app: AppHandle,
 ) -> crate::error::AppResult<VaultWatcher> {
     let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
+    let wake = tx.clone();
 
     // FSEvents canonicalises the watched path and reports REAL paths (#216,
     // pinned by `a_vault_opened_through_a_symlinked_root_still_receives_events`):
@@ -262,46 +268,68 @@ pub fn start(
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = stop.clone();
     let drain = std::thread::spawn(move || {
-        let mut dirty: HashSet<PathBuf> = HashSet::new();
-        let mut opened_at: Option<Instant> = None;
-        loop {
-            if thread_stop.load(Ordering::Relaxed) {
-                break;
-            }
-            match rx.recv_timeout(DEBOUNCE) {
-                Ok(paths) => {
-                    if dirty.is_empty() {
-                        opened_at = Some(Instant::now());
-                    }
-                    for p in paths {
-                        dirty.insert(p);
-                    }
-                    // A sustained stream never goes quiet — flush on the ceiling.
-                    let stale = opened_at.is_some_and(|t| t.elapsed() >= MAX_WINDOW);
-                    if stale && !dirty.is_empty() {
-                        opened_at = None;
-                        let batch = std::mem::take(&mut dirty);
-                        process_batch(&vault, &index, &app, &queue, batch, &thread_stop);
-                    }
-                }
-                Err(RecvTimeoutError::Timeout) => {
-                    if !dirty.is_empty() {
-                        opened_at = None;
-                        let batch = std::mem::take(&mut dirty);
-                        process_batch(&vault, &index, &app, &queue, batch, &thread_stop);
-                    }
-                }
-                Err(RecvTimeoutError::Disconnected) => break,
-            }
-        }
+        drain_loop(&rx, &thread_stop, |batch| {
+            process_batch(&vault, &index, &app, &queue, batch, &thread_stop)
+        });
     });
 
     Ok(VaultWatcher {
         _watcher: watcher,
         stop,
+        wake,
         drain: Some(drain),
         extractor,
     })
+}
+
+/// The drain thread's loop: collect paths until DEBOUNCE passes with nothing new
+/// (or the batch has been open for MAX_WINDOW), then hand the set to `process`.
+///
+/// While nothing is pending it BLOCKS in `recv`: an idle vault used to wake
+/// this thread every DEBOUNCE (~7 times a second) just to find nothing. Once a
+/// path arrives the timing is exactly as before (`recv_timeout(DEBOUNCE)`
+/// between arrivals, the MAX_WINDOW ceiling). A stop is seen at the next wake:
+/// the owner's drop sends an empty batch for that.
+pub(crate) fn drain_loop(
+    rx: &mpsc::Receiver<Vec<PathBuf>>,
+    stop: &AtomicBool,
+    mut process: impl FnMut(HashSet<PathBuf>),
+) {
+    let mut dirty: HashSet<PathBuf> = HashSet::new();
+    let mut opened_at: Option<Instant> = None;
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let next = if dirty.is_empty() {
+            rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            rx.recv_timeout(DEBOUNCE)
+        };
+        match next {
+            Ok(paths) => {
+                if dirty.is_empty() {
+                    opened_at = Some(Instant::now());
+                }
+                for p in paths {
+                    dirty.insert(p);
+                }
+                // A sustained stream never goes quiet — flush on the ceiling.
+                let stale = opened_at.is_some_and(|t| t.elapsed() >= MAX_WINDOW);
+                if stale && !dirty.is_empty() {
+                    opened_at = None;
+                    process(std::mem::take(&mut dirty));
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                if !dirty.is_empty() {
+                    opened_at = None;
+                    process(std::mem::take(&mut dirty));
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
 }
 
 /// One planned change: what the index must do, and what the UI is told.
@@ -739,6 +767,62 @@ fn spelled_on_disk(cache: &mut DirNames, abs: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Idle, the drain thread blocks (even a set stop flag goes unseen until a
+    /// wake arrives); a change is still debounced by DEBOUNCE; the drop's empty
+    /// wake ends it at once.
+    #[test]
+    fn drain_loop_blocks_when_idle_debounces_changes_and_stops_on_the_wake() {
+        let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (batch_tx, batch_rx) = mpsc::channel::<(HashSet<PathBuf>, Instant)>();
+        let thread_stop = stop.clone();
+        let drain = std::thread::spawn(move || {
+            drain_loop(&rx, &thread_stop, |batch| {
+                let _ = batch_tx.send((batch, Instant::now()));
+            })
+        });
+
+        let sent = Instant::now();
+        tx.send(vec![PathBuf::from("/v/a.md")]).unwrap();
+        tx.send(vec![PathBuf::from("/v/b.md"), PathBuf::from("/v/a.md")]).unwrap();
+        let (batch, at) = batch_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(batch, [PathBuf::from("/v/a.md"), PathBuf::from("/v/b.md")].into_iter().collect());
+        assert!(at.duration_since(sent) >= DEBOUNCE, "the debounce must still hold");
+
+        stop.store(true, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(!drain.is_finished(), "an idle drain thread must block, not poll the flag");
+        let woke = Instant::now();
+        tx.send(Vec::new()).unwrap();
+        drain.join().unwrap();
+        assert!(woke.elapsed() < Duration::from_millis(200));
+        assert!(batch_rx.try_recv().is_err(), "the wake is not a batch");
+    }
+
+    /// A stream that never goes quiet still flushes on the MAX_WINDOW ceiling.
+    #[test]
+    fn drain_loop_flushes_a_steady_stream_on_the_ceiling() {
+        let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (batch_tx, batch_rx) = mpsc::channel::<Instant>();
+        let thread_stop = stop.clone();
+        let drain = std::thread::spawn(move || {
+            drain_loop(&rx, &thread_stop, |_| {
+                let _ = batch_tx.send(Instant::now());
+            })
+        });
+        let start = Instant::now();
+        while batch_rx.try_recv().is_err() && start.elapsed() < Duration::from_secs(3) {
+            tx.send(vec![PathBuf::from("/v/a.md")]).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let flushed = start.elapsed();
+        assert!(flushed >= MAX_WINDOW && flushed < MAX_WINDOW + Duration::from_millis(500), "{flushed:?}");
+        stop.store(true, Ordering::Relaxed);
+        tx.send(Vec::new()).unwrap();
+        drain.join().unwrap();
+    }
     use crate::notefile::write_note;
 
     fn kinds(plan: &Plan) -> Vec<(String, &'static str)> {

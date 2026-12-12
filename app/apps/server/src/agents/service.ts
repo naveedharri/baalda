@@ -9,6 +9,7 @@ import { accountIdForOrg } from "../billing/accounts.js";
 import { agentRefusalBody, agentRefusalStatus, checkAgentSeat, resolveAccountPlan } from "../billing/plan.js";
 import { vaultKeysEnabled } from "../crypto/config.js";
 import { agentEmail } from "./address.js";
+import { flushMcpTokenUsage } from "../mcp/tokens.js";
 
 /**
  * Agent accounts (#435): create, list, rename, remove. Owners and admins only.
@@ -86,6 +87,7 @@ export function cleanAgentName(raw: unknown): string {
 }
 
 export async function listAgents(orgId: string, db: Db = defaultPool, opts: { drafts?: boolean } = {}): Promise<AgentRow[]> {
+  await flushMcpTokenUsage(db);
   const { rows } = await db.query<{
     user_id: string;
     name: string;

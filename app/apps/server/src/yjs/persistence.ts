@@ -338,6 +338,44 @@ async function currentStateVector(
 }
 
 /**
+ * {@link currentStateVector} for many docs in ONE query: the provably current
+ * cached vectors of `docIds` (a doc missing from the map has none). The vault
+ * channel asked once per doc on every connect, about 11 queries a second in
+ * production; most connects find every doc already covered.
+ */
+export async function freshStateVectors(
+  docIds: string[],
+  db: Queryable = defaultPool,
+): Promise<Map<string, Uint8Array>> {
+  const out = new Map<string, Uint8Array>();
+  if (docIds.length === 0) return out;
+  const { rows } = await db.query<{ doc_id: string; state_vector: Buffer }>(
+    `SELECT v.doc_id, v.state_vector
+       FROM doc_state_vectors v
+      WHERE v.doc_id = ANY($1::text[])
+        AND v.upto_update_id IS NOT DISTINCT FROM
+              (SELECT max(u.id) FROM doc_updates u WHERE u.doc_id = v.doc_id)`,
+    [docIds],
+  );
+  for (const r of rows) out.set(r.doc_id, new Uint8Array(r.state_vector));
+  return out;
+}
+
+/**
+ * The fast path of {@link loadDocDiff} on a vector it already holds: what a
+ * client with `clientStateVector` lacks against a current `cached` vector.
+ * `serverCovered` false means "ask {@link loadDocDiff}".
+ */
+export function relationToCached(
+  clientStateVector: Uint8Array,
+  cached: Uint8Array,
+): { serverCovered: boolean; clientAhead: boolean } {
+  return bytesEqual(clientStateVector, cached)
+    ? { serverCovered: true, clientAhead: false }
+    : compareStateVectors(clientStateVector, cached);
+}
+
+/**
  * Record the state vector for `docId` along with the log position it accounts
  * for. Safe to call from a read path: the pair is written together, so a stale
  * write is detected by the freshness check rather than trusted.

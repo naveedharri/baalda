@@ -49,11 +49,12 @@ import {
   sealScoreRow,
   sealSearchRow,
 } from "../index/sealed-index.js";
-import { refreshSearchPages } from "../index/search-pages.js";
+import { COLUMN_DELTA_AGE_MS, COLUMN_DELTA_ROWS, refreshSearchColumns } from "../index/search-columns.js";
+import { processAttachmentCleanup } from "../blobs/attachment-cleanup.js";
 import { sealedTokenSet } from "../index/search-tokens.js";
 import { openNoteTextBytes, sealNoteText } from "../versions/texts.js";
 import { sha256Hex } from "../versions/capture.js";
-import { indexDoc, setIndexDeferredHook } from "../index/indexer.js";
+import { indexDoc, setIndexChangedHook, setIndexDeferredHook } from "../index/indexer.js";
 import { vaultKeysEnabled } from "./config.js";
 import { openDocBytes, sealDocBytes, type DocCrypto } from "./doc-crypto.js";
 import { vaultKeyCache, type VaultKeyCache } from "./key-cache.js";
@@ -119,8 +120,12 @@ export const BACKFILL_THROTTLE_MS = 50;
 /** Batches one vault may run per tick, so one big vault cannot starve others. */
 export const BACKFILL_BATCHES_PER_TICK = 50;
 export const BACKFILL_TICK_MS = 30_000;
-/** A completed vault is re-counted at most this often (late plaintext rows). */
-export const BACKFILL_RECHECK_MS = 60 * 60_000;
+/**
+ * A completed vault is re-counted at most this often (late plaintext rows). A
+ * keyed vault refuses plaintext writes, so this is a safety net; hourly it was
+ * a needless full count of six tables per vault.
+ */
+export const BACKFILL_RECHECK_MS = 24 * 60 * 60_000;
 /**
  * Least time between two recounts of one vault, and the recount's own time
  * limit. The recount hashes every inline version text, which on a large vault
@@ -372,6 +377,7 @@ async function batchNoteIndexScore(c: DocCrypto, after: string | null, limit: nu
       db,
     );
   }
+  // A row that just became scorable counts toward the pages' total.
   return { ...scanned(rows), last: rows.at(-1)?.doc_id ?? after };
 }
 
@@ -1156,17 +1162,34 @@ export async function backfillVault(vaultId: string, opts: BackfillOptions = {})
   }
 }
 
-/** A keyed vault's search pages (notes, then files), with a fresh key copy each. */
-async function refreshVaultSearchPages(vaultId: string, cache: VaultKeyCache, db: ClientSource): Promise<void> {
-  for (const kind of ["note", "file"] as const) {
+/** A keyed vault's search indexes (notes, then files), with a fresh key copy each. */
+async function refreshVaultSearchIndex(vaultId: string, cache: VaultKeyCache, db: ClientSource): Promise<void> {
+  {
     const crypto = await heldCrypto(vaultId, cache, db);
     if (!crypto) return;
     try {
       const t = Date.now();
-      const outcome = await refreshSearchPages(crypto, kind, db);
-      if (outcome === "built") console.log(`[search-pages] vault=${vaultId} kind=${kind} built ms=${Date.now() - t}`);
+      const outcome = await refreshSearchColumns(crypto, db);
+      if (outcome === "built" || outcome === "delta") {
+        console.log(`[search-columns] vault=${vaultId} ${outcome} ms=${Date.now() - t}`);
+      }
     } catch (err) {
-      console.error(`[search-pages] vault=${vaultId} kind=${kind} build failed:`, err);
+      console.error(`[search-columns] vault=${vaultId} refresh failed:`, err);
+    } finally {
+      crypto.key.fill(0);
+    }
+  }
+  {
+    const crypto = await heldCrypto(vaultId, cache, db);
+    if (!crypto) return;
+    try {
+      const t = Date.now();
+      const outcome = await refreshSearchColumns(crypto, db, { kind: "file" });
+      if (outcome === "built" || outcome === "delta") {
+        console.log(`[search-columns] vault=${vaultId} kind=file ${outcome} ms=${Date.now() - t}`);
+      }
+    } catch (err) {
+      console.error(`[search-columns] vault=${vaultId} kind=file refresh failed:`, err);
     } finally {
       crypto.key.fill(0);
     }
@@ -1175,10 +1198,38 @@ async function refreshVaultSearchPages(vaultId: string, cache: VaultKeyCache, db
 
 // ── scheduler ───────────────────────────────────────────────────────────────
 
-let timer: ReturnType<typeof setInterval> | null = null;
+/** Set while the per-vault schedule is on (`startCryptoBackfill`). */
+let timer: true | null = null;
 let running = false;
 
-/** One pass over every keyed vault whose key is held right now. */
+/**
+ * One vault's upkeep while its key is held: the sealing pass, then (once
+ * sealed) the delayed plaintext clean-up and the search index top-up. Each
+ * step gates itself (recheck intervals, retention, change counts), so an idle
+ * vault costs a few cheap queries. Answers true while work is left over (a
+ * batch budget ran out, another instance holds the vault), so the caller runs
+ * it again soon rather than at the idle interval.
+ */
+export async function maintainVault(vaultId: string, opts: BackfillOptions = {}): Promise<boolean> {
+  const db = opts.db ?? defaultPool;
+  const cache = opts.cache ?? vaultKeyCache;
+  if (!cache.has(vaultId)) return false;
+  const outcome = await backfillVault(vaultId, { maxBatches: BACKFILL_BATCHES_PER_TICK, ...opts });
+  if (outcome !== "complete") return outcome === "budget" || outcome === "stalled" || outcome === "locked";
+  // The delayed, compared plaintext removal; gated on its own (retention,
+  // fresh recount, key held). Cheap once the vault is sealed.
+  const cleared = await nullOutVault(vaultId, { maxBatches: BACKFILL_BATCHES_PER_TICK, db: opts.db, cache: opts.cache });
+  // The search index: built or topped up here, from the held key.
+  await refreshVaultSearchIndex(vaultId, cache, db);
+  // Attachments deleted notes left behind wait for this vault's references to
+  // be current, which in a keyed vault needs the key (cheap when none wait).
+  await processAttachmentCleanup([vaultId], db).catch((err) =>
+    console.error(`[attachments] cleanup failed, vault=${vaultId}:`, err),
+  );
+  return cleared === "budget" || cleared === "locked";
+}
+
+/** One pass over every keyed vault whose key is held right now (tests; the server schedules per vault). */
 export async function backfillTick(opts: BackfillOptions = {}): Promise<void> {
   if (running || !vaultKeysEnabled()) return;
   running = true;
@@ -1194,12 +1245,7 @@ export async function backfillTick(opts: BackfillOptions = {}): Promise<void> {
     for (const { vault_id } of rows) {
       if (!cache.has(vault_id)) continue;
       try {
-        const outcome = await backfillVault(vault_id, { maxBatches: BACKFILL_BATCHES_PER_TICK, ...opts });
-        // The delayed, compared plaintext removal; gated on its own (retention,
-        // fresh recount, key held). Cheap once the vault is sealed.
-        if (outcome === "complete") await nullOutVault(vault_id, { maxBatches: BACKFILL_BATCHES_PER_TICK, db: opts.db, cache: opts.cache });
-        // Search pages: rebuilt here, from the held key, once enough rows changed.
-        if (outcome === "complete") await refreshVaultSearchPages(vault_id, cache, db);
+        await maintainVault(vault_id, opts);
       } catch (err) {
         console.error(`[backfill] vault ${vault_id} failed:`, err);
       }
@@ -1207,6 +1253,128 @@ export async function backfillTick(opts: BackfillOptions = {}): Promise<void> {
   } finally {
     running = false;
   }
+}
+
+// ── per-vault upkeep schedule ───────────────────────────────────────────────
+//
+// No global timer: a vault is looked at only while a member's key is held,
+// and only when something calls for it — the key arriving, its search rows
+// changing, or the vault's own next check coming due. A vault nobody has open
+// costs nothing.
+
+/** First upkeep after a key arrives: late enough that a reconnect burst is one run. */
+export const MAINTAIN_FIRST_MS = 60_000;
+/** While work is left over (sealing, a clean-up pass, another instance busy). */
+export const MAINTAIN_BUSY_MS = BACKFILL_TICK_MS;
+/** While the key stays held and nothing is pending: the daily and hourly checks inside gate themselves. */
+export const MAINTAIN_IDLE_MS = 60 * 60_000;
+
+const upkeep = new Map<string, { at: number; timer: ReturnType<typeof setTimeout> }>();
+/**
+ * When each vault's last upkeep ended with nothing left to do. Every vault
+ * channel connect is a key arrival, and each one used to book a full run a
+ * minute later: a vault whose members come and go all day was looked over
+ * after every connect, finding nothing each time (about fifteen statements,
+ * two of them counting the vault's whole search index). A key arriving within
+ * the hour of such a run leaves the next look where the hourly booking has
+ * it; new work books itself (search changes, notes deferred without a key).
+ */
+const upkeepIdleAt = new Map<string, number>();
+
+/**
+ * Upkeep runs of a vault that threw, in a row. A run that throws used to count
+ * as "work left" and came back every 30 s for as long as a member was
+ * connected: one row that cannot be read made a vault's whole upkeep run 120
+ * times an hour. Now 30 s doubling to the hourly look.
+ */
+const upkeepFailures = new Map<string, number>();
+
+/** The wait after a failed run (exported for tests); counts the failure. */
+export function upkeepFailureDelayMs(vaultId: string): number {
+  const n = upkeepFailures.get(vaultId) ?? 0;
+  upkeepFailures.set(vaultId, Math.min(n + 1, 20));
+  return Math.min(MAINTAIN_IDLE_MS, MAINTAIN_BUSY_MS * 2 ** n);
+}
+
+/** When the first upkeep after a key arrival is due (exported for tests). */
+export function firstUpkeepDelayMs(vaultId: string, now = Date.now()): number {
+  const idleAt = upkeepIdleAt.get(vaultId);
+  if (idleAt === undefined) return MAINTAIN_FIRST_MS;
+  return Math.max(MAINTAIN_FIRST_MS, idleAt + MAINTAIN_IDLE_MS - now);
+}
+const upkeepQueue: string[] = [];
+let upkeepRunning = false;
+const searchChanges = new Map<string, number>();
+
+/** Milliseconds until `vaultId`'s booked upkeep, or null when none is booked (tests). */
+export function upkeepDueIn(vaultId: string): number | null {
+  const cur = upkeep.get(vaultId);
+  return cur ? cur.at - Date.now() : null;
+}
+
+/** Resolves once no upkeep is queued or running (tests). */
+export async function upkeepIdle(): Promise<void> {
+  while (upkeepRunning || upkeepQueue.length > 0) await new Promise((r) => setTimeout(r, 10));
+}
+
+/** Run `vaultId`'s upkeep in `ms` (an earlier time already set wins). */
+export function scheduleVaultUpkeep(vaultId: string, ms: number): void {
+  if (stopping || !vaultKeysEnabled()) return;
+  const at = Date.now() + Math.max(0, ms);
+  const cur = upkeep.get(vaultId);
+  if (cur && cur.at <= at) return;
+  if (cur) clearTimeout(cur.timer);
+  const timer = setTimeout(() => {
+    upkeep.delete(vaultId);
+    if (!upkeepQueue.includes(vaultId)) upkeepQueue.push(vaultId);
+    void drainUpkeep();
+  }, Math.max(0, ms));
+  if (typeof timer.unref === "function") timer.unref();
+  upkeep.set(vaultId, { at, timer });
+}
+
+/** One vault at a time, like the old tick: upkeep never competes with itself for the pool. */
+async function drainUpkeep(): Promise<void> {
+  if (upkeepRunning) return;
+  upkeepRunning = true;
+  try {
+    for (let vaultId = upkeepQueue.shift(); vaultId !== undefined; vaultId = upkeepQueue.shift()) {
+      if (stopping) return;
+      if (!vaultKeyCache.has(vaultId)) continue; // the next key arrival schedules it again
+      searchChanges.delete(vaultId);
+      let more = false;
+      let failed = false;
+      try {
+        more = await maintainVault(vaultId);
+        upkeepFailures.delete(vaultId);
+      } catch (err) {
+        console.error(`[backfill] vault ${vaultId} failed:`, err);
+        more = true;
+        failed = true;
+      }
+      // "Nothing left" counts only while the key is still held: a run that
+      // stopped because the key went away has work it could not look at.
+      if (more || !vaultKeyCache.has(vaultId)) upkeepIdleAt.delete(vaultId);
+      else upkeepIdleAt.set(vaultId, Date.now());
+      if (vaultKeyCache.has(vaultId)) {
+        scheduleVaultUpkeep(vaultId, failed ? upkeepFailureDelayMs(vaultId) : more ? MAINTAIN_BUSY_MS : MAINTAIN_IDLE_MS);
+      }
+    }
+  } finally {
+    upkeepRunning = false;
+  }
+}
+
+/**
+ * A note's or file's search row in `vaultId` was written under the key: the
+ * index takes them as an add-on segment once `COLUMN_DELTA_ROWS` have
+ * changed, or within `COLUMN_DELTA_AGE_MS` (searches read changed rows
+ * directly meanwhile, so nothing is missing from results).
+ */
+export function searchRowsChanged(vaultId: string): void {
+  const n = (searchChanges.get(vaultId) ?? 0) + 1;
+  searchChanges.set(vaultId, n);
+  scheduleVaultUpkeep(vaultId, n >= COLUMN_DELTA_ROWS ? 0 : COLUMN_DELTA_AGE_MS);
 }
 
 const kicked = new Set<string>();
@@ -1260,20 +1428,30 @@ export function startCryptoBackfill(): void {
   if (timer) return;
   stopping = false;
   // A note deferred while this process holds the vault's key (it raced the
-  // key's arrival) is drained now rather than at the next tick.
+  // key's arrival) is drained now rather than at the next upkeep.
   setIndexDeferredHook((vaultId) => void kickVaultBackfill(vaultId));
+  setIndexChangedHook(searchRowsChanged);
   // Any key arrival (a vault channel, or a verified request key warming the
-  // cache) drains what was deferred while no key was held.
-  unsubscribeAcquire = vaultKeyCache.onAcquire((vaultId) => void kickVaultBackfill(vaultId));
-  timer = setInterval(() => void backfillTick(), BACKFILL_TICK_MS);
-  if (typeof timer.unref === "function") timer.unref();
+  // cache) drains what was deferred while no key was held, and books the
+  // vault's upkeep.
+  unsubscribeAcquire = vaultKeyCache.onAcquire((vaultId) => {
+    void kickVaultBackfill(vaultId);
+    scheduleVaultUpkeep(vaultId, firstUpkeepDelayMs(vaultId));
+  });
+  timer = true;
 }
 
 export function stopCryptoBackfill(): void {
-  if (timer) clearInterval(timer);
   timer = null;
   stopping = true;
+  for (const { timer: t } of upkeep.values()) clearTimeout(t);
+  upkeep.clear();
+  upkeepIdleAt.clear();
+  upkeepFailures.clear();
+  upkeepQueue.length = 0;
+  searchChanges.clear();
   setIndexDeferredHook(null);
+  setIndexChangedHook(null);
   unsubscribeAcquire?.();
   unsubscribeAcquire = null;
 }

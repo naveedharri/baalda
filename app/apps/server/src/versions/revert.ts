@@ -1,4 +1,5 @@
 import type { DocCrypto } from "../crypto/doc-crypto.js";
+import { blobsDeleted } from "../blobs/gc.js";
 import { resolveText } from "./texts.js";
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
@@ -13,6 +14,15 @@ import {
 } from "./checkpoints.js";
 import { softDeleteSet } from "../trash/retention.js";
 import { purgeDeletedSoon } from "../trash/service.js";
+import { checkpointStructureSize, readCheckpointStructure } from "./structure-chunks.js";
+
+/** The most notes + folders one vault revert restores (see the size check). */
+export const REVERT_MAX_ENTRIES_DEFAULT = 600_000;
+let REVERT_MAX_ENTRIES = REVERT_MAX_ENTRIES_DEFAULT;
+/** Tests only: a lower limit (null restores the default). */
+export function setRevertMaxEntriesForTests(n: number | null): void {
+  REVERT_MAX_ENTRIES = n ?? REVERT_MAX_ENTRIES_DEFAULT;
+}
 
 /** Migration 107 refuses a note and a file sharing one id; a revert skips that
  *  item like one whose path is taken, rather than failing the whole revert. */
@@ -41,6 +51,9 @@ function sharedDocId(err: unknown): boolean {
 
 /** The checkpoint disappeared (pruned/deleted) between the request and the lock. */
 export class RevertError extends Error {}
+
+/** The checkpoint's structure is past the revert size limit: nothing was changed. */
+export class RevertTooLargeError extends RevertError {}
 
 /**
  * The revert would soft-delete more notes than a revert plausibly should, so it
@@ -121,14 +134,25 @@ export async function revertVaultToCheckpoint(
   const outcome = await withVaultCheckpointLock(
     vaultId,
     async (db): Promise<Omit<VaultRevertOutcome, "docsChanged">> => {
-      const { rows: cpRows } = await db.query<{ structure: CheckpointStructure }>(
-        "SELECT structure FROM vault_checkpoints WHERE id = $1 AND vault_id = $2",
+      const { rows: cpRows } = await db.query<{ id: string }>(
+        "SELECT id FROM vault_checkpoints WHERE id = $1 AND vault_id = $2",
         [checkpointId, vaultId],
       );
       if (!cpRows[0]) throw new RevertError("Unknown checkpoint");
+      // A revert holds the whole structure in memory and moves it entry by
+      // entry; past this it would exhaust the server's memory (2026-12 load
+      // test: 3.4M entries) and take hours, so it is refused instead.
+      const size = await checkpointStructureSize(db, checkpointId);
+      if (size > REVERT_MAX_ENTRIES) {
+        throw new RevertTooLargeError(
+          `This vault is too large to restore in one go (${size} notes and folders; the limit is ${REVERT_MAX_ENTRIES}).`,
+        );
+      }
+      // Either form: shared pieces (migration 113) or the older JSONB copy.
+      const recorded = await readCheckpointStructure(db, checkpointId);
       const structure: CheckpointStructure = {
-        notes: cpRows[0].structure?.notes ?? [],
-        folders: cpRows[0].structure?.folders ?? [],
+        notes: recorded?.notes ?? [],
+        folders: recorded?.folders ?? [],
       };
 
       // Bodies are inline on checkpoints taken before migration 038 and
@@ -535,6 +559,7 @@ async function restorePinnedBlobs(
             WHERE vault_id = $1 AND doc_id = $2 AND status = 'ready' AND sha256 <> $3`,
           [vaultId, pin.file_id, pin.sha256],
         );
+        blobsDeleted();
         bytesRestored++;
       }
     } else {

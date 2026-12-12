@@ -130,7 +130,7 @@ vi.mock("../lib/ipc", () => ({
 
 import type { VaultInfo } from "../lib/ipc";
 import { ApiError } from "../lib/api";
-import { requestJoinWithCode, useStore } from "../store";
+import { REGISTRY_REFRESH_GAP_MS, REGISTRY_SERVER_QUIET_MS, REGISTRY_SERVER_MAX_WAIT_MS, requestJoinWithCode, useStore } from "../store";
 
 const ORG = "org-a";
 
@@ -311,6 +311,234 @@ describe("enableSyncForVault — background returns at the prime", () => {
     await enabling;
     expect(settled).toBe(true);
     expect(useStore.getState().syncEnabled).toBe(true);
+  });
+});
+
+describe("enableSyncForVault — a first sync that fails for a passing reason runs again", () => {
+  it("tries again by itself after a 'server busy' answer and ends with sync on", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      sync.enable.mockImplementation(async () => {
+        calls++;
+        return calls === 1 ? { ok: false, reason: "The server is busy. Try again in a moment.", retryable: true } : { ok: true };
+      });
+      useStore.setState({ session: session(), vault: vault() });
+      await useStore.getState().enableSyncForVault({ background: true });
+      await flush();
+      expect(useStore.getState().syncEnabled).toBe(false);
+      expect(calls).toBe(1);
+      await vi.advanceTimersByTimeAsync(6_500);
+      await flush();
+      expect(calls).toBe(2);
+      expect(useStore.getState().syncEnabled).toBe(true);
+      // Nothing else is scheduled once it worked.
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(calls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("backs off while the failures go on, and never seeds on a retry", async () => {
+    vi.useFakeTimers();
+    try {
+      const seen: unknown[] = [];
+      vi.spyOn(Math, "random").mockReturnValue(1); // the longest wait of each step
+      sync.enable.mockImplementation(async (_s, v) => {
+        seen.push((v as { seedIfEmpty?: boolean }).seedIfEmpty);
+        return { ok: false, reason: "HTTP 502", retryable: true };
+      });
+      useStore.setState({ session: session(), vault: vault() });
+      await useStore.getState().enableSyncForVault({ seedIfEmpty: true });
+      await flush();
+      // 5, 10, 20, 40 s and then a minute at most.
+      await vi.advanceTimersByTimeAsync(6_100);
+      expect(seen.length).toBe(2);
+      await vi.advanceTimersByTimeAsync(12_100);
+      expect(seen.length).toBe(3);
+      await vi.advanceTimersByTimeAsync(24_100 + 48_100 + 72_100);
+      expect(seen.length).toBe(6);
+      expect(seen[0]).toBe(true);
+      expect(seen.slice(1).every((s) => s !== true)).toBe(true);
+    } finally {
+      vi.mocked(Math.random).mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("a replaced attempt's late failure neither turns sync off nor runs it again", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      let failFirst: (r: unknown) => void = () => {};
+      sync.enable.mockImplementation(async () => {
+        calls++;
+        if (calls === 1) return new Promise<{ ok: boolean }>((r) => (failFirst = r as (v: unknown) => void));
+        return { ok: true };
+      });
+      useStore.setState({ session: session(), vault: vault() });
+      const first = useStore.getState().enableSyncForVault();
+      await flush();
+      // The same vault is enabled again (its key arrived, a re-hydrate) and works.
+      await useStore.getState().enableSyncForVault();
+      await flush();
+      expect(calls).toBe(2);
+      expect(useStore.getState().syncEnabled).toBe(true);
+      // Only now does the first attempt's listing come back "server busy".
+      failFirst({ ok: false, reason: "The server is busy. Try again in a moment.", retryable: false, superseded: true });
+      await first;
+      await flush();
+      expect(useStore.getState().syncEnabled).toBe(true);
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(calls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("signing out cancels a waiting retry (sync turned off on purpose stays off)", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      sync.enable.mockImplementation(async () => {
+        calls++;
+        return { ok: false, reason: "busy", retryable: true };
+      });
+      useStore.setState({ session: session(), vault: vault() });
+      await useStore.getState().enableSyncForVault();
+      expect(calls).toBe(1);
+      await useStore.getState().signOut();
+      // Same vault and org signed back in before the timer: still nothing.
+      useStore.setState({ session: session(), vault: vault() });
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(calls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not retry a refusal, and drops the retry when the vault changes", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      sync.enable.mockImplementation(async () => {
+        calls++;
+        return { ok: false, reason: "You do not have access", retryable: false };
+      });
+      useStore.setState({ session: session(), vault: vault() });
+      await useStore.getState().enableSyncForVault();
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(calls).toBe(1);
+
+      sync.enable.mockImplementation(async () => {
+        calls++;
+        return { ok: false, reason: "busy", retryable: true };
+      });
+      await useStore.getState().enableSyncForVault();
+      expect(calls).toBe(2);
+      // The user opens another vault before the retry is due.
+      useStore.setState({ vault: { ...vault(), path: "/vaults/b", epoch: 2 } as VaultInfo });
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(calls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("the vault's look is fetched once per connect", () => {
+  it("asks once when the channel becomes synced, and again only after a reconnect", async () => {
+    await useStore.getState().initAuth({} as never);
+    const onStatus = sync.setVaultStatusListener.mock.calls.slice(-1)[0]?.[0] as (s: string) => void;
+    expect(onStatus).toBeTypeOf("function");
+    const load = vi.fn(async () => {});
+    useStore.setState({ vault: vault(), session: session(), syncEnabled: true, vaultSyncStatus: "connecting", loadVaultAppearance: load } as never);
+    load.mockClear();
+    onStatus("synced");
+    await flush();
+    expect(load).toHaveBeenCalledTimes(1); // it was two
+    expect(load).toHaveBeenCalledWith(ORG);
+    onStatus("error");
+    onStatus("synced");
+    await flush();
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("a burst of registry changes refreshes the sidebar twice, not once per note", () => {
+  it("runs the first at once, then one more for everything in the gap, and again for a later one", async () => {
+    vi.useFakeTimers();
+    try {
+      await useStore.getState().initAuth({} as never);
+      const onChanged = sync.setRegistryListener.mock.calls.slice(-1)[0]?.[0] as () => void;
+      const tree = vi.fn(async () => {});
+      const titles = vi.fn(async () => {});
+      const settings = vi.fn(async () => {});
+      const look = vi.fn(async () => {});
+      useStore.setState({ vault: vault(), session: session(), syncEnabled: true, refreshTree: tree, refreshTitles: titles, refreshVaultSettings: settings, loadVaultAppearance: look } as never);
+      look.mockClear();
+      onChanged();
+      expect(tree).toHaveBeenCalledTimes(1); // at once
+      for (let i = 0; i < 19; i++) onChanged();
+      expect(tree).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(REGISTRY_REFRESH_GAP_MS);
+      expect([tree, titles].map((f) => f.mock.calls.length)).toEqual([2, 2]); // it was 20 each
+      // The server reads: the first at once, the next once the changes go quiet.
+      expect([settings, look].map((f) => f.mock.calls.length)).toEqual([1, 1]);
+      await vi.advanceTimersByTimeAsync(REGISTRY_SERVER_QUIET_MS);
+      expect([settings, look].map((f) => f.mock.calls.length)).toEqual([2, 2]);
+      // Nothing more is owed: the gap passes quietly.
+      await vi.advanceTimersByTimeAsync(REGISTRY_REFRESH_GAP_MS * 3);
+      expect(tree).toHaveBeenCalledTimes(2);
+      // A later change is again at once (the server reads too, once they are quiet).
+      await vi.advanceTimersByTimeAsync(REGISTRY_SERVER_QUIET_MS);
+      onChanged();
+      expect(tree).toHaveBeenCalledTimes(3);
+      expect(settings).toHaveBeenCalledTimes(3);
+      // One arriving during a trailing run's own gap is not lost.
+      onChanged();
+      await vi.advanceTimersByTimeAsync(REGISTRY_REFRESH_GAP_MS);
+      onChanged();
+      await vi.advanceTimersByTimeAsync(REGISTRY_REFRESH_GAP_MS);
+      expect(tree).toHaveBeenCalledTimes(5);
+      await vi.advanceTimersByTimeAsync(REGISTRY_REFRESH_GAP_MS * 3);
+      expect(tree).toHaveBeenCalledTimes(5);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("a teammate's burst spread over seconds asks the server twice, not once per refresh", () => {
+  it("keeps the sidebar live but sends the vault's settings and look only at the start, after the quiet, and every 5 s at most", async () => {
+    vi.useFakeTimers();
+    try {
+      await useStore.getState().initAuth({} as never);
+      const onChanged = sync.setRegistryListener.mock.calls.slice(-1)[0]?.[0] as () => void;
+      const tree = vi.fn(async () => {});
+      const titles = vi.fn(async () => {});
+      const settings = vi.fn(async () => {});
+      const look = vi.fn(async () => {});
+      useStore.setState({ vault: vault(), session: session(), syncEnabled: true, refreshTree: tree, refreshTitles: titles, refreshVaultSettings: settings, loadVaultAppearance: look } as never);
+      look.mockClear();
+      // 20 notes landing one every 300 ms (6 s).
+      for (let i = 0; i < 20; i++) {
+        onChanged();
+        await vi.advanceTimersByTimeAsync(300);
+      }
+      expect(tree.mock.calls.length).toBeGreaterThanOrEqual(15); // the sidebar followed every note
+      // At once, then once at the 5 s cap.
+      expect(settings).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(REGISTRY_SERVER_QUIET_MS + REGISTRY_REFRESH_GAP_MS);
+      // And once after the quiet: never more than three for the whole burst.
+      expect(settings).toHaveBeenCalledTimes(3);
+      expect(look).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(REGISTRY_SERVER_MAX_WAIT_MS * 2);
+      expect(settings).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

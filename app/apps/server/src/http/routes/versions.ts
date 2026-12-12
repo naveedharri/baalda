@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { blobsDeleted } from "../../blobs/gc.js";
 import { pool } from "../../db/pool.js";
 import { ACCOUNT_READ_ONLY_BODY, canEditDoc, refusedForBilling } from "../../permissions/http-gates.js";
 import { orgRole, vaultOrg } from "../../permissions/lookup.js";
@@ -24,6 +25,7 @@ import {
 import {
   revertVaultToCheckpoint,
   RevertError,
+  RevertTooLargeError,
   RevertTooDestructiveError,
 } from "../../versions/revert.js";
 import {
@@ -35,6 +37,7 @@ import {
 } from "../../versions/recovery.js";
 import { getSession } from "../session.js";
 import { trashedNotePermission } from "../../trash/access.js";
+import { sweepStructureChunks } from "../../versions/structure-chunks.js";
 
 /**
  * Version history API (session-authenticated).
@@ -513,6 +516,9 @@ export function createVersionRoutes(deps: VersionRouteDeps): Hono {
       [c.req.param("id"), vaultId],
     );
     if (!rowCount) return c.json({ error: "Unknown checkpoint" }, 404);
+    blobsDeleted();
+    // Its structure pieces no other checkpoint lists go with it (after the grace).
+    await sweepStructureChunks(pool, vaultId).catch(() => {});
     return c.body(null, 204);
   });
 
@@ -583,6 +589,9 @@ export function createVersionRoutes(deps: VersionRouteDeps): Hono {
           },
           409,
         );
+      }
+      if (err instanceof RevertTooLargeError) {
+        return c.json({ error: err.message, code: "revert_too_large" }, 409);
       }
       if (err instanceof RevertError) return c.json({ error: err.message }, 404);
       throw err;

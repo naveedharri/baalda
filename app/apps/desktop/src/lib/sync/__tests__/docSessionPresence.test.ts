@@ -325,3 +325,31 @@ describe("SyncManager presence — announce-time resolution", () => {
     expect(last()).toEqual({ docId: NOTE_DOC, status: "online" });
   });
 });
+
+describe("SyncManager presence — teammates' frames", () => {
+  it("hands the sidebar a new roster only when a teammate's entry changed", async () => {
+    // A reconnect's re-announce, a presence round and a member joining resend
+    // what everyone already knows; each fresh roster re-rendered every row.
+    const sm = await enabled();
+    const rosters: unknown[][] = [];
+    sm.setVaultPresenceListener((peers) => rosters.push(peers));
+    const feed = (p: Record<string, unknown>) =>
+      (sm as unknown as { handleVaultPresence(p: unknown): void }).handleVaultPresence(p);
+    const ada = { userId: "ada", docId: "d1", name: "Ada", color: "#f00", status: "online" };
+    feed(ada);
+    feed({ ...ada });
+    feed({ ...ada });
+    expect(rosters.length).toBe(1);
+    feed({ ...ada, docId: "d2" });
+    feed({ ...ada, status: "away" });
+    feed({ ...ada, status: "away", name: "Ada L" });
+    expect(rosters.length).toBe(4);
+    feed({ ...ada, docId: null });
+    expect(rosters.length).toBe(5);
+    expect(rosters[4]).toEqual([]);
+    // Leaving again, or someone never seen leaving, changes nothing.
+    feed({ ...ada, docId: null });
+    feed({ userId: "abe", docId: null, name: "Abe", color: "#0f0", status: "online" });
+    expect(rosters.length).toBe(5);
+  });
+});

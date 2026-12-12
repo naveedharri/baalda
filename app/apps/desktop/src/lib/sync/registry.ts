@@ -21,6 +21,7 @@
 //   • honest — a per-item failure is retried with backoff and then RECORDED
 //     (`failures()`), so a vault with failures can never report fully synced.
 
+import { VersionedMap } from "../versionedMap";
 import { UnmaterializablePaths, isWindowsHost, strippedServerIndex, windowsStrip } from "./windowsPaths";
 import { NO_RULES, type SyncRuleSet } from "../syncRules/match";
 import { formatFor, setEnabledOptIns, type OptInGroup } from "../formats";
@@ -130,6 +131,13 @@ import { isHeldCreateCode } from "./createRefusals";
 import { isSafeTreeBinaryRelPath } from "./attachments";
 import { NOT_CREATOR_DETAIL, NOT_CREATOR_MESSAGE, isNotCreatorCode, notCreatorCodeOf } from "./deletePolicy";
 import { vaultScopes, type VaultScope, type VaultScopeSource } from "./vaultScope";
+import { isTransientEnableFailure } from "./enableRetry";
+
+/** Waits before re-asking an access check the server did not answer (2, 5, 10 s). */
+let accessCheckRetryDelaysMs: number[] = [2_000, 5_000, 10_000];
+export function setAccessCheckRetryDelaysForTests(ms: number[] | null): void {
+  accessCheckRetryDelaysMs = ms ?? [2_000, 5_000, 10_000];
+}
 
 export interface DocMapping {
   vaultId: string;
@@ -937,7 +945,7 @@ export class VaultRegistry {
   /** Lazy case-folded view of `byPath` (lowercased path → the path as mapped).
    *  Null = not built / invalidated; see `canonicalNotePath`. */
   private byPathCi: Map<string, string> | null = null;
-  private folderByPath = new Map<string, string>();
+  private folderByPath = new VersionedMap<string, string>();
   /**
    * Folders awaiting removal, path → last server id. Includes revocations and
    * deleted folders whose removal failed on disk.
@@ -949,7 +957,7 @@ export class VaultRegistry {
    * gated, empty-only removal is retried; dropped once the folder is gone or
    * listed again. Persisted so a failed removal retries after restart.
    */
-  private revokedFolders = new Map<string, string>();
+  private revokedFolders = new VersionedMap<string, string>();
   /** Folder paths (pathKey) the server refused to register with
    *  `no_write_access` during the current pass. */
   private noWriteFolderRefusals = new Set<string>();
@@ -1267,7 +1275,7 @@ export class VaultRegistry {
    * (and its backoff with it) when its path registers or leaves the disk;
    * wholesale on `reset`.
    */
-  private heldRefused = new Map<
+  private heldRefused = new VersionedMap<
     string,
     { failure: RegistryFailure; at: number; attempts: number; baseMs: number }
   >();
@@ -1303,7 +1311,7 @@ export class VaultRegistry {
   private parkedFiles = new Map<string, string>();
   /** Binaries a teammate moved into a hidden folder: id → the VISIBLE path
    *  this device keeps them at, unsynced and tagged Local. */
-  private frozenFiles = new Map<string, string>();
+  private frozenFiles = new VersionedMap<string, string>();
   /**
    * Paths the same-path conflict step ({@link resolveSamePathConflicts}) just
    * moved a local file away from or onto, with the time it did so.
@@ -3146,7 +3154,7 @@ export class VaultRegistry {
 
   private async confirmRevocations(vaultId: string, plan: InboundPlan): Promise<void> {
     const asked = new Set(plan.needsAccessCheck);
-    let confirmed: Set<string>;
+    let confirmed = new Set<string>();
     try {
       // Chunked, because the route refuses more than `ACCESS_CHECK_MAX` ids with
       // a 400 — and a 400 reads here as "no answer", so one oversized request
@@ -3156,14 +3164,29 @@ export class VaultRegistry {
       // A throw on ANY slice fails the WHOLE group, not just that slice: the
       // answers are corroboration for one decision, and acting on the half we
       // happened to get back would delete files on a partial second opinion.
-      confirmed = new Set<string>();
-      const ids = [...asked];
-      for (let i = 0; i < ids.length; i += ACCESS_CHECK_MAX) {
-        const slice = ids.slice(i, i + ACCESS_CHECK_MAX);
-        for (const docId of await this.api.accessCheck(vaultId, slice)) {
-          confirmed.add(docId);
+      // A check the server answered "not now" (503 `server_busy`, a restart, a
+      // timeout) is asked again a few times within this pass: leaving the group
+      // was safe, but nothing asked again until the next access change, so the
+      // files stayed with someone who had lost access (2026-12-10 five-app test).
+      for (let attempt = 0; ; attempt++) {
+        try {
+          confirmed = new Set<string>();
+          const ids = [...asked];
+          for (let i = 0; i < ids.length; i += ACCESS_CHECK_MAX) {
+            const slice = ids.slice(i, i + ACCESS_CHECK_MAX);
+            for (const docId of await this.api.accessCheck(vaultId, slice)) {
+              confirmed.add(docId);
+            }
+            if (this.stopRun()) throw new Error("vault changed during the access check");
+          }
+          break;
+        } catch (e) {
+          const wait = accessCheckRetryDelaysMs[attempt];
+          if (wait === undefined || !isTransientEnableFailure(e) || this.stopRun()) throw e;
+          console.warn(`[sync] access check not answered (${reasonOf(e)}); asking again in ${Math.round(wait / 1000)} s`);
+          await new Promise((r) => setTimeout(r, wait));
+          if (this.stopRun()) throw e;
         }
-        if (this.stopRun()) throw new Error("vault changed during the access check");
       }
     } catch (e) {
       for (const t of plan.trash) {
@@ -7797,7 +7820,7 @@ export class VaultRegistry {
       const movedFiles = [...this.fileByPath]
         .filter(([rp]) => ring.some((f) => within(rp, f.path)))
         .map(([rp, id]) => ({ from: rp, to: move(rp), id }));
-      this.folderByPath = remap(this.folderByPath);
+      this.folderByPath = new VersionedMap(remap(this.folderByPath));
       this.byPath = remap(this.byPath);
       this.fileByPath = remap(this.fileByPath);
       // The blob mirror keeps its own path → id cache: untold, its next pass
@@ -8012,7 +8035,7 @@ export class VaultRegistry {
       }
       return out;
     };
-    this.folderByPath = move(this.folderByPath);
+    this.folderByPath = new VersionedMap(move(this.folderByPath));
     this.byPath = move(this.byPath);
     this.fileByPath = move(this.fileByPath);
     for (const [id, rp] of this.baselineDocs) {
@@ -8098,7 +8121,7 @@ export class VaultRegistry {
       // The maps may belong to a different vault by now — remapping them would
       // rewrite that vault's paths with this one's move.
       if (this.stale() || this.serverVaultId !== vaultId) return fail(null);
-      this.folderByPath = remapPrefix(this.folderByPath, oldPath, newPath);
+      this.folderByPath = new VersionedMap(remapPrefix(this.folderByPath, oldPath, newPath));
       this.byPath = remapPrefix(this.byPath, oldPath, newPath);
       // The server moved the subtree's `files` rows too (`planFolderMove`), so
       // the binaries under it keep their registrations at the new paths.
@@ -8315,6 +8338,17 @@ export class VaultRegistry {
     return [...this.folderByPath.keys()];
   }
 
+  /** Changes whenever {@link mappedFolderPaths} may answer differently. */
+  mappedFoldersVersion(): number {
+    return this.folderByPath.version;
+  }
+
+  /** Changes whenever {@link heldRefusals}, {@link frozenFilePaths} or
+   *  {@link keptFolderPaths} may answer differently. */
+  localOnlyVersion(): string {
+    return `${this.heldRefused.version}.${this.frozenFiles.version}.${this.revokedFolders.version}`;
+  }
+
   /** Registered folder paths at or under `path`, deepest first. */
   mappedFoldersUnder(path: string): string[] {
     const root = pathKey(path);
@@ -8401,7 +8435,7 @@ export class VaultRegistry {
         }
       }
       if (this.stale() || this.serverVaultId !== vaultId) return;
-      this.folderByPath = dropPrefix(this.folderByPath, path);
+      this.folderByPath = new VersionedMap(dropPrefix(this.folderByPath, path));
       this.byPath = dropPrefix(this.byPath, path);
       this.rebuildByDocId();
       this.prunePushed();

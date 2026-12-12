@@ -5,6 +5,7 @@ import { parseState, seedRegistered } from "../../registry/seed-on-register.js";
 import { config } from "../../config.js";
 import { pool } from "../../db/pool.js";
 import { orgRole, vaultOrg } from "../../permissions/lookup.js";
+import { forListingPage, recentListingSet } from "../../permissions/set-builds.js";
 import {
   canCreateIn,
   canDeleteItem,
@@ -24,6 +25,8 @@ import {
   listDeletedReadableDocsInVault,
   listReadableDocsInVault,
   listVisibleFolders,
+  folderShown,
+  folderVisibility,
 } from "../../permissions/vault-docs.js";
 import { purgeNoteIndex } from "../../index/indexer.js";
 import {
@@ -212,6 +215,25 @@ async function readablePage<T extends Record<string, unknown>>(
     if (rows.length < chunk) return { rows: out, nextAfter: null };
     cursor = key(rows[rows.length - 1]);
   }
+}
+
+/**
+ * Up to this many readable ids, a listing asks the database for exactly those
+ * rows (`id = ANY`) instead of reading the vault's rows in order and dropping
+ * the hidden ones here: a member who sees one folder of a big vault had every
+ * row of the vault read; with the ids it is one query. Past about one page
+ * it stops paying (every page sorts all the ids again), so a member who sees
+ * more keeps the ordered read. The same rows either way: the filter here stays.
+ */
+export const ID_FILTER_MAX = 5000;
+let idFilterMax = ID_FILTER_MAX;
+/** Tests: force either read (0 = always the ordered read). */
+export function setIdFilterMaxForTests(n?: number): void {
+  idFilterMax = n ?? ID_FILTER_MAX;
+}
+
+function idFilter(ids: Set<string>): string[] | null {
+  return ids.size <= idFilterMax ? [...ids] : null;
 }
 
 /** Byte-wise string order — the JS twin of `COLLATE "C"`, used where a page is
@@ -703,10 +725,10 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
     if (page === "invalid") {
       return c.json({ error: `limit must be an integer 1..${PAGE_LIMIT_MAX}` }, 400);
     }
-    // Private-by-default: only folders the caller may see (created / shared /
-    // path-to-a-shared-note). Owner/admin + Open vaults see everything.
-    const all = await listVisibleFolders(session.userId, vaultId);
     if (!page) {
+      // Private-by-default: only folders the caller may see (created / shared /
+      // path-to-a-shared-note). Owner/admin + Open vaults see everything.
+      const all = await listVisibleFolders(session.userId, vaultId);
       // Folder tombstones ride the same response as note tombstones do on
       // GET /api/notes, and for the same reason: the client subtracts one set
       // from the other, so both must come from one snapshot. Ids only — an id is
@@ -718,17 +740,35 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
       );
       return c.json({ folders: all, tombstones: tombstones.map((t) => t.id) });
     }
-    // Cut in memory rather than in SQL: `listVisibleFolders` already resolves the
-    // whole visible set through several recursive CTEs and returns it, so a
-    // SQL-side LIMIT would page the folders table and then discard most of it
-    // anyway. A vault has orders of magnitude fewer folders than notes, which is
-    // why this one can afford to be honest about that. `compareC` matches the
-    // notes' `COLLATE "C"` so one cursor convention covers all three listings.
-    const sorted = [...all].sort((a, b) => compareC(a.path, b.path));
-    const from = page.after === null ? sorted : sorted.filter((f) => compareC(f.path, page.after!) > 0);
-    const window = from.slice(0, page.limit);
-    const more = from.length > page.limit;
-    if (more) return c.json({ folders: window, nextAfter: window[window.length - 1].path });
+    // Paged: which folders this person sees is worked out once per listing
+    // (`permissions/set-builds.ts`) and without reading every folder row; then
+    // one page of rows is read in `path COLLATE "C"` order, the same cursor
+    // convention as notes and files. A vault with millions of folders used to
+    // be read whole, sorted in memory and cut, for every page.
+    const visibility = await forListingPage(
+      `folders\u0000${session.userId}\u0000${vaultId}`,
+      vaultId,
+      page.after === null,
+      () => folderVisibility(session.userId, vaultId),
+    );
+    const onlyFolders = visibility?.kind === "only" ? idFilter(visibility.ids) : null;
+    const { rows: window, nextAfter } = await readablePage(
+      async (after, n) =>
+        (
+          await pool.query(
+            `SELECT id, vault_id, parent_id, name, path, sort, created_by, created_at, color
+               FROM folders
+              WHERE vault_id = $1${onlyFolders ? " AND id = ANY($4::text[])" : ""}
+                AND ($3::text IS NULL OR path COLLATE "C" > $3::text)
+              ORDER BY path COLLATE "C" LIMIT $2`,
+            onlyFolders ? [vaultId, n, after, onlyFolders] : [vaultId, n, after],
+          )
+        ).rows,
+      (f) => f.path as string,
+      (f) => visibility !== null && folderShown(visibility, f.id as string),
+      page,
+    );
+    if (nextAfter !== null) return c.json({ folders: window, nextAfter });
     const { rows: tombstones } = await pool.query<{ id: string }>(
       "SELECT id FROM folder_tombstones WHERE vault_id = $1",
       [vaultId],
@@ -769,15 +809,26 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
          FROM files WHERE vault_id = $1`;
     // The SAME readable set the notes listing uses: a `files` id IS a doc id, so
     // a folder share reaches the binaries in it exactly as it reaches the notes.
-    const readable = await listReadableDocsInVault(session.userId, vaultId);
+    // A later page reuses the first page's set (`permissions/set-builds.ts`).
+    const readable = page
+      ? await forListingPage(`files\u0000${session.userId}\u0000${vaultId}`, vaultId, page.after === null, () =>
+          listReadableDocsInVault(session.userId, vaultId),
+        )
+      : // Unpaged (the desktop's authorship read, right after its notes listing):
+        // the set that listing just built, when nothing was announced since.
+        (recentListingSet<Awaited<ReturnType<typeof listReadableDocsInVault>>>(
+          `notes\u0000${session.userId}\u0000${vaultId}`,
+          vaultId,
+        ) ?? (await listReadableDocsInVault(session.userId, vaultId)));
+    const onlyFiles = idFilter(readable);
     if (page) {
       const { rows: files, nextAfter } = await readablePage(
         async (after, n) =>
           (
             await pool.query(
-              `${SELECT} AND ($3::text IS NULL OR path COLLATE "C" > $3::text)
+              `${SELECT}${onlyFiles ? " AND id = ANY($4::text[])" : ""} AND ($3::text IS NULL OR path COLLATE "C" > $3::text)
                 ORDER BY path COLLATE "C" LIMIT $2`,
-              [vaultId, n, after],
+              onlyFiles ? [vaultId, n, after, onlyFiles] : [vaultId, n, after],
             )
           ).rows,
         (f) => f.path as string,
@@ -786,7 +837,10 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
       );
       return c.json({ files, nextAfter });
     }
-    const { rows } = await pool.query(`${SELECT} ORDER BY path`, [vaultId]);
+    const { rows } = await pool.query(
+      `${SELECT}${onlyFiles ? " AND id = ANY($2::text[])" : ""} ORDER BY path`,
+      onlyFiles ? [vaultId, onlyFiles] : [vaultId],
+    );
     return c.json({ files: rows.filter((f) => readable.has(f.id)) });
   });
 
@@ -1134,17 +1188,25 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
     // One row past the limit is read, never returned: it is the only honest
     // proof that another page exists. Ordered by `rel_path COLLATE "C"` against
     // the m030 index, so the cursor is an index seek rather than an offset scan.
-    const readable = await listReadableDocsInVault(session.userId, vaultId);
+    // A later page reuses the first page's set while nothing was announced in
+    // between (`permissions/set-builds.ts`): on a 700k-note vault each page
+    // rebuilt an 80 MB set, 144 times for one listing.
+    const readable = page
+      ? await forListingPage(`notes\u0000${session.userId}\u0000${vaultId}`, vaultId, page.after === null, () =>
+          listReadableDocsInVault(session.userId, vaultId),
+        )
+      : await listReadableDocsInVault(session.userId, vaultId);
     let notes: Array<Record<string, unknown>>;
     let nextAfter: string | null = null;
+    const onlyNotes = idFilter(readable);
     if (page) {
       ({ rows: notes, nextAfter } = await readablePage(
         async (after, n) =>
           (
             await pool.query(
-              `${SELECT} AND ($3::text IS NULL OR n.rel_path COLLATE "C" > $3::text)
+              `${SELECT}${onlyNotes ? " AND n.id = ANY($4::text[])" : ""} AND ($3::text IS NULL OR n.rel_path COLLATE "C" > $3::text)
                 ORDER BY n.rel_path COLLATE "C" LIMIT $2`,
-              [vaultId, n, after],
+              onlyNotes ? [vaultId, n, after, onlyNotes] : [vaultId, n, after],
             )
           ).rows,
         (n) => n.rel_path as string,
@@ -1152,7 +1214,12 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
         page,
       ));
     } else {
-      notes = (await pool.query(`${SELECT} ORDER BY n.rel_path`, [vaultId])).rows.filter((n) => readable.has(n.id));
+      notes = (
+        await pool.query(
+          `${SELECT}${onlyNotes ? " AND n.id = ANY($2::text[])" : ""} ORDER BY n.rel_path`,
+          onlyNotes ? [vaultId, onlyNotes] : [vaultId],
+        )
+      ).rows.filter((n) => readable.has(n.id));
     }
     const more = nextAfter !== null;
     // Private-by-default: notes the caller can't read are hidden (title/path

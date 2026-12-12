@@ -10,6 +10,8 @@
 // When signed out / offline / unmapped, it falls back to a local Awareness and
 // the bridge's normal seed-from-file (pure local-first).
 
+import { enableRetryDelayMs, isTransientEnableFailure } from "./enableRetry";
+import { localBatchRetryDelayMs } from "./localChangeRetry";
 import { markAccessTreeStale } from "../accessTreeStale";
 import { isAttachmentWanted, onAttachmentWanted } from "../attachmentArrivals";
 import type { VaultAppearanceSettings } from "../appearanceSettings";
@@ -34,7 +36,7 @@ import {
   type SessionInfo,
 } from "../api";
 import * as ipc from "../ipc";
-import { runClosedAppEdits } from "./closedAppEdits";
+import { runClosedAppEdits, runUntilAnswered } from "./closedAppEdits";
 import { hintUpdateAvailable } from "../updateHint";
 import { isNoteExt } from "../formats";
 import { markOnce } from "../perf";
@@ -55,6 +57,7 @@ import {
   VAULT_KEY_PAUSE_REASON,
   vaultKeysClosed,
   vaultKeysNudge,
+  vaultKeysFrameNudge,
   vaultKeysOpened,
 } from "../vaultKeys/runtime";
 import { colorForUser, presenceUser } from "../presence/color";
@@ -421,6 +424,9 @@ export type RegistryPullReason =
   | "watcher"
   | "disk-delete-drain"
   | "register-failed"
+  // The last pull failed for a passing reason (server busy, a restart, a
+  // timeout): asked again by itself, backing off (`enableRetry.ts`).
+  | "pull-retry"
   | "revert"
   // #221: the user answered a held bulk delete.
   | "delete-restore"
@@ -512,6 +518,13 @@ export const GONE_FOLDER_SETTLE_MS = 60_000;
 export function goneFolderRetryDelay(attempt: number, elapsedMs: number): number | null {
   if (elapsedMs >= GONE_FOLDER_SETTLE_MS) return null;
   return Math.min(DISK_DELETE_GRACE_MS * 2 ** Math.max(0, attempt - 1), 10_000);
+}
+
+/** Two presence entries that say exactly the same thing (every field). */
+function samePeer(a: VaultPeer, b: VaultPeer): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof VaultPeer>;
+  for (const k of keys) if (a[k] !== b[k]) return false;
+  return true;
 }
 
 export class SyncManager implements InboundHost {
@@ -723,6 +736,8 @@ export class SyncManager implements InboundHost {
   private binaryDeletes: BinaryDeleteQueue | null = null;
   /** The vault generation everything below belongs to; null while disabled. */
   private scope: VaultScope | null = null;
+  /** One per `enable` call; tells a replaced attempt from one merely turned off. */
+  private enableAttempt = 0;
 
   // Vault-wide background sync (spec 05): the engine (one WS to /vault-sync)
   // feeds the store, which keeps every authorized doc current on disk without
@@ -868,6 +883,8 @@ export class SyncManager implements InboundHost {
   private localDrainWaiters: Array<() => void> = [];
   /** The closed-app edits pass ran for this vault open (#284). */
   private closedEditsScanned = false;
+  /** Batches of local changes the server failed in a row (localChangeRetry.ts). */
+  private localBatchFailedRounds = 0;
   /** The editor's lock view, supplied by the store (#284). */
   private readOnlyPathCheck?: () => Promise<(relPath: string) => boolean>;
   private localChangeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1924,6 +1941,7 @@ export class SyncManager implements InboundHost {
           // other half is the channel reaching `synced`). Until both hold, a
           // missing file is a disk that isn't ready, not a delete.
           this.pulledOnce = true;
+          this.clearPullRetry();
           if (changed) this.releasePullBrake();
           else this.registryPullIdleStreak++;
           this.markLive();
@@ -1951,8 +1969,36 @@ export class SyncManager implements InboundHost {
           }
           this.settleAfterPull(scope);
         })
-        .catch((e) => console.warn("[sync] registry pull failed", e));
+        .catch((e) => {
+          console.warn("[sync] registry pull failed", e);
+          this.retryFailedPull(scope, e);
+        });
     }, delay);
+  }
+
+  private pullRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private pullRetryAttempt = 0;
+
+  /**
+   * A pull that failed for a passing reason (503 `server_busy`, a server
+   * restarting, a timeout) is asked again by itself, 5 s doubling to a minute.
+   * Before, nothing asked again until the next frame or file change, so the
+   * teammate's change that pull was for stayed missing on this computer.
+   */
+  private retryFailedPull(scope: VaultScope, e: unknown): void {
+    if (!scope.isCurrent() || !this.enabled || this.pullRetryTimer || !isTransientEnableFailure(e)) return;
+    const wait = enableRetryDelayMs(this.pullRetryAttempt++);
+    this.pullRetryTimer = setTimeout(() => {
+      this.pullRetryTimer = null;
+      if (!scope.isCurrent() || !this.enabled) return;
+      this.handleRegistryChanged("pull-retry");
+    }, wait);
+  }
+
+  private clearPullRetry(): void {
+    if (this.pullRetryTimer) clearTimeout(this.pullRetryTimer);
+    this.pullRetryTimer = null;
+    this.pullRetryAttempt = 0;
   }
 
   /**
@@ -2057,6 +2103,11 @@ export class SyncManager implements InboundHost {
     return this.attachments?.localOnlyPaths() ?? [];
   }
 
+  /** Changes whenever {@link localOnlyFilePaths} may answer differently. */
+  localOnlyFilesVersion(): number {
+    return this.attachments?.localOnlyVersion() ?? -1;
+  }
+
   hasPendingAttachmentReconcile(): boolean {
     return this.attachments?.hasPendingReconcile() ?? false;
   }
@@ -2091,7 +2142,11 @@ export class SyncManager implements InboundHost {
   private async scanClosedAppEdits(scope: VaultScope): Promise<void> {
     if (this.closedEditsScanned || this.rootMissing) return;
     this.closedEditsScanned = true;
-    await this.closedEditsPass(scope);
+    // Until it was answered: one refused request used to end it for the session.
+    await runUntilAnswered(() => this.closedEditsPass(scope), {
+      isCurrent: () => scope.isCurrent() && this.enabled,
+      wait: (attempt) => new Promise((resolve) => setTimeout(resolve, enableRetryDelayMs(attempt))),
+    });
   }
 
   /** Registered folders still on disk that a `tree` event named: their files
@@ -2126,8 +2181,13 @@ export class SyncManager implements InboundHost {
     await this.closedEditsPass(scope, under);
   }
 
-  private async closedEditsPass(scope: VaultScope, only?: (relPath: string) => boolean): Promise<void> {
+  /** Resolves false when the pass stopped without an answer (run it again). */
+  private async closedEditsPass(scope: VaultScope, only?: (relPath: string) => boolean): Promise<boolean> {
+    let answered = true;
     const result = await runClosedAppEdits({
+      onUnanswered: () => {
+        answered = false;
+      },
       isLive: () => this.liveSince != null,
       isCurrent: () => scope.isCurrent() && this.enabled,
       mappedNotes: () => (only ? this.registry.mappedNotes().filter((n) => only(n.relPath)) : this.registry.mappedNotes()),
@@ -2164,6 +2224,7 @@ export class SyncManager implements InboundHost {
       if (only) console.info(`[sync] ${result.queued} notes under a folder changed on disk are going out`);
       else this.note("info", "closed-app-edits-done", `Queued ${result.queued} notes edited while closed`);
     }
+    return answered;
   }
 
   /**
@@ -4809,8 +4870,15 @@ export class SyncManager implements InboundHost {
       // is a leftover, not a failure: the per-doc pull still has to determine
       // whether there is any unsendable local edit at all.
       const retryable = result.failures.filter((f) => !f.permanent);
-      if (retryable.length > 0) {
-        requeue(retryable.map((f) => ({ docId: f.docId, relPath: f.relPath })));
+      if (retryable.length > 0 && scope.isCurrent()) {
+        // Backing off, not every 2 s: see localChangeRetry.ts.
+        for (const f of retryable) {
+          if (!this.localChanges.has(f.docId)) this.localChanges.set(f.docId, f.relPath);
+        }
+        if (this.channelDown) this.localChangesAwaitChannel = true;
+        else this.armLocalChangeDrain(scope, localBatchRetryDelayMs(this.localBatchFailedRounds++));
+      } else if (retryable.length === 0) {
+        this.localBatchFailedRounds = 0;
       }
 
       pending = this.batchLeftovers(result, notes);
@@ -6757,7 +6825,10 @@ export class SyncManager implements InboundHost {
        */
       onPrimed?: () => void;
     },
-  ): Promise<{ ok: boolean; reason?: string; seeded?: boolean; scope?: VaultScope }> {
+  ): Promise<{ ok: boolean; reason?: string; seeded?: boolean; scope?: VaultScope; retryable?: boolean; superseded?: boolean }> {
+    // Counted before anything else: a failure reads as replaced only when a
+    // NEWER enable began, never when sync was simply turned off meanwhile.
+    const attempt = ++this.enableAttempt;
     if (!session.activeOrganizationId) {
       this.disable();
       return { ok: false, reason: "no active organization" };
@@ -7012,8 +7083,26 @@ export class SyncManager implements InboundHost {
       }
       return { ok: true, seeded, scope };
     } catch (e) {
-      if (scope.isCurrent()) this.disable();
-      return { ok: false, reason: e instanceof Error ? e.message : String(e), scope };
+      // Read before `disable`. A NEWER enable began while this one was still
+      // waiting on the server: its late failure says nothing about the session
+      // running now, so the store must neither turn sync off for it nor run
+      // the enable again (which would tear that session down).
+      const superseded = attempt !== this.enableAttempt;
+      // Sync was turned off meanwhile (sign-out, a server switch, leaving the
+      // vault) and nothing replaced it: this is a plain failure the store
+      // records as "off", but nothing of this attempt is left to tear down and
+      // it must not come back by itself.
+      const current = scope.isCurrent();
+      if (current) this.disable();
+      // A passing failure ("server busy", a restart, a timeout) is run again by
+      // the store; anything else stays off until the user acts (enableRetry.ts).
+      return {
+        ok: false,
+        reason: e instanceof Error ? e.message : String(e),
+        scope,
+        retryable: current && isTransientEnableFailure(e),
+        superseded,
+      };
     }
   }
 
@@ -8201,6 +8290,7 @@ export class SyncManager implements InboundHost {
     this.loggedPhase = null;
     // Timers first: a timer that fires after we've cleared the state below would
     // still see a live `registry`/`attachments` and act on the wrong vault.
+    this.clearPullRetry();
     if (this.registryPullTimer) {
       clearTimeout(this.registryPullTimer);
       this.registryPullTimer = null;
@@ -8260,6 +8350,7 @@ export class SyncManager implements InboundHost {
     this.closedChangesChecked = false;
     this.closedChangesNotice = false;
     this.closedEditsScanned = false;
+    this.localBatchFailedRounds = 0;
     this.settleLocalDrainWaiters();
     this.emitStructureNotice();
     // The next vault starts un-live: its own reconcile + channel decide.
@@ -8537,6 +8628,11 @@ export class SyncManager implements InboundHost {
   private handleVaultPresence(peer: VaultPeer): void {
     // Never show ourselves in the sidebar — you know where you are.
     if (this.presence && peer.userId === this.presence.id) return;
+    // A frame that changes nothing (a reconnect's re-announce, a presence
+    // round, a member joining) used to hand the sidebar a fresh roster, and
+    // every row of the tree re-rendered for it.
+    const prev = this.vaultPresence.get(peer.userId);
+    if (peer.docId === null ? !prev : prev && samePeer(prev, peer)) return;
     if (peer.docId === null) this.vaultPresence.delete(peer.userId);
     else this.vaultPresence.set(peer.userId, peer);
     this.onVaultPresence?.([...this.vaultPresence.values()]);
@@ -8818,8 +8914,15 @@ export class SyncManager implements InboundHost {
           return;
         }
         this.handleRegistryChanged("registry-frame");
-        this.notifyActivityChanged(scope);
-        vaultKeysNudge(); // a teammate may be waiting for the vault key
+        // No Activity refetch here: its listings (shrink events, paused sync,
+        // invitation dates) do not move with a create, rename, move or delete,
+        // and the server sends its own `activity` frame when they do. Before,
+        // every structural change cost every member's app three requests, one
+        // of them rebuilding the vault's readable set (the Trash it was for is
+        // gone).
+        // A teammate may be waiting for the vault key. Throttled: every
+        // structural change in a busy vault used to cost each app four requests.
+        vaultKeysFrameNudge();
         // An open person Access tab re-reads its tree (a teammate's new file
         // or folder, an MCP create).
         markAccessTreeStale();

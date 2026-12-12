@@ -65,6 +65,7 @@
 // back to the legacy `POST /api/vaults/:id/blobs` and remembers, so exactly one
 // upload pays for the probe.
 
+import { VersionedMap } from "../versionedMap";
 import { isHiddenName } from "../syncRules/folders";
 import { UnmaterializablePaths } from "./windowsPaths";
 import { announceAttachmentArrived } from "../attachmentArrivals";
@@ -106,6 +107,8 @@ export interface LocalAttachment {
  * quiet period.
  */
 export const UPLOAD_QUIET_MS = 3_000;
+/** At most one sidebar file-dot update per this many ms during a pass. */
+export const FILE_STATES_GAP_MS = 100;
 /** How many extra passes one failed offline-rename move may ask for. */
 const MOVE_RETRY_MAX = 3;
 /** How soon a pass held back by a failed deleted-files listing asks again. */
@@ -1618,15 +1621,51 @@ export class AttachmentSync {
   /** Tree binaries on this disk the server does not hold and no pass will
    *  send: never synced (an empty file on an older server, a rule's leftovers)
    *  or kept after access ended. The sidebar flags them Local, never green. */
-  private localOnlyFiles = new Map<string, "unsynced" | "kept">();
+  private localOnlyFiles = new VersionedMap<string, "unsynced" | "kept">();
 
   /** See {@link localOnlyFiles}: each path with why it is local. */
   localOnlyPaths(): Array<[path: string, why: "unsynced" | "kept"]> {
     return [...this.localOnlyFiles];
   }
 
-  /** Hand the current map to the UI. One emission, whole map. */
-  private publishFileStates(): void {
+  /** Changes whenever {@link localOnlyPaths} may answer differently. */
+  localOnlyVersion(): number {
+    return this.localOnlyFiles.version;
+  }
+
+  /** A trailing publish owed during a pass (see {@link publishFileStates}). */
+  private fileStatesTimer: ReturnType<typeof setTimeout> | null = null;
+  private fileStatesAt = 0;
+
+  /**
+   * Hand the current map to the UI. One emission, whole map.
+   *
+   * During a pass at most one every {@link FILE_STATES_GAP_MS}, and once more
+   * when the pass ends (`now` and the end of {@link reconcile}): each transfer
+   * moves its file twice (syncing, then synced), and every emission copies the
+   * map and has the sidebar re-credit every note and file up its folders, so a
+   * pass over many small files repainted the tree tens of times a second.
+   */
+  private publishFileStates(now = false): void {
+    const since = Date.now() - this.fileStatesAt;
+    if (this.running && !now && since < FILE_STATES_GAP_MS) {
+      // Anything that lasts past the gap still shows (a transfer you can watch
+      // goes queued → syncing → synced); only states over within it are merged.
+      this.fileStatesTimer ??= this.setTimeoutImpl(() => {
+        this.fileStatesTimer = null;
+        this.emitFileStates();
+      }, FILE_STATES_GAP_MS - since);
+      return;
+    }
+    if (this.fileStatesTimer) {
+      this.clearTimeoutImpl(this.fileStatesTimer);
+      this.fileStatesTimer = null;
+    }
+    this.emitFileStates();
+  }
+
+  private emitFileStates(): void {
+    this.fileStatesAt = Date.now();
     this.deps.onFileStates?.(Object.fromEntries(this.fileStates));
   }
 
@@ -1714,6 +1753,8 @@ export class AttachmentSync {
       } while (this.rerun && this.current());
     } finally {
       this.running = false;
+      // The dots as the pass left them, at once (a throttled one is owed).
+      if (this.fileStatesTimer) this.publishFileStates(true);
     }
     if (this.transientFailed) this.retryTransient();
     else this.transientStreak = 0;
@@ -2191,7 +2232,7 @@ export class AttachmentSync {
         if (b.relPath && b.sha256) held.add(`${pathKey(b.relPath)}\0${b.sha256}`);
       }
       this.fileStates = new Map<string, DocSyncState>();
-      this.localOnlyFiles = new Map<string, "unsynced" | "kept">();
+      this.localOnlyFiles = new VersionedMap<string, "unsynced" | "kept">();
       for (const a of local) {
         if (isUnderAttachments(a.relPath)) continue;
         if (this.unreadable.has(pathKey(a.relPath))) {
@@ -2378,6 +2419,10 @@ export class AttachmentSync {
           }
           // Transient (offline, a 5xx). It stays `syncing`: the next pass runs it
           // again, and `error` is reserved for a refusal retrying cannot fix.
+          // That next pass is asked for here, like a failed download's: before,
+          // nothing asked, so files whose upload failed on the network stayed
+          // off the server until some other file changed.
+          if (failed === null || failed >= 500 || failed === 408 || failed === 429) this.transientFailed = true;
           console.error("[attachments] upload failed", a.relPath, e);
         }
       },
@@ -3116,7 +3161,7 @@ export class AttachmentSync {
     if (!this.attachmentSyncBlocked) {
       this.attachmentSyncBlocked = true;
       this.fileStates.clear();
-      this.publishFileStates();
+      this.publishFileStates(true);
       this.deps.onEntitlementBlocked?.(true);
       if (announce) {
         this.deps.notify?.(
@@ -3775,9 +3820,9 @@ export class AttachmentSync {
     // The dots belong to the vault this mirror was built for. A stopped mirror
     // has nothing to say about them — and the paths it was holding are about to
     // mean a different vault's files.
-    if (this.fileStates.size > 0) {
+    if (this.fileStates.size > 0 || this.fileStatesTimer) {
       this.fileStates = new Map();
-      this.publishFileStates();
+      this.publishFileStates(true);
     }
   }
 

@@ -719,6 +719,19 @@ export const LIST_NOTES_MAX_PAGE = 5000;
  * query, thousands of queries for one cheap call.
  */
 export const LIST_NOTES_SCAN_CHUNK = 1000;
+/**
+ * An unpaged list_notes is read and resolved this many notes at a time (the
+ * answer is the same), and refused past {@link LIST_NOTES_UNPAGED_MAX} notes,
+ * since the whole list, its access answers and the JSON grow with the vault.
+ */
+export const LIST_NOTES_UNPAGED_MAX = 100_000;
+let unpagedChunk = 5000;
+let unpagedMax = LIST_NOTES_UNPAGED_MAX;
+/** Tests only: smaller chunks and bound. */
+export function setUnpagedListBoundsForTests(chunk: number, max: number): void {
+  unpagedChunk = chunk;
+  unpagedMax = max;
+}
 
 export interface ListedNote {
   docId: string;
@@ -773,6 +786,7 @@ export async function listNotes(
     pageSize = Math.min(raw, LIST_NOTES_MAX_PAGE);
   }
   let after = opts.cursor !== undefined ? decodeNotesCursor(opts.cursor) : null;
+  const firstAfter = after;
 
   // effectivePermission honours role AND locks, and never returns 'none' for an
   // admin — so this both filters (members see only what's shared) and reports an
@@ -783,6 +797,30 @@ export async function listNotes(
   // of ~8 queries per note (#263). See `permissions/resolver.ts ResolverCache`.
   // A paged call only prefetches its own page, not the whole vault.
   const resolverCache = createResolverCache();
+  if (!paged) {
+    // Bounded count, same filter: never more than the bound + 1 index entries.
+    const params: unknown[] = [vaultId];
+    let where = "vault_id = $1 AND deleted_at IS NULL";
+    if (folderId !== undefined && folderId !== null) {
+      params.push(folderId);
+      where += ` AND folder_id = $${params.length}`;
+    }
+    if (opts.pathPrefix) {
+      params.push(opts.pathPrefix);
+      where += ` AND left(rel_path, length($${params.length})) = $${params.length}`;
+    }
+    params.push(unpagedMax + 1);
+    const { rows: counted } = await pool.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM (SELECT 1 FROM notes WHERE ${where} LIMIT $${params.length}) x`,
+      params,
+    );
+    if ((counted[0]?.n ?? 0) > unpagedMax) {
+      throw new McpToolError(
+        `This holds more than ${unpagedMax} notes, too many to list at once. Pass limit (up to ${LIST_NOTES_MAX_PAGE}) and follow nextCursor until it is null.`,
+        "too_many_to_list",
+      );
+    }
+  }
   for (;;) {
     const params: unknown[] = [vaultId];
     let where = "vault_id = $1 AND deleted_at IS NULL";
@@ -800,8 +838,12 @@ export async function listNotes(
     }
     // Paged: fetch one past what the page still needs, so a full page knows
     // whether a readable note follows it.
-    const want = paged ? Math.max(pageSize - out.length + 1, LIST_NOTES_SCAN_CHUNK) : 0;
-    if (paged) params.push(want);
+    // The first chunk is just the page (+1): most callers read everything they
+    // list, and resolving 1000 notes for a page of 200 was wasted work.
+    // Hidden notes that keep a page
+    // short make later chunks the full scan size.
+    const want = paged ? Math.max(pageSize - out.length + 1, after === firstAfter ? 0 : LIST_NOTES_SCAN_CHUNK) : unpagedChunk;
+    params.push(want);
     const { rows } = await pool.query<{
       id: string;
       folder_id: string | null;
@@ -810,7 +852,7 @@ export async function listNotes(
       updated_at: string;
     }>(
       `SELECT id, folder_id, title, rel_path, updated_at
-         FROM notes WHERE ${where} ORDER BY rel_path, id${paged ? ` LIMIT $${params.length}` : ""}`,
+         FROM notes WHERE ${where} ORDER BY rel_path, id LIMIT $${params.length}`,
       params,
     );
     await resolverCache.prefetch(pool, rows.map((r) => r.id));
@@ -832,8 +874,7 @@ export async function listNotes(
         updatedAt: r.updated_at,
       });
     }
-    if (!paged) return out;
-    if (rows.length < want) return { results: out, nextCursor: null };
+    if (rows.length < want) return paged ? { results: out, nextCursor: null } : out;
     // The chunk was full but hidden notes kept the page short: read on.
     const tail = rows[rows.length - 1]!;
     after = [tail.rel_path, tail.id];
@@ -1528,9 +1569,11 @@ export async function searchNotes(
   const started = Date.now();
   const crypto = await vaultCrypto(ctx.auth, vaultId);
   const keyMs = Date.now() - started;
-  const readable = await listReadableDocsInVault(ctx.auth.userId, vaultId);
-  const readableMs = Date.now() - started - keyMs;
+  // A reader of the whole vault is searched by vault alone (everyLiveDoc), so
+  // its readable list (every id of the vault) is never built.
   const wholeVault = await readsWholeVault(pool, ctx.auth.userId, vaultId);
+  const readable = wholeVault ? [] : await listReadableDocsInVault(ctx.auth.userId, vaultId);
+  const readableMs = Date.now() - started - keyMs;
   const stats = newSearchStats();
   const beforeScore = Date.now();
   try {
@@ -1542,6 +1585,7 @@ export async function searchNotes(
         readableDocIds: readable,
         includeFiles,
         vaultWideReader: wholeVault,
+        everyLiveDoc: wholeVault,
         crypto,
         stats,
       }),
@@ -1552,7 +1596,7 @@ export async function searchNotes(
     if (Date.now() - started > SLOW_SEARCH_MS) {
       console.warn(
         `[mcp] search_notes timing vault=${vaultId} keyed=${!!crypto} files=${includeFiles} keyMs=${keyMs} readableMs=${readableMs} ` +
-          `wholeVaultMs=${beforeScore - started - keyMs - readableMs} scoreMs=${Date.now() - beforeScore} candidates=${stats.candidates} ` +
+          `otherMs=${beforeScore - started - keyMs - readableMs} scoreMs=${Date.now() - beforeScore} candidates=${stats.candidates} ` +
           `fromPages=${stats.fromPages} fromRows=${stats.fromRows} bodyFetches=${stats.bodyFetches} pagesMs=${stats.pagesMs} ` +
           `notesMs=${stats.notesMs} filesMs=${stats.filesMs}`,
       );

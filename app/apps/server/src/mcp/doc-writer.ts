@@ -159,6 +159,8 @@ export interface DocWriter {
    * "empty note" is how a checkpoint ends up bulldozing real text with "".
    */
   peekContent(vaultId: string, docId: string, crypto?: DocCrypto): Promise<string | null>;
+  /** Whether the doc is open in this process (its text may be ahead of its stored rows). */
+  isLive?(vaultId: string, docId: string): boolean;
 }
 
 export function createDocWriter(
@@ -325,5 +327,7 @@ export function createDocWriter(
     readContent: async (vaultId, docId, crypto) => (await peekContent(vaultId, docId, crypto)) ?? "",
 
     peekContent,
+
+    isLive: (vaultId, docId) => server.hocuspocus.documents.has(formatDocName(vaultId, docId)),
   };
 }

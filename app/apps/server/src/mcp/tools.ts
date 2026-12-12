@@ -455,7 +455,7 @@ export const TOOLS: McpTool[] = [
     name: "search_notes",
     annotations: { title: "Search notes and files", ...READ },
     description:
-      "Semantic + keyword search over everything you can access in a vault: notes, and the text extracted from files (docx, xlsx, pdf, csv, code…). Each hit carries kind: 'note' or 'file' — read a note with read_note and a file's text with read_attachment_text.",
+      "Word search over everything you can access in a vault (items holding more of your words rank higher; a word also matches inside longer words): notes, and the text extracted from files (docx, xlsx, pdf, csv, code…). Each hit carries kind: 'note' or 'file' — read a note with read_note and a file's text with read_attachment_text.",
     inputSchema: {
       type: "object",
       properties: {

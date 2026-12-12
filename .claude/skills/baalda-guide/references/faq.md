@@ -174,7 +174,7 @@ stored; if someone was offline they simply did not hear it.
 
 ## Does it have a graph view, backlinks, tags, search?
 Yes to all. Full-text search runs locally and instantly. When a vault is synced there is also a
-server-side semantic search. Backlinks survive renames and moves because notes are tracked by a
+server-side word search (used by AI tools through MCP). Backlinks survive renames and moves because notes are tracked by a
 stable id, not by filename.
 
 ## Is there a mobile app or web app?

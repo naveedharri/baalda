@@ -8,7 +8,7 @@
 // ZERO DATA LOSS — the rules this file never breaks:
 //   · Runs for a vault only when it is keyed, its backfill is complete AND a
 //     fresh `encryptionStatus` count says every sealable row has its sealed
-//     copy, and `VAULT_PLAINTEXT_RETENTION_DAYS` (default 30) have passed since
+//     copy, and `VAULT_PLAINTEXT_RETENTION_DAYS` (default 7) have passed since
 //     that completion. Any late plaintext resets the backfill's completion, so
 //     the clock starts over.
 //   · Per row: open the sealed copy with the held key and compare it BYTE FOR
@@ -72,11 +72,23 @@ export const NULL_OUT_THROTTLE_MS = 50;
 const MISMATCH_IDS_LOGGED = 10;
 /** A finished pass is repeated at most this often per vault. */
 export const NULL_OUT_RECHECK_MS = 60 * 60_000;
-export const DEFAULT_RETENTION_DAYS = 30;
+/** While the retention period runs, the plaintext count runs at most this often. */
+export const NULL_OUT_WAITING_COUNT_MS = 24 * 60 * 60_000;
+/** Shortened from 30 on 2026-12-09: the per-row check already proves each sealed copy; a week is left to catch anything else. */
+export const DEFAULT_RETENTION_DAYS = 7;
+/**
+ * The plaintext and sealable-row counts are full scans of a vault's rows: on a
+ * vault of tens of thousands of notes they take 20-45 s, past the pool's 15 s
+ * statement limit, so they run on their own connection with the same limit as
+ * the backfill's recount (before, the biggest vault's clean-up timed out every
+ * hour and never started). A literal, not an import: backfill.ts imports this
+ * module, and the cycle would read the value before it is set.
+ */
+export const NULL_OUT_COUNT_TIMEOUT_MS = 120_000;
 
 /**
  * `VAULT_PLAINTEXT_RETENTION_DAYS`: days between a verified-complete backfill
- * and the null-out. Default 30; 0 allowed (tests, staging). Anything that is
+ * and the null-out. Default 7; 0 allowed (tests, staging). Anything that is
  * not a non-negative number falls back to the default (the safe direction).
  */
 export function plaintextRetentionMs(): number {
@@ -406,7 +418,28 @@ export interface PlaintextStatus {
 }
 
 /** Rows still holding plaintext content, sealed copy or not. */
-export async function plaintextStatus(vaultId: string, db: Queryable = defaultPool): Promise<PlaintextStatus> {
+export async function plaintextStatus(
+  vaultId: string,
+  db: Queryable = defaultPool,
+  timeoutMs?: number,
+): Promise<PlaintextStatus> {
+  // A longer limit than the pool's needs its own connection and transaction.
+  const client = timeoutMs && "connect" in db ? await (db as ClientSource).connect() : null;
+  try {
+    if (client) {
+      await client.query("BEGIN");
+      await client.query(`SET LOCAL statement_timeout = ${Math.floor(timeoutMs!)}`);
+    }
+    return await countPlaintext(vaultId, client ?? db);
+  } finally {
+    if (client) {
+      await client.query("ROLLBACK").catch(() => {});
+      client.release();
+    }
+  }
+}
+
+async function countPlaintext(vaultId: string, db: Queryable): Promise<PlaintextStatus> {
   const { rows } = await db.query<Record<string, string>>(
     `SELECT
        (SELECT count(*) FROM doc_updates WHERE doc_id IN ${VAULT_DOCS} AND update IS NOT NULL) AS doc_updates,
@@ -437,6 +470,8 @@ interface NullOutState {
   passedAt?: string;
   /** ISO time the gate last counted (plaintext + sealable rows). */
   checkedAt?: string;
+  /** ISO time the plaintext rows were last counted (daily while retention runs). */
+  plainCountedAt?: string;
   mismatches?: number;
 }
 
@@ -495,8 +530,8 @@ async function saveOwn(
  * call: one counting query. A vault keyed from creation reaches `sealed` on its
  * first run, with no retention wait (it never had plaintext).
  */
-export async function recordPlaintextStatus(vaultId: string, db: Queryable = defaultPool): Promise<number> {
-  const status = await plaintextStatus(vaultId, db);
+export async function recordPlaintextStatus(vaultId: string, db: Queryable = defaultPool, timeoutMs?: number): Promise<number> {
+  const status = await plaintextStatus(vaultId, db, timeoutMs);
   if (status.total === 0) {
     await saveOwn(vaultId, { plaintextRemaining: 0, sealedAt: new Date().toISOString() }, db, "sealed");
   } else {
@@ -541,15 +576,24 @@ export async function nullOutVault(vaultId: string, opts: NullOutOptions = {}): 
     const recent = (iso: string | undefined) => !!iso && now() - Date.parse(iso) < NULL_OUT_RECHECK_MS;
     if (!opts.force && !midPass && recent(nullOut.checkedAt)) return "remaining";
     nullOut.checkedAt = new Date(now()).toISOString();
+    const completed = Date.parse(state.cursors.completedAt ?? "");
+    const retained = Number.isFinite(completed) && now() - completed >= plaintextRetentionMs();
+    // Still inside the retention period: the plaintext count below (a full
+    // count per table) can only answer "sealed" for a vault keyed from creation,
+    // so while waiting it runs once a day, not every hour.
+    if (!opts.force && !midPass && !retained && nullOut.plainCountedAt && now() - Date.parse(nullOut.plainCountedAt) < NULL_OUT_WAITING_COUNT_MS) {
+      await saveOwn(vaultId, { nullOut }, db);
+      return "waiting";
+    }
+    nullOut.plainCountedAt = new Date(now()).toISOString();
     await saveOwn(vaultId, { nullOut }, db);
     // Nothing plaintext at all (a vault keyed from creation): sealed now.
-    if ((await recordPlaintextStatus(vaultId, db)) === 0) return "sealed";
+    if ((await recordPlaintextStatus(vaultId, db, NULL_OUT_COUNT_TIMEOUT_MS)) === 0) return "sealed";
 
-    const completed = Date.parse(state.cursors.completedAt ?? "");
-    if (!Number.isFinite(completed) || now() - completed < plaintextRetentionMs()) return "waiting";
+    if (!retained) return "waiting";
     if (!opts.force && !midPass && recent(nullOut.passedAt)) return "remaining";
     // The backfill's completion is a cached verdict: count again before trusting it.
-    if ((await encryptionStatus(vaultId, db)).total !== 0) return "waiting";
+    if ((await encryptionStatus(vaultId, db, NULL_OUT_COUNT_TIMEOUT_MS)).total !== 0) return "waiting";
     if (nullOut.passedAt) nullOut.tables = {};
     nullOut.passedAt = undefined;
 
@@ -590,7 +634,7 @@ export async function nullOutVault(vaultId: string, opts: NullOutOptions = {}): 
     if (counts.mismatch > 0) {
       console.warn(`[null-out] vault ${vaultId}: ${counts.mismatch} rows kept (sealed copy differs from plaintext)`);
     }
-    return (await recordPlaintextStatus(vaultId, db)) === 0 ? "sealed" : "remaining";
+    return (await recordPlaintextStatus(vaultId, db, NULL_OUT_COUNT_TIMEOUT_MS)) === 0 ? "sealed" : "remaining";
   } finally {
     if (locked) {
       await lockClient.query("SELECT pg_advisory_unlock(hashtextextended($1, 0))", [lockKey]).catch(() => {});

@@ -142,10 +142,3 @@ export async function flushRefWindowRefreshes(): Promise<void> {
   while (running) await running;
 }
 
-/** At startup: every vault with a note not yet excerpted (migration 063 backfill). */
-export async function backfillRefWindows(db: Queryable = defaultPool): Promise<void> {
-  const { rows } = await db.query<{ vault_id: string }>(
-    "SELECT DISTINCT vault_id FROM note_index WHERE ref_heads IS NULL",
-  );
-  for (const r of rows) scheduleRefWindowRefresh(r.vault_id);
-}

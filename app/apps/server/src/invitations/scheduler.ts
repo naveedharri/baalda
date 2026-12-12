@@ -3,11 +3,12 @@ import { sweepInvitationsOnce } from "./sweep.js";
 import { sweepInvitationKeys } from "../members/invitation-keys.js";
 
 /**
- * Every 15 minutes: two claim queries over the (small) pending-invitation set.
- * A reminder lands within a quarter hour of the 24-hour mark and an expiry
- * notice within a quarter hour of the expiry; neither needs to be sooner.
+ * Hourly: two claim queries over the (small) pending-invitation set. A
+ * reminder lands within an hour of the 24-hour mark and an expiry notice
+ * within an hour of the expiry; neither needs to be sooner (both look back
+ * further than that, so a late or missed run only delays them).
  */
-export const INVITATION_SWEEP_TICK_MS = 15 * 60 * 1000;
+export const INVITATION_SWEEP_TICK_MS = 60 * 60 * 1000;
 
 let timer: ReturnType<typeof setInterval> | null = null;
 

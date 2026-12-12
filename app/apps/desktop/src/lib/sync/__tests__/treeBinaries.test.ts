@@ -973,3 +973,16 @@ describe("a downloaded tree binary", () => {
     ]);
   });
 });
+
+describe("the sidebar's file dots during a pass", () => {
+  it("are handed over a few times per pass, not twice per file, and end the same", async () => {
+    const files = Array.from({ length: 40 }, (_, i) => ({ relPath: `Team/pic-${String(i).padStart(2, "0")}.png` }));
+    const states: Array<Record<string, string>> = [];
+    const { sync } = makeVault(files, { onFileStates: (s) => states.push({ ...s }) });
+    await sync.reconcile();
+    expect(states.length).toBeLessThanOrEqual(3);
+    const last = states[states.length - 1];
+    expect(Object.keys(last).sort()).toEqual(files.map((f) => f.relPath));
+    expect(new Set(Object.values(last))).toEqual(new Set(["synced"]));
+  });
+});

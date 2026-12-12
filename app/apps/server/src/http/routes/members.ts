@@ -10,6 +10,7 @@ import { invitationEmail } from "../../email/templates.js";
 import { orgRole } from "../../permissions/lookup.js";
 import { createResolverCache, loadAccessIndex } from "../../permissions/resolver.js";
 import { listReadableDocsInVault, listVisibleFolders } from "../../permissions/vault-docs.js";
+import { bumpVaultSetGeneration } from "../../permissions/set-builds.js";
 import { canManageMemberAccess, type AccessChangeDeps } from "../../permissions/access-management.js";
 import { summarizeAccess, type SummaryMode } from "../../permissions/access-summary.js";
 import { invitationState, loadInvitation } from "../../registry/invitations.js";
@@ -22,6 +23,7 @@ import { vaultOrg } from "../../permissions/lookup.js";
 import { parseInviteVaultKeys, storeInvitationWrap } from "../../members/invitation-keys.js";
 import { GroupError, groupsByUser, rememberInvitationGroups, validGroupIds } from "../../groups/service.js";
 import { isUndeliverableEmail } from "../../agents/address.js";
+import { flushMcpTokenUsage } from "../../mcp/tokens.js";
 
 /**
  * The Members & access page.
@@ -93,6 +95,7 @@ memberRoutes.get("/orgs/:orgId/members/overview", async (c) => {
   if (!role) return c.json({ error: "You are not a member of this vault" }, 403);
   const canManage = role === "owner" || role === "admin";
 
+  await flushMcpTokenUsage(pool);
   const [members, invitations] = await Promise.all([
     pool.query<{
       user_id: string;
@@ -723,6 +726,11 @@ export function createMemberShareRoutes(deps: AccessChangeDeps = {}) {
 
     let disconnectedDocs = 0;
     if (removed > 0) {
+      // Before reading what they can still open: a readable set someone began
+      // building before the commit (their own app listing the vault) must not
+      // be joined for the "after" answer, or the notes they just lost look
+      // still readable and their open connections are left alone.
+      for (const v of vaults) bumpVaultSetGeneration(v.id);
       for (const v of vaults) {
         const after = await listReadableDocsInVault(targetId, v.id);
         for (const docId of before.get(v.id) ?? []) {

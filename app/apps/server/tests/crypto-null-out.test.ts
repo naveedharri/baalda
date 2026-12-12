@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomBytes } from "node:crypto";
+import pg from "pg";
 import * as Y from "yjs";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pool } from "../src/db/pool.js";
@@ -8,7 +9,7 @@ import { makeVkCheck } from "../src/crypto/vk-check.js";
 import { vaultKeyCache } from "../src/crypto/key-cache.js";
 import { openDocBytes, sealDocBytes, type DocCrypto } from "../src/crypto/doc-crypto.js";
 import { backfillVault, encryptionStatus } from "../src/crypto/backfill.js";
-import {
+import { plaintextRetentionMs,
   encryptionProgress,
   nullOutHooks,
   nullOutVault,
@@ -358,6 +359,49 @@ describe("plaintext null-out + converting compaction (W3)", () => {
     expect(rows[0].snapshot_enc).toBeNull();
   });
 
+  it("while the retention period runs, the plaintext count runs once a day, not every hour", async () => {
+    const { vaultId } = await plaintextVault(2);
+    await keyVault(vaultId);
+    expect(await backfillVault(vaultId, FAST)).toBe("complete");
+    vi.stubEnv("VAULT_PLAINTEXT_RETENTION_DAYS", "30");
+    const hour = 60 * 60_000;
+    const t0 = Date.now();
+    // Every query, through the pool or on a connection of its own (the count's).
+    const spy = vi.spyOn(pg.Client.prototype, "query");
+    const counts = () => spy.mock.calls.filter(([sql]) => typeof sql === "string" && sql.includes("vector IS NOT NULL OR search_tokens IS NOT NULL OR ref_text")).length;
+    const run = (at: number) => nullOutVault(vaultId, { throttleMs: 0, now: () => at });
+    expect(await run(t0)).toBe("waiting");
+    expect(counts()).toBe(1);
+    // Hourly ticks for most of a day: no new count.
+    for (let h = 1; h < 24; h++) expect(await run(t0 + h * hour + 1)).toBe("waiting");
+    expect(counts()).toBe(1);
+    // A day on: counted again.
+    expect(await run(t0 + 24 * hour + 2)).toBe("waiting");
+    expect(counts()).toBe(2);
+    spy.mockRestore();
+  });
+
+  it("a vault whose counts outlast the pool's statement limit still clears (they run under a longer limit)", async () => {
+    const { vaultId, docIds, blobId } = await plaintextVault(2);
+    const c = await keyVault(vaultId);
+    expect(await backfillVault(vaultId, FAST)).toBe("complete");
+    const before = await reads(vaultId, docIds, blobId, c);
+    // The pool answers like a short statement limit on a big vault: every
+    // whole-vault count it is asked runs out of time. A count on a connection
+    // of its own (its own, longer limit) is answered.
+    const timedOut = () => Object.assign(new Error("canceling statement due to statement timeout"), { code: "57014" });
+    const isCount = (sql: unknown) => typeof sql === "string" && /\(SELECT count\(\*\) FROM doc_updates/.test(sql);
+    let refused = 0;
+    const db = {
+      query: (sql: string, params?: unknown[]) => (isCount(sql) ? (refused++, Promise.reject(timedOut())) : pool.query(sql, params)),
+      connect: () => pool.connect(),
+    };
+    expect(await nullOutVault(vaultId, { ...RUN, db: db as never })).toBe("sealed");
+    expect(refused).toBe(0);
+    expect((await plaintextStatus(vaultId)).total).toBe(0);
+    expect(await reads(vaultId, docIds, blobId, c)).toEqual(before);
+  });
+
   it("a vault keyed from creation is sealed at once", async () => {
     const orgId = await seedOrg("Fresh", `fresh-${Date.now()}`);
     const vaultId = await seedVault(orgId);
@@ -368,5 +412,25 @@ describe("plaintext null-out + converting compaction (W3)", () => {
     expect(await nullOutVault(vaultId, RUN)).toBe("sealed");
     expect(await encryptionProgress(vaultId)).toEqual({ fullyEncrypted: true, plaintextRemaining: 0 });
     doc.destroy();
+  });
+});
+
+
+describe("how long the old copies wait", () => {
+  afterEach(() => vi.unstubAllEnvs());
+  const DAY = 24 * 60 * 60_000;
+  it("waits 7 days by default and for anything that is not a number of days", () => {
+    vi.stubEnv("VAULT_PLAINTEXT_RETENTION_DAYS", "");
+    expect(plaintextRetentionMs()).toBe(7 * DAY);
+    vi.stubEnv("VAULT_PLAINTEXT_RETENTION_DAYS", "soon");
+    expect(plaintextRetentionMs()).toBe(7 * DAY);
+    vi.stubEnv("VAULT_PLAINTEXT_RETENTION_DAYS", "-1");
+    expect(plaintextRetentionMs()).toBe(7 * DAY);
+  });
+  it("takes a set number of days, 0 included", () => {
+    vi.stubEnv("VAULT_PLAINTEXT_RETENTION_DAYS", "0");
+    expect(plaintextRetentionMs()).toBe(0);
+    vi.stubEnv("VAULT_PLAINTEXT_RETENTION_DAYS", "30");
+    expect(plaintextRetentionMs()).toBe(30 * DAY);
   });
 });
