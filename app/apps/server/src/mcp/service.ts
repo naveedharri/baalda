@@ -122,11 +122,8 @@ async function vaultCrypto(auth: McpAuth, vaultId: string): Promise<DocCrypto | 
   if (!vaultKeysEnabled()) return undefined;
   let state = await loadVkCheck(vaultId);
   if (!state) {
-    // Not keyed yet: once the server keys vaults itself, an AI tool's use keys
-    // it too (like an app's), so a vault used only through a connector does
-    // not stay unencrypted. Keyed BEFORE this call goes on, so its write is
-    // sealed at once; started beside it, the write raced the keying and was
-    // refused key_required. Not allowed or refused: unkeyed, as before.
+    // Not keyed yet: keyed first (when the server may), so this call's
+    // write is sealed at once. Otherwise unkeyed, as before.
     await keyVaultNow(vaultId);
     state = await loadVkCheck(vaultId);
     if (!state) return undefined;

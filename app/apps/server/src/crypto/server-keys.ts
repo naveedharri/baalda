@@ -414,7 +414,15 @@ export async function keyVaultOnServer(vaultId: string, db: ClientSource = defau
     );
     await client.query("DELETE FROM vault_pending_keys WHERE vault_id = $1", [vaultId]);
     await client.query("DELETE FROM vault_pending_key_shares WHERE vault_id = $1", [vaultId]);
+    // From the first vault keyed here, the client-held protocol is over for
+    // good, recorded with the key.
+    await client.query(
+      "INSERT INTO server_secrets (name, value) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING",
+      [RETIRED_NAME, Buffer.from("1")],
+    );
     await client.query("COMMIT");
+    retired = true;
+    lacking = { at: Date.now(), value: false };
     // Seal the older rows and index from now on (the acquire event books it).
     vaultKeyCache.holdForRequest(vaultId, vk, 1);
     return "keyed";

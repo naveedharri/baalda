@@ -43,7 +43,7 @@ import { completeConsent, consentNeedsDesktop } from "../src/mcp/oauth-consent.j
 import { keysForMint } from "../src/mcp/token-keys.js";
 import { createMcpToken } from "../src/mcp/tokens.js";
 import { createDocWriter } from "../src/mcp/doc-writer.js";
-import { loadDocState } from "../src/yjs/persistence.js";
+import { appendUpdate, loadDocState } from "../src/yjs/persistence.js";
 import { VAULT_KEYS_MIN_DESKTOP } from "../src/http/client-version.js";
 import { testAppDeps } from "./helpers/app.js";
 import { resetDb } from "./helpers/db.js";
@@ -634,6 +634,55 @@ describe("server-held vault keys", () => {
     }
     expect(rows.rows[0].plain).toBe(0);
     expect(rows.rows[0].sealed).toBeGreaterThan(0);
+  });
+
+  it("once the server keyed a vault itself, the old key steps never come back, even after CLIENT_HELD_VAULT_KEYS=off is unset", async () => {
+    const lacks = await setup({ keyed: true }); // a vault whose key only computers hold
+    const plain = await setup({ keyed: false });
+    await refreshKeyCoverage(pool);
+    expect(clientHeldKeysAdvertised(pool)).toBe(true);
+    process.env.CLIENT_HELD_VAULT_KEYS = "off";
+    try {
+      expect(clientHeldKeysAdvertised(pool)).toBe(false);
+      expect(await keyVaultOnServer(plain.vaultId, pool)).toBe("keyed");
+    } finally {
+      delete process.env.CLIENT_HELD_VAULT_KEYS;
+    }
+    // A restart (memory gone) with the setting removed: still over.
+    resetServerKeysForTests();
+    await refreshKeyCoverage(pool);
+    expect(clientHeldKeysAdvertised(pool)).toBe(false);
+    expect(lacks.vaultId).toBeTruthy();
+  });
+
+  it("a write that looked before the server keyed the vault is sealed with the server's copy, never refused", async () => {
+    // Keyed with a server copy (e.g. by another server process between this
+    // writer's look and its write): the write goes in sealed.
+    const v = await setup({ keyed: false });
+    const docId = await seedNote(v.vaultId, null, "race.md", v.owner.userId);
+    await refreshKeyCoverage(pool);
+    expect(clientHeldKeysAdvertised(pool)).toBe(false);
+    expect(await keyVaultOnServer(v.vaultId, pool)).toBe("keyed");
+    const doc = new Y.Doc();
+    doc.getText("content").insert(0, "written while the keying committed");
+    await appendUpdate(docId, Y.encodeStateAsUpdate(doc), pool);
+    const r = await pool.query(
+      "SELECT count(*) FILTER (WHERE update IS NOT NULL)::int AS plain, count(*) FILTER (WHERE update_enc IS NOT NULL)::int AS sealed FROM doc_updates WHERE doc_id = $1",
+      [docId],
+    );
+    expect(r.rows[0]).toEqual({ plain: 0, sealed: 1 });
+    const held = await serverVaultKey(v.vaultId, pool);
+    const state = await loadDocState(docId, pool, { vaultId: v.vaultId, key: held!.key, generation: held!.generation });
+    const back = new Y.Doc();
+    Y.applyUpdate(back, state!);
+    expect(back.getText("content").toString()).toBe("written while the keying committed");
+
+    // Keyed with no server copy (a key only computers hold): refused, as before.
+    const other = await setup({ keyed: true });
+    const otherDoc = await seedNote(other.vaultId, null, "kept.md", other.owner.userId);
+    await expect(appendUpdate(otherDoc, Y.encodeStateAsUpdate(doc), pool)).rejects.toThrow();
+    const none = await pool.query("SELECT count(*)::int AS n FROM doc_updates WHERE doc_id = $1", [otherDoc]);
+    expect(none.rows[0].n).toBe(0);
   });
 
   it("an AI connection's consent finishes with the server's copies and no key from the app", async () => {
