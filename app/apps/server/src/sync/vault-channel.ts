@@ -16,6 +16,7 @@ import { kickVaultBackfill } from "../crypto/backfill.js";
 import { vaultKeyCache } from "../crypto/key-cache.js";
 import { CLOSE_KEY_REQUIRED, KEY_REQUIRED_CODE, decodeVk, loadVkCheck } from "../crypto/transport.js";
 import { verifyVk } from "../crypto/vk-check.js";
+import { keyVaultSoon, serverVaultKey } from "../crypto/server-keys.js";
 import type { DocCrypto } from "../crypto/doc-crypto.js";
 import { observeCount } from "../metrics/sync-metrics.js";
 import {
@@ -488,6 +489,13 @@ export class VaultChannel {
     );
   }
 
+  /** Close every connection of `userId` on THIS instance (a computer of theirs was signed out). */
+  reconnectUser(userId: string): number {
+    let n = 0;
+    for (const conn of [...this.connections]) if (conn.reconnectIfUser(userId)) n++;
+    return n;
+  }
+
   /** `userId` is no longer a member of `orgId`, whose note collection is
    *  `vaultId`. Every instance tells that user's connections (cap-gated) and
    *  closes them with `WS_CLOSE_UNAUTHORIZED`; nobody else hears it. */
@@ -887,9 +895,9 @@ class VaultConnection {
 
     // W3: a hello may carry the vault key. Verified against `vk_check`, it is
     // held in the process cache for this connection (background work only);
-    // released in cleanup(). Flag off or no key: exactly today's path.
-    // A keyed vault without a valid key is refused: close 4409, err frame
-    // message `key_required` (the desktop asks a member's device for the key).
+    // released in cleanup(). Without one, the server's own copy is held
+    // instead (server-keys.ts). Only a keyed vault the server has no copy of
+    // is refused: close 4409, err frame message `key_required`.
     if (vaultKeysEnabled()) {
       let state;
       try {
@@ -899,11 +907,16 @@ class VaultConnection {
         return this.fail("key check failed");
       }
       if (this.closed) return;
+      if (!state) keyVaultSoon(this.vaultId);
       if (state) {
-        const vk = decodeVk(hello.vk);
+        let vk = decodeVk(hello.vk);
         try {
           if (!vk || !verifyVk(vk, this.vaultId, state.vkCheck)) {
-            return this.fail(KEY_REQUIRED_CODE, CLOSE_KEY_REQUIRED);
+            // No key, or not this vault's: the server's own copy, if it has one.
+            vk?.fill(0);
+            vk = (await serverVaultKey(this.vaultId, pool, { state, hold: false }))?.key ?? null;
+            if (this.closed) return;
+            if (!vk) return this.fail(KEY_REQUIRED_CODE, CLOSE_KEY_REQUIRED);
           }
           this.releaseKey = vaultKeyCache.acquire(this.vaultId, vk, state.generation);
           // Index notes skipped while no key was held, and seal old rows.
@@ -1897,6 +1910,21 @@ class VaultConnection {
       /* already gone */
     }
     this.cleanup();
+  }
+
+  /**
+   * One of this user's computers was signed out (http/routes/computers.ts):
+   * close so every app reconnects. The signed-out one fails at the token mint
+   * (its session is gone); the others are back at once.
+   */
+  reconnectIfUser(userId: string): boolean {
+    if (this.closed || this.userId !== userId) return false;
+    try {
+      this.ws.close(1012, "signed_out_elsewhere");
+    } catch {
+      /* already gone */
+    }
+    return true;
   }
 
   /** Forward a release hint once this connection has authenticated. */

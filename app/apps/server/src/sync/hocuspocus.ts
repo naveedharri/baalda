@@ -14,6 +14,7 @@ import { vaultKeysEnabled } from "../crypto/config.js";
 import { KeyRequiredError, loadVkCheck, redactToken, splitSyncToken } from "../crypto/transport.js";
 import type { DocCrypto } from "../crypto/doc-crypto.js";
 import { verifyVk } from "../crypto/vk-check.js";
+import { serverVaultKey } from "../crypto/server-keys.js";
 import { syncWsMaxPayload } from "./ws-limits.js";
 
 /**
@@ -345,16 +346,22 @@ export function createSyncServer(
         data.connectionConfig.readOnly = true;
       }
 
-      // W3: a keyed vault needs this socket's own key, checked against
-      // `vk_check` (never the process cache). Unkeyed vault: today's path.
+      // A keyed vault: the key the socket presented (verified against
+      // `vk_check`), else the server's own copy. Unkeyed vault: today's path.
       let vaultKey: Buffer | undefined;
       let vaultKeyGeneration: number | undefined;
       if (keysOn) {
         const state = await loadVkCheck(parsed.vaultId, pool);
         if (state) {
-          if (!vk || !verifyVk(vk, parsed.vaultId, state.vkCheck)) throw new KeyRequiredError();
-          vaultKey = vk;
-          vaultKeyGeneration = state.generation;
+          if (vk && verifyVk(vk, parsed.vaultId, state.vkCheck)) {
+            vaultKey = vk;
+            vaultKeyGeneration = state.generation;
+          } else {
+            const held = await serverVaultKey(parsed.vaultId, pool, { state });
+            if (!held) throw new KeyRequiredError();
+            vaultKey = held.key;
+            vaultKeyGeneration = held.generation;
+          }
         }
       }
 
@@ -533,6 +540,20 @@ export function disconnectDoc(
  * `onAuthenticate` re-admits it read-only for as long as the hold lasts.
  * Returns how many connections were closed.
  */
+/** Close every per-doc socket of `userId` (a computer of theirs was signed out). */
+export function disconnectUserEverywhere(server: Server<SyncContext>, userId: string): number {
+  let closed = 0;
+  for (const doc of server.hocuspocus.documents.values()) {
+    for (const conn of doc.getConnections()) {
+      const ctx = conn.context as Partial<SyncContext> | undefined;
+      if (ctx?.userId !== userId) continue;
+      conn.close();
+      closed++;
+    }
+  }
+  return closed;
+}
+
 export function disconnectUserInVault(
   server: Server<SyncContext>,
   vaultId: string,

@@ -316,12 +316,15 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   can use the same link to set a password. Sign-up sends a confirmation email but it isn't required to
   sign in yet. No two-factor authentication.
 - Session token lives in the operating system keychain, never in a file.
-- Server stores binary sync records, not `.md` files, and synced notes are **encrypted at rest**: each synced vault has its own AES-256 key held only on
-  members' devices, and note text, the search index and version history are stored sealed under it.
-  Not sealed: file and attachment contents, titles, file and folder names and paths, sizes,
-  timestamps, membership and sharing records. It is **not end-to-end encrypted**: the running server
-  uses the key in memory for sync, search, public links and MCP. Baalda keeps no recovery copy of a
-  vault key; an owner can save the key from Vault Settings. Details: `docs/VAULT_KEYS.md`.
+- Server stores binary sync records, not `.md` files, and synced notes are **encrypted at rest**: each synced vault has its own AES-256 key,
+  and note text, the search index and version history are stored sealed under it. The server keeps
+  each vault key locked under one master key kept outside the database (since 2026-12), so there are
+  no key steps: no waiting for a teammate, no approving a computer, no key to save, and AI tools
+  connect without the app. Not sealed: file and attachment contents, titles, file and folder names
+  and paths, sizes, timestamps, membership and sharing records. It is **not end-to-end encrypted**:
+  the running server uses the key for sync, search, public links and MCP. Details: `docs/VAULT_KEYS.md`.
+- **New sign-in notice**: a sign-in on another computer shows a short notice on your other computers
+  and sends one email (it never blocks the sign-in); "Sign it out" ends it at once. Account Settings → Profile → Your computers lists every sign-in.
 - The macOS app is Developer-ID signed and notarized. Auto-updates on every platform are
   verified with Baalda's own signing key.
 - No analytics or tracking in the app. The website (baalda.com) does use analytics: Google Analytics

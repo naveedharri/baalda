@@ -153,8 +153,8 @@ export function createAgentRoutes(deps: OrgDeps): Hono {
       const body = (await c.req.json().catch(() => ({}))) as { name?: unknown };
       const raw = typeof body.name === "string" ? body.name.trim() : "";
       const name = (raw || "Agent key").slice(0, KEY_NAME_MAX);
-      // A keyed vault's key comes from the ADMIN's app (X-Baalda-VK), wrapped
-      // under the new key's own secret (Rule 3), exactly like their own keys.
+      // A key the admin's app presents is wrapped under the new key's own
+      // secret; without one the agent uses the server's copy of the vault key.
       if (vaultKeysEnabled()) {
         const mint = await keysForMint(g.orgId, c.req.header(VK_HEADER), pool);
         vaultKeys = mint.keys;

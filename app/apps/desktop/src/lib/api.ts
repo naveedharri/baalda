@@ -1584,6 +1584,19 @@ function newClientId(): string {
 
 /** Carries the base64 vault key on every content request for a keyed vault. */
 export const VAULT_KEY_HEADER = "X-Baalda-VK";
+
+/** One live sign-in of this account (`GET /api/me/computers`). */
+export interface SignInRow {
+  id: string;
+  /** "a Mac", "a Windows computer", "a computer or app", or a name. */
+  name: string;
+  platform: string | null;
+  signedInAt: string;
+  lastUsedAt: string;
+  thisComputer: boolean;
+  /** A new sign-in this computer (signed in earlier) is asked about. */
+  needsAnswer: boolean;
+}
 /** 409 code for a content request to a keyed vault without a valid key. */
 export const KEY_REQUIRED_CODE = "key_required";
 
@@ -1974,6 +1987,47 @@ export class ApiClient {
     );
     const list = Array.isArray(data) ? data : data?.requests;
     return Array.isArray(list) ? list : [];
+  }
+
+  // ---- Sign-ins ("Your computers", the new sign-in notice) ---------------
+
+  /** Name this app's own sign-in (platform only). Best-effort. */
+  async reportComputer(platform: string): Promise<void> {
+    await this.request("POST", "/api/me/computers/seen", { body: { platform } });
+  }
+
+  /** Live sign-ins of this account; null when the server has no such list. */
+  async listComputers(): Promise<SignInRow[] | null> {
+    try {
+      const { data } = await this.request<{ computers?: unknown }>("GET", "/api/me/computers");
+      return Array.isArray(data?.computers) ? (data.computers as SignInRow[]) : null;
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return null;
+      throw e;
+    }
+  }
+
+  /** Answer the new sign-in notice: `mine: false` signs that one out. */
+  async answerComputer(id: string, mine: boolean): Promise<void> {
+    await this.request("POST", `/api/me/computers/${encodeURIComponent(id)}/answer`, { body: { mine } });
+  }
+
+  async signOutComputer(id: string): Promise<void> {
+    await this.request("DELETE", `/api/me/computers/${encodeURIComponent(id)}`);
+  }
+
+  /**
+   * Server-held keys (`server-keys`): hand the server a vault key this device
+   * still holds (kept only when it opens the vault's check). Answers whether
+   * the server now holds that vault's key. Sent only as `X-Baalda-VK`.
+   */
+  async depositVaultKey(vaultId: string, vkBase64: string | null): Promise<{ keyed: boolean; held: boolean }> {
+    const { data } = await this.request<{ keyed?: unknown; held?: unknown }>(
+      "POST",
+      `/api/vaults/${encodeURIComponent(vaultId)}/keys/deposit`,
+      { body: {}, ...(vkBase64 ? { headers: { [VAULT_KEY_HEADER]: vkBase64 } } : {}) },
+    );
+    return { keyed: data?.keyed === true, held: data?.held === true };
   }
 
   /** `vkBase64` proves we hold the key; sent only as `X-Baalda-VK`. */

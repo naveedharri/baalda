@@ -59,10 +59,12 @@ import { createOrgRoutes } from "./routes/orgs.js";
 import { AGENT_ACCOUNTS_FEATURE, createAgentRoutes } from "./routes/agents.js";
 import { createVaultKeyRoutes } from "./routes/vault-keys.js";
 import { createKeyRecoveryRoutes } from "./routes/key-recovery.js";
+import { createComputerRoutes } from "./routes/computers.js";
 import { createMessageRoutes, MESSAGES_FEATURE } from "./routes/messages.js";
 import { createMcpKeyRoutes } from "./routes/mcp-keys.js";
 import { vaultKeyHeader } from "../crypto/transport.js";
-import { vaultKeysEnabled, VAULT_KEYS_FEATURE } from "../crypto/config.js";
+import { VAULT_KEYS_FEATURE } from "../crypto/config.js";
+import { clientHeldKeysAdvertised, SERVER_KEYS_FEATURE, serverKeysOn } from "../crypto/server-keys.js";
 import { graphRoutes } from "./routes/graph.js";
 import { createMcpRoutes } from "./routes/mcp.js";
 import { createRepairRoutes } from "./routes/repair.js";
@@ -441,8 +443,13 @@ export function createApp(given: AppDeps): Hono {
         BAALDAIGNORE_FEATURE,
         // `POST /api/orgs/:orgId/join-code/rotate`: a new code, the old one stops.
         "join-code-rotate",
-        // Client-held vault keys (W3), only while BAALDA_VAULT_KEYS is on.
-        ...(vaultKeysEnabled() ? [VAULT_KEYS_FEATURE] : []),
+        // The client-held key protocol older desktops follow: listed only while
+        // some keyed vault still has no server copy (crypto/server-keys.ts), so
+        // their keys keep reaching the server; after that they simply sync.
+        ...(clientHeldKeysAdvertised() ? [VAULT_KEYS_FEATURE] : []),
+        // The server holds every vault key itself: a desktop brings no key,
+        // and never waits for one.
+        ...(serverKeysOn() ? [SERVER_KEYS_FEATURE] : []),
       ],
     }),
   );
@@ -673,6 +680,7 @@ export function createApp(given: AppDeps): Hono {
   app.use("/api/*", vaultKeyHeader);
   app.route("/api", createVaultKeyRoutes());
   app.route("/api", createKeyRecoveryRoutes());
+  app.route("/api", createComputerRoutes());
   app.route("/api", createMcpKeyRoutes());
   app.route(
     "/api",

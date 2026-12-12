@@ -13,7 +13,7 @@ import {
   type InviteManyInput,
   type InviteManyResult,
 } from "../api";
-import { decodeSecret, encodeCrockford, newSecret, secretHash, type SecretPurpose } from "./crypto";
+import { decodeSecret, encodeCrockford, newSecret, secretHash, toBase64, type SecretPurpose } from "./crypto";
 import { getKeychainString, joinSecretName, setKeychainString } from "./store";
 import { runFreshAccountKey, type FreshKeyResult } from "./recovery";
 import { reportSavedFlagOnce } from "./reportSavedFlag";
@@ -36,7 +36,7 @@ import {
   rememberOrgVault,
   vaultIdsForOrg,
 } from "./forget";
-import { keychainPinStore, keychainVaultKeyStore } from "./store";
+import { getVaultKey, keychainPinStore, keychainVaultKeyStore } from "./store";
 
 // ── invite secret S / join suffix J (seamless keys B4/B5, C) ────────────────
 // Memory only (never localStorage, never logged): held until the vault opens,
@@ -184,14 +184,110 @@ export const SERVICE_INTERVAL_MS = 2 * 60 * 1000;
  * check asked `/health` again (a fifth of an idle app's requests).
  */
 export const FEATURE_MEMO_MS = 10 * 60 * 1000;
-let featureMemo: { url: string; at: number; set: ReadonlySet<string> } | null = null;
+let featureMemo: { url: string; at: number; set: ReadonlySet<string>; serverKeys: boolean } | null = null;
+
+/** The server holds every vault key itself (decided 2026-12-12). */
+export const SERVER_KEYS_FEATURE = "server-keys";
+
+/**
+ * Vaults whose key the server said it holds (`keys/deposit` → `held`), per
+ * server. For those none of the client-held protocol runs, even while the
+ * server still lists `vault-keys` for older builds and for vaults it has no
+ * copy of yet: nothing waits for a key, asks to approve a computer or prompts
+ * to save one. A vault the server does not hold keeps the old path until the
+ * server stops listing `vault-keys` (it then keys every vault itself).
+ */
+const serverHeld = new Set<string>();
+/** The current server holds vault keys itself (`server-keys`), as last read. */
+export function serverHoldsVaultKeys(): boolean {
+  return featureMemo?.url === api.getBaseUrl() && featureMemo.serverKeys;
+}
+export function isServerHeldVault(vaultId: string): boolean {
+  return serverHeld.has(`${api.getBaseUrl()}|${vaultId}`);
+}
+
+/** Ask the server to hold this vault's key (handing over the one this
+ *  computer keeps, if any). Answers whether it now holds it. */
+async function settleServerHeld(vaultId: string): Promise<boolean> {
+  const serverUrl = api.getBaseUrl();
+  const vk = await getVaultKey(serverUrl, vaultId).catch(() => null);
+  const r = await api.depositVaultKey(vaultId, vk ? toBase64(vk) : null);
+  if (r.held) {
+    serverHeld.add(`${serverUrl}|${vaultId}`);
+    if (vk) markHandedOver(`${serverUrl}|${vaultId}`);
+  }
+  return r.held;
+}
+
 async function knownFeatures(): Promise<ReadonlySet<string>> {
   const url = api.getBaseUrl();
   if (featureMemo && featureMemo.url === url && Date.now() - featureMemo.at < FEATURE_MEMO_MS) return featureMemo.set;
   const health = await api.getHealth().catch(() => null);
   if (!health) throw new Error("server features unknown");
-  featureMemo = { url, at: Date.now(), set: new Set(health.features) };
+  featureMemo = {
+    url,
+    at: Date.now(),
+    set: new Set(health.features),
+    serverKeys: health.features.includes(SERVER_KEYS_FEATURE),
+  };
   return featureMemo.set;
+}
+
+// ── handing held keys to a server that holds keys itself ──────────────────
+
+const HANDED_OVER_KEY = "context.vaultKeys.handedOver";
+/** (server, user) pairs handed over this app session. */
+const handOverRuns = new Map<string, Promise<void>>();
+
+function handedOver(): Record<string, true> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(HANDED_OVER_KEY) ?? "{}");
+    return raw && typeof raw === "object" ? (raw as Record<string, true>) : {};
+  } catch {
+    return {};
+  }
+}
+function markHandedOver(entry: string): void {
+  try {
+    localStorage.setItem(HANDED_OVER_KEY, JSON.stringify({ ...handedOver(), [entry]: true }));
+  } catch {
+    // Not remembered: the next launch asks the server again (cheap, harmless).
+  }
+}
+
+/**
+ * Give a `server-keys` server every vault key this device still holds for
+ * (server, user), once each: vaults nobody else can hand over (and that no
+ * recovery copy covers) keep working for the whole team. The server keeps a
+ * key only when it opens the vault's check. Failures are retried next launch;
+ * nothing here ever blocks sync. The keys stay in the keychain for now (a
+ * server without `server-keys` still needs them).
+ */
+export function handOverHeldKeys(userId: string, extraVaultIds: string[] = []): Promise<void> {
+  const serverUrl = api.getBaseUrl();
+  const scope = `${serverUrl}|${userId}`;
+  const running = handOverRuns.get(scope);
+  if (running) return running;
+  const run = (async () => {
+    const ids = new Set([...knownOrgVaults(serverUrl, userId).map(([, id]) => id), ...extraVaultIds]);
+    const done = handedOver();
+    for (const vaultId of ids) {
+      const entry = `${serverUrl}|${vaultId}`;
+      if (done[entry]) continue;
+      if (api.getBaseUrl() !== serverUrl) return; // the server changed under us
+      try {
+        const vk = await getVaultKey(serverUrl, vaultId);
+        if (!vk) continue;
+        const r = await api.depositVaultKey(vaultId, toBase64(vk));
+        if (!r.keyed || r.held) markHandedOver(entry);
+      } catch (e) {
+        console.warn("[vault-keys] handing a key to the server failed; next launch tries again", e instanceof ApiError ? e.status : "error");
+      }
+    }
+  })();
+  handOverRuns.set(scope, run);
+  void run.finally(() => handOverRuns.delete(scope));
+  return run;
 }
 
 const DEVICE_ID_KEY = "context.vaultKeys.deviceId";
@@ -230,7 +326,8 @@ export function onVaultKeyEvent(cb: (e: VaultKeyEvent) => void): () => void {
 const emit = (e: VaultKeyEvent) => {
   // This device just keyed the vault: the save-your-key popup is owed once,
   // after its first sync settles (`messages/firstSyncKeyPrompt.ts`).
-  if (e.kind === "vault" && e.state.state === "ready" && e.state.created) {
+  // Not on a server that holds the keys itself: there is nothing to save.
+  if (e.kind === "vault" && e.state.state === "ready" && e.state.created && !featureMemo?.serverKeys) {
     oweKeyPrompt(e.vaultId);
     console.info("[vault-keys] vault keyed here: save-your-key popup owed after the first sync");
   }
@@ -370,6 +467,15 @@ async function runOnce(): Promise<void> {
   const c = current;
   if (!c?.vaultId) return;
   const vaultId = c.vaultId;
+  if (isServerHeldVault(vaultId)) {
+    // The server holds this vault's key: no prompts, no approvals. A key this
+    // computer still keeps is still given, quietly, to teammates whose older
+    // app waits for one.
+    if (await c.session.holdsVaultKey(vaultId).catch(() => false)) {
+      await c.session.serviceAllKeyRequests(vaultId).catch(() => undefined);
+    }
+    return;
+  }
   const account = await c.session.ensureAccountKeys();
   c.account = account;
   if (account.state === "ready") {
@@ -418,6 +524,9 @@ async function runOnce(): Promise<void> {
 
 /** This device just keyed the vault: unblock it and owe the save-your-key popup. */
 function announceConverted(vaultId: string): void {
+  // A server that holds keys keeps this one now (it saw it at keys/init);
+  // from then on this vault takes no key steps here.
+  if (featureMemo?.serverKeys) void settleServerHeld(vaultId).catch(() => false);
   const ready: VaultKeyState = { state: "ready", generation: 1, created: true };
   noteVaultKeyState(vaultId, ready);
   emit({ kind: "vault", vaultId, state: ready });
@@ -576,6 +685,18 @@ export async function vaultKeysGate(opts: {
   const decide = async (): Promise<"proceed" | "paused"> => {
     const features = await knownFeatures().catch(() => null);
     if (!features) return "paused";
+    if (featureMemo?.serverKeys) {
+      rememberOrgVault(api.getBaseUrl(), opts.userId, opts.orgId, opts.vaultId);
+      void handOverHeldKeys(opts.userId);
+      // The server holds this vault's key (or takes the one this computer
+      // keeps): nothing to wait for here. Otherwise the old path below, while
+      // the server still lists `vault-keys`.
+      const held = await settleServerHeld(opts.vaultId).catch((e: unknown) => {
+        console.warn("[vault-keys] could not ask the server for the key", e instanceof ApiError ? e.status : "error");
+        return false;
+      });
+      if (held) return "proceed";
+    }
     if (!features.has("vault-keys")) return "proceed";
     const c = sessionFor(opts.userId);
     c.orgId = opts.orgId;
@@ -635,6 +756,7 @@ export function earlyVaultChannelAllowed(state: VaultKeyState | null, keyHeld: b
  */
 export function vaultKeysEarlyChannel(vaultId: string): boolean | Promise<boolean> {
   if (earlyVaultChannelAllowed(vaultKeyStateFor(vaultId), !!api.vaultKeyFor(vaultId))) return true;
+  if (isServerHeldVault(vaultId)) return true;
   return knownFeatures().then(
     (features) => !features.has("vault-keys"),
     () => false,

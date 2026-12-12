@@ -1,0 +1,420 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Server-held vault keys (crypto/master-key.ts, crypto/server-keys.ts): the
+// server keeps each vault key wrapped under its master key and opens keyed
+// vaults itself, so a request, socket, MCP call or link needs no key of its
+// own. Pinned here: the master key's boot rules, the wrap's binding, that only
+// a key opening the vault's check is ever kept, that every path behaves the
+// same with a presented key or none (and fails without the server's copy, as
+// before), what /health shows desktops, and the server keying vaults itself.
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as Y from "yjs";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createApp } from "../src/http/app.js";
+import { pool } from "../src/db/pool.js";
+import { makeVkCheck } from "../src/crypto/vk-check.js";
+import { vaultKeyCache } from "../src/crypto/key-cache.js";
+import {
+  MasterKeyError,
+  masterKeyFingerprint,
+  resolveMasterKeyAtBoot,
+  setMasterKeyForTests,
+} from "../src/crypto/master-key.js";
+import {
+  clientHeldKeysAdvertised,
+  depositServerKey,
+  keyingIdle,
+  keyVaultOnServer,
+  refreshKeyCoverage,
+  resetServerKeysForTests,
+  rewrapUnderCurrent,
+  serverHoldsKeys,
+  serverVaultKey,
+  startServerKeys,
+  stopServerKeys,
+  unwrapServer,
+  wrapForServer,
+} from "../src/crypto/server-keys.js";
+import { consentNeedsDesktop } from "../src/mcp/oauth-consent.js";
+import { keysForMint } from "../src/mcp/token-keys.js";
+import { loadDocState } from "../src/yjs/persistence.js";
+import { VAULT_KEYS_MIN_DESKTOP } from "../src/http/client-version.js";
+import { testAppDeps } from "./helpers/app.js";
+import { resetDb } from "./helpers/db.js";
+import { authHeaders, createOrg, signUp, type TestUser } from "./helpers/auth.js";
+import { seedNote, seedVault } from "./helpers/seed.js";
+
+const app = createApp(testAppDeps());
+const b64 = (b: Uint8Array) => Buffer.from(b).toString("base64");
+
+function updateWith(text: string): Uint8Array {
+  const d = new Y.Doc();
+  d.getText("content").insert(0, text);
+  const u = Y.encodeStateAsUpdate(d);
+  d.destroy();
+  return u;
+}
+function textOf(state: Uint8Array | null): string {
+  const d = new Y.Doc();
+  if (state) Y.applyUpdate(d, state);
+  const t = d.getText("content").toString();
+  d.destroy();
+  return t;
+}
+async function storedBytes(): Promise<Buffer> {
+  const { rows } = await pool.query<{ b: Buffer | null }>(
+    `SELECT COALESCE(update_enc, update) AS b FROM doc_updates
+     UNION ALL SELECT COALESCE(snapshot_enc, snapshot) FROM doc_snapshots`,
+  );
+  return Buffer.concat(rows.map((r) => r.b).filter((b): b is Buffer => !!b));
+}
+
+let seq = 0;
+async function setup(opts: { keyed?: boolean } = {}) {
+  seq++;
+  const owner = await signUp(`owner-${seq}-${Date.now()}@server-keys.test`);
+  const org = await createOrg(owner, "Server keys", `server-keys-${seq}-${Date.now()}`);
+  const vaultId = await seedVault(org.id);
+  const vk = randomBytes(32);
+  if (opts.keyed !== false) {
+    await pool.query("UPDATE vaults SET vk_check = $2, key_generation = 1 WHERE id = $1", [
+      vaultId,
+      makeVkCheck(vk, vaultId),
+    ]);
+  }
+  return { owner, orgId: org.id, vaultId, vk };
+}
+
+function post(user: TestUser, path: string, body: unknown, vk?: Buffer) {
+  return app.request(`/api${path}`, {
+    method: "POST",
+    headers: {
+      ...authHeaders(user),
+      "content-type": "application/json",
+      "x-baalda-version": VAULT_KEYS_MIN_DESKTOP,
+      ...(vk ? { "x-baalda-vk": b64(vk) } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+/** A seeded pseudo-random generator, so a failing corpus can be replayed. */
+function rng(seed: number) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 2 ** 32;
+  };
+}
+const WORDS = ["minutes", "budget", "launch", "hiring", "roadmap", "secret", "offsite", "pricing", "ünïcødé", "😀"];
+
+const MASTER = randomBytes(32);
+
+describe("server-held vault keys", () => {
+  beforeEach(async () => {
+    vi.stubEnv("BAALDA_VAULT_KEYS", "on");
+    vi.stubEnv("VAULT_KEY_CONVERSION", "on");
+    await resetDb();
+    vaultKeyCache.clear();
+    resetServerKeysForTests();
+    setMasterKeyForTests(MASTER);
+  });
+  afterEach(() => {
+    stopServerKeys();
+    setMasterKeyForTests(null);
+    vaultKeyCache.clear();
+    vi.unstubAllEnvs();
+  });
+  afterAll(async () => {
+    await pool.end();
+  });
+
+  describe("master key at boot", () => {
+    beforeEach(() => setMasterKeyForTests(null));
+
+    it("is off while vault keys are off", async () => {
+      vi.stubEnv("BAALDA_VAULT_KEYS", "off");
+      expect(await resolveMasterKeyAtBoot(pool)).toBe("off");
+    });
+
+    it("generates one once when none is set, and keeps using it", async () => {
+      expect(await resolveMasterKeyAtBoot(pool)).toBe("generated");
+      const first = (await pool.query("SELECT value FROM server_secrets WHERE name = 'vault_master_key'")).rows[0].value;
+      expect(await resolveMasterKeyAtBoot(pool)).toBe("stored");
+      const fp = (await pool.query("SELECT fingerprint FROM server_secret_fingerprints WHERE name = 'vault_master_key'")).rows[0]
+        .fingerprint;
+      expect(fp).toBe(masterKeyFingerprint(first));
+    });
+
+    it("takes VAULT_MASTER_KEY (or its _FILE), refuses a different key, and moves to a new one only via _PREVIOUS", async () => {
+      const a = randomBytes(32);
+      const b = randomBytes(32);
+      vi.stubEnv("VAULT_MASTER_KEY", a.toString("base64"));
+      expect(await resolveMasterKeyAtBoot(pool)).toBe("env");
+      // A wrap made under A.
+      const s = await setup();
+      expect(await depositServerKey(s.vaultId, s.vk, 1, pool)).toBe("stored");
+
+      vi.stubEnv("VAULT_MASTER_KEY", b.toString("base64"));
+      await expect(resolveMasterKeyAtBoot(pool)).rejects.toBeInstanceOf(MasterKeyError);
+
+      // Unset entirely after a key was in use: refused too.
+      vi.stubEnv("VAULT_MASTER_KEY", "");
+      await expect(resolveMasterKeyAtBoot(pool)).rejects.toBeInstanceOf(MasterKeyError);
+
+      // B with A named as previous: accepted, recorded, and the wrap moves to B.
+      const dir = mkdtempSync(join(tmpdir(), "mk-"));
+      writeFileSync(join(dir, "key"), b.toString("base64") + "\n");
+      vi.stubEnv("VAULT_MASTER_KEY_FILE", join(dir, "key"));
+      vi.stubEnv("VAULT_MASTER_KEY_PREVIOUS", a.toString("base64"));
+      expect(await resolveMasterKeyAtBoot(pool)).toBe("env");
+      expect(await rewrapUnderCurrent(pool)).toEqual({ moved: 1, unreadable: 0 });
+      const row = (await pool.query("SELECT master_fp FROM vault_server_keys WHERE vault_id = $1", [s.vaultId])).rows[0];
+      expect(row.master_fp).toBe(masterKeyFingerprint(b));
+
+      // From now on B alone is enough, and A alone is refused.
+      vi.stubEnv("VAULT_MASTER_KEY_PREVIOUS", "");
+      expect(await resolveMasterKeyAtBoot(pool)).toBe("env");
+      const held = await serverVaultKey(s.vaultId, pool, { hold: false });
+      expect(held?.key.equals(s.vk)).toBe(true);
+      vi.stubEnv("VAULT_MASTER_KEY_FILE", "");
+      vi.stubEnv("VAULT_MASTER_KEY", a.toString("base64"));
+      await expect(resolveMasterKeyAtBoot(pool)).rejects.toBeInstanceOf(MasterKeyError);
+    });
+
+    it("a key generated before one was set moves to the set key, then leaves the database", async () => {
+      expect(await resolveMasterKeyAtBoot(pool)).toBe("generated");
+      const s = await setup();
+      expect(await depositServerKey(s.vaultId, s.vk, 1, pool)).toBe("stored");
+      const set = randomBytes(32);
+      vi.stubEnv("VAULT_MASTER_KEY", set.toString("base64"));
+      expect(await resolveMasterKeyAtBoot(pool)).toBe("env");
+      await startServerKeys(pool);
+      const row = (await pool.query("SELECT master_fp FROM vault_server_keys WHERE vault_id = $1", [s.vaultId])).rows[0];
+      expect(row.master_fp).toBe(masterKeyFingerprint(set));
+      expect((await pool.query("SELECT 1 FROM server_secrets WHERE name = 'vault_master_key'")).rowCount).toBe(0);
+      vaultKeyCache.clear();
+      expect((await serverVaultKey(s.vaultId, pool, { hold: false }))?.key.equals(s.vk)).toBe(true);
+      // And the next boot, with only the set key, is fine.
+      stopServerKeys();
+      expect(await resolveMasterKeyAtBoot(pool)).toBe("env");
+    });
+
+    it("refuses a malformed key", async () => {
+      vi.stubEnv("VAULT_MASTER_KEY", "not-a-key");
+      await expect(resolveMasterKeyAtBoot(pool)).rejects.toBeInstanceOf(MasterKeyError);
+    });
+  });
+
+  it("binds a wrap to its vault and generation", () => {
+    const vk = randomBytes(32);
+    const { wrapped, fingerprint } = wrapForServer(vk, "vault-a", 1);
+    expect(unwrapServer(wrapped, fingerprint, "vault-a", 1)?.equals(vk)).toBe(true);
+    expect(unwrapServer(wrapped, fingerprint, "vault-b", 1)).toBeNull();
+    expect(unwrapServer(wrapped, fingerprint, "vault-a", 2)).toBeNull();
+    expect(unwrapServer(wrapped, "unknown-master", "vault-a", 1)).toBeNull();
+  });
+
+  it("keeps only a key that opens the vault's check, and never a moved wrap", async () => {
+    const s = await setup();
+    const other = await setup();
+    expect(await depositServerKey(s.vaultId, randomBytes(32), 1, pool)).toBe("refused");
+    expect(await depositServerKey(s.vaultId, s.vk, 2, pool)).toBe("refused");
+    expect((await pool.query("SELECT 1 FROM vault_server_keys")).rows).toHaveLength(0);
+    expect(await depositServerKey(s.vaultId, s.vk, 1, pool)).toBe("stored");
+    expect(await depositServerKey(s.vaultId, s.vk, 1, pool)).toBe("held");
+    // A database writer copying the wrap to another vault gains nothing.
+    await pool.query(
+      `INSERT INTO vault_server_keys (vault_id, generation, master_fp, wrapped)
+       SELECT $2, generation, master_fp, wrapped FROM vault_server_keys WHERE vault_id = $1`,
+      [s.vaultId, other.vaultId],
+    );
+    expect(await serverVaultKey(other.vaultId, pool, { hold: false })).toBeNull();
+  });
+
+  it("a key a device presents is kept on the server (the cache's acquire event)", async () => {
+    await startServerKeys(pool);
+    const s = await setup();
+    const docId = await seedNote(s.vaultId, null, "n.md", s.owner.userId);
+    const res = await post(s.owner, `/vaults/${s.vaultId}/docs/batch`, { items: [{ docId, update: b64(updateWith("x")) }] }, s.vk);
+    expect(res.status).toBe(200);
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline && !(await serverHoldsKeys([s.vaultId], pool))) await new Promise((r) => setTimeout(r, 20));
+    expect(await serverHoldsKeys([s.vaultId], pool)).toBe(true);
+  });
+
+  for (const seed of [1, 7, 42, 2026]) {
+    it(`content paths answer the same with a presented key and with none (corpus seed ${seed})`, async () => {
+      const r = rng(seed);
+      const s = await setup();
+      const notes: Array<{ docId: string; text: string; withKey: boolean }> = [];
+      const n = 6 + Math.floor(r() * 6);
+      for (let i = 0; i < n; i++) {
+        const text = Array.from({ length: 3 + Math.floor(r() * 12) }, () => WORDS[Math.floor(r() * WORDS.length)]).join(" ");
+        notes.push({ docId: await seedNote(s.vaultId, null, `n${i}.md`, s.owner.userId), text, withKey: r() < 0.5 });
+      }
+
+      // Without the server's copy (the old behaviour): no key, no write.
+      const before = notes.find((x) => !x.withKey) ?? notes[0]!;
+      const refused = await post(s.owner, `/vaults/${s.vaultId}/docs/batch`, {
+        items: [{ docId: before.docId, update: b64(updateWith(before.text)) }],
+      });
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toMatchObject({ code: "key_required" });
+
+      expect(await depositServerKey(s.vaultId, s.vk, 1, pool)).toBe("stored");
+      vaultKeyCache.clear(); // nothing held in memory: the stored wrap must do it
+      for (const x of notes) {
+        const res = await post(
+          s.owner,
+          `/vaults/${s.vaultId}/docs/batch`,
+          { items: [{ docId: x.docId, update: b64(updateWith(x.text)) }] },
+          x.withKey ? s.vk : undefined,
+        );
+        expect(res.status).toBe(200);
+        expect((await res.json()).results[0].status).toBe("applied");
+      }
+      const crypto = { vaultId: s.vaultId, key: s.vk, generation: 1 };
+      for (const x of notes) expect(textOf(await loadDocState(x.docId, pool, crypto))).toBe(x.text);
+      // Sealed either way: no note's text is in the stored bytes.
+      const bytes = await storedBytes();
+      for (const x of notes) expect(bytes.includes(Buffer.from(x.text))).toBe(false);
+    });
+  }
+
+  it("without a master key nothing changes: no key, no write", async () => {
+    setMasterKeyForTests(null);
+    const s = await setup();
+    const docId = await seedNote(s.vaultId, null, "n.md", s.owner.userId);
+    const res = await post(s.owner, `/vaults/${s.vaultId}/docs/batch`, { items: [{ docId, update: b64(updateWith("x")) }] });
+    expect(res.status).toBe(409);
+  });
+
+  it("a build older than vault keys syncs a keyed vault the server holds the key of", async () => {
+    const s = await setup();
+    const docId = await seedNote(s.vaultId, null, "n.md", s.owner.userId);
+    const old = () =>
+      app.request(`/api/sync-token?clientVersion=0.1.90`, {
+        method: "POST",
+        headers: { ...authHeaders(s.owner), "content-type": "application/json" },
+        body: JSON.stringify({ docId }),
+      });
+    expect((await old()).status).toBe(426);
+    await depositServerKey(s.vaultId, s.vk, 1, pool);
+    expect((await old()).status).not.toBe(426);
+  });
+
+  it("/health lists vault-keys only while a keyed vault lacks a server copy, and server-keys while the server holds keys", async () => {
+    const s = await setup();
+    await refreshKeyCoverage(pool);
+    expect(clientHeldKeysAdvertised(pool)).toBe(true);
+    let features = ((await (await app.request("/health")).json()) as { features: string[] }).features;
+    expect(features).toEqual(expect.arrayContaining(["vault-keys", "server-keys"]));
+
+    await depositServerKey(s.vaultId, s.vk, 1, pool);
+    await refreshKeyCoverage(pool);
+    features = ((await (await app.request("/health")).json()) as { features: string[] }).features;
+    expect(features).toContain("server-keys");
+    expect(features).not.toContain("vault-keys");
+
+    // Forced off even while one lacks a copy.
+    await setup();
+    await refreshKeyCoverage(pool);
+    expect(clientHeldKeysAdvertised(pool)).toBe(true);
+    vi.stubEnv("CLIENT_HELD_VAULT_KEYS", "off");
+    expect(clientHeldKeysAdvertised(pool)).toBe(false);
+
+    // No master key: the client-held protocol, as before.
+    setMasterKeyForTests(null);
+    vi.stubEnv("CLIENT_HELD_VAULT_KEYS", "");
+    features = ((await (await app.request("/health")).json()) as { features: string[] }).features;
+    expect(features).toContain("vault-keys");
+    expect(features).not.toContain("server-keys");
+  });
+
+  it("keys new and unkeyed vaults itself, but only once no keyed vault lacks a server copy", async () => {
+    const waiting = await setup(); // keyed, no server copy yet: older desktops still hold keys
+    await refreshKeyCoverage(pool);
+    const plain = await setup({ keyed: false });
+    expect(await keyVaultOnServer(plain.vaultId, pool)).toBe("off");
+
+    await depositServerKey(waiting.vaultId, waiting.vk, 1, pool);
+    await refreshKeyCoverage(pool);
+    // Used while unkeyed: keyed soon after, by the server.
+    const docId = await seedNote(plain.vaultId, null, "n.md", plain.owner.userId);
+    const first = await post(plain.owner, `/vaults/${plain.vaultId}/docs/batch`, {
+      items: [{ docId, update: b64(updateWith("before keying")) }],
+    });
+    expect(first.status).toBe(200);
+    await keyingIdle();
+    const v = (await pool.query("SELECT vk_check, key_generation FROM vaults WHERE id = $1", [plain.vaultId])).rows[0];
+    expect(v.vk_check).not.toBeNull();
+    expect(await serverHoldsKeys([plain.vaultId], pool)).toBe(true);
+    // Now sealed with no key presented.
+    const second = await post(plain.owner, `/vaults/${plain.vaultId}/docs/batch`, {
+      items: [{ docId, update: b64(updateWith("after keying")) }],
+    });
+    expect(second.status).toBe(200);
+    expect((await storedBytes()).includes(Buffer.from("after keying"))).toBe(false);
+
+    // A new vault is keyed at creation.
+    const created = await app.request("/api/vaults", {
+      method: "POST",
+      headers: { ...authHeaders(plain.owner), "content-type": "application/json" },
+      body: JSON.stringify({ name: "Second", organizationId: plain.orgId }),
+    });
+    expect(created.status).toBe(201);
+    const id = ((await created.json()) as { id: string }).id;
+    expect(await serverHoldsKeys([id], pool)).toBe(true);
+    expect((await pool.query("SELECT vk_check FROM vaults WHERE id = $1", [id])).rows[0].vk_check).not.toBeNull();
+
+    // Never over leftover key material, never twice.
+    expect(await keyVaultOnServer(id, pool)).toBe("already");
+  });
+
+  it("MCP: a consent and a new token need no key from the app once the server holds it", async () => {
+    const s = await setup();
+    expect(await consentNeedsDesktop(s.orgId, pool)).toBe(true);
+    expect((await keysForMint(s.orgId, undefined, pool)).missing).toEqual([s.vaultId]);
+    await depositServerKey(s.vaultId, s.vk, 1, pool);
+    expect(await consentNeedsDesktop(s.orgId, pool)).toBe(false);
+    expect((await keysForMint(s.orgId, undefined, pool)).missing).toEqual([]);
+  });
+
+  it("keys/deposit: a member hands over a held key and learns whether the server has it", async () => {
+    const s = await setup();
+    const stranger = await signUp(`stranger-${Date.now()}@server-keys.test`);
+    expect((await post(stranger, `/vaults/${s.vaultId}/keys/deposit`, {}, s.vk)).status).toBe(404);
+    expect(await (await post(s.owner, `/vaults/${s.vaultId}/keys/deposit`, {})).json()).toEqual({ keyed: true, held: false });
+    expect(await (await post(s.owner, `/vaults/${s.vaultId}/keys/deposit`, {}, randomBytes(32))).json()).toEqual({
+      keyed: true,
+      held: false,
+    });
+    expect(await (await post(s.owner, `/vaults/${s.vaultId}/keys/deposit`, {}, s.vk)).json()).toEqual({ keyed: true, held: true });
+    expect(await (await post(s.owner, `/vaults/${s.vaultId}/keys/deposit`, {})).json()).toEqual({ keyed: true, held: true });
+  });
+
+  it("the recovery import: lists vaults without a server copy and keeps only a key that opens the check", async () => {
+    vi.stubEnv("KEY_RECOVERY_PUBLIC_KEY", randomBytes(32).toString("base64"));
+    const admin = "a".repeat(40);
+    vi.stubEnv("KEY_RECOVERY_ADMIN_TOKEN", admin);
+    const s = await setup();
+    const list = async () =>
+      ((await (await app.request("/api/admin/key-recovery-missing", { headers: { "x-baalda-recovery-admin": admin } })).json()) as {
+        vaults: Array<{ vaultId: string }>;
+      }).vaults.map((v) => v.vaultId);
+    expect(await list()).toEqual([s.vaultId]);
+    const put = (vk: Buffer, token = admin) =>
+      app.request(`/api/admin/key-recovery/${s.vaultId}/server-key`, {
+        method: "POST",
+        headers: { "x-baalda-recovery-admin": token, "x-baalda-vk": b64(vk) },
+      });
+    expect((await put(s.vk, "wrong-token-wrong-token-wrong-token-xx")).status).toBe(404);
+    expect((await put(randomBytes(32))).status).toBe(409);
+    expect((await put(s.vk)).status).toBe(201);
+    expect(await list()).toEqual([]);
+  });
+});

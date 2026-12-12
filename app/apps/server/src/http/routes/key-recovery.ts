@@ -6,6 +6,8 @@
 //
 //   GET  /api/admin/key-recovery/:vaultId        sealed copies + the org's members' account keys
 //   POST /api/admin/key-recovery/:vaultId/grant  store a wrap the script sealed to one member
+//   GET  /api/admin/key-recovery-missing         keyed vaults the server holds no key for, with their copies
+//   POST /api/admin/key-recovery/:vaultId/server-key  keep the vault key the script opened (server-held keys)
 //
 // Both answer 404 unless KEY_RECOVERY_PUBLIC_KEY is set AND the request carries
 // `X-Baalda-Recovery-Admin` equal to KEY_RECOVERY_ADMIN_TOKEN. The grant also
@@ -20,6 +22,8 @@ import { vaultKeysEnabled } from "../../crypto/config.js";
 import { recoveryPublicKey } from "../../crypto/key-recovery.js";
 import { VK_HEADER, decodeVk, loadVkCheck } from "../../crypto/transport.js";
 import { verifyVk } from "../../crypto/vk-check.js";
+import { depositServerKey, serverKeysOn } from "../../crypto/server-keys.js";
+import { knownMasterFingerprints } from "../../crypto/master-key.js";
 import { orgRole, vaultOrg } from "../../permissions/lookup.js";
 
 export const RECOVERY_ADMIN_HEADER = "x-baalda-recovery-admin";
@@ -145,6 +149,64 @@ export function createKeyRecoveryRoutes(): Hono {
     }
     console.log(`[key-recovery] granted vault ${vaultId} generation ${state.generation} to user ${userId}`);
     return c.json({ granted: true }, 201);
+  });
+
+  // Keyed vaults (of live orgs) whose current key the server does not hold,
+  // with their recovery copies; pages of 200 after `after` (a vault id).
+  routes.get("/admin/key-recovery-missing", async (c) => {
+    if (!adminAllowed(c) || !serverKeysOn()) return notFound(c);
+    const after = c.req.query("after") ?? "";
+    const { rows } = await pool.query<{
+      vault_id: string;
+      generation: number;
+      copies: Array<{ generation: number; recovery_key_fp: string; sealed_vk: string }> | null;
+    }>(
+      `SELECT v.id AS vault_id, coalesce(v.key_generation, 1) AS generation,
+              (SELECT json_agg(json_build_object('generation', r.generation, 'recovery_key_fp', r.recovery_key_fp,
+                                                 'sealed_vk', encode(r.sealed_vk, 'base64')))
+                 FROM vault_key_recovery r WHERE r.vault_id = v.id) AS copies
+         FROM vaults v JOIN organization o ON o.id = v.organization_id
+        WHERE v.vk_check IS NOT NULL AND v.id > $1
+          AND NOT EXISTS (SELECT 1 FROM vault_server_keys k
+                           WHERE k.vault_id = v.id AND k.generation = coalesce(v.key_generation, 1)
+                             AND k.master_fp = ANY($2::text[]))
+        ORDER BY v.id LIMIT 200`,
+      [after, knownMasterFingerprints()],
+    );
+    return c.json({
+      vaults: rows.map((r) => ({
+        vaultId: r.vault_id,
+        generation: r.generation,
+        copies: (r.copies ?? []).map((x) => ({
+          generation: x.generation,
+          recoveryKeyFp: x.recovery_key_fp,
+          // encode(…, 'base64') wraps lines every 76 characters.
+          sealedVk: x.sealed_vk.replace(/\s+/g, ""),
+        })),
+      })),
+    });
+  });
+
+  // The script opened this vault's recovery copy: keep the key on the server,
+  // wrapped under its master key. Kept only when it opens the vault's check.
+  routes.post("/admin/key-recovery/:vaultId/server-key", async (c) => {
+    if (!adminAllowed(c) || !serverKeysOn()) return notFound(c);
+    const vaultId = c.req.param("vaultId");
+    if (!(await vaultOrg(vaultId, pool))) return notFound(c);
+    const state = await loadVkCheck(vaultId, pool);
+    const vk = decodeVk(c.req.header(VK_HEADER));
+    if (!state || !vk) {
+      vk?.fill(0);
+      return c.json({ error: "The vault key does not match this vault", code: "key_required" }, 409);
+    }
+    try {
+      const r = await depositServerKey(vaultId, vk, state.generation, pool);
+      if (r === "refused") return c.json({ error: "The vault key does not match this vault", code: "key_required" }, 409);
+      if (r === "stored") console.log(`[key-recovery] server key kept for vault ${vaultId} generation ${state.generation}`);
+      return c.json({ stored: r === "stored", held: true }, 201);
+    } finally {
+      vk.fill(0);
+    }
   });
 
   return routes;

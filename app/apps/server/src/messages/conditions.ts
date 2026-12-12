@@ -3,6 +3,7 @@
 // `service.ts` already loaded, so a condition adds no queries. An unknown
 // name matches nobody: a typo must never show a message to everyone.
 import type { MessageOrg, MessageUserContext } from "./audience.js";
+import { serverKeysOn } from "../crypto/server-keys.js";
 
 export interface ConditionTarget {
   orgId: string;
@@ -18,9 +19,12 @@ function target(org: MessageOrg): ConditionTarget {
 
 const REGISTRY: Record<string, Evaluator> = {
   // An owner of a keyed vault who has not saved (or confirmed holding) the
-  // current key generation. A new generation asks again.
+  // current key generation. A new generation asks again. Nobody, once the
+  // server holds the vault keys itself: there is nothing to save.
   "vault-key-not-saved": (ctx) =>
-    ctx.orgs.filter((o) => o.role === "owner" && o.keyed && o.vaultId && !o.keySaved).map(target),
+    serverKeysOn()
+      ? []
+      : ctx.orgs.filter((o) => o.role === "owner" && o.keyed && o.vaultId && !o.keySaved).map(target),
 };
 
 export function isKnownCondition(name: string): boolean {

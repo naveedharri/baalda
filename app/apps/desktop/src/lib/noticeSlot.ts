@@ -24,6 +24,8 @@ export const NOTICE_PRIORITY = [
   "held-delete",
   "reconcile",
   "note-removed",
+  // Someone signed in to this account elsewhere (informational; lib/signIns.ts).
+  "new-sign-in",
   "vault-unsynced",
   "membership-lost",
   "root-missing",

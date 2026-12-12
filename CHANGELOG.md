@@ -8,6 +8,14 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
+- **No more key steps.** The server now keeps each vault's encryption key itself, wrapped under one master key
+  kept outside the database (`VAULT_MASTER_KEY`). Notes stay encrypted in the database and its backups. A new
+  computer or a new member opens a vault at once: no waiting for a teammate, no approving a computer, no
+  24-word key to save. AI tools (MCP) connect from the browser without the app, and tokens and public links work
+  with every app closed. Self-hosts: set `VAULT_MASTER_KEY` and keep a copy offline (see docs/VAULT_KEYS.md).
+- **New sign-in notice.** A sign-in on another computer while you are signed in shows a short notice on your other
+  computers and sends one email; it never blocks the sign-in. "Sign it out" ends that sign-in at once. Account Settings → Profile lists every computer signed
+  in to your account, with Sign out.
 - **Make a new join code.** Owners and admins can replace a vault's join code (Invite people → Join code →
   Make a new code). The old code stops working at once; people who already joined keep their access.
 - **Sign in with Microsoft (#404).** Work, school and personal Microsoft accounts can sign in with Continue with

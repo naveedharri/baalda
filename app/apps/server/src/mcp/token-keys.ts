@@ -16,6 +16,7 @@ import { heldKey } from "../crypto/conversion.js";
 import { unwrapVk, verifyAllowMac, wrapVk } from "../crypto/token-wrap.js";
 import { verifyVk } from "../crypto/vk-check.js";
 import { decodeVk } from "../crypto/transport.js";
+import { serverHoldsKeys } from "../crypto/server-keys.js";
 
 type Queryable = Pick<pg.Pool, "query">;
 
@@ -157,6 +158,8 @@ export async function keysForMint(
     if (hit) keys.push({ vaultId: v.vaultId, key: hit.key, generation: v.generation });
     else if (!v.pending) missing.push(v.vaultId);
   }
+  // The server holds these vaults' keys itself: the token needs none of its own.
+  if (missing.length > 0 && (await serverHoldsKeys(missing, db))) missing.length = 0;
   // Offered keys that matched no vault are never used: zero them now. Matched
   // ones go back to the caller, which zeroes them after minting.
   for (const o of offered) if (!keys.some((k) => k.key === o.key)) o.key.fill(0);

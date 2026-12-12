@@ -1,15 +1,52 @@
 # Vault keys
 
-Vault keys are encryption at rest with keys held by the client. Each vault has a random 32-byte key that
-only its members' devices keep (in the OS keychain). The server stores ciphertext for vault content and
-never writes the key to disk. Devices send the key with each request or connection. The server uses it in
-memory to run sync, search, version history, MCP and public links, then discards it.
+Vault keys are encryption at rest. Each vault has a random 32-byte key; vault content is stored sealed under
+it. Since 2026-12-12 the **server holds the vault keys itself** (see [Server-held keys](#server-held-keys)):
+each vault key is kept wrapped under one master key that lives in the server's settings
+(`VAULT_MASTER_KEY`), never in the database. Nobody waits for a teammate's computer to share a key,
+approves a computer or saves a 24-word key, and AI tools connect without the desktop app.
 
-**This is not end-to-end encryption.** A running server process sees plaintext and keys while it works, so
-a deliberately modified server build could capture them. What vault keys protect against is access to the
-database, its backups and admin tools alone: those contain only ciphertext for the columns listed below.
+**This is not end-to-end encryption.** A running server process sees plaintext and keys while it works.
+What vault keys protect against is access to the database and its backups alone: those contain only
+ciphertext for the columns listed below, and the wrapped vault keys cannot be opened without the master key,
+which is not in the database. Someone who holds both the database and the server's settings can read
+everything.
 
 The feature is **off by default**. With it off, the server behaves exactly as it did before.
+
+## Server-held keys
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `VAULT_MASTER_KEY` | generated | Base64 of 32 random bytes (`openssl rand -base64 32`). Wraps every vault key (AES-256-GCM, bound to the vault and key generation; table `vault_server_keys`). **Set it yourself and keep a copy offline**: without it every encrypted note, backups included, is unreadable. Unset with vault keys on, the server generates one on first start and keeps it in the database (`server_secrets`), which works but means a stolen database includes it. Setting it later is safe: the generated key is used to move every wrapped key to the set one, then deleted from the database. |
+| `VAULT_MASTER_KEY_FILE` | unset | A file holding the key instead (a mounted secret). |
+| `VAULT_MASTER_KEY_PREVIOUS` | unset | To change the key: set the new one and name the old one(s) here (comma-separated). At start every wrapped key moves to the new one; remove the old one afterwards. The server records the key's fingerprint and refuses to start with a different key that is not named here, or with none. |
+| `CLIENT_HELD_VAULT_KEYS` | on | `off` stops listing `vault-keys` in `GET /health` at once (see below). |
+
+**How the server gets each key.** New vaults (and vaults that were never keyed) are keyed by the server
+itself, before their first note is stored. For a vault keyed earlier by a member's computer, the server keeps
+a copy the first time a computer, an MCP token or a public link presents its key (only a key that opens the
+vault's check is kept). The desktop also hands over every key its keychain still holds. A vault no computer
+opens can be given its key from the offline recovery copies:
+`tsx scripts/key-recovery.ts import-all <server-url> <private-key-file> [--dry-run]` (needs
+`KEY_RECOVERY_PUBLIC_KEY` and `KEY_RECOVERY_ADMIN_TOKEN` on the server).
+
+**Older desktops.** While any keyed vault has no server copy yet, `GET /health` still lists `vault-keys`
+(beside `server-keys`), so older desktops keep presenting and handing over keys as before; new desktops skip
+every key step for each vault the server already holds. Once every keyed vault has a server copy (or
+`CLIENT_HELD_VAULT_KEYS=off`), `vault-keys` is no longer listed: older desktops then treat keys as off and
+simply sync, the server keys new vaults itself, and a desktop too old for vault keys may sync a vault the
+server holds the key of.
+
+**MCP, agents and public links** use the server's key when the token or link carries none, so a token made
+without the app, an OAuth connection approved in the browser and a public link all work with no app open.
+
+**New sign-ins.** Separately from keys: a sign-in made while the account is already signed in elsewhere asks
+the person's other computers in a short notice (and sends one email). "Sign it out" ends that sign-in at
+once. Account Settings → Profile → Your computers lists every sign-in. It never blocks a sign-in.
+
+The sections below describe the client-held design that came before; it stays in place for vaults the
+server holds no copy of yet, and is removed in a later release.
 
 ## Enabling it on a self-hosted server
 

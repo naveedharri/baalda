@@ -62,6 +62,7 @@ import { registerCtx, registerFile } from "../registry/batch-ops.js";
 import { vaultKeysEnabled } from "../crypto/config.js";
 import { KeyRequiredError, KEY_REQUIRED_CODE, loadVkCheck } from "../crypto/transport.js";
 import { verifyVk } from "../crypto/vk-check.js";
+import { serverVaultKey } from "../crypto/server-keys.js";
 import type { DocCrypto } from "../crypto/doc-crypto.js";
 import { openBlobTextRow } from "../index/sealed-index.js";
 
@@ -122,10 +123,12 @@ async function vaultCrypto(auth: McpAuth, vaultId: string): Promise<DocCrypto | 
   const state = await loadVkCheck(vaultId);
   if (!state) return undefined;
   const held = auth.vaultKeys?.get(vaultId);
-  if (!held || held.generation !== state.generation) {
-    throw new McpToolError(KEY_REQUIRED_MESSAGE, KEY_REQUIRED_CODE);
-  }
-  return { vaultId, key: held.key, generation: held.generation };
+  if (held && held.generation === state.generation) return { vaultId, key: held.key, generation: held.generation };
+  // The token carries no key for this vault (made before it was keyed, or
+  // after keys moved to the server): the server's own copy.
+  const own = await serverVaultKey(vaultId, undefined, { state });
+  if (!own) throw new McpToolError(KEY_REQUIRED_MESSAGE, KEY_REQUIRED_CODE);
+  return { vaultId, key: own.key, generation: own.generation };
 }
 
 /**

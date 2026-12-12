@@ -330,9 +330,9 @@ export function createMcpRoutes(deps: McpDeps): Hono {
     const body = (await c.req.json().catch(() => ({}))) as { name?: unknown };
     const name =
       typeof body.name === "string" && body.name.trim() ? body.name.trim() : "MCP token";
-    // W3: a keyed vault of the org needs its VK (X-Baalda-VK), wrapped under
-    // the new token's secret so it works with no desktop online. Refused
-    // before anything is minted when a keyed vault's key is missing.
+    // A key the app presents (X-Baalda-VK) is still wrapped under the new
+    // token's secret; without one the token uses the server's copy. Refused
+    // only for a keyed vault the server has no key for.
     let vaultKeys: Array<{ vaultId: string; key: Buffer; generation: number }> = [];
     try {
     if (vaultKeysEnabled()) {
