@@ -4,6 +4,7 @@ import { pool } from "../src/db/pool.js";
 import { captureCheckpoint, pruneCheckpoints, readVaultStructure } from "../src/versions/checkpoints.js";
 import { RevertTooLargeError, revertVaultToCheckpoint, setRevertMaxEntriesForTests } from "../src/versions/revert.js";
 import {
+  CHUNK_MAX,
   CHUNK_TARGET,
   checkpointNoteIds,
   checkpointStructureSize,
@@ -107,7 +108,9 @@ describe("checkpoint structure pieces", () => {
     await bulkVault(vault, 6000);
     const a = await captureCheckpoint({ db: pool, docWriter: emptyWriter, vaultId: vault, kind: "manual" });
     const piecesA = await piecesOf(a.id);
-    expect(piecesA.length).toBeGreaterThan(6000 / CHUNK_TARGET); // really split
+    // Really split. Cuts fall at random ids (about one per CHUNK_TARGET), so
+    // only the size cap gives a count that holds on every run.
+    expect(piecesA.length).toBeGreaterThanOrEqual(Math.ceil(6000 / CHUNK_MAX));
     const before = Number((await pool.query("SELECT count(*) FROM vault_structure_chunks")).rows[0].count);
 
     const b = await captureCheckpoint({ db: pool, docWriter: emptyWriter, vaultId: vault, kind: "manual" });
