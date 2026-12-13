@@ -1103,7 +1103,7 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
         {
           error: "owner_cannot_leave",
           message:
-            "You own this vault, so you can't leave it. Give it to another member first (People and access, then the ⋯ next to their name), or delete the vault.",
+            "You own this vault, so you can't leave it. Transfer ownership to another member first (Vault Settings, then General), or delete the vault.",
         },
         409,
       );
