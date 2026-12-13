@@ -1485,13 +1485,38 @@ export function requestJoinWithCode(on: boolean): void {
 // sign-in/sign-up flow finishes the job once the account is loaded (the open
 // local folder stays put through the landing, so it is the one that syncs).
 let turnOnSyncAfterAuth = false;
-export function requestTurnOnSyncAfterAuth(on: boolean): void {
+// The folder it was pressed for: sync turns on only if that folder is still the
+// open one once the account is loaded, never for another the landing opened.
+let turnOnSyncAfterAuthPath: string | null = null;
+export function requestTurnOnSyncAfterAuth(on: boolean, path?: string | null): void {
   turnOnSyncAfterAuth = on;
+  turnOnSyncAfterAuthPath = on ? (path ?? null) : null;
 }
-async function consumeTurnOnSyncAfterAuth(get: () => AppStore): Promise<void> {
-  if (!turnOnSyncAfterAuth) return;
-  turnOnSyncAfterAuth = false;
-  if (get().vault && !get().syncEnabled) await get().turnOnSyncNow();
+/** Whether a "Turn on sync" pressed while signed out runs now that they're in. */
+export function turnOnAfterAuthDecision(input: {
+  requested: boolean;
+  requestedPath: string | null;
+  joined: boolean;
+  openPath: string | null;
+  syncEnabled: boolean;
+}): boolean {
+  if (!input.requested) return false;
+  // Signed in by accepting an invitation: they went into that vault instead.
+  if (input.joined) return false;
+  if (!input.openPath || input.syncEnabled) return false;
+  return !input.requestedPath || input.openPath === input.requestedPath;
+}
+async function consumeTurnOnSyncAfterAuth(get: () => AppStore, joined = false): Promise<void> {
+  const go = turnOnAfterAuthDecision({
+    requested: turnOnSyncAfterAuth,
+    requestedPath: turnOnSyncAfterAuthPath,
+    joined,
+    openPath: get().vault?.path ?? null,
+    syncEnabled: get().syncEnabled,
+  });
+  // Used up either way: never left over for a later sign-in.
+  requestTurnOnSyncAfterAuth(false);
+  if (go) await get().turnOnSyncNow();
 }
 
 // The vault the user was last actually working in (folder + org resolved
@@ -3754,7 +3779,7 @@ export const useStore = create<AppStore>((set, get) => ({
         // A shared link queued while signed out supersedes Welcome — the
         // landing already switched into its vault via requestOpenVault.
         await consumeQueuedNoteLink(get);
-        if (!joined) await consumeTurnOnSyncAfterAuth(get);
+        await consumeTurnOnSyncAfterAuth(get, joined);
       }
     } catch (e) {
       set({ authError: errMsg(e) });
@@ -3783,7 +3808,7 @@ export const useStore = create<AppStore>((set, get) => ({
       await get().refreshOrgBilling();
       if (!joined) await get().openWelcomeIfPresent();
       await consumeQueuedNoteLink(get);
-      if (!joined) await consumeTurnOnSyncAfterAuth(get);
+      await consumeTurnOnSyncAfterAuth(get, joined);
     }
   },
 
@@ -3822,7 +3847,7 @@ export const useStore = create<AppStore>((set, get) => ({
         await get().refreshOrgBilling();
         if (!joined) await get().openWelcomeIfPresent();
         await consumeQueuedNoteLink(get);
-        if (!joined) await consumeTurnOnSyncAfterAuth(get);
+        await consumeTurnOnSyncAfterAuth(get, joined);
         // A brand-new account with nothing open lands on the welcome screen
         // (the landing never invents a vault). Push it straight to naming its
         // first one; a join-with-code sign-up is waiting for its code instead.

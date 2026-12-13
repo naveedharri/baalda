@@ -338,7 +338,7 @@ export function AccountMenu() {
       <div className="account-menu" ref={rootRef}>
         <LocalVaultSyncRow
           onTurnOnSync={() => {
-            requestTurnOnSyncAfterAuth(true);
+            requestTurnOnSyncAfterAuth(true, useStore.getState().vault?.path);
             setAuthOpen(true);
           }}
         />

@@ -791,8 +791,9 @@ export function AccountVaultsTab({ onRequestSignIn }: { onRequestSignIn?: () => 
           if (!session) {
             // Signed out: the sign-in window opens right here, and sync turns
             // on for this (now open) folder as soon as the account is loaded.
-            requestTurnOnSyncAfterAuth(true);
-            onRequestSignIn?.();
+            if (!onRequestSignIn) return;
+            requestTurnOnSyncAfterAuth(true, r.path);
+            onRequestSignIn();
             return;
           }
           const ok = await useStore.getState().turnOnSyncNow();

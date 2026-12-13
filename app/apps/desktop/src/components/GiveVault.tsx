@@ -36,12 +36,15 @@ function useTransferState(orgId: string, on: boolean) {
   const myUserId = useStore((s) => s.session?.user.id ?? null);
   const [people, setPeople] = useState<MemberOverview[] | null>(null);
   const [transfer, setTransfer] = useState<OpenVaultTransfer | null>(null);
+  // The people couldn't be loaded (offline, say): say so instead of "Loading…".
+  const [loadFailed, setLoadFailed] = useState(false);
   const reload = useCallback(async () => {
     const [ov, t] = await Promise.all([
       authManager.api.getMembersOverview(orgId).catch(() => null),
       authManager.api.getVaultTransfer(orgId).catch(() => null),
     ]);
     if (ov) setPeople(ov.members.filter((m) => m.userId !== myUserId && !m.agent));
+    setLoadFailed(!ov);
     setTransfer(t);
   }, [orgId, myUserId]);
   useEffect(() => {
@@ -51,7 +54,7 @@ function useTransferState(orgId: string, on: boolean) {
   useEffect(() => onVaultTransferHint((hint) => {
     if (hint.orgId === orgId) void reload();
   }), [orgId, reload]);
-  return { people, transfer, setTransfer };
+  return { people, transfer, setTransfer, loadFailed, reload };
 }
 
 /** What transferring ownership means, said the same way everywhere (#452). */
@@ -79,7 +82,7 @@ export function TransferOwnershipDialog({
   onClose: () => void;
   onSent?: (t: OpenVaultTransfer) => void;
 }) {
-  const { people, transfer } = useTransferState(orgId, true);
+  const { people, transfer, loadFailed, reload } = useTransferState(orgId, true);
   const [pick, setPick] = useState("");
   const [query, setQuery] = useState("");
   const picked = people?.find((m) => m.userId === pick) ?? null;
@@ -107,7 +110,15 @@ export function TransferOwnershipDialog({
       onConfirm={send}
       onCancel={onClose}
     >
-      {people === null ? (
+      {people === null && loadFailed ? (
+        <p className="muted">
+          Couldn't load the people in this vault. Check your internet connection, then{" "}
+          <button type="button" className="link-btn" onClick={() => void reload()}>
+            try again
+          </button>
+          .
+        </p>
+      ) : people === null ? (
         <p className="muted">Loading…</p>
       ) : people.length === 0 ? (
         <p>Invite someone first. Only people in this vault can become the owner.</p>

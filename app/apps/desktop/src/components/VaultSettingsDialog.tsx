@@ -971,7 +971,7 @@ function SyncGate({ label, onRequestSignIn }: { label: string; onRequestSignIn?:
     if (authStatus === "signed-in") {
       void useStore.getState().turnOnSyncNow();
     } else if (onRequestSignIn) {
-      requestTurnOnSyncAfterAuth(true);
+      requestTurnOnSyncAfterAuth(true, useStore.getState().vault?.path);
       onRequestSignIn();
     }
   };
