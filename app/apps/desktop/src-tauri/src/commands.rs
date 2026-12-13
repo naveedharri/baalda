@@ -1678,6 +1678,36 @@ pub async fn set_agent_info(
 
 pub(crate) const AGENT_INFO_FILE: &str = "whoami.md";
 
+/// Sign-out: take `.context/whoami.md` out of EVERY vault this app knows
+/// (its own recent list), not only the open one, so a vault left earlier in
+/// the session doesn't keep naming someone who signed out (#423). The paths
+/// come from the app's own config, never from the UI; only a folder that is a
+/// vault (has `.context`) is touched, and only that one file. Returns how
+/// many files went.
+#[tauri::command]
+pub async fn clear_agent_info_everywhere(app: AppHandle, state: State<'_, AppState>) -> AppResult<usize> {
+    let cfg = read_config(&app, &state);
+    let mut paths: Vec<PathBuf> = cfg.recent_vaults.iter().map(|r| PathBuf::from(&r.path)).collect();
+    if let Some(p) = cfg.last_vault.as_ref() {
+        paths.push(PathBuf::from(p));
+    }
+    Ok(clear_agent_info_in(&paths))
+}
+
+fn clear_agent_info_in(vaults: &[PathBuf]) -> usize {
+    let mut removed = 0;
+    for v in vaults {
+        let file = v.join(".context").join(AGENT_INFO_FILE);
+        if !v.join(".context").is_dir() || std::fs::symlink_metadata(&file).is_err() {
+            continue;
+        }
+        if write_or_remove_agent_info(v, None).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 fn write_or_remove_agent_info(vault: &Path, content: Option<&str>) -> AppResult<()> {
     match content {
         Some(text) => write_context_file(vault, AGENT_INFO_FILE, text),
@@ -4669,5 +4699,25 @@ mod agent_info_tests {
         assert!(!path.exists());
         // Removing what isn't there is fine (signed out twice).
         write_or_remove_agent_info(dir.path(), None).unwrap();
+    }
+
+    #[test]
+    fn sign_out_clears_every_known_vault_and_nothing_else() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let not_vault = tempfile::tempdir().unwrap();
+        for d in [a.path(), b.path()] {
+            std::fs::create_dir_all(d.join(".context")).unwrap();
+            write_or_remove_agent_info(d, Some("x")).unwrap();
+            std::fs::write(d.join(".context").join("config.json"), "{}").unwrap();
+        }
+        std::fs::write(not_vault.path().join(AGENT_INFO_FILE), "keep").unwrap();
+        let gone = clear_agent_info_in(&[a.path().to_path_buf(), b.path().to_path_buf(), not_vault.path().to_path_buf(), PathBuf::from("/nonexistent/x")]);
+        assert_eq!(gone, 2);
+        for d in [a.path(), b.path()] {
+            assert!(!d.join(".context").join(AGENT_INFO_FILE).exists());
+            assert!(d.join(".context").join("config.json").exists());
+        }
+        assert!(not_vault.path().join(AGENT_INFO_FILE).exists());
     }
 }

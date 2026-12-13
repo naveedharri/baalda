@@ -204,6 +204,11 @@ export function startAgentInfoWatch(): () => void {
     timer = setTimeout(flush, 1500);
   };
   const unsub = useStore.subscribe((st, prev) => {
+    // Signed out: no vault on this computer keeps naming them, including the
+    // ones left earlier in the session (not open, so not covered below).
+    if (prev.authStatus === "signed-in" && st.authStatus !== "signed-in") {
+      void ipc.clearAgentInfoEverywhere().catch((e: unknown) => console.warn("[agent-info] clear failed", e));
+    }
     // Signed out, sync off or another vault: take our file away NOW, while
     // the vault it sits in is still the one Rust holds (a sign-out closes it
     // in the same step, before any debounce would run).
