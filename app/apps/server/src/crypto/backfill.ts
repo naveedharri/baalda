@@ -1239,12 +1239,15 @@ let running = false;
  * batch budget ran out, another instance holds the vault), so the caller runs
  * it again soon rather than at the idle interval.
  */
-export async function maintainVault(vaultId: string, opts: BackfillOptions = {}): Promise<boolean> {
+export async function maintainVault(vaultId: string, opts: BackfillOptions = {}): Promise<boolean | "stalled"> {
   const db = opts.db ?? defaultPool;
   const cache = opts.cache ?? vaultKeyCache;
   if (!cache.has(vaultId)) return false;
   const outcome = await backfillVault(vaultId, { maxBatches: BACKFILL_BATCHES_PER_TICK, ...opts });
-  if (outcome !== "complete") return outcome === "budget" || outcome === "stalled" || outcome === "locked";
+  // "stalled": sealing made no progress (rows that keep failing, a recount
+  // not due yet). Work is left, but trying again in 30 s changes nothing.
+  if (outcome === "stalled") return "stalled";
+  if (outcome !== "complete") return outcome === "budget" || outcome === "locked";
   // The delayed, compared plaintext removal; gated on its own (retention,
   // fresh recount, key held). Cheap once the vault is sealed.
   const cleared = await nullOutVault(vaultId, { maxBatches: BACKFILL_BATCHES_PER_TICK, db: opts.db, cache: opts.cache });
@@ -1333,6 +1336,43 @@ export function firstUpkeepDelayMs(vaultId: string, now = Date.now()): number {
 }
 const upkeepQueue: string[] = [];
 let upkeepRunning = false;
+
+/**
+ * The idle time is kept in `vault_crypto_state.upkeep_idle_at` too: a restart
+ * used to forget every vault's, so every vault whose members reconnected was
+ * looked over a minute after start, all of them while the database was cold
+ * and busy with the reconnects.
+ */
+const upkeepIdleLoaded = new Set<string>();
+
+function persistUpkeepIdle(vaultId: string, idle: boolean): void {
+  defaultPool
+    .query(
+      idle
+        ? "UPDATE vault_crypto_state SET upkeep_idle_at = now() WHERE vault_id = $1"
+        : "UPDATE vault_crypto_state SET upkeep_idle_at = NULL WHERE vault_id = $1 AND upkeep_idle_at IS NOT NULL",
+      [vaultId],
+    )
+    .catch((err) => console.error(`[backfill] could not record upkeep for ${vaultId}:`, (err as Error).message));
+}
+
+/** Book the upkeep a key arrival asks for, knowing the vault's last idle run (exported for tests). */
+export async function bookFirstUpkeep(vaultId: string, db: Queryable = defaultPool): Promise<void> {
+  if (!upkeepIdleLoaded.has(vaultId)) {
+    upkeepIdleLoaded.add(vaultId);
+    try {
+      const { rows } = await db.query<{ at: Date | null }>(
+        "SELECT upkeep_idle_at AS at FROM vault_crypto_state WHERE vault_id = $1",
+        [vaultId],
+      );
+      const at = rows[0]?.at;
+      if (at && !upkeepIdleAt.has(vaultId)) upkeepIdleAt.set(vaultId, at.getTime());
+    } catch {
+      upkeepIdleLoaded.delete(vaultId);
+    }
+  }
+  scheduleVaultUpkeep(vaultId, firstUpkeepDelayMs(vaultId));
+}
 const searchChanges = new Map<string, number>();
 
 /** Milliseconds until `vaultId`'s booked upkeep, or null when none is booked (tests). */
@@ -1371,22 +1411,31 @@ async function drainUpkeep(): Promise<void> {
       if (stopping) return;
       if (!vaultKeyCache.has(vaultId)) continue; // the next key arrival schedules it again
       searchChanges.delete(vaultId);
-      let more = false;
+      let result: boolean | "stalled" = false;
       let failed = false;
       try {
-        more = await maintainVault(vaultId);
-        upkeepFailures.delete(vaultId);
+        result = await maintainVault(vaultId);
+        if (result !== "stalled") upkeepFailures.delete(vaultId);
       } catch (err) {
         console.error(`[backfill] vault ${vaultId} failed:`, err);
-        more = true;
+        result = true;
         failed = true;
       }
+      const more = result !== false;
       // "Nothing left" counts only while the key is still held: a run that
       // stopped because the key went away has work it could not look at.
-      if (more || !vaultKeyCache.has(vaultId)) upkeepIdleAt.delete(vaultId);
-      else upkeepIdleAt.set(vaultId, Date.now());
+      const idle = !more && vaultKeyCache.has(vaultId);
+      if (idle) upkeepIdleAt.set(vaultId, Date.now());
+      else upkeepIdleAt.delete(vaultId);
+      persistUpkeepIdle(vaultId, idle);
       if (vaultKeyCache.has(vaultId)) {
-        scheduleVaultUpkeep(vaultId, failed ? upkeepFailureDelayMs(vaultId) : more ? MAINTAIN_BUSY_MS : MAINTAIN_IDLE_MS);
+        // A failed or stalled run backs off (30 s doubling to the hourly look):
+        // a stalled vault used to be looked at every 30 s, and recounted every
+        // ten minutes, for as long as a member had it open.
+        scheduleVaultUpkeep(
+          vaultId,
+          failed || result === "stalled" ? upkeepFailureDelayMs(vaultId) : more ? MAINTAIN_BUSY_MS : MAINTAIN_IDLE_MS,
+        );
       }
     }
   } finally {
@@ -1465,7 +1514,7 @@ export function startCryptoBackfill(): void {
   // vault's upkeep.
   unsubscribeAcquire = vaultKeyCache.onAcquire((vaultId) => {
     void kickVaultBackfill(vaultId);
-    scheduleVaultUpkeep(vaultId, firstUpkeepDelayMs(vaultId));
+    void bookFirstUpkeep(vaultId);
   });
   timer = true;
 }
@@ -1476,6 +1525,7 @@ export function stopCryptoBackfill(): void {
   for (const { timer: t } of upkeep.values()) clearTimeout(t);
   upkeep.clear();
   upkeepIdleAt.clear();
+  upkeepIdleLoaded.clear();
   upkeepFailures.clear();
   upkeepQueue.length = 0;
   searchChanges.clear();
