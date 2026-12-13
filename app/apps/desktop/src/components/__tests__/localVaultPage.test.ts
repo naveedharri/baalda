@@ -48,7 +48,15 @@ describe("the local vault page", () => {
     expect(open).not.toContain("Switch here");
   });
   it("asks to sign in first when signed out", () => {
-    expect(page({ signedIn: false })).toContain("Sign in to turn on");
+    expect(page({ signedIn: false })).toContain(">Sign in<");
+  });
+  it("never repeats a row's title on its button", () => {
+    const html = page();
+    expect(html).toContain(">Turn on<");
+    expect(html).toContain(">Remove<");
+    expect(html).toContain(">Delete<");
+    expect(html.split("Delete vault").length - 1).toBe(1);
+    expect(html.split("Remove from list").length - 1).toBe(1);
   });
   it("says it is turning on while that runs", () => {
     expect(page({ turningOnSync: true })).toContain("Turning on…");

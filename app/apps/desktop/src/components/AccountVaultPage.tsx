@@ -140,7 +140,7 @@ export function AccountVaultPage({
               disabled={busy}
               onClick={async () => { await a.onSelect(); }}
             >
-              {a.label}
+              {pageButtonLabel(a)}
             </AsyncButton>
           </ActionRow>
         ))}
@@ -237,7 +237,7 @@ export function LocalVaultPage({
           }
         >
           <AsyncButton className="vault-switch-chip" disabled={busy || turningOnSync || !!folderMissing} onClick={onTurnOnSync}>
-            {turningOnSync ? "Turning on…" : signedIn ? "Turn on sync" : "Sign in to turn on"}
+            {turningOnSync ? "Turning on…" : signedIn ? "Turn on" : "Sign in"}
           </AsyncButton>
         </ActionRow>
         <ActionRow title={openFolderLabel} description="See this vault's notes and files in their folder.">
@@ -252,7 +252,7 @@ export function LocalVaultPage({
               disabled={busy}
               onClick={async () => { await a.onSelect(); }}
             >
-              {a.label}
+              {pageButtonLabel(a)}
             </AsyncButton>
           </ActionRow>
         ))}
@@ -268,6 +268,19 @@ function DetailRow({ label, value }: { label: string; value: string }) {
       <dd title={value}>{value}</dd>
     </>
   );
+}
+
+/** The row already names the action; its button says it in one word. */
+const PAGE_BUTTON: Record<string, string> = {
+  remove: "Remove",
+  reset: "Reset",
+  leave: "Leave",
+  transfer: "Transfer",
+  unsync: "Stop syncing",
+  delete: "Delete",
+};
+export function pageButtonLabel(a: { key: string; label: string }): string {
+  return PAGE_BUTTON[a.key] ?? a.label;
 }
 
 function ActionRow({

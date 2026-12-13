@@ -13,7 +13,7 @@ import { folderErrorText } from "../lib/vault/folderErrors";
 import { authManager } from "../lib/auth/authManager";
 import { classifyLimitError, type LimitKind, limitFromError } from "../lib/billing";
 import * as ipc from "../lib/ipc";
-import { readOrgVaults, useStore } from "../store";
+import { readOrgVaults, requestTurnOnSyncAfterAuth, useStore } from "../store";
 import { AsyncButton } from "./AsyncButton";
 import { InvitationRows, useFreshInvitations } from "./InvitationRows";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -63,7 +63,7 @@ import {
  * switching swaps the sidebar to that vault's folder and repoints the
  * stable `current` symlink external tools point at.
  */
-export function AccountVaultsTab() {
+export function AccountVaultsTab({ onRequestSignIn }: { onRequestSignIn?: () => void } = {}) {
   const session = useStore((s) => s.session);
   // Pending invitations get their own section above the synced list, with the
   // account menu's rows; showing them here marks them seen, like the menu.
@@ -789,8 +789,10 @@ export function AccountVaultsTab() {
             if (useStore.getState().vault?.path !== r.path) return;
           }
           if (!session) {
-            // Signed out: Vault Settings → General signs in, then turns it on.
-            useStore.getState().requestSettings("general");
+            // Signed out: the sign-in window opens right here, and sync turns
+            // on for this (now open) folder as soon as the account is loaded.
+            requestTurnOnSyncAfterAuth(true);
+            onRequestSignIn?.();
             return;
           }
           const ok = await useStore.getState().turnOnSyncNow();

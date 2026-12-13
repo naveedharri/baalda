@@ -2940,7 +2940,7 @@ html:not(.rd-off) .home-sidebar-row.is-unset {
    button (ink pill, like the list's "Open now"), not a grey tag. */
 html:not(.rd-off) .vaults-split-detail .vault-switch-chip,
 html:not(.rd-off) .account-vault-page .vault-switch-chip {
-  height: 30px; padding: 0 14px; border-radius: 99px;
+  height: 32px; padding: 0 14px; border-radius: 9px;
   background: var(--text-primary); color: var(--bg-surface);
   font: 600 13px var(--font-body); cursor: pointer;
 }
@@ -3871,3 +3871,8 @@ html:not(.rd-off) .settings-content .profile-row-control .profile-email {
 .settings-tip-slot .vaults-root,
 html:not(.rd-off) .settings-tip-slot .vaults-root { min-height: 36px; padding: 0 0 0 var(--sp-1); border-top: 0; font-size: 12.5px; }
 html:not(.rd-off) .settings-tip-slot .vaults-root .link-btn { font-size: 12.5px; }
+
+/* Vault pages: the row buttons are square-cornered, like the page head's. */
+html:not(.rd-off) .account-vault-page .account-vault-action-control .ghost-pill {
+  height: 32px; padding: 0 14px; border-radius: 9px; font: 500 13px var(--font-body);
+}

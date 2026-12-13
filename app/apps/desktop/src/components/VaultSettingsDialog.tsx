@@ -409,7 +409,7 @@ export function VaultSettingsDialog({
             <section key={shown} ref={contentRef} className="settings-content rd-tab-in" aria-label={activeTab.label}>
               {/* People and access (and Skills) swap the title for a back link
                   while a profile (or a skill) is open. */}
-              {!((shown === "members" || shown === "skills" || shown === "mcp") && !lockedTab) && <h2 className="settings-section-title">{rdLabel(activeTab)}</h2>}
+              {!((shown === "members" || shown === "skills" || shown === "mcp" || shown === "vaults") && !lockedTab) && <h2 className="settings-section-title">{rdLabel(activeTab)}</h2>}
               {shown === "general" ? (
                 <GeneralTab
                   isSynced={isSynced}
@@ -423,7 +423,7 @@ export function VaultSettingsDialog({
               ) : lockedTab ? (
                 <SyncGate label={activeTab.label} onRequestSignIn={onRequestSignIn} />
               ) : shown === "vaults" ? (
-                <AccountVaultsTab />
+                <AccountVaultsTab onRequestSignIn={onRequestSignIn} />
               ) : shown === "members" ? (
                 <MembersAccessTab
                   canManage={canManage}
