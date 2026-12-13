@@ -3807,3 +3807,12 @@ html:not(.rd-off) .mcp-empty.mcp-empty-start {
   padding: 28px 22px; text-align: center;
   background: none; color: var(--text-secondary); font-size: 13px;
 }
+
+/* People | Access groups: no colour, just a thin outline round the switch. */
+html:not(.rd-off) .members-access-switch {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px rgba(var(--rd-ink), 0.10);
+}
+html:not(.rd-off) .members-access-switch-thumb {
+  box-shadow: 0 0 0 1px rgba(var(--rd-ink), 0.08), 0 1px 3px rgba(var(--rd-ink), 0.10);
+}

@@ -69,7 +69,6 @@ import { serverFeatures } from "../lib/serverFeatures";
 import { SKILL_ACCESS_FEATURE } from "../lib/skills/access";
 import { ACCESS_GROUPS_FEATURE, groupAccessSummary, groupDeleteNote, groupRemoveNote, type GroupTemplate } from "../lib/groups";
 import { GroupChip, GroupDialog, GroupPage, GroupsList, useAccessGroups, type GroupTab } from "./GroupsPanel";
-import { markGroupsTabOpened, showGroupsNewChip } from "../lib/groupsNewChip";
 
 
 /** How long a burst of per-item ticks settles before the shared side effects run. */
@@ -197,9 +196,6 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
     void reloadTransfer();
     if (hint.t === "vault-transfer-gone") void reloadRef.current?.();
   }), [orgId, reloadTransfer]);
-  // Decided once per visit, once the tab is there, and only for the people
-  // who set access up (the first showing starts its 21 days).
-  const [groupsNew, setGroupsNew] = useState<boolean | null>(null);
   const groupsState = useAccessGroups(orgId, groupsOn);
   const groups: AccessGroup[] = groupsState.list?.groups ?? [];
   const [listView, setListView] = useState<"people" | "groups">("people");
@@ -210,9 +206,6 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
   // opened; the overview is re-read on every open, so once it has answered
   // its `canManage` is the authority (a promotion made after launch, #admin).
   const manage = overview ? overview.canManage : canManage;
-  useEffect(() => {
-    if (groupsNew === null && groupsOn && manage) setGroupsNew(showGroupsNewChip());
-  }, [groupsNew, groupsOn, manage]);
   const seatAccount = useSeatAccount(orgId, manage);
 
   const reload = useCallback(async () => {
@@ -874,10 +867,10 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
                 role="tab"
                 aria-selected={listView === v}
                 className={`members-access-switch-btn${listView === v ? " is-active" : ""}`}
-                onClick={() => { setListView(v); setQuery(""); setSelected(new Set()); if (v === "groups") markGroupsTabOpened(); }}
+                onClick={() => { setListView(v); setQuery(""); setSelected(new Set()); }}
               >
                 {v === "people" ? "People" : "Access groups"}
-                {v === "groups" && groupsNew && (
+                {v === "groups" && (
                   <span className="members-access-new" title="New: give a group of people the same access in one place">
                     <span className="members-access-new-text">New</span>
                   </span>
