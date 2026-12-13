@@ -486,3 +486,20 @@ html .mcp-conn-list.is-static .mcp-conn:hover {
   font-size: var(--fs-sm);
   color: var(--text-secondary);
 }
+
+/* An opened token row: copy the token again. */
+.mcp-token-copy {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin: 0 var(--sp-4) var(--sp-3);
+  padding: 8px 8px 8px 12px;
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 1px var(--border);
+  background: var(--bg-surface);
+  font-size: 12.5px;
+}
+.mcp-token-copy.is-off { color: var(--text-tertiary); padding: 10px 12px; }
+.mcp-token-copy-label { flex: none; color: var(--text-secondary); font-weight: 500; }
+.mcp-token-copy-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-tertiary); font-family: var(--font-mono); }
+.mcp-token-copy-btn { flex: none; height: 28px; padding: 0 12px; font-size: 12.5px; }

@@ -21,6 +21,7 @@ import { inc } from "../../metrics/sync-metrics.js";
 import { vaultKeysEnabled } from "../../crypto/config.js";
 import { keyRequiredResponse, VK_HEADER } from "../../crypto/transport.js";
 import { keysForMint } from "../../mcp/token-keys.js";
+import { readTokenSecret } from "../../mcp/token-secret.js";
 
 /**
  * The tool catalog every connection can reach (identical for all tokens; the
@@ -353,6 +354,19 @@ export function createMcpRoutes(deps: McpDeps): Hono {
     } finally {
       for (const k of vaultKeys) k.key.fill(0);
     }
+  });
+
+  // The token again, to copy (only its own person, still a member).
+  app.get("/mcp/tokens/:id/secret", async (c) => {
+    const session = await getSession(c);
+    if (!session) return c.json({ error: "Authentication required" }, 401);
+    const org = await resolveActiveOrg(session.userId, session.activeOrganizationId);
+    if (!org || !(await orgRole(org, session.userId))) return c.json({ error: "Token not found" }, 404);
+    const found = await readTokenSecret(c.req.param("id"), session.userId, org);
+    c.header("Cache-Control", "no-store");
+    if ("token" in found) return c.json({ token: found.token });
+    if (found.missing === "token") return c.json({ error: "Token not found" }, 404);
+    return c.json({ error: "not_kept", code: "not_kept", message: "This token can't be shown again" }, 409);
   });
 
   app.delete("/mcp/tokens/:id", async (c) => {

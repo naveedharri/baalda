@@ -3816,3 +3816,61 @@ html:not(.rd-off) .members-access-switch {
 html:not(.rd-off) .members-access-switch-thumb {
   box-shadow: 0 0 0 1px rgba(var(--rd-ink), 0.08), 0 1px 3px rgba(var(--rd-ink), 0.10);
 }
+
+/* Settings pages: the page scrolls above, and its tip (SettingsTip) sits
+   below it, level with the link at the foot of the side menu. */
+.settings-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.settings-main > .settings-content { flex: 0 1 auto; align-self: stretch; max-height: none; min-height: 0; }
+.settings-tip-slot { position: relative; flex: none; margin-top: auto; padding-top: calc(var(--sp-2) + 1px); }
+/* The page fades out as it scrolls up behind the tip. */
+.settings-tip-slot::before {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 28px;
+  background: linear-gradient(to bottom, transparent, var(--bg-app));
+  pointer-events: none;
+}
+.settings-tip-slot:empty { display: none; }
+.settings-tip-slot > * + * { display: none; }
+.settings-tip {
+  display: flex; align-items: center; gap: var(--sp-2);
+  min-height: 36px; margin: 0; padding-left: var(--sp-1);
+  color: var(--text-tertiary); font-size: 12.5px; line-height: 1.45;
+}
+.settings-tip-icon { flex: none; }
+.settings-tip .link-btn { font-size: inherit; }
+.settings-tip-slot .skills-works-with,
+html:not(.rd-off) .settings-tip-slot .skills-works-with {
+  margin: 0; padding: 0 0 0 var(--sp-1); min-height: 36px; align-items: center;
+  background: none; border-radius: 0;
+}
+.settings-tip-slot .skills-works-with::before { display: none; }
+
+/* Vault Settings → Appearance: a small reset at the right of the section head. */
+.appearance-defaults-head .appearance-reset {
+  margin-left: auto; height: 26px; padding: 0 10px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--bg-surface); box-shadow: none;
+  font: 500 12px var(--font-body); letter-spacing: 0; text-transform: none;
+  color: var(--text-secondary); cursor: pointer;
+}
+.appearance-defaults-head .appearance-reset:hover { background: var(--rd-fill, var(--accent-soft)); color: var(--text-primary); }
+
+/* Buttons have soft corners, never a full pill. */
+html:not(.rd-off) .ghost-pill { border-radius: 10px; }
+
+/* Account Settings → Profile: fields are white with a thin outline, no fill. */
+html:not(.rd-off) .settings-content .profile-row-control input:not([type="range"]):not([type="checkbox"]):not([type="radio"]),
+html:not(.rd-off) .settings-content .profile-row-control .profile-email {
+  background: var(--bg-surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+  border-color: transparent;
+}
+
+/* Account Settings → Vaults: Synced vaults keeps the height of its folded
+   list (8 cards and the Show all line) with any number of vaults, so Local
+   vaults below it never moves. */
+html:not(.rd-off) .vaults-section.is-reserved { --vault-rows: 2; min-height: calc(24px + 12px + var(--vault-rows) * 76px + (var(--vault-rows) - 1) * 12px + 12px + 22px); }
+@container (max-width: 900px) { html:not(.rd-off) .vaults-section.is-reserved { --vault-rows: 3; } }
+@container (max-width: 640px) { html:not(.rd-off) .vaults-section.is-reserved { --vault-rows: 4; } }
+/* Its "New vaults are created in" line sits at the page's foot, like a tip. */
+.settings-tip-slot .vaults-root,
+html:not(.rd-off) .settings-tip-slot .vaults-root { min-height: 36px; padding: 0 0 0 var(--sp-1); border-top: 0; font-size: 12.5px; }
+html:not(.rd-off) .settings-tip-slot .vaults-root .link-btn { font-size: 12.5px; }

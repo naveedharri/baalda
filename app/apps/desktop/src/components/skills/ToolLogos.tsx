@@ -9,6 +9,7 @@ import codexLogo from "../../assets/agents/codex.svg";
 import cursorLogo from "../../assets/agents/cursor.svg";
 import geminiLogo from "../../assets/agents/gemini-color.svg";
 import { AI_TOOL_NAME, type ToolAvailability } from "../../lib/skills/installState";
+import { SettingsFoot } from "../SettingsTip";
 
 export type ToolId = "claude" | "codex" | "cursor" | "gemini";
 
@@ -56,6 +57,7 @@ export function ToolLogo({
  */
 export function WorksWith() {
   return (
+    <SettingsFoot>
     <footer className="skills-works-with">
       <span
         className="skills-works-stack"
@@ -69,6 +71,7 @@ export function WorksWith() {
         <span className="skills-works-coin is-more" title="Copilot, OpenCode and more">+3</span>
       </span>
     </footer>
+    </SettingsFoot>
   );
 }
 

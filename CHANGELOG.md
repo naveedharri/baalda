@@ -15,6 +15,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   `.context/whoami.md`, in the vault folder: who you are, your role, which places you can only view, and what you
   may delete or rename. AI tools working in the folder can read it. Connected AI tools get the same answer from the
   new MCP tool `whoami`. The file stays on your computer and goes when you sign out.
+- **Agent tokens in one step, and copy a token again.** Adding an agent now makes its first token and shows it
+  to copy. A token can be copied again later from its row (MCP, or the agent's Tokens tab); tokens made
+  before this show once only.
 - **Delete my account (#453).** Account Settings → Profile → Delete account. It says first what will happen,
   then deletes the vaults only you use, leaves the others, stops a paid plan and signs out every computer.
   A vault other people use must be given away or deleted first. Notes on your computers stay.

@@ -744,6 +744,8 @@ export interface McpTokenRow {
   useCount: number;
   /** The client on the other end (its User-Agent), if it has ever connected. */
   lastClient: string | null;
+  /** It can be copied again (absent: a server that keeps no tokens). */
+  copyable?: boolean;
 }
 
 /** One MCP tool a connection can reach, classified for a compact access badge. */
@@ -3111,6 +3113,12 @@ export class ApiClient {
     });
   }
 
+  /** One of my tokens again, to copy (server feature `token-copy`). */
+  async getMcpTokenSecret(id: string): Promise<string> {
+    const { data } = await this.request<{ token: string }>("GET", `/api/mcp/tokens/${encodeURIComponent(id)}/secret`);
+    return data.token;
+  }
+
   async revokeMcpToken(id: string): Promise<void> {
     await this.request<unknown>("DELETE", `/api/mcp/tokens/${encodeURIComponent(id)}`);
   }
@@ -3168,6 +3176,15 @@ export class ApiClient {
       { body: { name }, vaultScope: vaultId },
     );
     return data;
+  }
+
+  /** An agent's token again, to copy (owners and admins). */
+  async getAgentKeySecret(orgId: string, agentId: string, keyId: string): Promise<string> {
+    const { data } = await this.request<{ token: string }>(
+      "GET",
+      `/api/orgs/${encodeURIComponent(orgId)}/agents/${encodeURIComponent(agentId)}/keys/${encodeURIComponent(keyId)}/secret`,
+    );
+    return data.token;
   }
 
   async revokeAgentKey(orgId: string, agentId: string, keyId: string): Promise<void> {

@@ -41,6 +41,7 @@ import { LimitNudge } from "./LimitNudge";
 import { MenuIcon } from "./MenuIcon";
 import { SettingsModal } from "./SettingsModal";
 import { SettingsCrossLink } from "./SettingsCrossLink";
+import { SettingsTip, SettingsTipSlot } from "./SettingsTip";
 import { Switch } from "./Switch";
 import { ThemeToggle } from "./ThemeToggle";
 import { AppearanceRows } from "./AppearanceRows";
@@ -214,6 +215,7 @@ export function VaultSettingsDialog({
   /** A `[data-settings-section]` in the opening tab to scroll to and highlight. */
   initialSection?: string;
 }) {
+  const [tipSlot, setTipSlot] = useState<HTMLElement | null>(null);
   const session = useStore((s) => s.session);
   const organizations = useStore((s) => s.organizations);
   const members = useStore((s) => s.members);
@@ -402,57 +404,62 @@ export function VaultSettingsDialog({
           )}
         </nav>
 
-        <section key={shown} ref={contentRef} className="settings-content rd-tab-in" aria-label={activeTab.label}>
-          {/* People and access (and Skills) swap the title for a back link
-              while a profile (or a skill) is open. */}
-          {!((shown === "members" || shown === "skills" || shown === "mcp") && !lockedTab) && <h2 className="settings-section-title">{rdLabel(activeTab)}</h2>}
-          {shown === "general" ? (
-            <GeneralTab
-              isSynced={isSynced}
-              canManage={canManage}
-              isOwner={isOwner}
-              activeOrgName={activeOrg?.name ?? null}
-              onRequestSignIn={onRequestSignIn}
-            />
-          ) : shown === "dashboards" ? (
-            <VaultDashboardsTab onClose={onClose} resetToken={tabReset} />
-          ) : lockedTab ? (
-            <SyncGate label={activeTab.label} onRequestSignIn={onRequestSignIn} />
-          ) : shown === "vaults" ? (
-            <AccountVaultsTab />
-          ) : shown === "members" ? (
-            <MembersAccessTab
-              canManage={canManage}
-              onOpenTab={setTab}
-              onCloseSettings={onClose}
-              resetToken={tabReset}
-              startAddAgent={addAgentAsked}
-              onAddAgentStarted={() => setAddAgentAsked(false)}
-            />
-          ) : shown === "billing" ? (
-            <BillingTab canManage={canManage} isSynced={isSynced} />
-          ) : shown === "mcp" ? (
-            <McpTab
-              manager={canManage}
-              onAddAgent={
-                canManage
-                  ? () => {
-                      setAddAgentAsked(true);
-                      setTab("members");
-                    }
-                  : undefined
-              }
-            />
-          ) : shown === "skills" ? (
-            <SkillsTab canManage={canManage} resetToken={tabReset} />
-          ) : shown === "versioning" ? (
-            <VersioningTab canManage={canManage} />
-          ) : shown === "import-export" ? (
-            <ImportExportTab />
-          ) : (
-            <AppearanceTab canManage={canManage} isSynced={isSynced} />
-          )}
-        </section>
+        <div className="settings-main">
+          <SettingsTipSlot.Provider value={tipSlot}>
+            <section key={shown} ref={contentRef} className="settings-content rd-tab-in" aria-label={activeTab.label}>
+              {/* People and access (and Skills) swap the title for a back link
+                  while a profile (or a skill) is open. */}
+              {!((shown === "members" || shown === "skills" || shown === "mcp") && !lockedTab) && <h2 className="settings-section-title">{rdLabel(activeTab)}</h2>}
+              {shown === "general" ? (
+                <GeneralTab
+                  isSynced={isSynced}
+                  canManage={canManage}
+                  isOwner={isOwner}
+                  activeOrgName={activeOrg?.name ?? null}
+                  onRequestSignIn={onRequestSignIn}
+                />
+              ) : shown === "dashboards" ? (
+                <VaultDashboardsTab onClose={onClose} resetToken={tabReset} />
+              ) : lockedTab ? (
+                <SyncGate label={activeTab.label} onRequestSignIn={onRequestSignIn} />
+              ) : shown === "vaults" ? (
+                <AccountVaultsTab />
+              ) : shown === "members" ? (
+                <MembersAccessTab
+                  canManage={canManage}
+                  onOpenTab={setTab}
+                  onCloseSettings={onClose}
+                  resetToken={tabReset}
+                  startAddAgent={addAgentAsked}
+                  onAddAgentStarted={() => setAddAgentAsked(false)}
+                />
+              ) : shown === "billing" ? (
+                <BillingTab canManage={canManage} isSynced={isSynced} />
+              ) : shown === "mcp" ? (
+                <McpTab
+                  manager={canManage}
+                  onAddAgent={
+                    canManage
+                      ? () => {
+                          setAddAgentAsked(true);
+                          setTab("members");
+                        }
+                      : undefined
+                  }
+                />
+              ) : shown === "skills" ? (
+                <SkillsTab canManage={canManage} resetToken={tabReset} />
+              ) : shown === "versioning" ? (
+                <VersioningTab canManage={canManage} />
+              ) : shown === "import-export" ? (
+                <ImportExportTab />
+              ) : (
+                <AppearanceTab canManage={canManage} isSynced={isSynced} />
+              )}
+            </section>
+          </SettingsTipSlot.Provider>
+          <div className="settings-tip-slot" ref={setTipSlot} />
+        </div>
       </div>
     </SettingsModal>
   );
@@ -2144,7 +2151,7 @@ function ImportExportTab() {
           </button>
         </div>
       </div>
-      <p className="io-tip">Tip: drag files onto any folder in the sidebar, or right-click it to import there.</p>
+      <SettingsTip>Tip: drag files onto any folder in the sidebar, or right-click it to import there.</SettingsTip>
 
       {error ? (
         <div className="auth-error">{error}</div>
@@ -2221,6 +2228,11 @@ function AppearanceTab({ canManage, isSynced }: { canManage: boolean; isSynced: 
           <div className="subhead appearance-defaults-head">
             Defaults for everyone in this vault
             {!canManage && <span className="appearance-tag">Set by the vault owner</span>}
+            {canManage && (
+              <button type="button" className="appearance-reset" onClick={resetToDefaults}>
+                Reset to defaults
+              </button>
+            )}
           </div>
           <div className="muted">
             People can still override these in their own Appearance settings.
@@ -2231,11 +2243,6 @@ function AppearanceTab({ canManage, isSynced }: { canManage: boolean; isSynced: 
             onChange={change}
             readOnly={!canManage}
           />
-          {canManage && (
-            <button className="link-btn" onClick={resetToDefaults}>
-              Reset to defaults
-            </button>
-          )}
         </>
       ) : (
         <div className="menu-row">

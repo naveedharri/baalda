@@ -43,6 +43,7 @@ import { visibleFolders } from "../lib/vault/vaultList";
 import { formatDate, UnsyncConfirmDialog } from "./VaultSettingsDialog";
 import { AccountVaultPage } from "./AccountVaultPage";
 import { TransferOwnershipDialog, useTransferFeature } from "./GiveVault";
+import { SettingsFoot } from "./SettingsTip";
 import {
   vaultPageDetails,
   vaultPagePlanLine,
@@ -858,7 +859,7 @@ export function AccountVaultsTab() {
           </div>
 
           {showSynced && (
-            <section className="vaults-section" aria-label="Synced vaults">
+            <section className={`vaults-section${showLocal ? " is-reserved" : ""}`} aria-label="Synced vaults">
               <div className="vaults-section-head">
                 <span>
                   Synced vaults <b>{organizations.length}</b>
@@ -1062,6 +1063,7 @@ export function AccountVaultsTab() {
           {actionError && !errorInDialog && <div className="auth-error">{actionError}</div>}
 
           {session && (
+            <SettingsFoot>
             <div className="vaults-root">
               <span className="vaults-root-label">New vaults are created in</span>
               <span
@@ -1087,6 +1089,7 @@ export function AccountVaultsTab() {
               )}
               {rootError && <span className="error">{rootError}</span>}
             </div>
+            </SettingsFoot>
           )}
         </div>
       )}

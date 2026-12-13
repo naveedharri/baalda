@@ -154,7 +154,7 @@ describe("Members and access tab", () => {
   it("shows owners a quiet MCP tip that opens the MCP tab", async () => {
     await render();
     await flush();
-    const hint = host.querySelector(".members-access-mcp-hint");
+    const hint = host.querySelector(".settings-tip");
     expect(hint?.textContent).toContain("manage access by chatting with Claude or ChatGPT through MCP");
     const link = [...hint!.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Set it up"))!;
     await act(async () => link.click());
@@ -269,7 +269,7 @@ describe("Members and access tab", () => {
     expect([...host.querySelectorAll("button")].some((b) => b.textContent === "Invite people")).toBe(false);
     expect(host.querySelector('[aria-label^="Actions for"]')).toBeNull();
     expect(host.textContent).toContain("Me (you)");
-    expect(host.querySelector(".members-access-mcp-hint")).toBeNull();
+    expect(host.querySelector(".settings-tip")).toBeNull();
     // Rows still open a read-only profile: the details alone, with no tab strip (no Access or Activity tab, #301).
     await act(async () => (host.querySelector('[aria-label="Open profile of Owner"] .members-table-name') as HTMLElement).click());
     expect(host.querySelector(".member-profile-name")?.textContent).toBe("Owner");

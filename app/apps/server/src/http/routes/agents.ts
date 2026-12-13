@@ -21,6 +21,7 @@ import { keyRequiredResponse, VK_HEADER } from "../../crypto/transport.js";
 import { onMembershipTrimmed } from "../../billing/lapse.js";
 import { announceMemberJoined } from "../../sync/member-events.js";
 import { revokeMembership, type OrgDeps } from "./orgs.js";
+import { readTokenSecret } from "../../mcp/token-secret.js";
 
 /** Advertised in `GET /health` `features` once these routes ship. */
 export const AGENT_ACCOUNTS_FEATURE = "agent-accounts";
@@ -171,6 +172,23 @@ export function createAgentRoutes(deps: OrgDeps): Hono {
       return fail(c, e);
     } finally {
       for (const k of vaultKeys) k.key.fill(0);
+    }
+  });
+
+  // A key again, to copy (owners and admins, like making one).
+  app.get("/orgs/:orgId/agents/:agentId/keys/:keyId/secret", async (c) => {
+    try {
+      const g = await guard(c, { agent: true });
+      if ("res" in g) return g.res;
+      const keyId = c.req.param("keyId");
+      if (!ID_RE.test(keyId)) return c.json({ error: "Malformed id" }, 400);
+      const found = await readTokenSecret(keyId, g.agentId, g.orgId);
+      c.header("Cache-Control", "no-store");
+      if ("token" in found) return c.json({ token: found.token });
+      if (found.missing === "token") return c.json({ error: "Key not found" }, 404);
+      return c.json({ error: "not_kept", code: "not_kept", message: "This token can't be shown again" }, 409);
+    } catch (e) {
+      return fail(c, e);
     }
   });
 

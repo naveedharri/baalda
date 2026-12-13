@@ -49,6 +49,7 @@ import { ConfirmDialog, type ConfirmChange } from "./ConfirmDialog";
 import { HeldBackDialog } from "./HeldBackDialog";
 import { InvitePeopleDialog, legacyNewMembersSetting } from "./InvitePeopleDialog";
 import { AddAgentDialog } from "./AddAgentDialog";
+import { SettingsTip } from "./SettingsTip";
 import { AgentTag } from "./AgentTag";
 import { AGENT_ACCOUNTS_FEATURE } from "../lib/agents";
 import { VAULT_TRANSFER_FEATURE } from "../lib/vaultTransfers";
@@ -1144,13 +1145,10 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
       {/* Only people who can manage access, and only on a synced vault — this
           tab is behind the sync gate, so reaching it means synced. */}
       {manage && onOpenTab && (
-        <p className="members-access-mcp-hint">
-          <TerminalIcon />
-          <span>
-            Tip: you can also manage access by chatting with Claude or ChatGPT through MCP.{" "}
-            <button type="button" className="link-btn" onClick={() => onOpenTab("mcp")}>Set it up →</button>
-          </span>
-        </p>
+        <SettingsTip>
+          Tip: you can also manage access by chatting with Claude or ChatGPT through MCP.{" "}
+          <button type="button" className="link-btn" onClick={() => onOpenTab("mcp")}>Set it up →</button>
+        </SettingsTip>
       )}
 
       {heldAdd && (
@@ -1351,14 +1349,6 @@ function TableSkeleton({ manage, groups = false }: { manage: boolean; groups?: b
 }
 
 /** The MCP tab's own glyph (VaultSettingsDialog), so the hint points at it. */
-function TerminalIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M4 17l6-6-6-6" />
-      <path d="M12 19h8" />
-    </svg>
-  );
-}
 
 function SearchIcon() {
   return (

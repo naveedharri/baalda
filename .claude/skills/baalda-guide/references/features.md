@@ -317,7 +317,10 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   behind, and on Free or Team it takes its place only then. An agent is a member
   that is not a person: no email, no password, it never signs in to the app. You give it access
   like anyone (Can edit everything, Can view everything, No access plus shared folders, or access
-  groups), then make tokens for it on its page (Tokens tab). The AI using a token can open only
+  groups). Clicking Add agent also makes its first token and shows it to copy; more tokens are
+  made on its page (Tokens tab). Any token can be copied again later: open its row and click
+  Copy (owners and admins for an agent's tokens; your own tokens only by you). Tokens made
+  before this was possible show once only. The AI using a token can open only
   what the agent can. Removing the agent stops its tokens at once; what it wrote stays. Agents
   can't be made admins. Free includes one agent on top of its 2 people; on Team agents are
   unlimited and take no seat. Self-hosted servers have no limit. Not yet: setting up agents through MCP, and a
