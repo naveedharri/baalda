@@ -960,6 +960,10 @@ html:not(.rd-off) .settings-nav .menu-item.active { box-shadow: 0 0 0 1px rgba(v
 /* Header actions clear the close button. */
 html:not(.rd-off) .members-access-header { padding-right: 48px; }
 html:not(.rd-off) .members-access-intro { color: var(--text-secondary); font-size: var(--fs-sm); }
+/* Delete account (#453): the row's button reads as a warning; the dialog's list and fields. */
+html:not(.rd-off) .delete-account-btn { color: var(--rdc-bb433a, #bb433a); }
+html:not(.rd-off) .delete-account-list { margin: 0 0 8px; padding-left: 18px; display: grid; gap: 6px; }
+html:not(.rd-off) .delete-account-field { display: grid; gap: 6px; margin-top: 10px; font-size: var(--fs-sm); color: var(--text-secondary); }
 /* An open offer to give the vault away (#452): a lavender line, never grey. */
 html:not(.rd-off) .members-transfer-line {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;

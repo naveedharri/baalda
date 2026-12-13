@@ -63,6 +63,15 @@ export function platformOf(userAgent: string | null | undefined): string | null 
 
 let signedOutPublisher: ((userId: string) => void) | null = null;
 /** index.ts: close the account's live sockets when one of its sign-ins ends. */
+/** Close every live connection of this person at once (their apps then find no session). */
+export function closeUserConnections(userId: string): void {
+  try {
+    signedOutPublisher?.(userId);
+  } catch (err) {
+    console.error("[sign-ins] closing connections failed:", (err as Error).message);
+  }
+}
+
 export function setSignedOutPublisher(fn: ((userId: string) => void) | null): void {
   signedOutPublisher = fn;
 }

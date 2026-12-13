@@ -196,6 +196,18 @@ export interface InvitationPreview {
   expiresAt?: string;
 }
 
+/** What deleting the signed-in account would do (#453). */
+export interface AccountDeletionPreview {
+  email: string;
+  hasPassword: boolean;
+  /** Vaults they own that other people use: they block the delete. */
+  ownedShared: Array<{ orgId: string; name: string; people: number }>;
+  /** Vaults they own and use alone: deleted with the account. */
+  ownedAlone: Array<{ orgId: string; name: string; people: number }>;
+  memberOf: Array<{ orgId: string; name: string }>;
+  plan: { periodEnd: string | null } | null;
+}
+
 /** A vault offered to the signed-in user (#452). */
 export interface VaultTransferOffer {
   orgId: string;
@@ -2011,6 +2023,18 @@ export class ApiClient {
   }
 
   // ---- Sign-ins ("Your computers", the new sign-in notice) ---------------
+
+  // ---- Deleting my account (#453) -------------------------------------------
+
+  /** What deleting this account would do. */
+  async getAccountDeletionPreview(): Promise<AccountDeletionPreview> {
+    const { data } = await this.request<AccountDeletionPreview>("GET", "/api/me/delete-account");
+    return data;
+  }
+
+  async deleteAccount(email: string, password?: string): Promise<void> {
+    await this.request("POST", "/api/me/delete-account", { body: password ? { email, password } : { email } });
+  }
 
   // ---- Giving a vault to another member (#452) -----------------------------
 

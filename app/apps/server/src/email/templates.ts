@@ -276,6 +276,24 @@ export function vaultTransferredEmail(input: { to: string; organizationName: str
   return { to: input.to, subject, text, html };
 }
 
+/** The receipt after someone deleted their own account (#453). */
+export function accountDeletedEmail(input: { to: string }): MailMessage {
+  const subject = `Your ${BRAND_NAME} account was deleted`;
+  const text = [
+    `Your ${BRAND_NAME} account (${input.to}) was deleted, and every computer it was signed in on was signed out.`,
+    ``,
+    `The notes on your computers stay where they are. To use ${BRAND_NAME} again, make a new account.`,
+    ``,
+    `If you didn't do this, reply to this email right away.`,
+  ].join("\n");
+  const html = layout({
+    title: `Your ${esc(BRAND_NAME)} account was deleted`,
+    intro: `Your ${esc(BRAND_NAME)} account (<b>${esc(input.to)}</b>) was deleted, and every computer it was signed in on was signed out. The notes on your computers stay where they are.`,
+    outro: `If you didn't do this, reply to this email right away.`,
+  });
+  return { to: input.to, subject, text, html };
+}
+
 /**
  * A bug report from the desktop's "Report a bug" dialog, to the operator's
  * `BUG_REPORT_EMAIL`. Reply-To is the reporter, so answering is one click.

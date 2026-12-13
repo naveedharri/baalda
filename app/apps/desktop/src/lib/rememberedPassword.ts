@@ -54,6 +54,21 @@ export async function loadRememberedPassword(server: string, email: string): Pro
   });
 }
 
+/** Forget the saved password when it is THIS account's (the account was deleted, #453). */
+export async function forgetRememberedPassword(server: string, email: string): Promise<void> {
+  generation++;
+  await serial(async () => {
+    const raw = await ipc.keychainGet(CREDENTIAL_KEY);
+    if (!raw) return;
+    try {
+      if (JSON.parse(raw)?.scope !== scope(server, email)) return;
+    } catch {
+      return;
+    }
+    await ipc.keychainDelete(CREDENTIAL_KEY);
+  });
+}
+
 /** Call only after successful password authentication, never after OAuth. */
 export async function saveRememberedPassword(server: string, email: string, password: string): Promise<void> {
   const started = generation;

@@ -190,6 +190,13 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   leave). No notes, files or other people's access change. On a paid plan the vault moves to the
   new owner's plan, so it must have room for one more synced vault and the vault's people;
   otherwise Accept says what is missing and the offer stays open. Only one offer per vault at a time.
+- **Deleting your account**: Account Settings → Profile → **Delete account…**. The window first
+  says what will happen: vaults only you use are deleted from Baalda (their notes stay on your
+  computer), you leave every other vault (what you wrote there stays with the team), and a paid
+  plan stops (no further charges). If you own a vault other people use, you must first give it to
+  someone else or delete it. You confirm by typing your email, and your password if your account
+  has one. Every computer is signed out at once, you get a receipt by email, and it can't be undone;
+  the notes already on your computers are never touched.
 - **Live presence**: coloured cursors and selections in the note, "who is viewing" avatars,
   and small presence dots in the sidebar showing who is in which note or folder. Ping a
   teammate to get their attention.

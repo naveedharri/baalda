@@ -356,7 +356,7 @@ export const SUBSCRIPTION_CANCEL_FAILED_MESSAGE =
  *
  * The caller does the authz. This function assumes it has already happened.
  */
-async function deleteVaultEverywhere(
+export async function deleteVaultEverywhere(
   deps: OrgDeps,
   orgId: string,
   actorUserId: string,

@@ -839,6 +839,13 @@ interface AppStore {
    */
   handleSessionExpired: () => void;
   /**
+   * The account was just deleted (#453), and with it these vaults (the ones
+   * only this person used). If one of them is open, it stays open as a local
+   * vault: sync stops and its folder's stamp is cleared, so the session
+   * landing that follows keeps it. Its notes are never touched.
+   */
+  keepOpenVaultAfterAccountDeleted: (deletedOrgIds: readonly string[]) => Promise<void>;
+  /**
    * Run the post-sign-in landing on demand, for a flow that deliberately
    * suppressed it and then fell through (abandoning "join a team" after the
    * sign-up it required). Same rules as signing in.
@@ -3868,6 +3875,22 @@ export const useStore = create<AppStore>((set, get) => ({
     void ipc.clearLastVault().catch(() => {
   /* best-effort — worst case the next launch reopens the vault */
 });
+  },
+
+  keepOpenVaultAfterAccountDeleted: async (deletedOrgIds) => {
+    const vault = get().vault;
+    const orgId = get().session?.activeOrganizationId ?? null;
+    if (!vault || !orgId || !deletedOrgIds.includes(orgId)) return;
+    try {
+      await bridgeManager.currentBridge()?.flushEgest();
+    } catch (err) {
+      console.error("flush before keeping the vault local failed", err);
+    }
+    leaveVaultSync();
+    await clearVaultStamp(vault, orgId);
+    forgetOrgVault(orgId);
+    forgetLastVault(orgId);
+    set({ ...vaultScopedSyncReset(), openFolderIsSynced: false });
   },
 
   handleSessionExpired: () => {

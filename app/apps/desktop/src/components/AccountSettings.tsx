@@ -39,6 +39,7 @@ import { SecurityCodeField } from "./SecurityCodeField";
 import { SettingsModal } from "./SettingsModal";
 import { SettingsCrossLink } from "./SettingsCrossLink";
 import { YourComputers } from "./YourComputers";
+import { DeleteAccount } from "./DeleteAccount";
 import { Switch } from "./Switch";
 import { AppearanceRows } from "./AppearanceRows";
 import { MenuSelect } from "./MenuSelect";
@@ -464,6 +465,7 @@ export function ProfileTab() {
         )}
         <SecurityCodeField />
         <YourComputers />
+        <DeleteAccount />
       </div>
 
       {error && <div className="auth-error">{error}</div>}
