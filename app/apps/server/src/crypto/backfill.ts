@@ -54,7 +54,7 @@ import { processAttachmentCleanup } from "../blobs/attachment-cleanup.js";
 import { sealedTokenSet } from "../index/search-tokens.js";
 import { openNoteTextBytes, sealNoteText } from "../versions/texts.js";
 import { sha256Hex } from "../versions/capture.js";
-import { indexDoc, setIndexChangedHook, setIndexDeferredHook } from "../index/indexer.js";
+import { indexDoc, PENDING_DUE, setIndexChangedHook, setIndexDeferredHook } from "../index/indexer.js";
 import { vaultKeysEnabled } from "./config.js";
 import { openDocBytes, sealDocBytes, type DocCrypto } from "./doc-crypto.js";
 import { vaultKeyCache, type VaultKeyCache } from "./key-cache.js";
@@ -971,9 +971,9 @@ export async function reconcileIndexQueue(vaultId: string, db: Queryable = defau
   const ids = await withLongRead(db, INDEX_RECONCILE_TIMEOUT_MS, (q) => staleIndexDocs(vaultId, q, 100_000));
   if (ids.length === 0) return 0;
   await db.query(
-    `INSERT INTO index_pending (doc_id, vault_id)
-     SELECT unnest($2::text[]), $1
-     ON CONFLICT (doc_id) DO NOTHING`,
+    `INSERT INTO index_pending (doc_id, vault_id, reason)
+     SELECT unnest($2::text[]), $1, 'queued'
+     ON CONFLICT (doc_id) DO UPDATE SET reason = 'queued' WHERE index_pending.reason = 'edit'`,
     [vaultId, ids],
   );
   return ids.length;
@@ -982,7 +982,7 @@ export async function reconcileIndexQueue(vaultId: string, db: Queryable = defau
 /** Cheap check: does this vault have deferred notes waiting for a key? */
 export async function hasPendingIndex(vaultId: string, db: Queryable = defaultPool): Promise<boolean> {
   const { rows } = await db.query<{ pending: boolean }>(
-    "SELECT EXISTS (SELECT 1 FROM index_pending WHERE vault_id = $1) AS pending",
+    `SELECT EXISTS (SELECT 1 FROM index_pending WHERE vault_id = $1 AND ${PENDING_DUE}) AS pending`,
     [vaultId],
   );
   return rows[0]?.pending === true;
@@ -1032,7 +1032,7 @@ export async function catchUpIndex(
       // queued_at as TEXT: a JS Date would drop the microseconds the delete matches on.
       const { rows }: { rows: { doc_id: string; queued_at: string }[] } = await db.query<{ doc_id: string; queued_at: string }>(
         `SELECT doc_id, queued_at::text AS queued_at FROM index_pending
-          WHERE vault_id = $1
+          WHERE vault_id = $1 AND ${PENDING_DUE}
             AND ($2::timestamptz IS NULL OR (queued_at, doc_id) > ($2::timestamptz, $3))
           ORDER BY queued_at, doc_id LIMIT $4`,
         [vaultId, afterTs, afterId, limit],
@@ -1420,7 +1420,7 @@ let unsubscribeAcquire: (() => void) | null = null;
  */
 async function kickNeeded(vaultId: string, db: Queryable): Promise<boolean> {
   const { rows } = await db.query<{ pending: boolean; sealing: boolean | null }>(
-    `SELECT EXISTS (SELECT 1 FROM index_pending WHERE vault_id = $1) AS pending,
+    `SELECT EXISTS (SELECT 1 FROM index_pending WHERE vault_id = $1 AND ${PENDING_DUE}) AS pending,
             (SELECT (s.cursors->>'completedAt') IS NULL FROM vault_crypto_state s WHERE s.vault_id = $1) AS sealing`,
     [vaultId],
   );

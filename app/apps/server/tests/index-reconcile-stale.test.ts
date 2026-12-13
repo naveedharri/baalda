@@ -2,7 +2,6 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { pool } from "../src/db/pool.js";
 import { reconcileIndexQueue, staleIndexDocs } from "../src/crypto/backfill.js";
-import { backfillIndex } from "../src/index/indexer.js";
 import { resetDb } from "./helpers/db.js";
 import { seedNote, seedOrg, seedVault } from "./helpers/seed.js";
 
@@ -68,8 +67,6 @@ describe("notes that need re-indexing", () => {
         );
         expect(rows.map((r) => r.doc_id)).toEqual([...expected.get(v)!].sort());
       }
-      // The start-up catch-up skips what is queued; nothing is left for it.
-      expect(await backfillIndex(pool)).toBe(0);
     });
   }
 });

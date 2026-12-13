@@ -1431,7 +1431,7 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
     // full plain-text copy of the body — leaving it behind grew those tables
     // without bound and kept "deleted" content readable server-side. The Yjs
     // doc and the doc_id survive untouched, so re-creating the note re-indexes
-    // it on its next store (indexer.scheduleIndex / backfillIndex).
+    // it on its next store (indexer.scheduleIndex).
     await purgeNoteIndex([id]);
     changed(c, row.vault_id);
     trashChanged(row.vault_id);

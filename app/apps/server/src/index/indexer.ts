@@ -83,6 +83,111 @@ const pending = new Map<string, { timer: ReturnType<typeof setTimeout>; crypto?:
 const inFlight = new Set<Promise<void>>();
 
 /**
+ * A re-index waiting on a timer lives only in this process, and a restart (a
+ * deploy stops the old process at once) loses it: the note's search row then
+ * describes its previous text until its next edit. So the first schedule of a
+ * note writes an `edit` row to `index_pending` (refreshed at most this often
+ * while edits keep coming), and indexing it removes the row. A row whose timer
+ * died with its process is older than this grace, and the vault's upkeep
+ * indexes it (`catchUpIndex`); younger ones belong to a timer still running.
+ * Before, every start read every note and search row on the server to find the
+ * few a restart had dropped.
+ */
+export const INDEX_EDIT_MARK_EVERY_MS = 30_000;
+export const INDEX_EDIT_GRACE_MS = 60_000;
+/** SQL: the `index_pending` rows the upkeep may drain (not owned by a live timer). */
+export const PENDING_DUE = `(reason <> 'edit' OR queued_at < clock_timestamp() - interval '${INDEX_EDIT_GRACE_MS / 1000} seconds')`;
+const markedAt = new Map<string, number>();
+/** Marks waiting for their one batched write (a 100-note push is one statement). */
+const marksOwed = new Set<string>();
+let markTimer: ReturnType<typeof setTimeout> | null = null;
+let markWrite: Promise<void> = Promise.resolve();
+const MARK_BATCH_MS = 200;
+
+function markEdited(docId: string): void {
+  const now = Date.now();
+  const last = markedAt.get(docId);
+  if (last !== undefined && now - last < INDEX_EDIT_MARK_EVERY_MS) return;
+  markedAt.set(docId, now);
+  marksOwed.add(docId);
+  if (markTimer) return;
+  markTimer = setTimeout(() => {
+    markTimer = null;
+    markWrite = markWrite.then(writeMarks);
+  }, MARK_BATCH_MS);
+  if (typeof markTimer.unref === "function") markTimer.unref();
+}
+
+async function writeMarks(): Promise<void> {
+  // Only notes still waiting on their timer: one already indexed (or being
+  // indexed) needs no mark, and writing it now would outlive its run.
+  const ids = [...marksOwed].filter((id) => pending.has(id));
+  marksOwed.clear();
+  if (ids.length === 0) return;
+  try {
+    // A row queued for another reason (no key held) keeps it: that one is
+    // drained as soon as a key is there.
+    await defaultPool.query(
+      `INSERT INTO index_pending (doc_id, vault_id, queued_at, reason)
+       SELECT id, vault_id, clock_timestamp(), 'edit' FROM notes WHERE id = ANY($1::text[]) AND deleted_at IS NULL
+       ON CONFLICT (doc_id) DO UPDATE SET queued_at = EXCLUDED.queued_at WHERE index_pending.reason = 'edit'`,
+      [ids],
+    );
+  } catch (err) {
+    for (const id of ids) markedAt.delete(id);
+    console.error(`[indexer] could not mark ${ids.length} note(s) for re-indexing:`, (err as Error).message);
+  }
+}
+
+/** Wait for the marks scheduled so far to be written (test hook). */
+export async function flushIndexMarks(): Promise<void> {
+  if (markTimer) {
+    clearTimeout(markTimer);
+    markTimer = null;
+    markWrite = markWrite.then(writeMarks);
+  }
+  await markWrite;
+}
+
+/**
+ * Index the notes whose `edit` mark a stopped process left behind: marks
+ * written before `startedAt` cannot belong to a timer of this process. Run
+ * once, a little after start (the old process has finished or died by then).
+ * This is the only recovery an unkeyed vault has; a keyed one's upkeep also
+ * drains them. Reads only `index_pending`, which holds just these few rows.
+ * A keyed vault whose key is not held defers the note as usual.
+ */
+export async function indexOrphanedMarks(
+  startedAt: Date,
+  db: Queryable = defaultPool,
+  opts: { batch?: number; pauseMs?: number; stopped?: () => boolean } = {},
+): Promise<number> {
+  const batch = opts.batch ?? 200;
+  let count = 0;
+  let after = "";
+  for (;;) {
+    if (opts.stopped?.()) break;
+    const { rows } = await db.query<{ doc_id: string }>(
+      `SELECT doc_id FROM index_pending
+        WHERE reason = 'edit' AND queued_at < $1 AND doc_id > $2
+        ORDER BY doc_id LIMIT $3`,
+      [startedAt, after, batch],
+    );
+    for (const { doc_id } of rows) {
+      after = doc_id;
+      try {
+        if (await indexDoc(doc_id, db)) count++;
+      } catch (err) {
+        console.error(`[indexer] could not index ${doc_id} after a restart:`, err);
+      }
+    }
+    if (rows.length < batch) break;
+    if (opts.pauseMs) await new Promise((r) => setTimeout(r, opts.pauseMs));
+  }
+  return count;
+}
+
+/**
  * Parse `[[wikilink]]` targets out of note text. Captures the title portion
  * only — the part before any `|` alias or `#` heading anchor — and trims it.
  * Duplicates within one doc are collapsed.
@@ -212,8 +317,8 @@ export async function indexDoc(
     // scan). `clock_timestamp()` so a re-queue during a drain is never
     // mistaken for the row the drain read (it deletes by queued_at).
     await db.query(
-      `INSERT INTO index_pending (doc_id, vault_id, queued_at) VALUES ($1, $2, clock_timestamp())
-       ON CONFLICT (doc_id) DO UPDATE SET vault_id = EXCLUDED.vault_id, queued_at = EXCLUDED.queued_at`,
+      `INSERT INTO index_pending (doc_id, vault_id, queued_at, reason) VALUES ($1, $2, clock_timestamp(), 'queued')
+       ON CONFLICT (doc_id) DO UPDATE SET vault_id = EXCLUDED.vault_id, queued_at = EXCLUDED.queued_at, reason = 'queued'`,
       [docId, note.vault_id],
     );
     if (vaultKeyCache.has(note.vault_id)) {
@@ -229,7 +334,8 @@ export async function indexDoc(
   }
   try {
     const ok = await indexNoteRow(docId, note, crypto, db);
-    if (crypto) await clearSatisfied(docId, note.started, db);
+    // Keyed or not: an `edit` mark is satisfied by any run that started after it.
+    await clearSatisfied(docId, note.started, db);
     return ok;
   } finally {
     crypto?.key.fill(0);
@@ -400,6 +506,7 @@ export function scheduleIndex(docId: string, delayMs: number = DEBOUNCE_MS, give
   // Don't keep the event loop alive just for a pending index.
   if (typeof timer.unref === "function") timer.unref();
   pending.set(docId, { timer, crypto });
+  markEdited(docId);
 }
 
 function runIndex(docId: string, crypto: DocCrypto | undefined): Promise<void> {
@@ -411,6 +518,8 @@ function runIndex(docId: string, crypto: DocCrypto | undefined): Promise<void> {
     .finally(() => {
       crypto?.key.fill(0);
       inFlight.delete(run);
+      // The next edit marks again (its row was cleared by this run).
+      if (!pending.has(docId)) markedAt.delete(docId);
     });
   inFlight.add(run);
   return run;
@@ -439,59 +548,6 @@ export async function flushIndexQueue(): Promise<void> {
   }
   for (const [id, { crypto }] of entries) await runIndex(id, crypto);
   await Promise.all([...inFlight]);
-}
-
-/**
- * Backfill: index any live note whose derived row is MISSING or STALE, using its
- * already-stored Yjs state. Runs once on boot so existing docs become
- * searchable/graphable without waiting for a fresh edit. Best-effort — a
- * failure on one doc is logged and skipped. Returns the count indexed.
- *
- * "Stale" (`note_index.updated_at < notes.updated_at`) is the other half, and it
- * is what makes {@link scheduleIndex}'s debounce safe to lean on: the bulk
- * `docs/batch` path defers its re-index by {@link DEBOUNCE_MS}, so a deploy or a
- * crash inside that window would otherwise leave a doc that ALREADY had a row
- * describing its previous body — forever, since a missing-row backfill cannot
- * see it and nothing re-indexes it until the next edit. Both timestamps are
- * written by the same edit (the stamp in `versions/capture.ts`, then this
- * module), so an up-to-date row is strictly the newer of the two and is left
- * alone.
- */
-export async function backfillIndex(db: Queryable = defaultPool): Promise<number> {
-  // Every vault's notes at once, right after start: no parallel workers (their
-  // shared memory is not always there to be had, and the read then failed).
-  const client = "connect" in db ? await (db as unknown as pg.Pool).connect() : null;
-  const read = async (q: Queryable) => q.query<{ id: string }>(
-    `SELECT n.id FROM notes n
-       LEFT JOIN note_index ni ON ni.doc_id = n.id
-      WHERE n.deleted_at IS NULL
-        AND (ni.doc_id IS NULL OR ni.updated_at < n.updated_at)
-        -- Already queued for a keyed vault's catch-up: re-deferring it here
-        -- only rewrote the same row, ~20k upserts on every boot of a 20k vault.
-        AND NOT EXISTS (SELECT 1 FROM index_pending p WHERE p.doc_id = n.id)`,
-  );
-  let rows: { id: string }[];
-  if (!client) {
-    rows = (await read(db)).rows;
-  } else {
-    try {
-      await client.query("BEGIN READ ONLY");
-      await client.query("SET LOCAL max_parallel_workers_per_gather = 0");
-      rows = (await read(client)).rows;
-    } finally {
-      await client.query("ROLLBACK").catch(() => {});
-      client.release();
-    }
-  }
-  let count = 0;
-  for (const { id } of rows) {
-    try {
-      if (await indexDoc(id, db)) count++;
-    } catch (err) {
-      console.error(`[indexer] backfill failed for ${id}:`, err);
-    }
-  }
-  return count;
 }
 
 /**

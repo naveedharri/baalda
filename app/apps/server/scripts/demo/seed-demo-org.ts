@@ -25,7 +25,7 @@ import { runMigrations } from "../../src/db/migrate.js";
 import { auth } from "../../src/auth/auth.js";
 import { seedMember, seedVault, seedVaultGrant } from "../../tests/helpers/seed.js";
 import { appendUpdate } from "../../src/yjs/persistence.js";
-import { backfillIndex } from "../../src/index/indexer.js";
+import { indexDoc } from "../../src/index/indexer.js";
 
 import { buildTeam, demoConfig, pMapLimit, type TeamMember } from "./config.js";
 import {
@@ -266,7 +266,11 @@ async function main(): Promise<void> {
 
   // --- build search + graph index over everything -------------------------
   console.log(`\n🔎  Indexing (search + wikilink graph)…`);
-  await backfillIndex();
+  const { rows: toIndex } = await pool.query<{ id: string }>(
+    "SELECT id FROM notes WHERE vault_id = $1 AND deleted_at IS NULL",
+    [vaultId],
+  );
+  for (const { id } of toIndex) await indexDoc(id);
 
   const secs = ((Date.now() - t0) / 1000).toFixed(1);
   console.log(`\n✅  Done in ${secs}s — ${allNotes.length} notes, ${folderPaths.length} folders.\n`);

@@ -78,9 +78,9 @@ export async function refsAreCurrent(vaultId: string, db: Queryable = defaultPoo
   if (vault.version < BLOB_REFS_VERSION) {
     if (vault.keyed) {
       await db.query(
-        `INSERT INTO index_pending (doc_id, vault_id)
-         SELECT id, vault_id FROM notes WHERE vault_id = $1 AND deleted_at IS NULL
-         ON CONFLICT (doc_id) DO NOTHING`,
+        `INSERT INTO index_pending (doc_id, vault_id, reason)
+         SELECT id, vault_id, 'queued' FROM notes WHERE vault_id = $1 AND deleted_at IS NULL
+         ON CONFLICT (doc_id) DO UPDATE SET reason = 'queued' WHERE index_pending.reason = 'edit'`,
         [vaultId],
       );
     } else {

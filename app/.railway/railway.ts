@@ -208,6 +208,10 @@ export default defineRailway((ctx) => {
       healthcheckTimeout: 300,
       restartPolicyType: "ON_FAILURE",
       restartPolicyMaxRetries: 5,
+      // Time between the stop signal and a forced stop (Railway's default is 0):
+      // the server's clean stop (`SHUTDOWN_DEADLINE_MS`, src/index.ts) stores
+      // open documents and writes the versions and search rows they owe.
+      drainingSeconds: 30,
       // Every limit set on the service lives here too, or an apply clears it.
       limitOverride: { containers: { memoryBytes: 3000000000, cpu: 24 } },
     },

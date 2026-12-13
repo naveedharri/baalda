@@ -303,6 +303,13 @@ export interface VersionCapture {
   flushTopUp(vaultId: string): Promise<void>;
   /** Resolves once in-flight daily-checkpoint checks have settled (test hook). */
   settled(): Promise<void>;
+  /**
+   * Write what is owed now (a clean shutdown): every owed last-edited stamp,
+   * every open edit session's version and every pending checkpoint top-up.
+   * All of it lives only in this process, so a stop that skipped this lost
+   * the last versions and stamps of whatever was being edited.
+   */
+  drain(): Promise<void>;
   /** Drop every pending timer. */
   stop(): void;
 }
@@ -817,6 +824,19 @@ export function createVersionCapture(deps: VersionCaptureDeps): VersionCapture {
     },
 
     async settled() {
+      while (inFlight.size > 0) await Promise.all([...inFlight]);
+    },
+
+    async drain() {
+      const owed: Promise<void>[] = [];
+      for (const [docId, gate] of stampGates) {
+        clearTimeout(gate.timer);
+        if (gate.owed) owed.push(stamp(gate.owed.vaultId, docId, gate.owed.userId, gate.owed.notify, gate.owed.wholeVault));
+      }
+      stampGates.clear();
+      await Promise.all(owed);
+      for (const docId of [...sessions.keys()]) await captureIdle(docId);
+      if (deps.checkpointTopUp) for (const vaultId of [...topUpPending.keys()]) await runTopUp(vaultId);
       while (inFlight.size > 0) await Promise.all([...inFlight]);
     },
 

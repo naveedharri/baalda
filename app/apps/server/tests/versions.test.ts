@@ -233,6 +233,33 @@ describe("per-note versions", () => {
     expect(rec.registryBroadcasts).toHaveLength(1); // …and still only one fan-out
   });
 
+  it("a clean stop writes the owed stamp and the open session's version at once", async () => {
+    const user = await signUp("stamp-drain@t.com");
+    const other = await signUp("stamp-drain2@t.com");
+    const org = await seedOrg("Acme", "acme-drain");
+    await seedMember(org, user.userId, "owner");
+    await seedMember(org, other.userId, "admin");
+    const vault = await seedVault(org);
+    const docId = await seedNote(vault, null, "n.md", user.userId);
+    rec.docWriter.store.set(docId, "hello");
+    const capture = createVersionCapture({
+      docWriter: rec.docWriter,
+      onRegistryChanged: rec.deps.onRegistryChanged,
+      idleMs: 60_000,
+      stampGapMs: 60_000,
+    });
+    capture.touch(vault, docId, user.userId);
+    await new Promise((r) => setTimeout(r, 100));
+    // Inside the gap: owed one write when the gap ends, a minute from now.
+    capture.touch(vault, docId, other.userId);
+    capture.touch(vault, docId, user.userId);
+    await capture.drain();
+    capture.stop();
+    const { rows } = await pool.query<{ last_edited_by: string }>("SELECT last_edited_by FROM notes WHERE id = $1", [docId]);
+    expect(rows[0].last_edited_by).toBe(user.userId);
+    await versionCount(docId, 1)();
+  });
+
   it("typing writes the row at once, then once per gap, and once more after the last key", async () => {
     const user = await signUp("stamp-burst@t.com");
     const other = await signUp("stamp-burst2@t.com");
