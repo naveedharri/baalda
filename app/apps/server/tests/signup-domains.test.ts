@@ -147,6 +147,17 @@ describe("with SIGNUP_EMAIL_DOMAINS set", () => {
     expect(res.status).toBe(200);
   });
 
+  it("still lets an owner add an agent, whose made-up address is at no allowed domain", async () => {
+    const { signUp, createOrg } = await import("./helpers/auth.js");
+    const { createAgent } = await import("../src/agents/service.js");
+    const { pool } = await import("../src/db/pool.js");
+    const owner = await signUp(`owner-${run}@example.com`);
+    const org = await createOrg(owner, "Domains", `domains-${run}`);
+    const agent = await createAgent({ orgId: org.id, actorId: owner.userId, name: "Helper" });
+    const { rows } = await pool.query<{ email: string }>(`SELECT email FROM "user" WHERE id = $1`, [agent.userId]);
+    expect(rows[0]?.email).toMatch(/@agents\.baalda\.invalid$/);
+  });
+
   it("tells the app which domains may sign up", async () => {
     const res = await routes.desktopOauthRoutes.request("/auth-methods");
     const body = (await res.json()) as { signUpDomains: string[] | null; passwordSignUp: boolean };
