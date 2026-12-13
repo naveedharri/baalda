@@ -4,6 +4,7 @@
 // rest, and a hung step cannot keep the process past its deadline.
 import { describe, expect, it, vi } from "vitest";
 import { runShutdown } from "../src/shutdown.js";
+import { createSyncServer } from "../src/sync/hocuspocus.js";
 
 describe("runShutdown", () => {
   it("runs every step in order, each awaited, past a failing one", async () => {
@@ -35,5 +36,14 @@ describe("runShutdown", () => {
     expect(out).toBe("deadline");
     expect(Date.now() - t0).toBeLessThan(1000);
     expect(seen).toEqual([]);
+  });
+});
+
+describe("the sync server leaves stopping to the process", () => {
+  it("does not answer stop signals itself", () => {
+    // Hocuspocus's own handler closes and exits at once, which used to cut
+    // the ordered shutdown short before the pending search rows were written.
+    const server = createSyncServer(0) as unknown as { configuration: { stopOnSignals: boolean } };
+    expect(server.configuration.stopOnSignals).toBe(false);
   });
 });

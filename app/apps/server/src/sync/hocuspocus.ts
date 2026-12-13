@@ -196,6 +196,11 @@ export function createSyncServer(
     name: "context-sync",
     port,
     quiet: true,
+    // The process's own shutdown (index.ts) stops this server in its turn.
+    // Left on, Hocuspocus answers SIGTERM itself by closing and calling
+    // process.exit at once, which cut that shutdown short before it wrote
+    // the pending search rows and version stamps.
+    stopOnSignals: false,
     // The dedicated port's sockets get the same message cap as /sync.
     websocketOptions: { maxPayload: syncWsMaxPayload() },
     // HA: mirror doc updates + awareness across instances when REDIS_URL is set
