@@ -1627,6 +1627,21 @@ export async function vaultHasHiddenContent(
   vaultId: string,
   readable: Set<string>,
 ): Promise<boolean> {
+  // `readable` is drawn only from this vault's live notes and its files
+  // (`listDocsInVault`), so something is hidden exactly when the vault holds
+  // more of them than the set: two counts of the vault's own rows, where
+  // matching every readable id against the primary keys was among the
+  // heaviest reads on the server (most people can read the whole vault).
+  const { rows: totals } = await pool.query<{ total: string }>(
+    `SELECT (SELECT count(*) FROM notes WHERE vault_id = $1 AND deleted_at IS NULL)
+           + (SELECT count(*) FROM files WHERE vault_id = $1) AS total`,
+    [vaultId],
+  );
+  const total = Number(totals[0]?.total ?? 0);
+  if (total > readable.size) return true;
+  if (total === readable.size) return false;
+  // Fewer rows than readable ids: a note in the set was deleted since the set
+  // was built (a listing reuses one briefly). Answer exactly.
   const ids = [...readable];
   const { rows } = await pool.query<{ hidden: boolean }>(
     `SELECT (SELECT count(*) FROM notes n

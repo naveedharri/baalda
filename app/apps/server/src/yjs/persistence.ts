@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import * as Y from "yjs";
 import type pg from "pg";
 import { pool as defaultPool } from "../db/pool.js";
@@ -564,11 +565,40 @@ export async function loadDocDiff(
  * to the rest the next day instead of starving them forever, which is what the
  * old `ORDER BY id LIMIT cap` did. The answer itself is sorted by id.
  */
+/** How many empty docs one `ready` frame names at most. */
+export const EMPTY_DOCS_CAP = 2000;
+
+/** Today's rotation of the empty-doc order (the UTC day). */
+export function emptyRotation(now = new Date()): string {
+  return now.toISOString().slice(0, 10);
+}
+
+/**
+ * The `cap` empty docs a frame names out of `ids`, by the same key
+ * {@link listEmptyDocs} orders on (`md5(id || ':' || rotation)`, then id),
+ * sorted by id. For a caller that already knows which docs are empty.
+ */
+export function rankEmptyIds(
+  ids: Iterable<string>,
+  cap = EMPTY_DOCS_CAP,
+  rotation: string = emptyRotation(),
+): { empty: string[]; truncated: boolean } {
+  const keyed = [...new Set(ids)].map((id) => [id, createHash("md5").update(`${id}:${rotation}`).digest("hex")] as [string, string]);
+  return cutRanked(keyed, cap);
+}
+
+function cutRanked(keyed: [string, string][], cap: number): { empty: string[]; truncated: boolean } {
+  const ranked = keyed.sort((a, b) =>
+    a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0,
+  );
+  return { empty: ranked.slice(0, cap).map(([id]) => id).sort(), truncated: ranked.length > cap };
+}
+
 export async function listEmptyDocs(
   docIds: string[],
   db: Queryable = defaultPool,
-  cap = 2000,
-  rotation: string = new Date().toISOString().slice(0, 10),
+  cap = EMPTY_DOCS_CAP,
+  rotation: string = emptyRotation(),
 ): Promise<{ empty: string[]; truncated: boolean }> {
   if (docIds.length === 0) return { empty: [], truncated: false };
 
@@ -597,15 +627,7 @@ export async function listEmptyDocs(
   // sort the kept ids so the frame reads the same however the chunks fell.
   const byId = new Map<string, string>();
   for (const r of found) byId.set(r.id, r.k);
-  const ranked = [...byId].sort((a, b) =>
-    a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0,
-  );
-  const truncated = ranked.length > cap;
-  const empty = ranked
-    .slice(0, cap)
-    .map(([id]) => id)
-    .sort();
-  return { empty, truncated };
+  return cutRanked([...byId], cap);
 }
 
 function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {

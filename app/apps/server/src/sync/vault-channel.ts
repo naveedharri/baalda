@@ -8,7 +8,7 @@ import { verifyVaultToken } from "../tokens/vault-token.js";
 import { listReadableDocsInVault, type SharedVaultReads } from "../permissions/vault-docs.js";
 import { bumpVaultSetGeneration } from "../permissions/set-builds.js";
 import { Admission } from "../http/admission.js";
-import { freshStateVectors, listEmptyDocs, loadDocDiff, relationToCached } from "../yjs/persistence.js";
+import { freshStateVectors, listEmptyDocs, loadDocDiff, rankEmptyIds, relationToCached } from "../yjs/persistence.js";
 import { deletedNotesAmong } from "../trash/access.js";
 import { pool } from "../db/pool.js";
 import { vaultKeysEnabled } from "../crypto/config.js";
@@ -1026,9 +1026,20 @@ class VaultConnection {
     let empty: string[] = [];
     let emptyTruncated = false;
     try {
-      const probe = await this.deps.listEmpty([...this.readable]);
-      empty = probe.empty;
-      emptyTruncated = probe.truncated;
+      if (hello.mode !== "live-only") {
+        // The backfill just read every doc it could not settle from a current
+        // cached vector (those hold content), and its read answers "no state"
+        // exactly when the probe would call the doc empty: no second pass over
+        // the readable set. Only docs whose read failed are asked.
+        const probe = await this.deps.listEmpty(this.emptyUnknown.filter((d) => this.readable.has(d)));
+        const ranked = rankEmptyIds([...this.emptySeen.filter((d) => this.readable.has(d)), ...probe.empty]);
+        empty = ranked.empty;
+        emptyTruncated = ranked.truncated || probe.truncated;
+      } else {
+        const probe = await this.deps.listEmpty([...this.readable]);
+        empty = probe.empty;
+        emptyTruncated = probe.truncated;
+      }
     } catch (err) {
       console.error("Vault channel empty-doc probe failed:", err);
     }
@@ -1297,6 +1308,10 @@ class VaultConnection {
    * bounded however large the vault.
    */
   private behind: string[] = [];
+  /** Docs this backfill read and found with no server state at all (`loadDiff` null). */
+  private emptySeen: string[] = [];
+  /** Docs whose read failed: the empty probe answers for these. */
+  private emptyUnknown: string[] = [];
   private behindTruncated = false;
   /**
    * Manifest docs whose hello state vector the server's stored state fully
@@ -1311,6 +1326,8 @@ class VaultConnection {
 
   /** Stream missing ops for every readable doc, priority docs first. */
   private async backfill(manifest: Record<string, string>, priority: string[]): Promise<void> {
+    this.emptySeen = [];
+    this.emptyUnknown = [];
     this.behind = [];
     this.behindTruncated = false;
     this.covered = [];
@@ -1399,10 +1416,12 @@ class VaultConnection {
     } catch (err) {
       if (this.closed) return; // the socket went away mid-read; the next connect re-sends
       console.error(`Vault channel backfill failed for ${docId}:`, err);
+      this.emptyUnknown.push(docId);
       return;
     } finally {
       crypto?.key.fill(0);
     }
+    if (!diff) this.emptySeen.push(docId);
     if (diff?.clientAhead) {
       if (this.behind.length < BEHIND_CAP) this.behind.push(docId);
       else this.behindTruncated = true;
