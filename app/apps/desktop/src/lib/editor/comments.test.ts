@@ -60,6 +60,14 @@ describe("comments", () => {
     expect(view.state.doc.toString()).toBe("Plan %%Mia: ready?%% %%Claude: %% end");
   });
 
+  it("Mod-Shift-m adds a comment", () => {
+    setCommentAuthorSource(() => "Mia");
+    const view = mount("Plan", 4);
+    const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "M", code: "KeyM", keyCode: 77, shiftKey: true, metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true }));
+    expect(view.state.doc.toString()).toBe("Plan %%Mia: %%");
+  });
+
   it("falls back to Me without a name", () => {
     setCommentAuthorSource(() => null);
     const view = mount("x", 1);

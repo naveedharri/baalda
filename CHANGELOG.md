@@ -8,7 +8,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
-- **Comments (#391).** Leave a comment in a note with Cmd/Ctrl+Option+M or /Comment: it is written as
+- **Comments (#391).** Leave a comment in a note with Cmd/Ctrl+Shift+M or /Comment: it is written as
   `%%Your name: text%%` and shows as a small bubble with your name. Reply by adding one right after it. AI tools
   read and answer comments the same way, by editing the note. Public pages leave comments out.
 - **AI tools know who they work for (#423).** While you're signed in to a synced vault, Baalda keeps a small file,

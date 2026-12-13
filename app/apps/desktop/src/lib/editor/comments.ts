@@ -3,7 +3,8 @@
 //
 //   The launch moves to May. %%Mia Chen: Is marketing ready for that?%% %%Claude: Their plan says late May.%%
 //
-// A comment is `%%Name: text%%`; a reply is another one right after it. It is
+// A comment is `%%Name: text%%`; a reply is another one right after it.
+// Added with Mod-Shift-m (formatting.ts) or `/Comment` (slash.ts). It is
 // plain text in the note, so it syncs and merges like any edit, and an AI tool
 // reads and answers it by editing the file (`.context/whoami.md` says how).
 // The editor shows each one as a bubble with its author's name; the public
