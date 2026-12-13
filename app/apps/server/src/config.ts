@@ -1,5 +1,9 @@
 import "dotenv/config";
 import { parseSignupDomains } from "./auth/signup-domains.js";
+import { readSecretFiles } from "./secret-files.js";
+
+// Before anything reads a setting: `X_FILE` fills `X` (#445).
+readSecretFiles();
 
 function required(name: string, fallback?: string): string {
   const v = process.env[name] ?? fallback;

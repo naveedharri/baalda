@@ -8,6 +8,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
+- **Secrets from files (#445).** A self-hosted server can read each secret from a file (`JWT_SECRET_FILE`,
+  `DATABASE_URL_FILE`, …), the way Docker, Compose and Kubernetes secrets are passed in. A file that can't be
+  read stops the server at start.
 - **Sign-up for your own domains only (#447).** A self-hosted server can let only addresses at its own email
   domains create an account (`SIGNUP_EMAIL_DOMAINS=example.com,example.org`), by password, Google or Microsoft.
   Existing accounts keep signing in, and the app shows the allowed domains under Sign up.

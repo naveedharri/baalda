@@ -476,6 +476,41 @@ own — never edit `subscriptions` by hand to fix a mismatch.
 
 See `app/apps/server/.env.example` for the same list with inline comments.
 
+### Secrets from files
+
+Any secret setting can be read from a file instead: set `NAME_FILE` to the
+file's path and leave `NAME` unset. This is how Docker and Compose secrets,
+Swarm secrets and Kubernetes secret volumes hand values to a container, and it
+keeps them out of `docker inspect` and the compose file.
+
+```yaml
+services:
+  server:
+    environment:
+      JWT_SECRET_FILE: /run/secrets/baalda_jwt_secret
+    secrets:
+      - baalda_jwt_secret
+
+secrets:
+  baalda_jwt_secret:
+    file: ./secrets/jwt_secret
+```
+
+It works for `DATABASE_URL`, `JWT_SECRET`, `ACCOUNT_KEY_PEPPER`,
+`VAULT_MASTER_KEY`, `VAULT_MASTER_KEY_PREVIOUS`, `KEY_RECOVERY_ADMIN_TOKEN`,
+`BAALDA_ADMIN_TOKEN`, `SMTP_URL`, `RESEND_API_KEY`, `REDIS_URL`,
+`OPENAI_API_KEY`, `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`,
+`GOOGLE_CLIENT_SECRET`, `MICROSOFT_CLIENT_SECRET`, `S3_ACCESS_KEY_ID` and
+`S3_SECRET_ACCESS_KEY`.
+
+- A newline at the end of the file is dropped (`echo secret > file` adds one).
+- The server refuses to start if the file can't be read or is empty, or if
+  `NAME` is also set to a different value. The same value in both is fine.
+- Moving a secret into a file doesn't change it: the server reads exactly the
+  value it read before, so nobody is signed out.
+- The bundled `deploy/compose` file passes `JWT_SECRET` from `.env`; to use a
+  file there, replace that line with `JWT_SECRET_FILE` as above.
+
 ## Attachments storage
 
 Images, PDFs and every other file dropped into a note are **attachments**. Their
