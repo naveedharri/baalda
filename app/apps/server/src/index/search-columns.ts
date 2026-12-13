@@ -46,6 +46,47 @@ let SEG_DOCS = DEFAULT_SEG_DOCS;
 export function setColumnSegDocsForTests(n: number | null): void {
   SEG_DOCS = n ?? DEFAULT_SEG_DOCS;
 }
+/**
+ * A segment also closes once its entries hold this many words between them.
+ * A build keeps one segment's words in memory, and a count of entries alone
+ * did not bound that: long files (a PDF, a book) carry many distinct words
+ * each, so a segment of them held far more than the server could spare.
+ */
+const DEFAULT_SEG_TERMS = 1_000_000;
+let SEG_TERMS = DEFAULT_SEG_TERMS;
+/** Tests only: a smaller word budget per segment. */
+export function setColumnSegTermsForTests(n: number | null): void {
+  SEG_TERMS = n ?? DEFAULT_SEG_TERMS;
+}
+/** Changed rows read at a time when writing an add-on segment. */
+const DELTA_READ_ROWS = 1000;
+
+/**
+ * Collects entries and writes a segment whenever the entry or word budget is
+ * reached, so a build or an add-on holds at most one segment's words.
+ */
+class SegmentWriter {
+  private pending: ColumnDoc[] = [];
+  private terms = 0;
+  constructor(
+    private readonly client: pg.PoolClient,
+    private readonly c: DocCrypto,
+    private readonly kind: ColumnKind,
+    public next: number,
+  ) {}
+  async add(d: ColumnDoc): Promise<void> {
+    this.pending.push(d);
+    this.terms += d.n;
+    if (this.pending.length >= SEG_DOCS || this.terms >= SEG_TERMS) await this.flush();
+  }
+  async flush(): Promise<void> {
+    if (this.pending.length === 0) return;
+    const docs = this.pending;
+    this.pending = [];
+    this.terms = 0;
+    await writeSegment(this.client, this.c, this.kind, this.next++, docs);
+  }
+}
 const POSTING_BLOCK_BYTES = 64 * 1024;
 /** Rows indexed this long before a build are re-checked at search time (a
  *  transaction that started before the build and committed after it). */
@@ -497,8 +538,7 @@ export async function buildSearchColumns(c: DocCrypto, db: Connectable = default
     const builtAt = (await client.query<{ t: string }>("SELECT clock_timestamp()::text AS t")).rows[0].t;
     await client.query("DELETE FROM search_col_segments WHERE vault_id = $1 AND kind = $2", [c.vaultId, kind]);
     await client.query("DELETE FROM search_col_docs WHERE vault_id = $1 AND kind = $2", [c.vaultId, kind]);
-    let seg = 0;
-    let pending: ColumnDoc[] = [];
+    const out = new SegmentWriter(client, c, kind, 0);
     const own: Array<{ id: string; ord: number; stamp: string }> = [];
     let after = "";
     for (;;) {
@@ -506,23 +546,20 @@ export async function buildSearchColumns(c: DocCrypto, db: Connectable = default
       for (const r of rows) {
         const d = await entryOfRow(c, kind, client, r);
         if (!d) own.push({ id: r.doc_id, ord: 0, stamp: r.stamp });
-        else pending.push(d);
-        if (pending.length >= SEG_DOCS) {
-          await writeSegment(client, c, kind, seg++, pending);
-          pending = [];
-        }
+        else await out.add(d);
       }
       if (rows.length < 1000) break;
       after = rows[rows.length - 1].doc_id;
     }
-    if (pending.length > 0) await writeSegment(client, c, kind, seg++, pending);
+    await out.flush();
+    const seg = out.next;
     await placeDocs(client, c.vaultId, kind, -1, own);
     await client.query(
-      `INSERT INTO search_col_state (vault_id, kind, generation, built_at, full_built_at, format)
-       VALUES ($1, $4, $2, $3, $3, $5)
+      `INSERT INTO search_col_state (vault_id, kind, generation, built_at, full_built_at, format, full_segs)
+       VALUES ($1, $4, $2, $3, $3, $5, $6)
        ON CONFLICT (vault_id, kind) DO UPDATE SET generation = EXCLUDED.generation, built_at = EXCLUDED.built_at,
-         full_built_at = EXCLUDED.full_built_at, format = EXCLUDED.format`,
-      [c.vaultId, c.generation, builtAt, kind, COLUMN_FORMAT],
+         full_built_at = EXCLUDED.full_built_at, format = EXCLUDED.format, full_segs = EXCLUDED.full_segs`,
+      [c.vaultId, c.generation, builtAt, kind, COLUMN_FORMAT, seg],
     );
     // The page index of this kind is replaced by this one.
     await client.query("DELETE FROM search_pages WHERE vault_id = $1 AND kind = $2", [c.vaultId, kind]);
@@ -542,8 +579,8 @@ export async function refreshSearchColumns(
   opts: { force?: boolean; kind?: ColumnKind } = {},
 ): Promise<"built" | "delta" | "fresh" | "small"> {
   const kind = opts.kind ?? "note";
-  const { rows: st } = await db.query<{ generation: number; format: number; built_at: string; age_ms: number; segs: number; seg_docs: number; placed: number }>(
-    `SELECT s.generation, s.format, s.built_at::text AS built_at,
+  const { rows: st } = await db.query<{ generation: number; format: number; built_at: string; age_ms: number; segs: number; full_segs: number; seg_docs: number; placed: number }>(
+    `SELECT s.generation, s.format, s.built_at::text AS built_at, s.full_segs,
             (extract(epoch FROM clock_timestamp() - s.built_at) * 1000)::float8 AS age_ms,
             (SELECT count(*)::int FROM search_col_segments g WHERE g.vault_id = s.vault_id AND g.kind = s.kind) AS segs,
             (SELECT coalesce(sum(docs), 0)::int FROM search_col_segments g WHERE g.vault_id = s.vault_id AND g.kind = s.kind) AS seg_docs,
@@ -573,7 +610,11 @@ export async function refreshSearchColumns(
     s.placed -= swept.filter((r) => r.seg_no >= 0).length;
   }
   const dead = s.seg_docs > 0 ? (s.seg_docs - s.placed) / s.seg_docs : 0;
-  if (s.generation !== c.generation || s.format !== COLUMN_FORMAT || s.segs >= COLUMN_MAX_SEGMENTS || dead > COLUMN_DEAD_SHARE) {
+  // Only add-on segments count toward a rebuild: a large vault's full build
+  // may itself write many segments (the word budget), and counting those
+  // would rebuild it at every look.
+  const addOns = s.segs - s.full_segs;
+  if (s.generation !== c.generation || s.format !== COLUMN_FORMAT || addOns >= COLUMN_MAX_SEGMENTS || dead > COLUMN_DEAD_SHARE) {
     await buildSearchColumns(c, db, kind);
     return "built";
   }
@@ -588,19 +629,23 @@ export async function refreshSearchColumns(
     if (!cur[0] || cur[0].generation !== c.generation || cur[0].format !== COLUMN_FORMAT) return "fresh";
     const builtAt = (await client.query<{ t: string }>("SELECT clock_timestamp()::text AS t")).rows[0].t;
     const { rows: ids } = await client.query<{ doc_id: string }>(changedOnlySql(kind), [c.vaultId, cur[0].built_at, COLUMN_CHANGE_MARGIN_MS]);
-    const { rows } = await client.query<BuildRow>(someRowsSql(kind), [c.vaultId, ids.map((r) => r.doc_id)]);
-    const docs: ColumnDoc[] = [];
-    const own: Array<{ id: string; ord: number; stamp: string }> = [];
-    for (const r of rows) {
-      const d = await entryOfRow(c, kind, client, r);
-      if (d) docs.push(d);
-      else own.push({ id: r.doc_id, ord: 0, stamp: r.stamp });
-    }
     const { rows: mx } = await client.query<{ n: number }>(
       "SELECT coalesce(max(seg_no), -1)::int + 1 AS n FROM search_col_segments WHERE vault_id = $1 AND kind = $2",
       [c.vaultId, kind],
     );
-    for (let i = 0; i < docs.length; i += SEG_DOCS) await writeSegment(client, c, kind, mx[0].n + i / SEG_DOCS, docs.slice(i, i + SEG_DOCS));
+    const out = new SegmentWriter(client, c, kind, mx[0].n);
+    const own: Array<{ id: string; ord: number; stamp: string }> = [];
+    // Sorted so the add-on entries keep the doc id order one read gave them.
+    const wanted = ids.map((r) => r.doc_id).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    for (let i = 0; i < wanted.length; i += DELTA_READ_ROWS) {
+      const { rows } = await client.query<BuildRow>(someRowsSql(kind), [c.vaultId, wanted.slice(i, i + DELTA_READ_ROWS)]);
+      for (const r of rows) {
+        const d = await entryOfRow(c, kind, client, r);
+        if (d) await out.add(d);
+        else own.push({ id: r.doc_id, ord: 0, stamp: r.stamp });
+      }
+    }
+    await out.flush();
     await placeDocs(client, c.vaultId, kind, -1, own);
     // Rows gone from the index since: their entries go (they would only fail the check).
     await client.query(

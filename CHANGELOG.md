@@ -8,6 +8,14 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
+- **No more key steps.** The server now keeps each vault's encryption key itself, wrapped under one master key
+  kept outside the database (`VAULT_MASTER_KEY`). Notes stay encrypted in the database and its backups. A new
+  computer or a new member opens a vault at once: no waiting for a teammate, no approving a computer, no
+  24-word key to save. AI tools (MCP) connect from the browser without the app, and tokens and public links work
+  with every app closed. Self-hosts: set `VAULT_MASTER_KEY` and keep a copy offline (see docs/VAULT_KEYS.md).
+- **New sign-in notice.** A sign-in on another computer while you are signed in shows a short notice on your other
+  computers and sends one email; it never blocks the sign-in. "Sign it out" ends that sign-in at once. Account Settings → Profile lists every computer signed
+  in to your account, with Sign out.
 - **Make a new join code.** Owners and admins can replace a vault's join code (Invite people → Join code →
   Make a new code). The old code stops working at once; people who already joined keep their access.
 - **Sign in with Microsoft (#404).** Work, school and personal Microsoft accounts can sign in with Continue with
@@ -99,6 +107,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ### Changed
 - **The graph opens on Ring.** Ring is the default shape; saved graph settings keep their tuned values and move to
   Ring once.
+- **0.1.122 (silent).** The server keeps each vault's key, so new computers, new members and AI tools need no key steps; a notice for new sign-ins; more reliable sync.
 - **0.1.121 (silent).** Performance, reliability and search improvements.
 - **0.1.120 (silent).** Security updates.
 - **0.1.118 (silent).** Attachment downloads no longer overload the server (#343), public link pages show the

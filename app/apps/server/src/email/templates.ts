@@ -168,6 +168,28 @@ export function invitationReminderEmail(input: {
 }
 
 /**
+ * A new sign-in while the account was signed in elsewhere. Says what to do
+ * when it wasn't them; never a location or an address.
+ */
+export function newSignInEmail(input: { to: string; computer: string; when: Date }): MailMessage {
+  const when = input.when.toUTCString();
+  const subject = `New sign-in to ${BRAND_NAME}`;
+  const text = [
+    `Someone signed in to your ${BRAND_NAME} account on ${input.computer} (${when}).`,
+    ``,
+    `If this was you, there is nothing to do.`,
+    ``,
+    `If it wasn't you: open ${BRAND_NAME} on one of your computers and choose "Sign it out" (or Account Settings > Profile > Your computers), then change your password.`,
+  ].join("\n");
+  const html = layout({
+    title: `New sign-in to ${esc(BRAND_NAME)}`,
+    intro: `Someone signed in to your ${esc(BRAND_NAME)} account on <b>${esc(input.computer)}</b> (${esc(when)}). If this was you, there is nothing to do.`,
+    outro: `If it wasn't you: open ${esc(BRAND_NAME)} on one of your computers and choose "Sign it out" (or Account Settings &gt; Profile &gt; Your computers), then change your password.`,
+  });
+  return { to: input.to, subject, text, html };
+}
+
+/**
  * To a vault's owner when a member leaves on their own (#121). Purely
  * informational — there is nothing for the owner to do — so no button. Names
  * the shares that were dropped, because that is the one side effect the owner

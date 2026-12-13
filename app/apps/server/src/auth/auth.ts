@@ -30,6 +30,7 @@ import { applyAdminStart, applyInvitationAccess, applyNewMemberDefault, invitati
 import { applyInvitationGroups } from "../groups/service.js";
 import { applyInvitationKeys } from "../members/invitation-keys.js";
 import { announceInvitation, announceInvitationGone } from "../sync/user-events.js";
+import { noteSessionCreated } from "../http/routes/computers.js";
 
 /**
  * Better Auth (spec 04 §1/§2).
@@ -324,6 +325,13 @@ export const auth = betterAuth({
           if (await isAgent(session.userId)) {
             throw new APIError("FORBIDDEN", { message: "agent_account", error: "agent_account" });
           }
+        },
+        // Every sign-in is noted; one made while another is live asks the
+        // person's other computers in a notice (http/routes/computers.ts).
+        // Never throws, and the sign-in never waits for it.
+        // Not awaited: a slow database must not slow anyone's sign-in.
+        after: async (session) => {
+          void noteSessionCreated(session as { id: string; userId: string; userAgent?: string | null });
         },
       },
     },

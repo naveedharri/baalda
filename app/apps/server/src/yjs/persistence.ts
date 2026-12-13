@@ -4,6 +4,7 @@ import { pool as defaultPool } from "../db/pool.js";
 import { config } from "../config.js";
 import { vaultKeyCache } from "../crypto/key-cache.js";
 import { KeyRequiredError, loadVkCheck } from "../crypto/transport.js";
+import { serverVaultKey } from "../crypto/server-keys.js";
 import { verifyVk } from "../crypto/vk-check.js";
 import { inc } from "../metrics/sync-metrics.js";
 import {
@@ -619,7 +620,37 @@ export async function appendUpdate(
   update: Uint8Array,
   db: Queryable = defaultPool,
   threshold: number = config.compactionThreshold,
-  crypto?: DocCrypto,
+  given?: DocCrypto,
+): Promise<{ compacted: boolean }> {
+  let crypto = given;
+  let own: Buffer | null = null;
+  if (!crypto) {
+    try {
+      await assertWritableWithoutKey(docId, crypto, db);
+    } catch (err) {
+      if (!(err instanceof KeyRequiredError)) throw err;
+      // Keyed since this writer looked: sealed with the server's copy. No
+      // copy: refused, as before.
+      const vaultId = await vaultOfDoc(docId, db);
+      const held = vaultId ? await serverVaultKey(vaultId) : null;
+      if (!vaultId || !held) throw err;
+      own = held.key;
+      crypto = { vaultId, key: held.key, generation: held.generation };
+    }
+  }
+  try {
+    return await appendWith(docId, update, db, threshold, crypto);
+  } finally {
+    own?.fill(0);
+  }
+}
+
+async function appendWith(
+  docId: string,
+  update: Uint8Array,
+  db: Queryable,
+  threshold: number,
+  crypto: DocCrypto | undefined,
 ): Promise<{ compacted: boolean }> {
   if (crypto) {
     // W3: keyed vault — only the sealed column is written.
@@ -628,7 +659,6 @@ export async function appendUpdate(
       [docId, sealDocBytes(crypto, "doc_updates.update", docId, update)],
     );
   } else {
-    await assertWritableWithoutKey(docId, crypto, db);
     await db.query(
       "INSERT INTO doc_updates (doc_id, update) VALUES ($1, $2)",
       [docId, Buffer.from(update)],

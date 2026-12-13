@@ -50,6 +50,7 @@ import { Toasts } from "./components/Toasts";
 import { MessagePopup } from "./components/MessagePopup";
 import { MessageBanner } from "./components/MessageBanner";
 import { VaultKeyPrompts } from "./components/VaultKeyPrompts";
+import { NewSignInPrompt } from "./components/NewSignInPrompt";
 import { VaultKeyWaitingNotice } from "./components/VaultKeyWaitingNotice";
 import { toast } from "./lib/toast";
 import { RightPanel } from "./components/RightPanel";
@@ -1915,6 +1916,7 @@ export default function App() {
           <SilentBoundary label="Reconcile banner">
             <ReconcileBanner />
           </SilentBoundary>
+          <NewSignInPrompt />
           <NoteRemovedNotice />
           <VaultUnsyncedBanner />
           <MembershipLostBanner />

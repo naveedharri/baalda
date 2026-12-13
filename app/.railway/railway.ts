@@ -47,6 +47,11 @@ const SERVER_ENV = [
   "VAULT_PLAINTEXT_RETENTION_DAYS",
   // Password unlocks the account key + peppered login hashes; unset = off. Never rotate.
   "ACCOUNT_KEY_PEPPER",
+  // Server-held vault keys: the master key wrapping every vault key, and a rotation list.
+  "VAULT_MASTER_KEY",
+  "VAULT_MASTER_KEY_FILE",
+  "VAULT_MASTER_KEY_PREVIOUS",
+  "CLIENT_HELD_VAULT_KEYS",
   "KEY_RECOVERY_PUBLIC_KEY",
   "KEY_RECOVERY_ADMIN_TOKEN",
   // Messages to users (docs/MESSAGES.md): admin endpoints; unset = off.

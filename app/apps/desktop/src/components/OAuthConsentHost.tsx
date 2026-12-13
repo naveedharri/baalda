@@ -4,6 +4,7 @@ import { authManager } from "../lib/auth/authManager";
 import { consentKeyHeader, linkMatchesServer } from "../lib/oauthConsentLink";
 import { toast } from "../lib/toast";
 import { orgOfVault } from "../lib/vaultKeys/forget";
+import { isServerHeldVault } from "../lib/vaultKeys/runtime";
 import { useStore } from "../store";
 import { ConfirmDialog } from "./ConfirmDialog";
 
@@ -58,11 +59,16 @@ export function OAuthConsentHost() {
   const allow = async () => {
     const userId = useStore.getState().session?.user.id ?? "";
     const base = authManager.api.getBaseUrl();
-    const header = await consentKeyHeader(request.vaultIds, authManager.api, (id) => {
-      const org = orgOfVault(base, userId, id);
-      return org !== null && org !== request.organizationId;
-    });
-    if (!header) {
+    const header = await consentKeyHeader(
+      request.vaultIds,
+      authManager.api,
+      (id) => {
+        const org = orgOfVault(base, userId, id);
+        return org !== null && org !== request.organizationId;
+      },
+      isServerHeldVault,
+    );
+    if (header === null) {
       toast(`This computer doesn't have the key for ${request.vaultName || "this vault"} yet.`, "error");
       return;
     }

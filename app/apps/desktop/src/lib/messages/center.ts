@@ -8,7 +8,7 @@
 
 import { api } from "../auth/authManager";
 import { syncManager } from "../sync/docSession";
-import { currentVaultKeySession, onVaultKeyEvent } from "../vaultKeys/runtime";
+import { currentVaultKeySession, isServerHeldVault, onVaultKeyEvent, serverHoldsVaultKeys } from "../vaultKeys/runtime";
 import { clearKeyPrompt, keyPromptOwed } from "../vaultKeys/keyPromptOwed";
 import { recordVaultKeySaved, vaultKeySavedHere } from "../vaultKeys/reportSavedFlag";
 import { isSaveKeyMessage, keyPromptMessage, SETTLE_MS, syncSettled } from "./firstSyncKeyPrompt";
@@ -186,6 +186,8 @@ export function checkKeyPrompt(now = Date.now()): void {
     return;
   }
   if (vaultKeySavedHere(vaultId)) return clearKeyPrompt(vaultId);
+  // The server keeps vault keys: there is no key to save, so never asked.
+  if (serverHoldsVaultKeys() || isServerHeldVault(vaultId)) return clearKeyPrompt(vaultId);
   if (!syncSettled(s) || !canRevealKey(vaultId)) {
     settledSince = null;
     return;

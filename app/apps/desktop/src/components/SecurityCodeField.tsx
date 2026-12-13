@@ -4,7 +4,7 @@
 // computer holds the account key (`ownSecurityCodeView`).
 
 import { useEffect, useState } from "react";
-import { accountKeyStateNow, onVaultKeyEvent, ownSecurityCode } from "../lib/vaultKeys/runtime";
+import { serverHoldsVaultKeys, accountKeyStateNow, onVaultKeyEvent, ownSecurityCode } from "../lib/vaultKeys/runtime";
 import { ownSecurityCodeView, SECURITY_CODE_HINT } from "../lib/vaultKeys/sectionView";
 import { copyText } from "../lib/clipboard";
 
@@ -65,5 +65,6 @@ export function SecurityCodeField() {
       off();
     };
   }, []);
-  return code ? <SecurityCodeRow code={code} /> : null;
+  // A server that holds the vault keys asks nobody to compare codes.
+  return code && !serverHoldsVaultKeys() ? <SecurityCodeRow code={code} /> : null;
 }

@@ -29,6 +29,7 @@ import {
   folderVisibility,
 } from "../../permissions/vault-docs.js";
 import { purgeNoteIndex } from "../../index/indexer.js";
+import { keyVaultOnServer } from "../../crypto/server-keys.js";
 import {
   isRootFrozen,
   normalizeColor,
@@ -369,6 +370,9 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
         [organizationId],
       );
     }
+    // Encrypted from its first note: the server keys it now when it holds the
+    // keys itself (crypto/server-keys.ts); otherwise a member's app does.
+    await keyVaultOnServer(id);
     return c.json({ id, organizationId, name, rootFrozen: false }, 201);
   });
 

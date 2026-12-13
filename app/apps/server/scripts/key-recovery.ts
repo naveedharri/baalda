@@ -16,6 +16,12 @@
 //     the vault (the server refuses a wrong key), and re-issues it to that
 //     member's CURRENT account key. Their app picks it up within seconds.
 //
+//   KEY_RECOVERY_ADMIN_TOKEN=… npx tsx scripts/key-recovery.ts import-all <server-url> <private-key-file> [--dry-run]
+//     Server-held keys: for every keyed vault the server holds no key for yet,
+//     opens its recovery copy with the offline key and hands the key to the
+//     server, which keeps it only when it opens the vault's check. --dry-run
+//     opens the copies and sends nothing. Prints counts and vault ids only.
+//
 // The member must have an account key (they signed in to Baalda 0.1.98+ at
 // least once since losing access). Nothing here prints a key.
 
@@ -36,6 +42,25 @@ function fail(msg: string): never {
   process.exit(1);
 }
 
+/**
+ * Every request carries the admin token, and grant/import carry a vault key:
+ * only over https (or to this computer), and never after a redirect (fetch
+ * would carry these headers to whatever host it was sent on to).
+ */
+function adminFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    fail(`Not a server address: ${url}`);
+  }
+  const local = u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "[::1]";
+  if (u.protocol !== "https:" && !(u.protocol === "http:" && local)) {
+    fail("The server address must start with https:// (http:// only for this computer)");
+  }
+  return fetch(u, { ...init, redirect: "error" });
+}
+
 function readPrivateKey(file: string): Buffer {
   const key = Buffer.from(readFileSync(file, "utf8").trim(), "base64");
   if (key.length !== 32) fail(`${file} is not a recovery private key`);
@@ -51,7 +76,7 @@ type Listing = {
 
 async function listing(server: string, vaultId: string): Promise<Listing> {
   const token = process.env.KEY_RECOVERY_ADMIN_TOKEN ?? fail("Set KEY_RECOVERY_ADMIN_TOKEN");
-  const res = await fetch(`${server.replace(/\/$/, "")}/api/admin/key-recovery/${encodeURIComponent(vaultId)}`, {
+  const res = await adminFetch(`${server.replace(/\/$/, "")}/api/admin/key-recovery/${encodeURIComponent(vaultId)}`, {
     headers: { [ADMIN_HEADER]: token },
   });
   if (res.status === 404) fail("Not found: wrong vault id, wrong admin token, or recovery is off on that server");
@@ -105,7 +130,7 @@ async function main(): Promise<void> {
       priv.fill(0);
     }
     const sealed = Buffer.from(sealVkTo(new Uint8Array(Buffer.from(member.publicKey, "base64")), new Uint8Array(vk)));
-    const res = await fetch(`${server.replace(/\/$/, "")}/api/admin/key-recovery/${encodeURIComponent(vaultId)}/grant`, {
+    const res = await adminFetch(`${server.replace(/\/$/, "")}/api/admin/key-recovery/${encodeURIComponent(vaultId)}/grant`, {
       method: "POST",
       headers: {
         [ADMIN_HEADER]: process.env.KEY_RECOVERY_ADMIN_TOKEN!,
@@ -119,7 +144,68 @@ async function main(): Promise<void> {
     console.log(`Done: ${member.email} gets this vault's key the next time their app checks (seconds).`);
     return;
   }
-  fail("usage: keygen | show | rescue (see the header of this file)");
+  if (cmd === "import-all") {
+    const [server, keyFile, flag] = args;
+    if (!server || !keyFile) fail("usage: import-all <server-url> <private-key-file> [--dry-run]");
+    const dryRun = flag === "--dry-run";
+    const token = process.env.KEY_RECOVERY_ADMIN_TOKEN ?? fail("Set KEY_RECOVERY_ADMIN_TOKEN");
+    const base = server.replace(/\/$/, "");
+    const priv = readPrivateKey(keyFile);
+    const fp = recoveryKeyFingerprint(recoveryPublicFromPrivate(priv));
+    const counts = { missing: 0, opened: 0, stored: 0, noCopy: 0, unopenable: 0, refused: 0 };
+    const noCopy: string[] = [];
+    let after = "";
+    try {
+      for (;;) {
+        const res = await adminFetch(`${base}/api/admin/key-recovery-missing?after=${encodeURIComponent(after)}`, {
+          headers: { [ADMIN_HEADER]: token },
+        });
+        if (res.status === 404) fail("Not found: wrong admin token, or recovery or server-held keys are off there");
+        if (!res.ok) fail(`Server answered ${res.status}`);
+        const page = (await res.json()) as {
+          vaults: Array<{ vaultId: string; generation: number; copies: Array<{ generation: number; recoveryKeyFp: string; sealedVk: string }> }>;
+        };
+        if (page.vaults.length === 0) break;
+        for (const v of page.vaults) {
+          counts.missing++;
+          after = v.vaultId;
+          const copy = v.copies.find((c) => c.generation === v.generation && c.recoveryKeyFp === fp);
+          if (!copy) {
+            counts.noCopy++;
+            noCopy.push(v.vaultId);
+            continue;
+          }
+          let vk: Buffer;
+          try {
+            vk = openRecoveryCopy(Buffer.from(copy.sealedVk, "base64"), priv, v.vaultId, v.generation);
+          } catch {
+            counts.unopenable++;
+            continue;
+          }
+          counts.opened++;
+          if (dryRun) {
+            vk.fill(0);
+            continue;
+          }
+          const put = await adminFetch(`${base}/api/admin/key-recovery/${encodeURIComponent(v.vaultId)}/server-key`, {
+            method: "POST",
+            headers: { [ADMIN_HEADER]: token, "x-baalda-vk": vk.toString("base64") },
+          });
+          vk.fill(0);
+          if (put.status === 201) counts.stored++;
+          else counts.refused++;
+        }
+        // A dry run leaves every vault missing: page on by id. A real run
+        // removes stored ones from the list, and `after` skips the rest.
+      }
+    } finally {
+      priv.fill(0);
+    }
+    console.log(JSON.stringify({ dryRun, ...counts }, null, 2));
+    if (noCopy.length > 0) console.log(`No copy under this recovery key: ${noCopy.join(", ")}`);
+    return;
+  }
+  fail("usage: keygen | show | rescue | import-all (see the header of this file)");
 }
 
 void main();

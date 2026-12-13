@@ -17,6 +17,7 @@ import { vaultKeysEnabled } from "../../crypto/config.js";
 import { vaultCheckState, type VaultCheckState } from "../../crypto/conversion.js";
 import { decodeVk, KeyRequiredError, keyRequiredResponse, VK_HEADER } from "../../crypto/transport.js";
 import { verifyVk } from "../../crypto/vk-check.js";
+import { serverVaultKey } from "../../crypto/server-keys.js";
 import {
   linkCrypto,
   linkTokenHash,
@@ -168,7 +169,11 @@ async function presentedLinkKey(
   const state = await vaultCheckState(vaultId, pool);
   if (!state) return { state: null, vk: null };
   const vk = decodeVk(c.req.header(VK_HEADER));
-  return { state, vk: vk && verifyVk(vk, vaultId, state.check) ? vk : null };
+  if (vk && verifyVk(vk, vaultId, state.check)) return { state, vk };
+  vk?.fill(0);
+  // No key presented: the server's own copy (never for a pending vault).
+  if (state.pending) return { state, vk: null };
+  return { state, vk: (await serverVaultKey(vaultId, pool))?.key ?? null };
 }
 
 /** The link's token for a member: plaintext column, else opened from `token_enc`. */

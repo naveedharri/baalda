@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Connector consent finished by the desktop (W3, security rule 2). For a vault
-// that is keyed, the browser consent page cannot complete on
-// its own: the server must never wrap a key from its cache for a user flow.
-// It opens an `oauth_consents` row and shows "Open Baalda on your computer to
-// finish connecting" with a `<scheme>://oauth-consent?id=…` deep link. The
-// desktop, signed in as the SAME user, presents VK for the vault; the server
-// verifies it against the vault's check and holds it in process memory only
-// (`holdConsentKeys`) until the authorization code is exchanged, when
-// `rewrapOnIssue` wraps it under the connector's new tokens.
-//
-// A session forged in the database cannot finish a consent: it has no VK.
+// Connector consent for a keyed vault. Since 2026-12-12 the server holds each
+// vault's key itself (crypto/server-keys.ts), so the browser consent finishes
+// on its own and the connection uses the server's copy on every call:
+// `consentNeedsDesktop` is true only for a keyed vault the server has no copy
+// of yet. For that case the old hand-off remains: an `oauth_consents` row, a
+// "Open Baalda on your computer to finish connecting" page with a
+// `<scheme>://oauth-consent?id=…` deep link, the desktop presenting the key,
+// held in memory (`holdConsentKeys`) until `rewrapOnIssue` wraps it under
+// the connector's new tokens.
 import { randomBytes } from "node:crypto";
 import type pg from "pg";
 import { pool as defaultPool } from "../db/pool.js";
@@ -19,6 +17,7 @@ import { decodeVk } from "../crypto/transport.js";
 import { verifyVk } from "../crypto/vk-check.js";
 import { CONSENT_TTL_MS, hasConsentKeys, holdConsentKeys } from "./oauth-grant-keys.js";
 import { orgVaultChecks } from "./token-keys.js";
+import { serverHoldsKeys, serverVaultKey } from "../crypto/server-keys.js";
 
 type Queryable = Pick<pg.Pool, "query">;
 
@@ -32,7 +31,11 @@ async function keyedChecks(orgId: string, db: Queryable) {
 /** Does connecting this vault need the desktop step? */
 export async function consentNeedsDesktop(orgId: string, db: Queryable = defaultPool): Promise<boolean> {
   if (!vaultKeysEnabled()) return false;
-  return (await keyedChecks(orgId, db)).length > 0;
+  const keyed = await keyedChecks(orgId, db);
+  if (keyed.length === 0) return false;
+  // The server holds every one of these keys: the browser consent finishes on
+  // its own, and the connection uses the server's copy on each call.
+  return !(await serverHoldsKeys(keyed.map((k) => k.vaultId), db));
 }
 
 /** An approved consent whose keys this process still holds, or null. */
@@ -171,7 +174,9 @@ export type CompleteResult = { ok: true } | { ok: false; status: 404 | 409; code
 /**
  * The desktop finishes a consent: every keyed vault of the org
  * must be covered by a presented key that verifies (`X-Baalda-VK`: one bare
- * base64 key, or `vaultId=<b64>` pairs). Nothing is stored unless all verify.
+ * base64 key, or `vaultId=<b64>` pairs) or by the server's own copy (a
+ * desktop sends none for a vault the server holds). Nothing is stored unless
+ * every vault is covered.
  */
 export async function completeConsent(
   id: string,
@@ -190,16 +195,27 @@ export async function completeConsent(
     if (key) offered.push({ vaultId: named ? part.slice(0, eq) : null, key });
   }
   const keys: Array<{ vaultId: string; key: Buffer; generation: number }> = [];
+  const ownCopies: Buffer[] = [];
   for (const v of checks) {
     const hit = offered.find((o) => (o.vaultId === null || o.vaultId === v.vaultId) && verifyVk(o.key, v.vaultId, v.check));
-    if (!hit) {
-      for (const o of offered) o.key.fill(0);
-      return { ok: false, status: 409, code: "key_required" };
+    if (hit) {
+      keys.push({ vaultId: v.vaultId, key: hit.key, generation: v.generation });
+      continue;
     }
-    keys.push({ vaultId: v.vaultId, key: hit.key, generation: v.generation });
+    const held = await serverVaultKey(v.vaultId, db, { hold: false });
+    if (held && held.generation === v.generation) {
+      ownCopies.push(held.key);
+      keys.push({ vaultId: v.vaultId, key: held.key, generation: v.generation });
+      continue;
+    }
+    held?.key.fill(0);
+    for (const o of offered) o.key.fill(0);
+    for (const k of ownCopies) k.fill(0);
+    return { ok: false, status: 409, code: "key_required" };
   }
   holdConsentKeys(id, keys); // copies
   for (const o of offered) o.key.fill(0);
+  for (const k of ownCopies) k.fill(0);
   await db.query("UPDATE oauth_consents SET approved_at = now() WHERE id = $1 AND user_id = $2", [id, userId]);
   return { ok: true };
 }
