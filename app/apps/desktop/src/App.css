@@ -11660,6 +11660,71 @@ body.access-board-grabbing * {
 .profile-row-control > input {
   width: 100%;
 }
+/* "Your computers": a quiet list, one computer per row. */
+.computers-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 10px);
+  overflow: hidden;
+}
+.computers-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: 10px 12px;
+}
+.computers-item + .computers-item {
+  border-top: 1px solid var(--border);
+}
+.computers-icon {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--text-secondary);
+}
+.computers-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.computers-name {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.computers-meta {
+  font-size: var(--fs-xs);
+  color: var(--text-tertiary);
+}
+.computers-tag {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  padding: 3px 7px;
+  border-radius: 999px;
+}
+.computers-tag-this {
+  background: var(--access-edit-bg);
+  color: var(--access-edit-fg);
+}
+.computers-tag-new {
+  background: var(--access-view-bg);
+  color: var(--access-view-fg);
+}
+.computers-signout {
+  flex: none;
+}
 .profile-photo-control {
   flex-direction: row;
   align-items: center;
