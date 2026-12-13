@@ -45,7 +45,8 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
 ## Writing
 
 - Markdown editor with live preview (headings, lists, links, images, tables, code blocks render
-  in place while you type). Inline HTML is rendered but sanitized.
+  in place while you type). Inline HTML is rendered but sanitized. Clicking a link opens it: a web
+  address (also `www.…` or a bare `https://…`) in the browser, a link to another note in Baalda.
 - **Tables are edited like a table, not like text.** A table in a note shows as a real table
   and stays that way: click any cell to type in it, Tab and Shift-Tab step between cells, Enter
   drops to the next row and adds a new row when you are on the last one, and the arrow keys walk

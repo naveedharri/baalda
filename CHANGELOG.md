@@ -38,6 +38,10 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   level, also set in Account Settings → Appearance → Zoom.
 
 ### Fixed
+- **Links open when clicked (#448).** A web address in a note opens in your browser even when it is written
+  without `https://`, in `<...>` or in capitals, and a bare address or `<https://...>` is clickable too. A
+  Markdown link to another note (`[text](Other%20note.md)`) opens that note. A link that can't open says so in
+  the log instead of doing nothing.
 - **Security fixes.** Invitations and join codes are harder to misuse, and content hidden from someone stays out
   of their reach in more places (attachments, Trash and diagrams in notes). A link in a note can no longer move
   the app's window to a web page; web links open in your browser.
