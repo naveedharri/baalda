@@ -2046,6 +2046,49 @@ async function waitForDocPath(
   }
 }
 
+/**
+ * What the app looks like signed out: no account, no synced vaults listed, and
+ * (when `closeVault`) the open vault closed so the app returns to the vault
+ * picker, which then lists only local vaults. Notes stay on disk.
+ */
+function signedOutLanding(closeVault: boolean) {
+  return {
+    session: null,
+    authStatus: "signed-out" as const,
+    authPrompt: null,
+    invitePrompt: null,
+    // Ditto an unanswered connect offer: it belongs to the flow that raised
+    // it, not to whoever signs in next.
+    pendingServerLink: null,
+    landingVault: false,
+    organizations: [],
+    members: [],
+    pendingInvitations: [],
+    userInvitations: [],
+    ...vaultScopedSyncReset(),
+    pendingVaultFolder: null,
+    billingConfig: null,
+    orgBilling: null,
+    myBilling: null,
+    ...(closeVault
+      ? {
+          // Close the open vault so the app returns to the VaultPicker "home"
+          // screen (choose / reopen a vault) instead of leaving the old vault's
+          // files on screen after sign-out.
+          vault: null,
+          tree: null,
+          openNote: null,
+          backlinks: [],
+          noteRemoved: false,
+          noteRemovedSynced: false,
+          itemColors: readItemColors(undefined),
+          itemOrder: readItemOrder(undefined),
+          folderSorts: {},
+        }
+      : {}),
+  };
+}
+
 function vaultScopedSyncReset() {
   // A fresh object each call: handing out one shared `{}`/`[]` would let any
   // future in-place mutation of `docSyncState`/`locks` leak into every later reset.
@@ -3819,37 +3862,7 @@ export const useStore = create<AppStore>((set, get) => ({
     // addressed to ONE email, so carrying it across a sign-out would offer it
     // to whoever signs in next — and get a recipient-mismatch error for it.
     clearPendingInvite();
-    set({
-      session: null,
-      authStatus: "signed-out",
-      authPrompt: null,
-      invitePrompt: null,
-      // Ditto an unanswered connect offer: it belongs to the flow that raised
-      // it, not to whoever signs in next.
-      pendingServerLink: null,
-      landingVault: false,
-      organizations: [],
-      members: [],
-      pendingInvitations: [],
-      userInvitations: [],
-      ...vaultScopedSyncReset(),
-      pendingVaultFolder: null,
-      billingConfig: null,
-      orgBilling: null,
-      myBilling: null,
-      // Close the open vault so the app returns to the VaultPicker "home" screen
-      // (choose / reopen a vault) instead of leaving the old vault's files
-      // on screen after sign-out.
-      vault: null,
-      tree: null,
-      openNote: null,
-      backlinks: [],
-      noteRemoved: false,
-      noteRemovedSynced: false,
-      itemColors: readItemColors(undefined),
-      itemOrder: readItemOrder(undefined),
-      folderSorts: {},
-    });
+    set(signedOutLanding(true));
     // Welcome is now the state a reload should restore (same rule as
     // closeLocalVault) — don't let the launch reopen undo the sign-out landing.
     void ipc.clearLastVault().catch(() => {
@@ -3862,22 +3875,40 @@ export const useStore = create<AppStore>((set, get) => ({
     if (get().authStatus !== "signed-in" && !get().session) return;
     // This flow owns the session from here: a detached `initAuth` still
     // restoring the previous one must not land it back on top of ours.
-    ++authInitGen;
+    const gen = ++authInitGen;
     // Stop minting. Every provider (the open note's, the uploader's, the vault
     // channel's) would otherwise keep retrying a token the server will refuse
     // for as long as the app stays open — the loop guard the guard's own latch
     // cannot supply, because it only silences the REPORT.
     leaveVaultSync();
     console.warn("[auth] server refused the session — signing out locally");
-    // Exactly the fields `initAuth`'s signed-out branch sets, plus the sync flag
-    // `leaveVaultSync` just made false in fact. Emphatically NOT
-    // `vaultScopedSyncReset()` and not `signOut`'s list: those close the vault
-    // and clear `openFolderIsSynced`, which is the very input the banner needs
-    // to say "this synced vault is not syncing". The user keeps their notes on
-    // screen and signs back in from the banner.
     set({ session: null, authStatus: "signed-out", syncEnabled: false });
     // No note will ever get a provider now, so nothing may wait on one.
     resolveSyncGate();
+    // Then land where a sign-out lands (another computer signed this one out,
+    // or the session ended): the vault list keeps only local vaults, and an
+    // open synced vault closes (a local one stays open). Its notes stay on
+    // disk; an edit still in the editor is written out first.
+    const closeVault = get().openFolderIsSynced !== false;
+    void (async () => {
+      try {
+        await bridgeManager.currentBridge()?.flushEgest();
+      } catch (err) {
+        console.error("flush after the session ended failed", err);
+      }
+      // A sign-in that started meanwhile owns the state now.
+      if (authInitGen !== gen) return;
+      resetVaultKeySessions();
+      clearVaultKeyCache();
+      clearPendingNoteLink();
+      clearPendingInvite();
+      set(signedOutLanding(closeVault));
+      if (closeVault) {
+        void ipc.clearLastVault().catch(() => {
+          /* best-effort — worst case the next launch reopens the vault */
+        });
+      }
+    })();
   },
 
   landAfterAuth: async () => {

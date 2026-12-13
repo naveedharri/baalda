@@ -241,6 +241,59 @@ describe("initAuth — detached, so it must never land late", () => {
   });
 });
 
+describe("signed out by another computer (the server refuses the session)", () => {
+  it("lands like a sign-out: synced vaults leave the list and the open synced vault closes", async () => {
+    useStore.setState({
+      session: session(),
+      authStatus: "signed-in",
+      organizations: [{ id: ORG, name: "H5" }] as never,
+      vault: vault(),
+      openFolderIsSynced: true,
+    });
+    useStore.getState().handleSessionExpired();
+    expect(useStore.getState().authStatus).toBe("signed-out");
+    await flush();
+    const s = useStore.getState();
+    expect(s.session).toBeNull();
+    expect(s.organizations).toEqual([]);
+    expect(s.vault).toBeNull();
+    expect(s.syncEnabled).toBe(false);
+  });
+
+  it("keeps an open local vault open, with no synced vaults listed", async () => {
+    useStore.setState({
+      session: session(),
+      authStatus: "signed-in",
+      organizations: [{ id: ORG, name: "H5" }] as never,
+      vault: vault(),
+      openFolderIsSynced: false,
+    });
+    useStore.getState().handleSessionExpired();
+    await flush();
+    const s = useStore.getState();
+    expect(s.organizations).toEqual([]);
+    expect(s.vault?.path).toBe("/vaults/a");
+  });
+
+  it("a sign-in that starts before the landing keeps its own state", async () => {
+    useStore.setState({
+      session: session(),
+      authStatus: "signed-in",
+      organizations: [{ id: ORG, name: "H5" }] as never,
+      vault: vault(),
+      openFolderIsSynced: true,
+    });
+    authManager.init.mockResolvedValue(session());
+    api.listOrganizations.mockResolvedValue([{ id: ORG, name: "H5" }]);
+    useStore.getState().handleSessionExpired();
+    const restoring = useStore.getState().initAuth();
+    await restoring;
+    await flush();
+    expect(useStore.getState().authStatus).toBe("signed-in");
+    expect(useStore.getState().organizations).toEqual([{ id: ORG, name: "H5" }]);
+  });
+});
+
 describe("initAuth — a session read started beside the update gate", () => {
   it("uses the session already in flight instead of reading it again", async () => {
     // Launch starts `authManager.init()` before the update gate and hands the
