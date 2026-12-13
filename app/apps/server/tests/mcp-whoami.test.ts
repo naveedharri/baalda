@@ -54,6 +54,7 @@ describe("whoami", () => {
       role: "member",
     });
     expect(r.data.rules.join(" ")).toMatch(/only what it created/);
+    expect(r.data.rules.join(" ")).toMatch(/%%Name: text%%/);
   });
 
   it("an owner may change anything it can edit", async () => {

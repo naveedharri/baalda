@@ -460,6 +460,7 @@ export async function whoami(ctx: McpContext) {
       manages
         ? "This account may delete, rename and move anything it can edit."
         : "This account may delete, rename or move only what it created; anything else is refused.",
+      "Comments in notes are written %%Name: text%%. Reply by adding %%YourName: reply%% right after the comment you answer (edit_note); never change or remove anyone else's.",
       "The server checks every write again, so its answer is the final word.",
     ],
   };

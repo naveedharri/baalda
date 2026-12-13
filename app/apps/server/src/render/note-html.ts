@@ -428,9 +428,72 @@ function renderBlocks(lines: string[], opts: RenderContext): string {
   return out.join("\n");
 }
 
+/**
+ * Leave `%%comments%%` out of the public page (#391): a comment is for the
+ * team, not for whoever holds the link. Both Obsidian shapes: inline
+ * `%%…%%` (may span lines, nearest pair wins) and a block opened by a line
+ * of just `%%` (to the next such line, or the end, as Obsidian does). Code
+ * keeps its `%%` (a fenced block, an inline code span).
+ */
+export function stripComments(md: string): string {
+  const lines = md.split("\n");
+  const out: string[] = [];
+  let fence: string | null = null; // the open code fence's marker
+  let inComment = false; // inside an inline comment carried across lines
+  let inBlock = false; // inside a %% fenced comment block
+  for (const line of lines) {
+    if (inBlock) {
+      if (/^\s*%%\s*$/.test(line)) inBlock = false;
+      continue;
+    }
+    if (fence !== null) {
+      out.push(line);
+      if (line.trimStart().startsWith(fence)) fence = null;
+      continue;
+    }
+    if (!inComment) {
+      const f = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+      if (f) {
+        fence = f[1];
+        out.push(line);
+        continue;
+      }
+      if (/^\s*%%\s*$/.test(line)) {
+        inBlock = true;
+        continue;
+      }
+    }
+    // Walk the line: inline code spans are copied as they are, %% toggles.
+    let kept = "";
+    let i = 0;
+    while (i < line.length) {
+      if (!inComment && line[i] === "`") {
+        const run = /^`+/.exec(line.slice(i))![0];
+        const close = line.indexOf(run, i + run.length);
+        if (close !== -1) {
+          kept += line.slice(i, close + run.length);
+          i = close + run.length;
+          continue;
+        }
+      }
+      if (line.startsWith("%%", i)) {
+        inComment = !inComment;
+        i += 2;
+        continue;
+      }
+      if (!inComment) kept += line[i];
+      i++;
+    }
+    // A line that held only a comment goes with it.
+    if (kept.trim() === "" && line.trim() !== "") continue;
+    out.push(kept);
+  }
+  return out.join("\n");
+}
+
 export function renderNoteHtml(md: string, opts: RenderOptions): RenderedNote {
   const escaped = esc(
-    stripFrontmatter(md).replace(/\r\n/g, "\n").replace(/\u0000/g, ""),
+    stripComments(stripFrontmatter(md).replace(/\r\n/g, "\n").replace(/\u0000/g, "")),
   );
   const ctx: RenderContext = { ...opts, used: new Set() };
   const bodyHtml = renderBlocks(escaped.split("\n"), ctx);

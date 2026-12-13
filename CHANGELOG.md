@@ -8,6 +8,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
+- **Comments (#391).** Leave a comment in a note with Cmd/Ctrl+Option+M or /Comment: it is written as
+  `%%Your name: text%%` and shows as a small bubble with your name. Reply by adding one right after it. AI tools
+  read and answer comments the same way, by editing the note. Public pages leave comments out.
 - **AI tools know who they work for (#423).** While you're signed in to a synced vault, Baalda keeps a small file,
   `.context/whoami.md`, in the vault folder: who you are, your role, which places you can only view, and what you
   may delete or rename. AI tools working in the folder can read it. Connected AI tools get the same answer from the

@@ -50,6 +50,10 @@ describe("whoami.md (#423)", () => {
     expect(t).not.toContain("n249.md");
   });
 
+  it("tells AI tools how to answer a comment (#391)", () => {
+    expect(buildAgentInfo(base)).toContain("`%%Name: text%%`");
+  });
+
   it("falls back to the email without a name", () => {
     const t = buildAgentInfo({ ...base, name: "  " });
     expect(t).toContain("- Person: mia@example.com\n");

@@ -103,6 +103,7 @@ import { lockBlocksCaller, lockScopesByPath } from "./lib/locks";
 import { onOpenFileRequest } from "./lib/openFileRequest";
 import { notifySkillsChanged, startSkillsSync } from "./lib/skills/syncHost";
 import { startAgentInfoWatch } from "./lib/agentInfo";
+import { setCommentAuthorSource } from "./lib/editor/comments";
 import { SHOW_SKILLS_SHORTCUT, SkillsShortcut } from "./components/skills/SkillsShortcut";
 import { editorMeasureStyle } from "./lib/editorMeasure";
 import { noteLabel } from "./lib/notePath";
@@ -1197,6 +1198,8 @@ export default function App() {
   // `.context/whoami.md` for local AI tools (#423): who is signed in here and
   // what they may change. It watches the store itself.
   useEffect(() => startAgentInfoWatch(), []);
+  // A new `%%Name: comment%%` carries the signed-in person's name (#391).
+  useEffect(() => setCommentAuthorSource(() => useStore.getState().session?.user.name ?? null), []);
 
   // Auto-reopen the last vault on launch, then restore the session (spec 04 §7)
   // and enable sync. Vault first so `enableSyncForVault` (called inside initAuth)

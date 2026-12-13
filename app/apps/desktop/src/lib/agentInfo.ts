@@ -73,6 +73,12 @@ export function buildAgentInfo(i: AgentInfoInput): string {
       ? `${who} can delete, rename and move anything ${who} can edit.`
       : `${who} can delete, rename or move only what ${who} created. Deleting or renaming anything else is undone.`,
     "",
+    "## Comments",
+    "",
+    "People leave comments in notes as `%%Name: text%%`. To answer one, add your own right after it,",
+    "signed with your name: `%%Claude: your reply%%`. Don't change or remove anyone else's comment.",
+    "Comments stay inside the team: public pages leave them out.",
+    "",
     "## Good to know",
     "",
     `- Notes and files ${who} can't see are not in this folder.`,

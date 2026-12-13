@@ -37,6 +37,7 @@ import { minimalInputChanges } from "./minimalChanges";
 import { proseSelection, tripleClickLine } from "./selection";
 import { slashCompletions } from "./slash";
 import { checkboxes, taskKeymap } from "./tasks";
+import { commentBubbles } from "./comments";
 import { editorTheme, markdownHighlight } from "./theme";
 import { wikilinkCompletions, wikilinks } from "./wikilinks";
 
@@ -204,6 +205,8 @@ export function baseExtensions(opts: CreateEditorOptions): Extension[] {
     tableAtomicRanges,
     // Clickable `- [ ]` task checkboxes (markdown only — see `plain`).
     ...(plain ? [] : [checkboxes]),
+    // `%%Name: comment%%` bubbles with the author's name (#391).
+    ...(plain ? [] : [commentBubbles]),
     // A copy button on every code fence.
     codeFenceFlair,
     // Paste a URL over a selection → link; paste/drop an image → attachment.
