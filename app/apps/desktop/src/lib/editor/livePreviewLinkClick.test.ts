@@ -52,6 +52,8 @@ describe("clicking a link in a note", () => {
       ["[a](HTTPS://EXAMPLE.COM)", "https://example.com/"],
       ["<https://example.com/auto>", "https://example.com/auto"],
       ["see https://example.com/bare here", "https://example.com/bare"],
+      ["[https://baalda.com]", "https://baalda.com/"],
+      ["pasted www.baalda.com/pricing", "https://www.baalda.com/pricing"],
     ] as const) {
       const r = click("Intro\n\n" + md + "\n\nEnd");
       await settle();
