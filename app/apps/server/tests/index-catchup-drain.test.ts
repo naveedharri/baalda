@@ -112,7 +112,22 @@ describe("keyed index catch-up drain", () => {
         seen.push(sql);
         return pool.query(sql, params as unknown[]);
       },
-      connect: () => pool.connect(),
+      // Reads on a connection of their own are counted too (the daily read runs on one).
+      connect: async () => {
+        const c = await pool.connect();
+        return new Proxy(c, {
+          get(t, p) {
+            if (p === "query") {
+              return (sql: string | { text: string }, params?: unknown[]) => {
+                seen.push(typeof sql === "string" ? sql : sql.text);
+                return t.query(sql as string, params as unknown[]);
+              };
+            }
+            const v = (t as unknown as Record<string | symbol, unknown>)[p];
+            return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+          },
+        });
+      },
     } as unknown as typeof pool;
     // The ORIGINAL cache instance: a fresh module would start with an empty one
     // and answer no_key before ever reaching the reconciliation.

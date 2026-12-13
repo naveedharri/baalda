@@ -160,6 +160,130 @@ async function dumpHits(needle: string): Promise<string[]> {
   return hits;
 }
 
+describe("clean-up batches stay within their byte budget", () => {
+  beforeEach(async () => {
+    vi.stubEnv("BAALDA_VAULT_KEYS", "on");
+    vi.stubEnv("VAULT_PLAINTEXT_RETENTION_DAYS", "0");
+    await resetDb();
+    vaultKeyCache.clear();
+    nullOutHooks.beforeWrite = () => {};
+    SECRET = `zanzibar${randomBytes(6).toString("hex")}secret`;
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  /** Seeded, so a failure names its corpus. */
+  function prng(seed: number): () => number {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const CONTENT_FIELDS = ["content", "content_enc", "update", "update_enc", "snapshot", "snapshot_enc", "search_enc", "vector", "search_tokens", "ref_text"];
+  const sizeOf = (v: unknown) => (Buffer.isBuffer(v) ? v.length : typeof v === "string" ? Buffer.byteLength(v) : 0);
+
+  for (const seed of [11, 12, 13, 14]) {
+    it(`reads no more than the budget per batch and clears exactly what verifies (corpus ${seed})`, async () => {
+      const rnd = prng(seed);
+      const { vaultId, docIds, blobId } = await plaintextVault(3);
+      const words = (n: number) => Array.from({ length: n }, () => Math.floor(rnd() * 1e9).toString(36)).join(" ");
+      // Long saved texts of every size, as inline versions and checkpoint copies too.
+      const cpId = `cp-big-${seed}`;
+      await pool.query("INSERT INTO vault_checkpoints (id, vault_id, kind) VALUES ($1, $2, 'auto')", [cpId, vaultId]);
+      const big: string[] = [];
+      for (let i = 0; i < 24; i++) {
+        const docId = docIds[i % docIds.length];
+        const size = rnd() < 0.3 ? 200 + Math.floor(rnd() * 2000) : 20_000 + Math.floor(rnd() * 300_000);
+        const text = `${SECRET} ${i} ${words(Math.ceil(size / 7))}`;
+        const sha = sha256Hex(text);
+        await storeNoteText(pool, { vaultId, docId, sha, content: text });
+        if (rnd() < 0.5) {
+          await pool.query(
+            "INSERT INTO note_versions (doc_id, vault_id, content, sha256, cause) VALUES ($1, $2, $3, $4, 'idle')",
+            [docId, vaultId, text, sha],
+          );
+        }
+        if (i < docIds.length) {
+          await pool.query(
+            "INSERT INTO vault_checkpoint_docs (checkpoint_id, doc_id, sha256, content) VALUES ($1, $2, $3, $4)",
+            [cpId, docId, sha, text],
+          );
+        }
+        big.push(`${docId}:${sha}`);
+      }
+      const c = await keyVault(vaultId);
+      expect(await backfillVault(vaultId, FAST)).toBe("complete");
+      const before = await reads(vaultId, docIds, blobId, c);
+      // Some plaintext copies no longer match their sealed copy: they must stay.
+      const { rows: all } = await pool.query<{ doc_id: string; sha256: string }>(
+        "SELECT doc_id, sha256 FROM note_texts WHERE vault_id = $1 AND content <> '' ORDER BY doc_id, sha256",
+        [vaultId],
+      );
+      // Only texts no version or checkpoint reads through, so every read below stays comparable.
+      const { rows: free } = await pool.query<{ doc_id: string; sha256: string }>(
+        `SELECT t.doc_id, t.sha256 FROM note_texts t WHERE t.vault_id = $1 AND t.content <> ''
+            AND NOT EXISTS (SELECT 1 FROM note_versions v WHERE v.doc_id = t.doc_id AND v.sha256 = t.sha256)
+            AND NOT EXISTS (SELECT 1 FROM vault_checkpoint_docs d WHERE d.doc_id = t.doc_id AND d.sha256 = t.sha256)
+          ORDER BY t.doc_id, t.sha256`,
+        [vaultId],
+      );
+      expect(all.length).toBeGreaterThan(free.length);
+      const kept = free.filter(() => rnd() < 0.35).map((r) => `${r.doc_id}:${r.sha256}`);
+      for (const k of kept) {
+        const [d, s] = k.split(":");
+        await pool.query("UPDATE note_texts SET content = content || ' changed' WHERE doc_id = $1 AND sha256 = $2", [d, s]);
+      }
+
+      const budget = 100_000 + Math.floor(rnd() * 900_000);
+      const batches: { rows: number; bytes: number }[] = [];
+      const recording = {
+        query: async (...args: Parameters<typeof pool.query>) => {
+          const res = await (pool.query as (...a: unknown[]) => Promise<pg.QueryResult>)(...args);
+          const sql = typeof args[0] === "string" ? args[0] : "";
+          if (/^\s*SELECT/i.test(sql) && res.rows?.length) {
+            let bytes = 0;
+            for (const r of res.rows) for (const f of CONTENT_FIELDS) bytes += sizeOf((r as Record<string, unknown>)[f]);
+            if (bytes > 0) batches.push({ rows: res.rows.length, bytes });
+          }
+          return res;
+        },
+        connect: () => pool.connect(),
+      };
+      await nullOutVault(vaultId, { ...RUN, db: recording as unknown as typeof pool, batchBytes: budget });
+
+      // Every read that carried text stayed within the budget (one row alone may pass it).
+      const over = batches.filter((b) => b.rows > 1 && b.bytes > budget);
+      expect(over).toEqual([]);
+      // Exactly the rows whose copies differ keep their plaintext.
+      const { rows: left } = await pool.query<{ doc_id: string; sha256: string }>(
+        "SELECT doc_id, sha256 FROM note_texts WHERE vault_id = $1 AND content <> '' ORDER BY doc_id, sha256",
+        [vaultId],
+      );
+      expect(left.map((r) => `${r.doc_id}:${r.sha256}`).sort()).toEqual([...kept].sort());
+      const { rows: inline } = await pool.query(
+        "SELECT count(*)::int AS n FROM note_versions WHERE vault_id = $1 AND content IS NOT NULL",
+        [vaultId],
+      );
+      expect(inline[0].n).toBe(0);
+      const { rows: cps } = await pool.query(
+        "SELECT count(*)::int AS n FROM vault_checkpoint_docs WHERE checkpoint_id = $1 AND content IS NOT NULL",
+        [cpId],
+      );
+      expect(cps[0].n).toBe(0);
+      // Everything still reads the same, the changed rows aside.
+      const after = await reads(vaultId, docIds, blobId, c);
+      expect(after.versions).toEqual(before.versions);
+      expect(after.checkpoints.sort()).toEqual(before.checkpoints.sort());
+      expect(after.states).toEqual(before.states);
+      expect(after.search).toEqual(before.search);
+      expect(big.length).toBe(24);
+    });
+  }
+});
+
 describe("plaintext null-out + converting compaction (W3)", () => {
   beforeEach(async () => {
     vi.stubEnv("BAALDA_VAULT_KEYS", "on");
