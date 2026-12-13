@@ -95,8 +95,11 @@ export async function removeUserRows(userId: string, email: string, leftOrgIds: 
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const owns = await client.query(`SELECT 1 FROM member WHERE "userId" = $1 AND role = 'owner' FOR UPDATE`, [userId]);
-    if (owns.rowCount) throw new StillOwnerError("still owns a vault");
+    // Lock EVERY membership row, then look at the roles: a row an accept is
+    // promoting right now isn't 'owner' yet in this snapshot, so a WHERE on the
+    // role skipped it; FOR UPDATE waits for that commit and reads the new role.
+    const mine = await client.query<{ role: string }>(`SELECT role FROM member WHERE "userId" = $1 FOR UPDATE`, [userId]);
+    if (mine.rows.some((r) => r.role === "owner")) throw new StillOwnerError("still owns a vault");
     if (leftOrgIds.length) {
       await client.query(
         `UPDATE invitation SET status = 'canceled'

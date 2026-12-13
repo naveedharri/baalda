@@ -275,14 +275,20 @@ export async function acceptOffer(
       const fromAccount = planEnforced() && teamModel() ? await ensureAccountForOrg(client, input.orgId) : null;
       const toAccount = await checkReceiverPlan(client, input.orgId, input.userId);
 
-      await client.query(
-        `UPDATE member SET role = 'admin' WHERE "organizationId" = $1 AND "userId" = $2`,
+      // Either person may have left or changed role since the offer was read
+      // (removal and role changes don't take the org lock): require both rows,
+      // or the vault could end up with no owner.
+      const demoted = await client.query(
+        `UPDATE member SET role = 'admin' WHERE "organizationId" = $1 AND "userId" = $2 AND role = 'owner'`,
         [input.orgId, offer.fromUserId],
       );
-      await client.query(
-        `UPDATE member SET role = 'owner' WHERE "organizationId" = $1 AND "userId" = $2`,
+      const promoted = await client.query(
+        `UPDATE member SET role = 'owner' WHERE "organizationId" = $1 AND "userId" = $2 AND role <> 'owner'`,
         [input.orgId, input.userId],
       );
+      if (demoted.rowCount !== 1 || promoted.rowCount !== 1) {
+        throw new TransferError(404, "no_offer", "This vault isn't being offered to you any more.");
+      }
       // New owner: Can edit everything, replacing settings just for them (as a
       // promotion to admin does). Previous owner: keeps Can edit everything.
       await clearOwnSettings(client, input.orgId, input.userId, { keepVaultEdit: true });
