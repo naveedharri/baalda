@@ -3867,9 +3867,6 @@ html:not(.rd-off) .settings-content .profile-row-control .profile-email {
 /* Account Settings → Vaults: Synced vaults keeps the height of its folded
    list (8 cards and the Show all line) with any number of vaults, so Local
    vaults below it never moves. */
-html:not(.rd-off) .vaults-section.is-reserved { --vault-rows: 2; min-height: calc(24px + 12px + var(--vault-rows) * 76px + (var(--vault-rows) - 1) * 12px + 12px + 22px); }
-@container (max-width: 900px) { html:not(.rd-off) .vaults-section.is-reserved { --vault-rows: 3; } }
-@container (max-width: 640px) { html:not(.rd-off) .vaults-section.is-reserved { --vault-rows: 4; } }
 /* Its "New vaults are created in" line sits at the page's foot, like a tip. */
 .settings-tip-slot .vaults-root,
 html:not(.rd-off) .settings-tip-slot .vaults-root { min-height: 36px; padding: 0 0 0 var(--sp-1); border-top: 0; font-size: 12.5px; }

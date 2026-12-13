@@ -35,6 +35,10 @@ import {
   vaultSlugLabel,
   visibleSyncedVaults,
   type VaultsScope,
+  foldVaultCards,
+  SHARED_VAULT_ROWS,
+  vaultColumns,
+  vaultSections,
 } from "../lib/accountVaultsView";
 import { LimitNudge } from "./LimitNudge";
 import { UpgradeDialog } from "./UpgradeDialog";
@@ -133,6 +137,20 @@ export function AccountVaultsTab() {
   const [scope, setScope] = useState<VaultsScope>("all");
   // Synced cards past the six opened last are folded behind "Show all".
   const [showAll, setShowAll] = useState(false);
+  // Local cards past two rows, when both kinds share the page.
+  const [showAllLocal, setShowAllLocal] = useState(false);
+  // Cards per row, from the page's width (its CSS columns follow the same).
+  const [pageEl, setPageEl] = useState<HTMLDivElement | null>(null);
+  const [columns, setColumns] = useState(4);
+  useEffect(() => {
+    if (!pageEl || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width;
+      if (w) setColumns(vaultColumns(w));
+    });
+    ro.observe(pageEl);
+    return () => ro.disconnect();
+  }, [pageEl]);
   // Free-plan vault-cap hit while creating — shows an upgrade nudge instead.
   const [limitNudge, setLimitNudge] = useState<{ kind: LimitKind; limit: number | null } | null>(
     null,
@@ -585,15 +603,27 @@ export function AccountVaultsTab() {
   const syncedOrdered = orderSyncedVaults(organizations, { openOrgId, openedAtByOrg });
   // Choosing Synced asks for the synced list, so it shows whole; only All
   // folds it to the ones opened last.
+  const sections = vaultSections(scope, !!session, organizations.length, localsOrdered.length);
+  const showSynced = sections.synced;
+  const showLocal = sections.local;
+  // Both kinds on the page: each shows two rows, the rest behind its own
+  // Show all. One kind alone keeps the longer synced fold, locals unfolded.
+  const sharedLimit = SHARED_VAULT_ROWS * columns;
+  const bothShown = showSynced && showLocal;
+  const syncedLimit = bothShown ? sharedLimit : RECENT_VAULT_CARDS;
   const listAll = showAll || scope === "synced";
   const { shown: syncedShown, hidden: syncedHidden } = visibleSyncedVaults(syncedOrdered, {
     query: vaultQuery,
     showAll: listAll,
+    limit: syncedLimit,
   });
   const localsMatching = localsOrdered.filter((r) => matchesVaultQuery(r.name ?? r.path, vaultQuery));
+  const { shown: localCards, hidden: localsHidden } = foldVaultCards(localsMatching, {
+    query: vaultQuery,
+    showAll: showAllLocal || !bothShown,
+    limit: sharedLimit,
+  });
   const totalVaults = (session ? organizations.length : 0) + localsOrdered.length;
-  const showSynced = !!session && scope !== "local";
-  const showLocal = !session || scope !== "synced";
 
   // What the server told us about each vault: the caller's role and its owner.
   // The open vault's member list wins; otherwise the billing listing (absent
@@ -814,7 +844,7 @@ export function AccountVaultsTab() {
           {actionError && !errorInDialog && <div className="auth-error">{actionError}</div>}
         </>
       ) : (
-        <div className="vaults-page">
+        <div className="vaults-page" ref={setPageEl}>
           <div className="vaults-page-head">
             <div className="vaults-page-title">
               <h2 className="settings-section-title">Vaults</h2>
@@ -859,7 +889,7 @@ export function AccountVaultsTab() {
           </div>
 
           {showSynced && (
-            <section className={`vaults-section${showLocal ? " is-reserved" : ""}`} aria-label="Synced vaults">
+            <section className="vaults-section" aria-label="Synced vaults">
               <div className="vaults-section-head">
                 <span>
                   Synced vaults <b>{organizations.length}</b>
@@ -955,7 +985,7 @@ export function AccountVaultsTab() {
                   })}
                 </div>
               )}
-              {(syncedHidden > 0 || (showAll && scope === "all" && !vaultQuery.trim() && organizations.length > RECENT_VAULT_CARDS)) && (
+              {(syncedHidden > 0 || (showAll && scope === "all" && !vaultQuery.trim() && organizations.length > syncedLimit)) && (
                 <button type="button" className="link-btn vaults-show-all" onClick={() => setShowAll((v) => !v)}>
                   {showAll ? "Show fewer" : `Show all ${organizations.length} synced vaults`}
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={showAll ? "is-up" : undefined}>
@@ -988,7 +1018,7 @@ export function AccountVaultsTab() {
                 </p>
               ) : (
                 <div className="vaults-cards">
-                  {localsMatching.map((r) => {
+                  {localCards.map((r) => {
                     const isCurrent = !syncEnabled && vault?.path === r.path;
                     const missing = isCurrent && rootMissing;
                     const labels = localCardLabels(r);
@@ -1056,6 +1086,14 @@ export function AccountVaultsTab() {
                     );
                   })}
                 </div>
+              )}
+              {bothShown && (localsHidden > 0 || (showAllLocal && !vaultQuery.trim() && localsMatching.length > sharedLimit)) && (
+                <button type="button" className="link-btn vaults-show-all" onClick={() => setShowAllLocal((v) => !v)}>
+                  {showAllLocal ? "Show fewer" : `Show all ${localsOrdered.length} local vaults`}
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={showAllLocal ? "is-up" : undefined}>
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
+                </button>
               )}
             </section>
           )}

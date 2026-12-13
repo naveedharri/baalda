@@ -134,14 +134,32 @@ export function matchesVaultQuery(name: string, query: string): boolean {
  */
 export function visibleSyncedVaults<T extends { name: string }>(
   ordered: readonly T[],
-  opts: { query: string; showAll: boolean },
+  opts: { query: string; showAll: boolean; limit?: number },
 ): { shown: T[]; hidden: number } {
   const matches = ordered.filter((o) => matchesVaultQuery(o.name, opts.query));
-  if (opts.query.trim() !== "" || opts.showAll || matches.length <= RECENT_VAULT_CARDS) {
-    return { shown: matches, hidden: 0 };
-  }
-  return { shown: matches.slice(0, RECENT_VAULT_CARDS), hidden: matches.length - RECENT_VAULT_CARDS };
+  return foldVaultCards(matches, { query: opts.query, showAll: opts.showAll, limit: opts.limit ?? RECENT_VAULT_CARDS });
 }
+
+/** Cards past `limit` folded behind "Show all", unless the list is expanded
+ *  or a search is typed (a search always lists every match). */
+export function foldVaultCards<T>(
+  matches: readonly T[],
+  opts: { query: string; showAll: boolean; limit: number },
+): { shown: T[]; hidden: number } {
+  if (opts.query.trim() !== "" || opts.showAll || matches.length <= opts.limit) {
+    return { shown: [...matches], hidden: 0 };
+  }
+  return { shown: matches.slice(0, opts.limit), hidden: matches.length - opts.limit };
+}
+
+/** Cards per row on the Vaults page, the same widths its CSS container
+ *  queries use (`.vaults-cards` in redesign.css). */
+export function vaultColumns(pageWidth: number): number {
+  return pageWidth <= 640 ? 2 : pageWidth <= 900 ? 3 : 4;
+}
+
+/** Rows each section shows when Synced and Local share the page. */
+export const SHARED_VAULT_ROWS = 2;
 
 /** One piece of a card's second line; `tone` picks its colour/icon. */
 export interface CardMetaPart {
@@ -194,4 +212,21 @@ export function isDefaultVaultsRoot(path: string): boolean {
 export function shortFolderPath(path: string): string {
   const parts = path.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean);
   return parts.slice(-2).join(" › ") || path;
+}
+
+/** Which sections the Vaults page shows. In All, a kind with no vaults gets
+ *  no section: one kind alone takes the page, both show only when there is
+ *  at least one of each, and with none at all the synced one (with its
+ *  "create or join" line) stands alone. Synced or Local chosen on the switch
+ *  shows that section, empty or not. Signed out there is only Local. */
+export function vaultSections(
+  scope: VaultsScope,
+  signedIn: boolean,
+  syncedCount: number,
+  localCount: number,
+): { synced: boolean; local: boolean } {
+  if (!signedIn) return { synced: false, local: true };
+  if (scope === "synced") return { synced: true, local: false };
+  if (scope === "local") return { synced: false, local: true };
+  return { synced: syncedCount > 0 || localCount === 0, local: localCount > 0 };
 }
