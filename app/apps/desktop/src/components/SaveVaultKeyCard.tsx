@@ -6,11 +6,19 @@
 // (remembered on this device); setting a password removes the need entirely.
 // Saving to a file or "I've saved it" is also recorded on the server
 // (`reportSavedFlag.ts`); setting a password is not a key save.
+// Never shown once the server keeps vault keys (`server-keys`): there is
+// nothing to save.
 
 import { useEffect, useState } from "react";
 import { toast } from "../lib/toast";
 import { api } from "../lib/auth/authManager";
-import { currentVaultKeySession, onVaultKeyEvent, vaultKeysPasswordUnlock } from "../lib/vaultKeys/runtime";
+import {
+  currentVaultKeySession,
+  isServerHeldVault,
+  onVaultKeyEvent,
+  serverHoldsVaultKeys,
+  vaultKeysPasswordUnlock,
+} from "../lib/vaultKeys/runtime";
 import { recordVaultKeySaved, reportSavedFlagOnce, vaultKeySavedHere } from "../lib/vaultKeys/reportSavedFlag";
 import { saveVaultKeyToFile } from "../lib/vaultKeys/saveKeyFile";
 import { useStore } from "../store";
@@ -37,6 +45,9 @@ export function SaveVaultKeyCard({ vaultId, vaultName }: { vaultId: string; vaul
     let live = true;
     setNeeded(false);
     setShown(null);
+    // The server keeps vault keys: nothing to save, so no card.
+    const serverKeeps = () => serverHoldsVaultKeys() || isServerHeldVault(vaultId);
+    if (serverKeeps() && !PREVIEW) return;
     if (vaultKeySavedHere(vaultId) && !PREVIEW) {
       void reportSavedFlagOnce(vaultId);
       return;
@@ -50,6 +61,7 @@ export function SaveVaultKeyCard({ vaultId, vaultName }: { vaultId: string; vaul
         api.hasPasswordLogin(),
       ]);
       if (!live || !mine || !mine.keyed || mine.pending || !me) return;
+      if (serverKeeps() && !PREVIEW) return;
       const noWayBack =
         !me.privWrappedPassword && (me.devices?.length ?? 0) === 0 && (mine.otherKeyHolders ?? 1) === 0;
       setCanSetPassword(hasPassword === false || PREVIEW);

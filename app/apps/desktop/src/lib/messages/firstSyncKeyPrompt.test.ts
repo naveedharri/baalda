@@ -27,6 +27,7 @@ const h = vi.hoisted(() => {
     store,
     keyListeners,
     reveal: { on: true },
+    serverKeeps: { on: false },
     api: {
       listMessages: vi.fn(async (): Promise<unknown[]> => []),
       sendMessageReceipt: vi.fn(async () => {}),
@@ -39,6 +40,8 @@ vi.mock("../auth/authManager", () => ({ api: h.api, authManager: { getServerUrl:
 vi.mock("../sync/docSession", () => ({ syncManager: { registry: { vaultId: "v1" } } }));
 vi.mock("../vaultKeys/runtime", () => ({
   currentVaultKeySession: () => ({ revealVaultKey: () => (h.reveal.on ? "words" : null) }),
+  serverHoldsVaultKeys: () => h.serverKeeps.on,
+  isServerHeldVault: () => h.serverKeeps.on,
   onVaultKeyEvent: (cb: (e: unknown) => void) => {
     h.keyListeners.add(cb);
     return () => h.keyListeners.delete(cb);
@@ -80,6 +83,7 @@ beforeEach(async () => {
   mem.clear();
   dialogOpen = false;
   h.reveal.on = true;
+  h.serverKeeps.on = false;
   vi.stubGlobal("localStorage", {
     getItem: (k: string) => mem.get(k) ?? null,
     setItem: (k: string, v: string) => void mem.set(k, v),
@@ -106,6 +110,16 @@ async function settle() {
 }
 
 describe("built-in save-your-key popup after the first sync", () => {
+  it("never shows once the server keeps vault keys: there is nothing to save", async () => {
+    oweKeyPrompt("v1");
+    h.serverKeeps.on = true;
+    signedIn();
+    stop = startMessageCenter();
+    await settle();
+    expect(currentMessage()).toBeNull();
+    expect(keyPromptOwed("v1")).toBe(false);
+  });
+
   it("waits for the first sync to settle, then shows once with the vault's name", async () => {
     oweKeyPrompt("v1");
     signedIn();
