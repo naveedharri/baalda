@@ -114,25 +114,34 @@ describe("with SIGNUP_EMAIL_DOMAINS set", () => {
     }
   });
 
-  it("refuses a Microsoft sign-up outside the domains and tells the app why", async () => {
-    const email = `ms-${run}@outlook.com`;
+  /** One Microsoft sign-in for `email` (vouched for); the callback's redirect. */
+  async function microsoftSignIn(email: string): Promise<URL> {
     const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
     const consumer = "9188040d-6c67-4c5b-b112-36a304b66dad";
     const token = `${b64({ alg: "RS256", kid: "k" })}.${b64({ iss: `https://login.microsoftonline.com/${consumer}/v2.0`, tid: consumer, sub: `s-${email}`, email, name: "N", xms_edov: "1" })}.sig`;
     const real = globalThis.fetch;
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       if (u.includes("/oauth2/v2.0/token"))
         return new Response(JSON.stringify({ token_type: "Bearer", access_token: "a", id_token: token }), { headers: { "content-type": "application/json" } });
       if (u.startsWith("https://graph.microsoft.com/")) return new Response("", { status: 404 });
       return real(input as RequestInfo, init);
     });
-    const loopback = "http://127.0.0.1:5000/cb?state=s";
-    const finish = `${base}/api/desktop-auth/finish?redirect=${encodeURIComponent(loopback)}`;
-    const start = await post(authMod, "/sign-in/social", { provider: "microsoft", callbackURL: finish, errorCallbackURL: finish });
-    const state = new URL(((await start.json()) as { url: string }).url).searchParams.get("state")!;
-    const back = await authMod.auth.handler(new Request(`${base}/api/auth/callback/microsoft?code=c&state=${state}`));
-    const to = new URL(back.headers.get("location")!, base);
+    try {
+      const loopback = "http://127.0.0.1:5000/cb?state=s";
+      const finish = `${base}/api/desktop-auth/finish?redirect=${encodeURIComponent(loopback)}`;
+      const start = await post(authMod, "/sign-in/social", { provider: "microsoft", callbackURL: finish, errorCallbackURL: finish });
+      const state = new URL(((await start.json()) as { url: string }).url).searchParams.get("state")!;
+      const back = await authMod.auth.handler(new Request(`${base}/api/auth/callback/microsoft?code=c&state=${state}`));
+      return new URL(back.headers.get("location")!, base);
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  it("refuses a Microsoft sign-up outside the domains and tells the app why", async () => {
+    const email = `ms-${run}@outlook.com`;
+    const to = await microsoftSignIn(email);
     expect(to.searchParams.get("error")).toBe("email_domain_not_allowed");
     // The server's hand-back to the app keeps the code.
     const handed = await routes.desktopOauthRoutes.request(`/desktop-auth/finish${to.search}`);
@@ -145,6 +154,17 @@ describe("with SIGNUP_EMAIL_DOMAINS set", () => {
   it("an account made before the setting still signs in", async () => {
     const res = await post(authMod, "/sign-in/email", { email: outsider, password: "longenough123" });
     expect(res.status).toBe(200);
+  });
+
+  it("an account made before the setting still gets in with Microsoft (same address)", async () => {
+    const to = await microsoftSignIn(outsider);
+    expect(to.searchParams.get("error")).toBeNull();
+    const { pool } = await import("../src/db/pool.js");
+    const { rows } = await pool.query<{ n: string }>(
+      `SELECT count(*)::text AS n FROM account a JOIN "user" u ON u.id = a."userId" WHERE u.email = $1 AND a."providerId" = 'microsoft'`,
+      [outsider],
+    );
+    expect(rows[0]?.n).toBe("1");
   });
 
   it("still lets an owner add an agent, whose made-up address is at no allowed domain", async () => {

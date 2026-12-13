@@ -504,6 +504,8 @@ It works for `DATABASE_URL`, `JWT_SECRET`, `ACCOUNT_KEY_PEPPER`,
 `S3_SECRET_ACCESS_KEY`.
 
 - A newline at the end of the file is dropped (`echo secret > file` adds one).
+- The server runs as the image's `node` user (uid 1000), so the file must be
+  readable by it (for example `chmod 444`, or owned by uid 1000).
 - The server refuses to start if the file can't be read or is empty, or if
   `NAME` is also set to a different value. The same value in both is fine.
 - Moving a secret into a file doesn't change it: the server reads exactly the
