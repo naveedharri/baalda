@@ -51,6 +51,9 @@ import { InvitePeopleDialog, legacyNewMembersSetting } from "./InvitePeopleDialo
 import { AddAgentDialog } from "./AddAgentDialog";
 import { AgentTag } from "./AgentTag";
 import { AGENT_ACCOUNTS_FEATURE } from "../lib/agents";
+import { VAULT_TRANSFER_FEATURE } from "../lib/vaultTransfers";
+import { onVaultTransferHint } from "../lib/vaultTransferLive";
+import type { OpenVaultTransfer } from "../lib/api";
 import "./AgentAccounts.css";
 import { Switch } from "./Switch";
 import { PeopleLimitNotice, inviteLimitError, peopleLimitKind } from "./PeopleLimitNotice";
@@ -179,6 +182,21 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
   const groupsOn = features.has(ACCESS_GROUPS_FEATURE);
   // Agent accounts (#435): only on a server that has them.
   const agentsOn = features.has(AGENT_ACCOUNTS_FEATURE);
+  // Giving the vault to someone else (#452): only on a server that can.
+  const transferOn = features.has(VAULT_TRANSFER_FEATURE);
+  const [transfer, setTransfer] = useState<OpenVaultTransfer | null>(null);
+  const reloadRef = useRef<(() => Promise<void>) | null>(null);
+  const reloadTransfer = useCallback(async () => {
+    if (!orgId || !transferOn) { setTransfer(null); return; }
+    setTransfer(await authManager.api.getVaultTransfer(orgId).catch(() => null));
+  }, [orgId, transferOn]);
+  useEffect(() => { void reloadTransfer(); }, [reloadTransfer]);
+  // The person declined or accepted on their computer: the line and the roles change.
+  useEffect(() => onVaultTransferHint((hint) => {
+    if (hint.orgId !== orgId) return;
+    void reloadTransfer();
+    if (hint.t === "vault-transfer-gone") void reloadRef.current?.();
+  }), [orgId, reloadTransfer]);
   // Decided once per visit, once the tab is there, and only for the people
   // who set access up (the first showing starts its 21 days).
   const [groupsNew, setGroupsNew] = useState<boolean | null>(null);
@@ -223,6 +241,7 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
       setError("Couldn't load everything on this page. Check your connection and reopen it.");
     }
   }, [orgId, canManage]);
+  reloadRef.current = reload;
 
   useEffect(() => {
     loadGen.current++;
@@ -667,6 +686,36 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
     body: <p>Its link stops working. You can invite them again later.</p>,
   });
 
+  // ── Giving the vault away (#452) ───────────────────────────────────────
+  const askGive = (m: MemberOverview) => {
+    const name = displayName(m);
+    const replacing = transfer && transfer.toUserId !== m.userId ? transfer.toName : null;
+    setConfirm({
+      title: `Give ${vaultName} to ${name}?`,
+      label: "Send offer",
+      tone: "accent",
+      apply: () => run(async () => {
+        if (!orgId) return;
+        setTransfer(await authManager.api.offerVaultTransfer(orgId, m.userId));
+        toast(`Offer sent. ${name} becomes the owner once they accept.`);
+      }),
+      body: (
+        <>
+          <p>{name} becomes the owner once they accept. You stay in the vault as an admin and can still edit everything.</p>
+          <p className="confirm-note">
+            Nothing changes until they accept, and you can cancel before then. If the vault is on a paid plan, {name}'s plan pays for it from then on.
+            {replacing ? ` This replaces your offer to ${replacing}.` : ""}
+          </p>
+        </>
+      ),
+    });
+  };
+  const cancelGive = () => run(async () => {
+    if (!orgId) return;
+    await authManager.api.endVaultTransfer(orgId);
+    setTransfer(null);
+  });
+
   // ── Render ──────────────────────────────────────────────────────────────
   const members = overview?.members ?? [];
   const invitations = (overview?.invitations ?? []).filter((i) => i.status === "pending");
@@ -827,6 +876,12 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
         ))}
       </div>
       <p className="members-access-intro">Choose what each person can open: give them a level, add them to a group, or share folders with them. New admins can edit everything.</p>
+      {transfer && myRole === "owner" && (
+        <div className="members-transfer-line" role="status">
+          <span>Waiting for {transfer.toName} to accept {vaultName}. Until then, nothing changes.</span>
+          <button className="ghost-pill sm" disabled={busy} onClick={() => void cancelGive()}>Cancel offer</button>
+        </div>
+      )}
       {error && <div className="auth-error">{error}</div>}
       {limitCause != null && <PeopleLimitNotice error={limitCause} canManageBilling={myRole === "owner"} ownerName={ownerName(members)} freeLimit={seatAccount ? freeLimitOf(seatAccount) : null} />}
 
@@ -957,6 +1012,9 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
               ];
               if (canSetAccess(m)) {
                 actions.push({ key: "access", label: "Manage access", onSelect: () => setProfile({ userId: m.userId, tab: "access" }) });
+              }
+              if (transferOn && myRole === "owner" && !isMe && !m.agent) {
+                actions.push({ key: "give", label: "Give this vault to them", separated: true, onSelect: () => askGive(m) });
               }
               if (canAct(m) && m.agent) {
                 actions.push({ key: "tokens", label: "Tokens", onSelect: () => setProfile({ userId: m.userId, tab: "tokens" }) });

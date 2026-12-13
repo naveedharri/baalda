@@ -196,6 +196,24 @@ export interface InvitationPreview {
   expiresAt?: string;
 }
 
+/** A vault offered to the signed-in user (#452). */
+export interface VaultTransferOffer {
+  orgId: string;
+  orgName: string;
+  fromName: string;
+  fromEmail: string;
+  expiresAt: string;
+}
+
+/** The open offer on a vault, as its owner sees it (#452). */
+export interface OpenVaultTransfer {
+  toUserId: string;
+  toName: string;
+  toEmail: string;
+  fromUserId: string;
+  expiresAt: string;
+}
+
 /**
  * Which sign-in routes the server actually offers. Every field is a capability,
  * so every field fails CLOSED — see {@link ApiClient.getAuthMethods}.
@@ -1993,6 +2011,44 @@ export class ApiClient {
   }
 
   // ---- Sign-ins ("Your computers", the new sign-in notice) ---------------
+
+  // ---- Giving a vault to another member (#452) -----------------------------
+
+  /** Vaults offered to me (#452); [] when the server has no such list. */
+  async listVaultTransfers(): Promise<VaultTransferOffer[]> {
+    try {
+      const { data } = await this.request<{ offers?: unknown }>("GET", "/api/me/vault-transfers");
+      return Array.isArray(data?.offers) ? (data.offers as VaultTransferOffer[]) : [];
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return [];
+      throw e;
+    }
+  }
+
+  /** The open offer for a vault I own (#452), or null. */
+  async getVaultTransfer(orgId: string): Promise<OpenVaultTransfer | null> {
+    try {
+      const { data } = await this.request<{ offer?: OpenVaultTransfer | null }>("GET", `/api/orgs/${encodeURIComponent(orgId)}/transfer`);
+      return data?.offer ?? null;
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return null;
+      throw e;
+    }
+  }
+
+  async offerVaultTransfer(orgId: string, toUserId: string): Promise<OpenVaultTransfer> {
+    const { data } = await this.request<{ offer: OpenVaultTransfer }>("POST", `/api/orgs/${encodeURIComponent(orgId)}/transfer`, { body: { toUserId } });
+    return data.offer;
+  }
+
+  /** The owner cancels, or the person it is for declines. */
+  async endVaultTransfer(orgId: string): Promise<void> {
+    await this.request("DELETE", `/api/orgs/${encodeURIComponent(orgId)}/transfer`);
+  }
+
+  async acceptVaultTransfer(orgId: string): Promise<void> {
+    await this.request("POST", `/api/orgs/${encodeURIComponent(orgId)}/transfer/accept`);
+  }
 
   /** Name this app's own sign-in (platform only). Best-effort. */
   async reportComputer(platform: string): Promise<void> {

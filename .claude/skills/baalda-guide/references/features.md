@@ -179,9 +179,17 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   confirm. Access ends on all your devices at once, the vault disappears from your switcher and
   recents, and its folder on that device moves to your computer's Trash (it is not kept as a local copy). The
   owner gets an email that you left and you get a receipt, on servers that send email. To come
-  back you need a new invitation or join code. The **owner cannot leave** — their way out is to
-  delete the vault. "Remove from device" is the gentler option: it only detaches the folder on
-  that one device and keeps your membership.
+  back you need a new invitation or join code. The **owner cannot leave**: they first give the
+  vault to another member, or delete it. "Remove from device" is the gentler option: it only
+  detaches the folder on that one device and keeps your membership.
+- **Giving a vault to someone else** (transfer ownership): the owner opens Vault Settings →
+  People and access, then the ⋯ next to a person (not an agent) → **Give this vault to them**. That person
+  sees a notice (and an email) and presses Accept or Decline; nothing changes until they accept,
+  the owner can cancel before then, and the offer ends by itself after 7 days. On accepting they
+  become the owner and the old owner becomes an admin who can still edit everything (they can then
+  leave). No notes, files or other people's access change. On a paid plan the vault moves to the
+  new owner's plan, so it must have room for one more synced vault and the vault's people;
+  otherwise Accept says what is missing and the offer stays open. Only one offer per vault at a time.
 - **Live presence**: coloured cursors and selections in the note, "who is viewing" avatars,
   and small presence dots in the sidebar showing who is in which note or folder. Ping a
   teammate to get their attention.

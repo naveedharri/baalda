@@ -52,7 +52,8 @@ import { retireAgent } from "../../agents/service.js";
  *    admin — membership row, direct shares, live sockets — plus the leaver's
  *    sessions stop pointing at the vault, and the owner and the leaver are each
  *    emailed when the server can send mail. The owner gets 409
- *    `owner_cannot_leave`: their exit is DELETE below (or, one day, a transfer).
+ *    `owner_cannot_leave`: their exit is DELETE below, or giving the vault to a
+ *    member first (routes/vault-transfer.ts, #452).
  *  - GET    /api/orgs/:orgId/status → any member asks whether a vault still
  *    exists and whether they may see it. 404 `vault_not_found` (gone) vs 403
  *    `not_a_member` (someone else's) — the two states a stamped folder cannot
@@ -528,7 +529,7 @@ async function deleteVaultEverywhere(
  * an admin is demoted with "Switch to groups" and, keeping the vault-wide
  * Can edit, when someone is promoted.
  */
-async function clearOwnSettings(
+export async function clearOwnSettings(
   client: { query: (text: string, values?: unknown[]) => Promise<unknown> },
   orgId: string,
   userId: string,
@@ -1102,7 +1103,7 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
         {
           error: "owner_cannot_leave",
           message:
-            "You own this vault, so you can't leave it. Delete the vault instead, or hand it to someone else first.",
+            "You own this vault, so you can't leave it. Give it to another member first (People and access, then the ⋯ next to their name), or delete the vault.",
         },
         409,
       );

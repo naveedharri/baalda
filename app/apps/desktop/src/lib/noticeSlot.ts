@@ -37,6 +37,9 @@ export const NOTICE_PRIORITY = [
   "vault-key-waiting",
   "not-syncing",
   "sync-paused",
+  // Someone wants to give this person a vault (#452); a choice is waiting, so
+  // it sits below the notices about this computer's own sync.
+  "vault-transfer",
   "note-limit",
   "create-refusal",
   "removed-on-disk",

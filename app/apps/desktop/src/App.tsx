@@ -51,6 +51,7 @@ import { MessagePopup } from "./components/MessagePopup";
 import { MessageBanner } from "./components/MessageBanner";
 import { VaultKeyPrompts } from "./components/VaultKeyPrompts";
 import { NewSignInPrompt } from "./components/NewSignInPrompt";
+import { VaultTransferPrompt } from "./components/VaultTransferPrompt";
 import { VaultKeyWaitingNotice } from "./components/VaultKeyWaitingNotice";
 import { toast } from "./lib/toast";
 import { RightPanel } from "./components/RightPanel";
@@ -1917,6 +1918,7 @@ export default function App() {
             <ReconcileBanner />
           </SilentBoundary>
           <NewSignInPrompt />
+          <VaultTransferPrompt />
           <NoteRemovedNotice />
           <VaultUnsyncedBanner />
           <MembershipLostBanner />

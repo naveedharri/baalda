@@ -240,6 +240,42 @@ export function youLeftVaultEmail(input: { to: string; organizationName: string 
   return { to: input.to, subject, text, html };
 }
 
+/** To a member a vault is being offered to (#452). They answer in the app. */
+export function vaultOfferedEmail(input: { to: string; organizationName: string; fromName: string; days: number }): MailMessage {
+  const subject = `${input.fromName} wants to give you ${input.organizationName}`;
+  const text = [
+    `${input.fromName} wants to make you the owner of the vault "${input.organizationName}" on ${BRAND_NAME}.`,
+    ``,
+    `Open ${BRAND_NAME} to accept or decline. Nothing changes until you accept. The offer ends in ${input.days} days.`,
+    ``,
+    `As the owner you manage the vault and its people, and on a paid plan your account pays for it.`,
+  ].join("\n");
+  const html = layout({
+    title: `${esc(input.fromName)} wants to give you ${esc(input.organizationName)}`,
+    intro: `<b>${esc(input.fromName)}</b> wants to make you the owner of the vault <b>${esc(input.organizationName)}</b> on ${esc(BRAND_NAME)}. Open ${esc(BRAND_NAME)} to accept or decline. Nothing changes until you accept.`,
+    outro: `As the owner you manage the vault and its people, and on a paid plan your account pays for it. The offer ends in ${input.days} days.`,
+  });
+  return { to: input.to, subject, text, html };
+}
+
+/** To the previous owner once the vault was accepted (#452). */
+export function vaultTransferredEmail(input: { to: string; organizationName: string; newOwnerName: string }): MailMessage {
+  const subject = `${input.newOwnerName} now owns ${input.organizationName}`;
+  const text = [
+    `${input.newOwnerName} accepted the vault "${input.organizationName}" on ${BRAND_NAME} and is now its owner.`,
+    ``,
+    `You are an admin of the vault now and can still edit everything in it.`,
+    ``,
+    `If you didn't offer this vault, change your password right away and contact the new owner.`,
+  ].join("\n");
+  const html = layout({
+    title: `${esc(input.newOwnerName)} now owns ${esc(input.organizationName)}`,
+    intro: `<b>${esc(input.newOwnerName)}</b> accepted the vault <b>${esc(input.organizationName)}</b> and is now its owner. You are an admin of the vault now and can still edit everything in it.`,
+    outro: `If you didn't offer this vault, change your password right away and contact the new owner.`,
+  });
+  return { to: input.to, subject, text, html };
+}
+
 /**
  * A bug report from the desktop's "Report a bug" dialog, to the operator's
  * `BUG_REPORT_EMAIL`. Reply-To is the reporter, so answering is one click.

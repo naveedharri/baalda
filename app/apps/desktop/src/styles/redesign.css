@@ -960,6 +960,12 @@ html:not(.rd-off) .settings-nav .menu-item.active { box-shadow: 0 0 0 1px rgba(v
 /* Header actions clear the close button. */
 html:not(.rd-off) .members-access-header { padding-right: 48px; }
 html:not(.rd-off) .members-access-intro { color: var(--text-secondary); font-size: var(--fs-sm); }
+/* An open offer to give the vault away (#452): a lavender line, never grey. */
+html:not(.rd-off) .members-transfer-line {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin: 4px 0 12px; padding: 8px 10px 8px 12px; border-radius: 10px;
+  background: var(--rd-fill); color: var(--text-primary); font-size: var(--fs-sm);
+}
 
 /* Everyone / New members rows: one white card. */
 html:not(.rd-off) .members-access-rows {

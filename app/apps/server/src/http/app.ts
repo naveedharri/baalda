@@ -56,6 +56,7 @@ import { SITE_ICON_PNG_BASE64 } from "../site-icon.js";
 import { bugReportRoutes } from "./routes/bug-reports.js";
 import { createShareRoutes, type ShareDeps } from "./routes/shares.js";
 import { createOrgRoutes } from "./routes/orgs.js";
+import { createVaultTransferRoutes, VAULT_TRANSFER_FEATURE } from "./routes/vault-transfer.js";
 import { AGENT_ACCOUNTS_FEATURE, createAgentRoutes } from "./routes/agents.js";
 import { createVaultKeyRoutes } from "./routes/vault-keys.js";
 import { createKeyRecoveryRoutes } from "./routes/key-recovery.js";
@@ -443,6 +444,7 @@ export function createApp(given: AppDeps): Hono {
         BAALDAIGNORE_FEATURE,
         // `POST /api/orgs/:orgId/join-code/rotate`: a new code, the old one stops.
         "join-code-rotate",
+        VAULT_TRANSFER_FEATURE,
         // The client-held key protocol older desktops follow: listed only while
         // some keyed vault still has no server copy (crypto/server-keys.ts), so
         // their keys keep reaching the server; after that they simply sync.
@@ -780,6 +782,7 @@ export function createApp(given: AppDeps): Hono {
       billingProvider,
     }),
   );
+  app.route("/api", createVaultTransferRoutes({ disconnectDoc: deps.disconnectDoc, onAclChanged: deps.onAclChanged }));
   app.route(
     "/api",
     createAgentRoutes({ disconnectDoc: deps.disconnectDoc, onAclChanged: deps.onAclChanged, billingProvider }),
