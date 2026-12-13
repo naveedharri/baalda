@@ -61,7 +61,9 @@ services:
     # Every optional setting in .env (Google/Microsoft sign-in, email,
     # SIGNUP_EMAIL_DOMAINS, NAME_FILE secrets, …) reaches the container; the
     # environment block below wins for the names it sets.
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment: *server-env
     depends_on:
       postgres:
@@ -70,7 +72,9 @@ services:
 
   server:
     <<: *server-image
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment: *server-env
     # Bind to localhost by default. Putting this straight on 0.0.0.0 would serve
     # the API over plain HTTP to the internet; terminate TLS in front of it (see
