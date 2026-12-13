@@ -307,7 +307,8 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   Microsoft** (work, school or personal Microsoft accounts) are available when the server has them
   configured. A self-hosted server can limit Microsoft sign-in to its own company, and can turn off
   new password accounts so new people join only with Google or Microsoft (existing passwords keep
-  working). A Microsoft sign-in joins an existing account with the same email only when Microsoft
+  working). It can also let only addresses at its own email domains create an account
+  (`SIGNUP_EMAIL_DOMAINS`); the app then shows those domains under Sign up. A Microsoft sign-in joins an existing account with the same email only when Microsoft
   vouches for the address (always for a personal Microsoft account; for a work account when its
   company owns the email's domain); otherwise it asks the person to sign in the way they did before.
   One email is one account: Password, Google and Microsoft are different ways into it, and Account

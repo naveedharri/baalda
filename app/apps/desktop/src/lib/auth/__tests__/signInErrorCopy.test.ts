@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { noPasswordHint, signInErrorCopy, socialSignInErrorMessage } from "../signInErrorCopy";
+import {
+  domainList,
+  noPasswordHint,
+  signInErrorCopy,
+  signUpDomainsHint,
+  signUpErrorMessage,
+  socialSignInErrorMessage,
+} from "../signInErrorCopy";
 
 describe("signInErrorCopy", () => {
   it("shows only the main sentence on the first failure", () => {
@@ -59,6 +66,34 @@ describe("socialSignInErrorMessage", () => {
     );
     expect(socialSignInErrorMessage("oauth: no listen in progress", "Google")).toBe(
       "Sign-in didn't go through. Try again.",
+    );
+  });
+});
+
+describe("sign-up limited to some email domains (#447)", () => {
+  it("names the domains plainly", () => {
+    expect(domainList(["example.com"])).toBe("@example.com");
+    expect(domainList(["a.com", "b.com"])).toBe("@a.com or @b.com");
+    expect(domainList(["a.com", "b.com", "c.com"])).toBe("@a.com, @b.com or @c.com");
+  });
+
+  it("shows a line under Sign up only when the server limits it", () => {
+    expect(signUpDomainsHint(null)).toBeNull();
+    expect(signUpDomainsHint([])).toBeNull();
+    expect(signUpDomainsHint(["example.com"])).toBe(
+      "Only email addresses ending in @example.com can make a new account here.",
+    );
+  });
+
+  it("turns the server's refusal into words, by password or by Google/Microsoft", () => {
+    expect(signUpErrorMessage("email_domain_not_allowed", ["example.com"])).toMatch(/ending in @example\.com/);
+    expect(signUpErrorMessage("email_domain_not_allowed", null)).toMatch(/only for some email addresses/);
+    expect(signUpErrorMessage("User already exists", ["example.com"])).toBe("User already exists");
+    expect(socialSignInErrorMessage("Sign-in failed: email_domain_not_allowed", "Google", ["example.com"])).toMatch(
+      /ending in @example\.com/,
+    );
+    expect(socialSignInErrorMessage("Sign-in failed: email_domain_not_allowed", "Microsoft")).toMatch(
+      /only for some email addresses/,
     );
   });
 });

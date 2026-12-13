@@ -8,6 +8,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
+- **Sign-up for your own domains only (#447).** A self-hosted server can let only addresses at its own email
+  domains create an account (`SIGNUP_EMAIL_DOMAINS=example.com,example.org`), by password, Google or Microsoft.
+  Existing accounts keep signing in, and the app shows the allowed domains under Sign up.
 - **No more key steps.** The server now keeps each vault's encryption key itself, wrapped under one master key
   kept outside the database (`VAULT_MASTER_KEY`). Notes stay encrypted in the database and its backups. A new
   computer or a new member opens a vault at once: no waiting for a teammate, no approving a computer, no

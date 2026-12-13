@@ -205,6 +205,9 @@ export interface AuthMethods {
   /** New email+password accounts may be created. Off under the server's
    *  DISABLE_PASSWORD_SIGNUP; an older server never says, and allows them. */
   passwordSignUp: boolean;
+  /** The domains a new account's address must be at (the server's
+   *  SIGNUP_EMAIL_DOMAINS, #447); null = any address, or an older server. */
+  signUpDomains: string[] | null;
   google: boolean;
   microsoft: boolean;
   /** Server can send a "choose a new password" email. */
@@ -2500,6 +2503,10 @@ export class ApiClient {
       return {
         emailPassword: data.emailPassword !== false,
         passwordSignUp: data.passwordSignUp !== false,
+        signUpDomains:
+          Array.isArray(data.signUpDomains) && data.signUpDomains.every((d) => typeof d === "string")
+            ? data.signUpDomains
+            : null,
         google: !!data.google,
         microsoft: !!data.microsoft,
         passwordReset: !!data.passwordReset,
@@ -2516,6 +2523,7 @@ export class ApiClient {
       return {
         emailPassword: true,
         passwordSignUp: true,
+        signUpDomains: null,
         google: false,
         microsoft: false,
         passwordReset: false,

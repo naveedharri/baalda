@@ -46,9 +46,15 @@ export function signInErrorCopy(
  * or "Sign-in was interrupted". Plain words for people who never saw an OAuth
  * error; anything unknown gets the generic sentence.
  */
-export function socialSignInErrorMessage(raw: string, label: SocialLabel): string {
+export function socialSignInErrorMessage(
+  raw: string,
+  label: SocialLabel,
+  signUpDomains: readonly string[] | null = null,
+): string {
   const code = /sign-in failed:\s*([a-z_']+)/i.exec(raw)?.[1]?.toLowerCase();
   switch (code) {
+    case "email_domain_not_allowed":
+      return domainRefusal(signUpDomains);
     case "account_not_linked":
       return "This email already has a Baalda account. Sign in the way you did before.";
     case "signup_disabled":
@@ -63,4 +69,29 @@ export function socialSignInErrorMessage(raw: string, label: SocialLabel): strin
   }
   if (/timed out/i.test(raw)) return "The browser didn't finish signing in. Try again.";
   return "Sign-in didn't go through. Try again.";
+}
+
+/** "@example.com", "@a.com or @b.com", "@a.com, @b.com or @c.com". */
+export function domainList(domains: readonly string[]): string {
+  const at = domains.map((d) => "@" + d);
+  if (at.length <= 1) return at.join("");
+  return at.slice(0, -1).join(", ") + " or " + at[at.length - 1];
+}
+
+/** The line under Sign up when the server takes only some addresses (#447). */
+export function signUpDomainsHint(domains: readonly string[] | null): string | null {
+  if (!domains || domains.length === 0) return null;
+  return "Only email addresses ending in " + domainList(domains) + " can make a new account here.";
+}
+
+/** A sign-up the server refused because of the address's domain (#447). */
+export function domainRefusal(domains: readonly string[] | null): string {
+  return domains && domains.length > 0
+    ? "New accounts here are only for email addresses ending in " + domainList(domains) + ". Use that address, or ask the person who runs your Baalda."
+    : "New accounts here are only for some email addresses. Use your work address, or ask the person who runs your Baalda.";
+}
+
+/** What the sign-up form's error box says. */
+export function signUpErrorMessage(error: string, domains: readonly string[] | null): string {
+  return /email_domain_not_allowed/i.test(error) ? domainRefusal(domains) : error;
 }

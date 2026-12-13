@@ -28,7 +28,8 @@ export const desktopOauthRoutes = new Hono();
 
 /**
  * Which sign-in methods this server offers. Email+password sign-in is always
- * on; `passwordSignUp` is off under DISABLE_PASSWORD_SIGNUP. Google and
+ * on; `passwordSignUp` is off under DISABLE_PASSWORD_SIGNUP; `signUpDomains`
+ * lists SIGNUP_EMAIL_DOMAINS (null = any address). Google and
  * Microsoft are on only when the server has their OAuth creds. The desktop uses
  * this to decide which "Continue with …" buttons and tabs to render.
  *
@@ -41,6 +42,9 @@ desktopOauthRoutes.get("/auth-methods", (c) => {
   return c.json({
     emailPassword: true,
     passwordSignUp: !config.disablePasswordSignup,
+    // SIGNUP_EMAIL_DOMAINS (#447): the domains a new account's address must be
+    // at, or null when anyone may sign up. Shown under Sign up.
+    signUpDomains: config.signupEmailDomains,
     google: googleEnabled,
     microsoft: microsoftEnabled,
     passwordReset: email,

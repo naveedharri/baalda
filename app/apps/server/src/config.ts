@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { parseSignupDomains } from "./auth/signup-domains.js";
 
 function required(name: string, fallback?: string): string {
   const v = process.env[name] ?? fallback;
@@ -172,6 +173,10 @@ export const config = {
    *  people join with Google or Microsoft. Existing passwords keep working
    *  (sign-in, reset, the Baalda password that unlocks vaults). */
   disablePasswordSignup: /^(1|true|yes|on)$/i.test(optional("DISABLE_PASSWORD_SIGNUP") ?? ""),
+  /** `SIGNUP_EMAIL_DOMAINS=example.com,example.org` (#447) ⇒ only addresses at
+   *  these domains may create an account, by any sign-in. Unset ⇒ anyone.
+   *  Existing accounts are never affected (auth/signup-domains.ts). */
+  signupEmailDomains: parseSignupDomains(optional("SIGNUP_EMAIL_DOMAINS")),
   /**
    * URL scheme of the desktop app this server's pages bounce into (`/open/*`,
    * `/invite/:id`, `/email-verified`, `/reset-password`). The released app
