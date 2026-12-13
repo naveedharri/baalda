@@ -45,10 +45,11 @@ import { UpgradeDialog } from "./UpgradeDialog";
 import { useLocalFolderClasses, useLocalVaults, useRecentVaults } from "./useVaultLists";
 import { visibleFolders } from "../lib/vault/vaultList";
 import { formatDate, UnsyncConfirmDialog } from "./VaultSettingsDialog";
-import { AccountVaultPage } from "./AccountVaultPage";
+import { AccountVaultPage, LocalVaultPage } from "./AccountVaultPage";
 import { TransferOwnershipDialog, useTransferFeature } from "./GiveVault";
 import { SettingsFoot } from "./SettingsTip";
 import {
+  localVaultPageDetails,
   vaultPageDetails,
   vaultPagePlanLine,
   vaultPageRole,
@@ -132,6 +133,8 @@ export function AccountVaultsTab() {
   const [actionError, setActionError] = useState<string | null>(null);
   // The vault whose page is open (a card was clicked); null = the list.
   const [pageOrgId, setPageOrgId] = useState<string | null>(null);
+  // The local vault whose page is open (its card was clicked); null = the list.
+  const [pagePath, setPagePath] = useState<string | null>(null);
   const [vaultQuery, setVaultQuery] = useState("");
   // All / Synced / Local: which sections the page shows.
   const [scope, setScope] = useState<VaultsScope>("all");
@@ -747,6 +750,63 @@ export function AccountVaultsTab() {
     );
   };
 
+  // The open local vault page, while its folder is still in the list.
+  const pageLocal = pagePath ? localsOrdered.find((r) => r.path === pagePath) ?? null : null;
+  const turningOnSync = useStore((s) => s.turningOnSync);
+  const renderLocalPage = (r: (typeof localsOrdered)[number]) => {
+    const isCurrent = !syncEnabled && vault?.path === r.path;
+    const missing = isCurrent && rootMissing;
+    const labels = localCardLabels(r);
+    return (
+      <LocalVaultPage
+        name={labels.name}
+        letter={labels.letter}
+        path={r.path}
+        shortPath={shortFolderPath(r.path)}
+        isCurrent={isCurrent}
+        busy={busy}
+        signedIn={!!session}
+        turningOnSync={turningOnSync}
+        details={localVaultPageDetails({ path: r.path, openedAt: r.openedAt, formatDate })}
+        actions={localActions(r.path, r.name ?? r.path)}
+        folderMissing={
+          missing ? (
+            <VaultFolderMissingRowActions
+              synced={false}
+              busy={busy}
+              onRestore={recover(() => useStore.getState().restoreVaultFolder())}
+              onLocate={recover(() => useStore.getState().locateVaultFolder())}
+            />
+          ) : null
+        }
+        openFolderLabel={ipc.openVaultLabel()}
+        onSwitch={() => switchToLocal(r.path)}
+        onOpenFolder={() => ipc.openInFileManager(r.path)}
+        onTurnOnSync={async () => {
+          // Sync turns on for the open folder, so switch to it first.
+          if (!isCurrent) {
+            await switchToLocal(r.path);
+            if (useStore.getState().vault?.path !== r.path) return;
+          }
+          if (!session) {
+            // Signed out: Vault Settings → General signs in, then turns it on.
+            useStore.getState().requestSettings("general");
+            return;
+          }
+          const ok = await useStore.getState().turnOnSyncNow();
+          if (!ok) return;
+          // It is a synced vault now: show its page instead.
+          setBound(readOrgVaults());
+          setLocalsNonce((n) => n + 1);
+          setPagePath(null);
+          const orgId = useStore.getState().session?.activeOrganizationId ?? null;
+          if (orgId) setPageOrgId(orgId);
+        }}
+        onBack={() => setPagePath(null)}
+      />
+    );
+  };
+
   const headerActions = (
     <span className="account-vaults-head-actions">
       {!creating && !joining && (
@@ -841,6 +901,12 @@ export function AccountVaultsTab() {
         <>
           <h2 className="settings-section-title">Vaults</h2>
           {renderPage(pageOrg)}
+          {actionError && !errorInDialog && <div className="auth-error">{actionError}</div>}
+        </>
+      ) : pageLocal ? (
+        <>
+          <h2 className="settings-section-title">Vaults</h2>
+          {renderLocalPage(pageLocal)}
           {actionError && !errorInDialog && <div className="auth-error">{actionError}</div>}
         </>
       ) : (
@@ -1028,7 +1094,8 @@ export function AccountVaultsTab() {
                         ? { text: CARD_FOLDER_MISSING, tone: "danger" as const }
                         : { text: shortFolderPath(r.path) },
                     ];
-                    const open = () => (isCurrent ? undefined : switchToLocal(r.path));
+                    // Like a synced card: the card opens its page, Switch switches.
+                    const open = () => setPagePath(r.path);
                     return (
                       <div
                         key={r.path}
