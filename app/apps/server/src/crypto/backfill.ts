@@ -912,6 +912,29 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 /** Notes re-indexed per catch-up run (the rest wait for the next run). */
 export const INDEX_CATCHUP_LIMIT = 500;
 
+/** Statement limit of the daily staleness read (the pool's is shorter). */
+export const INDEX_RECONCILE_TIMEOUT_MS = 120_000;
+
+/**
+ * Run whole-vault reads on their own connection, with a longer statement limit
+ * and without parallel workers (a parallel plan needs shared memory the
+ * database cannot always give, and the query then fails outright). A db that
+ * cannot hand out a connection (a test's client) runs `fn` as it is.
+ */
+export async function withLongRead<T>(db: Queryable, timeoutMs: number, fn: (q: Queryable) => Promise<T>): Promise<T> {
+  const client = "connect" in db ? await (db as unknown as pg.Pool).connect() : null;
+  if (!client) return fn(db);
+  try {
+    await client.query("BEGIN READ ONLY");
+    await client.query(`SET LOCAL statement_timeout = ${Math.floor(timeoutMs)}`);
+    await client.query("SET LOCAL max_parallel_workers_per_gather = 0");
+    return await fn(client);
+  } finally {
+    await client.query("ROLLBACK").catch(() => {});
+    client.release();
+  }
+}
+
 /** The full staleness reconciliation (a safety net) runs at most this often per vault. */
 export const INDEX_RECONCILE_EVERY_MS = 24 * 60 * 60_000;
 
@@ -923,9 +946,12 @@ export const INDEX_RECONCILE_EVERY_MS = 24 * 60 * 60_000;
  * debounce window). Deferred indexing itself is queued in `index_pending`.
  */
 export async function staleIndexDocs(vaultId: string, db: Queryable, limit = INDEX_CATCHUP_LIMIT): Promise<string[]> {
+  // `ni.vault_id = n.vault_id`: the search rows are read from this vault's
+  // part of the index alone. Joined on the note id only, the whole index of
+  // every vault was read for one vault's notes.
   const { rows } = await db.query<{ id: string }>(
     `SELECT n.id FROM notes n
-       LEFT JOIN note_index ni ON ni.doc_id = n.id
+       LEFT JOIN note_index ni ON ni.doc_id = n.id AND ni.vault_id = n.vault_id
       WHERE n.vault_id = $1 AND n.deleted_at IS NULL
         AND (ni.doc_id IS NULL
              OR ni.updated_at < n.updated_at
@@ -939,7 +965,10 @@ export async function staleIndexDocs(vaultId: string, db: Queryable, limit = IND
 
 /** Queue every stale note of the vault (the daily safety net); returns how many. */
 export async function reconcileIndexQueue(vaultId: string, db: Queryable = defaultPool): Promise<number> {
-  const ids = await staleIndexDocs(vaultId, db, 100_000);
+  // A whole-vault read: on a vault of tens of thousands of notes it can pass
+  // the pool's statement limit, so it runs on its own connection with the
+  // longer limit the encryption counts use.
+  const ids = await withLongRead(db, INDEX_RECONCILE_TIMEOUT_MS, (q) => staleIndexDocs(vaultId, q, 100_000));
   if (ids.length === 0) return 0;
   await db.query(
     `INSERT INTO index_pending (doc_id, vault_id)

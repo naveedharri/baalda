@@ -458,7 +458,10 @@ export async function flushIndexQueue(): Promise<void> {
  * alone.
  */
 export async function backfillIndex(db: Queryable = defaultPool): Promise<number> {
-  const { rows } = await db.query<{ id: string }>(
+  // Every vault's notes at once, right after start: no parallel workers (their
+  // shared memory is not always there to be had, and the read then failed).
+  const client = "connect" in db ? await (db as unknown as pg.Pool).connect() : null;
+  const read = async (q: Queryable) => q.query<{ id: string }>(
     `SELECT n.id FROM notes n
        LEFT JOIN note_index ni ON ni.doc_id = n.id
       WHERE n.deleted_at IS NULL
@@ -467,6 +470,19 @@ export async function backfillIndex(db: Queryable = defaultPool): Promise<number
         -- only rewrote the same row, ~20k upserts on every boot of a 20k vault.
         AND NOT EXISTS (SELECT 1 FROM index_pending p WHERE p.doc_id = n.id)`,
   );
+  let rows: { id: string }[];
+  if (!client) {
+    rows = (await read(db)).rows;
+  } else {
+    try {
+      await client.query("BEGIN READ ONLY");
+      await client.query("SET LOCAL max_parallel_workers_per_gather = 0");
+      rows = (await read(client)).rows;
+    } finally {
+      await client.query("ROLLBACK").catch(() => {});
+      client.release();
+    }
+  }
   let count = 0;
   for (const { id } of rows) {
     try {
