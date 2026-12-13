@@ -1662,6 +1662,34 @@ pub async fn set_vault_types(
     write_context_file(&vault, "types.json", &content)
 }
 
+/// The open vault's `.context/whoami.md` for local AI tools (#423): who is
+/// signed in and what they may change. `Some` writes it (atomic), `None`
+/// removes it (signed out, or the vault doesn't sync). One fixed file, like
+/// `types.json`: no path parameter into `.context`.
+#[tauri::command]
+pub async fn set_agent_info(
+    state: State<'_, AppState>,
+    content: Option<String>,
+    expected_epoch: Option<u64>,
+) -> AppResult<()> {
+    let (vault, _) = require_vault_at(&state, expected_epoch)?;
+    write_or_remove_agent_info(&vault, content.as_deref())
+}
+
+pub(crate) const AGENT_INFO_FILE: &str = "whoami.md";
+
+fn write_or_remove_agent_info(vault: &Path, content: Option<&str>) -> AppResult<()> {
+    match content {
+        Some(text) => write_context_file(vault, AGENT_INFO_FILE, text),
+        None => match std::fs::remove_file(vault.join(".context").join(AGENT_INFO_FILE)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        },
+    }
+}
+
+
 /// Frontmatter keys used anywhere in the vault, most-used first. Feeds the
 /// Properties panel's name suggestions.
 #[tauri::command]
@@ -4623,5 +4651,23 @@ mod tests {
         let json = serde_json::to_string(&cfg).unwrap();
         assert!(json.contains("vaults_root"));
         assert!(!json.contains("workspace_root"));
+    }
+}
+
+#[cfg(test)]
+mod agent_info_tests {
+    use super::*;
+
+    #[test]
+    fn writes_then_removes_the_one_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".context")).unwrap();
+        write_or_remove_agent_info(dir.path(), Some("# Who\n")).unwrap();
+        let path = dir.path().join(".context").join(AGENT_INFO_FILE);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Who\n");
+        write_or_remove_agent_info(dir.path(), None).unwrap();
+        assert!(!path.exists());
+        // Removing what isn't there is fine (signed out twice).
+        write_or_remove_agent_info(dir.path(), None).unwrap();
     }
 }

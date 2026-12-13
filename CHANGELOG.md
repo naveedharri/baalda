@@ -8,6 +8,10 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
+- **AI tools know who they work for (#423).** While you're signed in to a synced vault, Baalda keeps a small file,
+  `.context/whoami.md`, in the vault folder: who you are, your role, which places you can only view, and what you
+  may delete or rename. AI tools working in the folder can read it. Connected AI tools get the same answer from the
+  new MCP tool `whoami`. The file stays on your computer and goes when you sign out.
 - **Delete my account (#453).** Account Settings → Profile → Delete account. It says first what will happen,
   then deletes the vaults only you use, leaves the others, stops a paid plan and signs out every computer.
   A vault other people use must be given away or deleted first. Notes on your computers stay.

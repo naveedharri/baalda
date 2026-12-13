@@ -542,6 +542,9 @@ interface AppStore {
    * the team"; user-principal rows are "this person is blocked".
    */
   denies: Share[];
+  /** The vault whose lock overlay `locks`/`denies`/`lifts` hold, once the
+   *  server answered (null before: empty arrays then mean "not known"). */
+  locksVaultId: string | null;
   /**
    * `edit` rows that LIFT the whole-vault Read-only posture for this user — an
    * item shared with the team, or a personal grant — in the synced vault.
@@ -2115,6 +2118,7 @@ function vaultScopedSyncReset() {
     locks: [] as Share[],
     denies: [] as Share[],
     lifts: [] as Share[],
+    locksVaultId: null as string | null,
     noteLastEdited: {} as Record<string, NoteLastEdited>,
     versionPanelDocId: null,
     noteVersions: null,
@@ -5526,7 +5530,7 @@ export const useStore = create<AppStore>((set, get) => ({
     const generation = ++locksRefreshGen;
     const vaultId = syncManager.registry.vaultId;
     if (!vaultId || !get().syncEnabled) {
-      set({ locks: [], denies: [], lifts: [] });
+      set({ locks: [], denies: [], lifts: [], locksVaultId: null });
       return;
     }
     const epoch = get().vault?.epoch;
@@ -5550,6 +5554,7 @@ export const useStore = create<AppStore>((set, get) => ({
           .map((s) => (s.permission === "readonly" ? { ...s, permission: "locked" as const } : s)),
         denies: overlay.filter((s) => s.permission === "denied"),
         lifts: overlay.filter((s) => s.permission === "edit"),
+        locksVaultId: vaultId,
       });
     } catch (e) {
       console.warn("[locks] refresh failed", e);

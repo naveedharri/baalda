@@ -296,8 +296,13 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
 
 - **Local agents** (Claude Code, Codex, any script): nothing to configure. They edit the `.md`
   files; Baalda notices and syncs. A human typing and an AI rewriting the same note merge.
+  While someone is signed in to a synced vault, Baalda keeps `.context/whoami.md` in the vault
+  folder: who they are, their role, which places they can only view, and what they may delete or
+  rename. An AI tool can read it to know what it may change. It never leaves that computer and is
+  removed when they sign out. Baalda still checks every change: one it refuses is put back.
 - **Remote / cloud agents** use the built-in **MCP endpoint** (`<server>/api/mcp`). Create a
-  token in Vault Settings → MCP. Tools: list vaults, list/create/move/delete folders,
+  token in Vault Settings → MCP. Tools: list vaults, who am I (the person, role and rules),
+  list/create/move/delete folders,
   list/read/search/create/update/append/edit/move/delete notes, list files and read their
   extracted text, and move/rename/delete files. The AI is bound by the exact same
   permissions as the person who created the token. If a note is open, you watch the AI type.

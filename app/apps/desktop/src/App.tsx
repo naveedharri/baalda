@@ -102,6 +102,7 @@ import { effectiveHomeNote, homeSidebarVisitKey } from "./lib/pins";
 import { lockBlocksCaller, lockScopesByPath } from "./lib/locks";
 import { onOpenFileRequest } from "./lib/openFileRequest";
 import { notifySkillsChanged, startSkillsSync } from "./lib/skills/syncHost";
+import { startAgentInfoWatch } from "./lib/agentInfo";
 import { SHOW_SKILLS_SHORTCUT, SkillsShortcut } from "./components/skills/SkillsShortcut";
 import { editorMeasureStyle } from "./lib/editorMeasure";
 import { noteLabel } from "./lib/notePath";
@@ -1192,6 +1193,10 @@ export default function App() {
       syncManager.setOnSkillsChanged(undefined);
     };
   }, [skillsUser, memberPicturesServer]);
+
+  // `.context/whoami.md` for local AI tools (#423): who is signed in here and
+  // what they may change. It watches the store itself.
+  useEffect(() => startAgentInfoWatch(), []);
 
   // Auto-reopen the last vault on launch, then restore the session (spec 04 §7)
   // and enable sync. Vault first so `enableSyncForVault` (called inside initAuth)
