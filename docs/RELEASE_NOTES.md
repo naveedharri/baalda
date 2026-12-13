@@ -24,6 +24,8 @@
     A section with only a video line still opens What's New.
 -->
 
+## 0.1.123
+
 ## 0.1.122
 
 ## 0.1.121
