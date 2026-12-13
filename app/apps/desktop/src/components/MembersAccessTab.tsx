@@ -833,7 +833,8 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
       <div className={`members-access-slot${selecting ? " is-selecting" : ""}`}>
       {groupsOn ? (
         <div className="members-access-toolbar">
-          <div className="members-access-switch" role="tablist" aria-label="Show">
+          <div className="members-access-switch" role="tablist" aria-label="Show" data-active={listView}>
+            <span className="members-access-switch-thumb" aria-hidden="true" />
             {(["people", "groups"] as const).map((v) => (
               <button
                 key={v}

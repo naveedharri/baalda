@@ -3742,3 +3742,27 @@ html:not(.rd-off) .home-sidebar-entry:has(.home-sidebar-menu) .home-sidebar-row.
 @media (prefers-reduced-motion: reduce) {
   .members-access-header-actions, .members-access-view { animation: none; }
 }
+
+/* People | Access groups: the Sign in / Sign up switch's lavender well, with a
+   white chip that slides to the chosen tab (chosen 2026-12-13). Two equal
+   columns, so the chip moves by exactly one tab. */
+html:not(.rd-off) .members-access-switch {
+  position: relative; display: inline-grid; grid-template-columns: 1fr 1fr; gap: 0;
+  padding: 3px; border: 0; border-radius: 11px; background: var(--rd-fill);
+}
+html:not(.rd-off) .members-access-switch-thumb {
+  position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc(50% - 3px);
+  border-radius: 8px; background: var(--rd-surface); box-shadow: 0 1px 3px rgba(var(--rd-ink), 0.12);
+  transition: transform 220ms cubic-bezier(.3, .7, .2, 1); pointer-events: none;
+}
+html:not(.rd-off) .members-access-switch[data-active="groups"] .members-access-switch-thumb { transform: translateX(100%); }
+html:not(.rd-off) .members-access-switch-btn {
+  position: relative; z-index: 1; justify-content: center; padding: 0 14px; min-height: 30px;
+  border-radius: 8px; background: transparent; color: var(--text-secondary); font-weight: 500;
+}
+html:not(.rd-off) .members-access-switch-btn:hover { background: transparent; color: var(--text-primary); }
+html:not(.rd-off) .members-access-switch-btn.is-active { background: transparent; color: var(--text-primary); }
+html:not(.rd-off) .members-access-switch-btn.is-active .members-access-switch-count { color: var(--text-secondary); opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  html:not(.rd-off) .members-access-switch-thumb { transition: none; }
+}
