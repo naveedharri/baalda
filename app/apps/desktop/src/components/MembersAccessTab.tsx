@@ -687,29 +687,6 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
   });
 
   // ── Giving the vault away (#452) ───────────────────────────────────────
-  const askGive = (m: MemberOverview) => {
-    const name = displayName(m);
-    const replacing = transfer && transfer.toUserId !== m.userId ? transfer.toName : null;
-    setConfirm({
-      title: `Give ${vaultName} to ${name}?`,
-      label: "Send offer",
-      tone: "accent",
-      apply: () => run(async () => {
-        if (!orgId) return;
-        setTransfer(await authManager.api.offerVaultTransfer(orgId, m.userId));
-        toast(`Offer sent. ${name} becomes the owner once they accept.`);
-      }),
-      body: (
-        <>
-          <p>{name} becomes the owner once they accept. You stay in the vault as an admin and can still edit everything.</p>
-          <p className="confirm-note">
-            Nothing changes until they accept, and you can cancel before then. If the vault is on a paid plan, {name}'s plan pays for it from then on.
-            {replacing ? ` This replaces your offer to ${replacing}.` : ""}
-          </p>
-        </>
-      ),
-    });
-  };
   const cancelGive = () => run(async () => {
     if (!orgId) return;
     await authManager.api.endVaultTransfer(orgId);
@@ -1012,9 +989,6 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
               ];
               if (canSetAccess(m)) {
                 actions.push({ key: "access", label: "Manage access", onSelect: () => setProfile({ userId: m.userId, tab: "access" }) });
-              }
-              if (transferOn && myRole === "owner" && !isMe && !m.agent) {
-                actions.push({ key: "give", label: "Give this vault to them", separated: true, onSelect: () => askGive(m) });
               }
               if (canAct(m) && m.agent) {
                 actions.push({ key: "tokens", label: "Tokens", onSelect: () => setProfile({ userId: m.userId, tab: "tokens" }) });

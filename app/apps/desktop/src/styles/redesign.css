@@ -3650,25 +3650,25 @@ html:not(.rd-off) .account-popover > .rd-status { font-size: 13px !important; }
    (the plain button.primary look), in light and dark. Last on purpose, so it
    wins over each earlier near-black ("ink") rule. Red danger buttons stay red.
    ============================================================ */
-html :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .vault-icon-settings .vault-icon-head-actions button.secondary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm),
-html[data-theme="dark"]:not(.rd-off) :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .vault-icon-settings .vault-icon-head-actions button.secondary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm) {
+html :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm),
+html[data-theme="dark"]:not(.rd-off) :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm) {
   background: var(--accent) !important;
   color: var(--text-on-accent) !important;
   border-color: transparent !important;
   opacity: 1;
 }
-html :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .vault-icon-settings .vault-icon-head-actions button.secondary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm):hover:not(:disabled),
-html[data-theme="dark"]:not(.rd-off) :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .vault-icon-settings .vault-icon-head-actions button.secondary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm):hover:not(:disabled) {
+html :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm):hover:not(:disabled),
+html[data-theme="dark"]:not(.rd-off) :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm):hover:not(:disabled) {
   background: var(--accent-hover) !important;
   opacity: 1 !important;
 }
-html :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .vault-icon-settings .vault-icon-head-actions button.secondary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm):disabled,
-html[data-theme="dark"]:not(.rd-off) :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .vault-icon-settings .vault-icon-head-actions button.secondary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm):disabled {
+html :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm):disabled,
+html[data-theme="dark"]:not(.rd-off) :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm):disabled {
   background: var(--accent) !important;
   color: var(--text-on-accent) !important;
   opacity: 0.45 !important;
 }
-html :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .vault-icon-settings .vault-icon-head-actions button.secondary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm) :is(.btn-spinner, .spinner-on-accent) {
+html :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm) :is(.btn-spinner, .spinner-on-accent) {
   border-color: color-mix(in srgb, var(--text-on-accent) 35%, transparent);
   border-top-color: var(--text-on-accent);
 }
@@ -3778,4 +3778,32 @@ html:not(.rd-off) .members-access-switch-btn.is-active { background: transparent
 html:not(.rd-off) .members-access-switch-btn.is-active .members-access-switch-count { color: var(--text-secondary); opacity: 1; }
 @media (prefers-reduced-motion: reduce) {
   html:not(.rd-off) .members-access-switch-thumb { transition: none; }
+}
+
+/* Vault icon → Upload image: a quiet button like the profile picture's, not
+   an ink one. */
+html:not(.rd-off) .vault-icon-settings .vault-icon-head-actions button.secondary.vault-icon-upload {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  box-shadow: none;
+}
+html:not(.rd-off) .vault-icon-settings .vault-icon-head-actions button.secondary.vault-icon-upload:hover:not(:disabled) {
+  background: var(--rd-fill, var(--accent-soft));
+  color: var(--text-primary);
+}
+
+/* Scrolling settings pages: the scrollbar gets its own lane, clear of the
+   cards and buttons, instead of sitting against their right edge. */
+html:not(.rd-off) .settings-content {
+  padding-right: 14px;
+  margin-right: -6px;
+  scrollbar-gutter: stable;
+}
+
+/* MCP → Access tokens with none yet: say what one is for and offer to make it. */
+html:not(.rd-off) .mcp-empty.mcp-empty-start {
+  display: flex; flex-direction: column; align-items: center; gap: 12px;
+  padding: 28px 22px; text-align: center;
+  background: none; color: var(--text-secondary); font-size: 13px;
 }

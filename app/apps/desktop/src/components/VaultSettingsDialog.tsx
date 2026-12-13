@@ -60,6 +60,7 @@ import { AccountVaultsTab } from "./AccountVaultsTab";
 import { SkillsTab } from "./skills/SkillsTab";
 import { VaultKeySection } from "./VaultKeySection";
 import { SaveVaultKeyCard } from "./SaveVaultKeyCard";
+import { GiveVaultCard } from "./GiveVault";
 import { syncManager } from "../lib/sync/docSession";
 import { AGENT_SKILLS_ICON_PATH } from "./skills/parts";
 
@@ -648,7 +649,6 @@ function UnsyncDangerZone() {
       s.organizations.find((o) => o.id === s.session?.activeOrganizationId)?.name ?? null,
   );
   const vaultPath = useStore((s) => s.vault?.path ?? null);
-  const serverUrl = useStore((s) => s.serverUrl);
   const [preview, setPreview] = useState<UnsyncPreview | null>(null);
   const [confirming, setConfirming] = useState(false);
   const reset = useResetLocalCopy();
@@ -676,6 +676,7 @@ function UnsyncDangerZone() {
     <>
       <div className="menu-sep" />
       <div className="subhead">Danger zone</div>
+      <GiveVaultCard orgId={orgId} vaultName={orgName} />
       {reset.available && (
         <div className="vault-local-only-card">
           <span className="vault-local-only-icon" aria-hidden="true">
@@ -686,10 +687,7 @@ function UnsyncDangerZone() {
           </span>
           <div className="vault-local-only-copy">
             <strong>Reset local copy</strong>
-            <span className="field-hint">
-              Delete {folder ? <>the <strong>{folder}</strong> folder</> : "this vault's folder"} on this
-              device and download a fresh copy from {serverHost(serverUrl)}. Nothing changes for your team.
-            </span>
+            <span className="field-hint">Download a fresh copy to this computer. Nothing changes for others.</span>
           </div>
           <button className="vault-local-only-action" onClick={reset.start}>
             Reset
@@ -706,25 +704,10 @@ function UnsyncDangerZone() {
         <div className="vault-local-only-copy">
           <strong>Make this vault local only</strong>
           <span className="field-hint">
-            {folder ? (
-              <>
-                Keep the <strong>{folder}</strong> folder on this device and remove its synced copy
-                from {serverHost(serverUrl)}.
-              </>
-            ) : (
-              <>Keep the local folder on this device and remove its synced copy from {serverHost(serverUrl)}.</>
-            )}{" "}
-            {preview ? (
-              <>
-                The server copy of {preview.notes} note{plural(preview.notes)} and {preview.files} file
-                {plural(preview.files)}, version history, and sharing will be deleted.{" "}
-                {preview.members > 0
-                  ? `${preview.members} teammate${plural(preview.members)} lose access.`
-                  : "No teammates currently have access."}
-              </>
-            ) : (
-              "Checking what will be removed…"
-            )}
+            Stop syncing. The files stay on this computer
+            {preview && preview.members > 0
+              ? `, and ${preview.members} other ${preview.members === 1 ? "person loses" : "people lose"} access.`
+              : "."}
           </span>
         </div>
         <button className="vault-local-only-action" onClick={() => setConfirming(true)}>

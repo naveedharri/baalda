@@ -183,7 +183,7 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   vault to another member, or delete it. "Remove from device" is the gentler option: it only
   detaches the folder on that one device and keeps your membership.
 - **Giving a vault to someone else** (transfer ownership): the owner opens Vault Settings →
-  People and access, then the ⋯ next to a person (not an agent) → **Give this vault to them**. That person
+  Vault Settings → General → **Transfer ownership**, then pick the person (not an agent). That person
   sees a notice (and an email) and presses Accept or Decline; nothing changes until they accept,
   the owner can cancel before then, and the offer ends by itself after 7 days. On accepting they
   become the owner and the old owner becomes an admin who can still edit everything (they can then

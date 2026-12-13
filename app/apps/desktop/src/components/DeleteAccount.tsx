@@ -52,8 +52,8 @@ export function DeleteAccount() {
         <span className="profile-row-hint">Remove your account from Baalda. The notes on this computer stay.</span>
       </div>
       <div className="profile-row-control">
-        <button type="button" className="ghost-pill delete-account-btn" onClick={() => setOpen(true)}>
-          Delete account…
+        <button type="button" className="vault-local-only-action delete-account-btn" onClick={() => setOpen(true)}>
+          Delete account
         </button>
       </div>
       {open && <DeleteAccountDialog onClose={() => setOpen(false)} />}
@@ -126,7 +126,7 @@ function DeleteAccountDialog({ onClose }: { onClose: () => void }) {
             You own {preview.ownedShared.length === 1 ? "a vault" : "vaults"} other people use: <b>{names(preview.ownedShared)}</b>.
           </p>
           <p className="confirm-note">
-            Give each one to someone else (People and access, then the ⋯ next to their name), or delete it. Then come back here.
+            Transfer ownership of each one (Vault Settings, then General), or delete it. Then come back here.
           </p>
         </>
       )}

@@ -42,6 +42,7 @@ import { useLocalFolderClasses, useLocalVaults, useRecentVaults } from "./useVau
 import { visibleFolders } from "../lib/vault/vaultList";
 import { formatDate, UnsyncConfirmDialog } from "./VaultSettingsDialog";
 import { AccountVaultPage } from "./AccountVaultPage";
+import { TransferOwnershipDialog, useTransferFeature } from "./GiveVault";
 import {
   vaultPageDetails,
   vaultPagePlanLine,
@@ -118,6 +119,8 @@ export function AccountVaultsTab() {
   // A vault the user is about to make LOCAL ONLY. Always the full dialog: the
   // counts, the teammates who lose access and the type-the-name gate have
   // nowhere to live in a two-click row.
+  const transferOn = useTransferFeature();
+  const [transferFor, setTransferFor] = useState<{ orgId: string; name: string } | null>(null);
   const [confirmUnsync, setConfirmUnsync] = useState<{ orgId: string; name: string } | null>(
     null,
   );
@@ -493,7 +496,7 @@ export function AccountVaultsTab() {
     {
       key: "remove",
       label: "Remove from device",
-      title: "Stop syncing this vault here; server data is kept",
+      title: "Take it off this computer. Nothing changes for others.",
       onSelect: () => removeLocal(o.id),
     },
     // Only the open synced vault, and only while its folder is
@@ -502,7 +505,7 @@ export function AccountVaultsTab() {
       ? [{
           key: "reset",
           label: "Reset local copy",
-          title: "Delete this device's copy of the vault and download a fresh one",
+          title: "Download a fresh copy to this computer. Nothing changes for others.",
           onSelect: reset.start,
         }]
       : []),
@@ -512,7 +515,7 @@ export function AccountVaultsTab() {
           label: "Leave vault",
           danger: true,
           separated: true,
-          title: "Leave this vault. You lose access and it is removed from this device",
+          title: "You lose access, and it's taken off this computer.",
           onSelect: () => {
             setActionError(null);
             setConfirmLeave({ orgId: o.id, name: o.name });
@@ -522,14 +525,23 @@ export function AccountVaultsTab() {
     // Same owner heuristic as Delete: on the active row we know
     // the caller's role, elsewhere we don't, so we offer it and
     // let the server's 403 `owner_only` settle it.
+    ...(canDelete(o.id) && transferOn
+      ? [{
+          key: "transfer",
+          label: "Transfer ownership",
+          separated: !canLeave(o.id),
+          title: "Make someone else the owner. You stay as an admin.",
+          onSelect: () => setTransferFor({ orgId: o.id, name: o.name }),
+        }]
+      : []),
     ...(canDelete(o.id)
       ? [
           {
             key: "unsync",
             label: "Make local only",
             danger: true,
-            separated: !canLeave(o.id),
-            title: "Delete this vault from the server and keep its files on this device",
+            separated: !canLeave(o.id) && !transferOn,
+            title: "Stop syncing. The files stay on this computer; others lose access.",
             onSelect: () => {
               setActionError(null);
               setConfirmUnsync({ orgId: o.id, name: o.name });
@@ -539,7 +551,7 @@ export function AccountVaultsTab() {
             key: "delete",
             label: "Delete vault",
             danger: true,
-            title: "Permanently delete this vault and all its notes for everyone",
+            title: "Delete it for everyone. This can't be undone.",
             onSelect: () => askDelete(o.id, o.name),
           },
         ]
@@ -1110,6 +1122,9 @@ export function AccountVaultsTab() {
         </ConfirmDialog>
       )}
 
+      {transferFor && (
+        <TransferOwnershipDialog orgId={transferFor.orgId} vaultName={transferFor.name} onClose={() => setTransferFor(null)} />
+      )}
       {confirmUnsync && (
         <UnsyncConfirmDialog
           orgId={confirmUnsync.orgId}

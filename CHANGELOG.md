@@ -18,8 +18,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - **Delete my account (#453).** Account Settings → Profile → Delete account. It says first what will happen,
   then deletes the vaults only you use, leaves the others, stops a paid plan and signs out every computer.
   A vault other people use must be given away or deleted first. Notes on your computers stay.
-- **Give a vault to someone else (#452).** The owner can offer a vault to another member (People and access → ⋯ →
-  Give this vault to them). They accept or decline from a notice in the app; nothing changes until they accept.
+- **Transfer ownership (#452).** The owner can offer a vault to another member (Vault Settings → General →
+  Transfer ownership). They accept or decline from a notice in the app; nothing changes until they accept.
   The new owner's plan takes the vault over, and the old owner stays in it as an admin.
 - **Secrets from files (#445).** A self-hosted server can read each secret from a file (`JWT_SECRET_FILE`,
   `DATABASE_URL_FILE`, …), the way Docker, Compose and Kubernetes secrets are passed in. A file that can't be
