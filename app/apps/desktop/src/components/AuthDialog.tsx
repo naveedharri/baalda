@@ -618,7 +618,7 @@ export function AuthDialog({
                   </button>
                 ))}
                 {socialBusy != null && (
-                  <p className="auth-hint">
+                  <p className="auth-hint auth-social-cancel">
                     <button type="button" className="link-btn" onClick={cancelSocialSignIn}>
                       Cancel
                     </button>
