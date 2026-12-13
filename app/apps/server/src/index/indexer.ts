@@ -177,6 +177,14 @@ export async function indexOrphanedMarks(
       after = doc_id;
       try {
         if (await indexDoc(doc_id, db)) count++;
+        // A note deleted meanwhile has nothing left to index: drop its mark,
+        // or every later pass would read it again.
+        else
+          await db.query(
+            `DELETE FROM index_pending p WHERE p.doc_id = $1 AND p.reason = 'edit'
+               AND NOT EXISTS (SELECT 1 FROM notes n WHERE n.id = p.doc_id AND n.deleted_at IS NULL)`,
+            [doc_id],
+          );
       } catch (err) {
         console.error(`[indexer] could not index ${doc_id} after a restart:`, err);
       }
@@ -518,8 +526,10 @@ function runIndex(docId: string, crypto: DocCrypto | undefined): Promise<void> {
     .finally(() => {
       crypto?.key.fill(0);
       inFlight.delete(run);
-      // The next edit marks again (its row was cleared by this run).
-      if (!pending.has(docId)) markedAt.delete(docId);
+      // This run cleared the note's row. An edit that arrived while it ran was
+      // throttled by the mark this run just cleared, so write it down again now.
+      markedAt.delete(docId);
+      if (pending.has(docId)) markEdited(docId);
     });
   inFlight.add(run);
   return run;

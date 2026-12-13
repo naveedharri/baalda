@@ -5,6 +5,8 @@
 export interface ShutdownStep {
   name: string;
   run: () => unknown;
+  /** Give up on this step after this long, so the steps after it still run. */
+  limitMs?: number;
 }
 
 /**
@@ -21,7 +23,16 @@ export async function runShutdown(steps: ShutdownStep[], deadlineMs: number): Pr
   const work = (async (): Promise<"done"> => {
     for (const step of steps) {
       try {
-        await step.run();
+        const r = Promise.resolve(step.run());
+        if (step.limitMs === undefined) await r;
+        else {
+          let t: ReturnType<typeof setTimeout> | undefined;
+          const late = await Promise.race([
+            r.then(() => false),
+            new Promise<boolean>((res) => { t = setTimeout(() => res(true), step.limitMs); }),
+          ]).finally(() => clearTimeout(t));
+          if (late) console.error(`[shutdown] ${step.name} not done after ${step.limitMs} ms, going on`);
+        }
       } catch (err) {
         console.error(`[shutdown] ${step.name} failed:`, err);
       }

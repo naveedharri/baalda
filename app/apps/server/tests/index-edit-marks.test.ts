@@ -163,4 +163,30 @@ describe("scheduled re-indexes survive a restart", () => {
     await flushIndexMarks();
     expect(await rows(vaultId)).toEqual([]);
   });
+
+  it("keeps a mark for an edit that arrives while its note is being indexed", async () => {
+    const { vaultId, docId } = await vaultWithNote(false);
+    scheduleIndex(docId, 60_000); // edit 1
+    await flushIndexMarks();
+    expect(await rows(vaultId)).toEqual([{ doc_id: docId, reason: "edit" }]);
+    const run = flushIndexQueue(); // edit 1's run is now in flight
+    scheduleIndex(docId, 60_000); // edit 2 arrives during it
+    await run;
+    await flushIndexMarks();
+    // Edit 2's re-index is written down, so a crash now cannot lose it.
+    expect(await rows(vaultId)).toEqual([{ doc_id: docId, reason: "edit" }]);
+    await flushIndexQueue();
+    expect(await rows(vaultId)).toEqual([]);
+  });
+
+  it("drops the mark of a note deleted before a restart could index it", async () => {
+    const { vaultId, docId } = await vaultWithNote(false);
+    await pool.query(
+      "INSERT INTO index_pending (doc_id, vault_id, queued_at, reason) VALUES ($1, $2, now() - interval '1 hour', 'edit')",
+      [docId, vaultId],
+    );
+    await pool.query("UPDATE notes SET deleted_at = now() WHERE id = $1", [docId]);
+    await indexOrphanedMarks(new Date());
+    expect(await rows(vaultId)).toEqual([]);
+  });
 });

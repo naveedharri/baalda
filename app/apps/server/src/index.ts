@@ -101,6 +101,10 @@ function installProcessGuards(): void {
 const SHUTDOWN_DEADLINE_MS = 25_000;
 /** After the old process's grace period (`drainingSeconds`), with room to spare. */
 const ORPHAN_MARKS_DELAY_MS = 90_000;
+const ORPHAN_MARKS_EVERY_MS = 60 * 60_000;
+const ORPHAN_MARKS_MIN_AGE_MS = 10 * 60_000;
+/** The open documents get this long to close; then the search rows and versions are written regardless. */
+const SHUTDOWN_DOCUMENTS_MS = 10_000;
 
 async function main() {
   installProcessGuards();
@@ -268,6 +272,15 @@ async function main() {
       .catch((err) => console.error("[indexer] restart re-index failed:", err));
   }, ORPHAN_MARKS_DELAY_MS);
   orphanMarksTimer.unref?.();
+  // And hourly after that: a mark an overlapping old process wrote and never
+  // got to (it was killed) would otherwise wait for the next restart. Marks
+  // younger than ten minutes may still belong to a live timer here.
+  const orphanMarksEvery = setInterval(() => {
+    indexOrphanedMarks(new Date(Date.now() - ORPHAN_MARKS_MIN_AGE_MS), undefined, { pauseMs: 200 })
+      .then((n) => n > 0 && console.log(`[indexer] indexed ${n} note(s) a stopped process had left waiting.`))
+      .catch((err) => console.error("[indexer] waiting re-index failed:", err));
+  }, ORPHAN_MARKS_EVERY_MS);
+  orphanMarksEvery.unref?.();
 
   // Both structural and ACL changes drop this instance's display-only readable
   // sets for the vault first (#261, `permissions/readable-cache.ts`).
@@ -520,9 +533,8 @@ async function main() {
     clearTimeout(orphanMarksTimer);
     const outcome = await runShutdown(
       [
-        // First, while the pool is certainly still there.
-        { name: "mcp usage", run: () => flushMcpTokenUsage() },
         {
+          // First: take no new work while the rest is written.
           name: "stop timers",
           run: () => {
             stopBlobGc();
@@ -532,13 +544,17 @@ async function main() {
             stopCryptoBackfill();
             stopLapseScheduler();
             stopInvitationSweep();
+            clearTimeout(orphanMarksTimer);
+            clearInterval(orphanMarksEvery);
             releaseWatch?.stop();
             syncWss.close();
             vaultWss.close();
             httpServer.close();
           },
         },
-        { name: "documents", run: () => sync.destroy() },
+        { name: "mcp usage", run: () => flushMcpTokenUsage() },
+        // A document that never unloads must not hold up the search rows.
+        { name: "documents", run: () => sync.destroy(), limitMs: SHUTDOWN_DOCUMENTS_MS },
         { name: "search rows", run: () => flushIndexQueue() },
         { name: "versions", run: () => versionCapture?.drain() },
         { name: "version timers", run: () => versionCapture?.stop() },

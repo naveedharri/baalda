@@ -1,5 +1,7 @@
 -- Background jobs remember when they last ran, so a restart neither re-runs a
 -- daily job nor postpones it again (with frequent deploys some never ran).
+-- Give up rather than queue every note write behind a long read.
+SET LOCAL lock_timeout = '10s';
 CREATE TABLE IF NOT EXISTS job_runs (
   name        TEXT PRIMARY KEY,
   last_run_at TIMESTAMPTZ NOT NULL

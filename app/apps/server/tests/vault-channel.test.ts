@@ -561,7 +561,7 @@ describe("ready.empty (server-side-empty notes)", () => {
   it("names a readable doc that has no updates and no snapshot", async () => {
     // The catch-up read of "B" finds no server state at all (loadDiff null), so
     // "B" is named without asking the probe a second time.
-    const probe = vi.fn(noEmpty);
+    const probe = vi.fn(async (ids: string[]) => ({ empty: ids, truncated: false }));
     const { channel } = channelWith(
       () => new Set(["A", "B"]),
       probe,
@@ -569,7 +569,8 @@ describe("ready.empty (server-side-empty notes)", () => {
     );
     const ws = await connectAndWait(channel);
     expect(readyFrame(ws)).toEqual({ t: "ready", empty: ["B"] });
-    expect(probe).toHaveBeenCalledWith([]);
+    // The probe confirms only what the reads named, never the whole set.
+    expect(probe).toHaveBeenCalledWith(["B"]);
   });
 
   it("omits `empty` entirely when every readable doc has content", async () => {

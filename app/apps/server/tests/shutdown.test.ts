@@ -47,3 +47,18 @@ describe("the sync server leaves stopping to the process", () => {
     expect(server.configuration.stopOnSignals).toBe(false);
   });
 });
+
+describe("a step with its own limit", () => {
+  it("goes on to the next step when one never finishes", async () => {
+    const ran: string[] = [];
+    const out = await runShutdown(
+      [
+        { name: "stuck", run: () => new Promise(() => {}), limitMs: 30 },
+        { name: "after", run: () => { ran.push("after"); } },
+      ],
+      2000,
+    );
+    expect(out).toBe("done");
+    expect(ran).toEqual(["after"]);
+  });
+});

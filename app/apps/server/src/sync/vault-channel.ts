@@ -1031,8 +1031,11 @@ class VaultConnection {
         // cached vector (those hold content), and its read answers "no state"
         // exactly when the probe would call the doc empty: no second pass over
         // the readable set. Only docs whose read failed are asked.
-        const probe = await this.deps.listEmpty(this.emptyUnknown.filter((d) => this.readable.has(d)));
-        const ranked = rankEmptyIds([...this.emptySeen.filter((d) => this.readable.has(d)), ...probe.empty]);
+        // The probe still confirms the few it names: a live note (not a file
+        // whose lookup failed, not a note deleted during the backfill).
+        const ask = [...this.emptySeen, ...this.emptyUnknown].filter((d) => this.readable.has(d));
+        const probe = await this.deps.listEmpty(ask);
+        const ranked = rankEmptyIds(probe.empty);
         empty = ranked.empty;
         emptyTruncated = ranked.truncated || probe.truncated;
       } else {
