@@ -8,10 +8,10 @@ const base = { requested: true, requestedPath: "/v/A", joined: false, openPath: 
 describe("turnOnAfterAuthDecision", () => {
   it("turns sync on for the folder it was pressed for", () => {
     expect(turnOnAfterAuthDecision(base)).toBe(true);
-    expect(turnOnAfterAuthDecision({ ...base, requestedPath: null })).toBe(true);
   });
-  it("does nothing when nothing was asked", () => {
+  it("does nothing when nothing was asked, or no folder was named", () => {
     expect(turnOnAfterAuthDecision({ ...base, requested: false })).toBe(false);
+    expect(turnOnAfterAuthDecision({ ...base, requestedPath: null })).toBe(false);
   });
   it("does nothing after joining through an invitation", () => {
     expect(turnOnAfterAuthDecision({ ...base, joined: true })).toBe(false);

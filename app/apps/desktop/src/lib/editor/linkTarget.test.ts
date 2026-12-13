@@ -71,4 +71,14 @@ describe("linkAction (#448): what a clicked link does", () => {
       if (a.kind === "note") expect(a.target, s).not.toMatch(/^[a-z][a-z0-9+.-]*:/i);
     }
   });
+
+  it("opens a note inside a folder whose name has a dot", () => {
+    expect(linkAction("John.Smith/notes.md")).toEqual({ kind: "note", target: "John.Smith/notes.md" });
+    expect(linkAction("Projects.archive/plan.md")).toEqual({ kind: "note", target: "Projects.archive/plan.md" });
+    expect(linkAction("Team.notes/2026/report.pdf")).toEqual({ kind: "note", target: "Team.notes/2026/report.pdf" });
+    // Still the web: a site's page, a www address, a bare site.
+    expect(linkAction("example.com/page")).toEqual({ kind: "web", url: "https://example.com/page" });
+    expect(linkAction("www.example.com/notes.md")).toEqual({ kind: "web", url: "https://www.example.com/notes.md" });
+    expect(linkAction("example.com")).toEqual({ kind: "web", url: "https://example.com/" });
+  });
 });

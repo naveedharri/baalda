@@ -1104,7 +1104,9 @@ function buildDecorations(
                 Decoration.mark({ class: "cm-md-link", attributes: { "data-href": url } }).range(node.from, node.to)
               );
             }
-            return false;
+            // Go on into its children: the LinkMark case hides the brackets
+            // (the URL child is skipped, BARE_URL_SKIP, so no second link).
+            break;
           }
           case "Image": {
             // The embed scope, not the TOKEN one: a caret just before or after

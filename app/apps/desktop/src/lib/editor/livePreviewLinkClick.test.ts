@@ -80,4 +80,20 @@ describe("clicking a link in a note", () => {
     const r = click("Intro\n\n![pic](https://example.com/a.png)\n\nEnd");
     expect(r.rendered).toBe(false);
   });
+
+  it("hides an autolink's angle brackets, like a link's", () => {
+    const doc = "Intro\n\nsee <https://example.com/auto> end\n\nEnd";
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    const view = new EditorView({
+      state: createEditorState({ doc, getTitles: () => [], onNavigate: vi.fn() } as never),
+      parent,
+    });
+    view.dispatch({ selection: { anchor: doc.length } });
+    const text = view.contentDOM.textContent ?? "";
+    view.destroy();
+    expect(text).toContain("https://example.com/auto");
+    expect(text).not.toContain("<https");
+    expect(text).not.toContain("auto>");
+  });
 });

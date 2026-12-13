@@ -1504,7 +1504,7 @@ export function turnOnAfterAuthDecision(input: {
   // Signed in by accepting an invitation: they went into that vault instead.
   if (input.joined) return false;
   if (!input.openPath || input.syncEnabled) return false;
-  return !input.requestedPath || input.openPath === input.requestedPath;
+  return input.requestedPath !== null && input.openPath === input.requestedPath;
 }
 async function consumeTurnOnSyncAfterAuth(get: () => AppStore, joined = false): Promise<void> {
   const go = turnOnAfterAuthDecision({

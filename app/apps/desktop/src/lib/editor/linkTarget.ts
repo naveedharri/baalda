@@ -41,6 +41,20 @@ function decode(s: string): string {
   }
 }
 
+/**
+ * `John.Smith/notes.md`: a folder with a dot in its name, then a file this
+ * vault holds. A web page rarely ends in a note's own file type, so a path
+ * like this is the note, unless it starts with `www.`.
+ */
+function intoFolder(s: string): boolean {
+  if (/^www\./i.test(s)) return false;
+  const path = s.split(/[?#]/)[0];
+  if (!path.includes("/")) return false;
+  const last = path.slice(path.lastIndexOf("/") + 1);
+  const dot = last.lastIndexOf(".");
+  return dot > 0 && FILE_EXTS.has(last.slice(dot + 1).toLowerCase());
+}
+
 /** Classify a link destination exactly as written in the note. */
 export function linkAction(raw: string): LinkAction {
   let s = raw.trim();
@@ -68,7 +82,7 @@ export function linkAction(raw: string): LinkAction {
   // `example.com` or `example.com/page`: a host, unless its last label is a
   // file type the vault holds (`notes.md`, `report.pdf`, `archive.zip`).
   const host = HOST_FIRST.exec(s);
-  if (host && !FILE_EXTS.has(host[2].toLowerCase()) && !/\s/.test(s)) return web(`https://${s}`);
+  if (host && !FILE_EXTS.has(host[2].toLowerCase()) && !/\s/.test(s) && !intoFolder(s)) return web(`https://${s}`);
 
   // A note in this vault, written relative to this note or to the vault root.
   let path = decode(s.split("#")[0].split("?")[0]).replace(/\\/g, "/").trim();
