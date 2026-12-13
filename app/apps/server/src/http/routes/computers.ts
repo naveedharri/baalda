@@ -47,12 +47,14 @@ export function computerLabel(name: string | null, platform: string | null, user
   if (p === "macos") return "a Mac";
   if (p === "windows") return "a Windows computer";
   if (p === "linux") return "a Linux computer";
+  if (p === "mobile") return "a phone or tablet";
   return "a computer or app";
 }
 
 export function platformOf(userAgent: string | null | undefined): string | null {
   const ua = userAgent ?? "";
-  if (/iPhone|iPad/.test(ua)) return "other";
+  // Its own word: "other" is what a desktop on an unknown system reports.
+  if (/iPhone|iPad/.test(ua)) return "mobile";
   if (/Mac OS X|Macintosh/.test(ua)) return "macos";
   if (/Windows/.test(ua)) return "windows";
   if (/Linux|X11/.test(ua)) return "linux";

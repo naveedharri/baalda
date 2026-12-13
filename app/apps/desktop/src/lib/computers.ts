@@ -9,7 +9,9 @@ export function deviceKind(platform: string | null): DeviceKind {
   if (platform === "macos") return "mac";
   if (platform === "windows") return "windows";
   if (platform === "linux") return "linux";
-  if (platform === "other") return "mobile";
+  // "mobile": the server read an iPhone/iPad. "other" is a desktop on an
+  // unknown system (platformClass), so it stays generic.
+  if (platform === "mobile") return "mobile";
   return "other";
 }
 
