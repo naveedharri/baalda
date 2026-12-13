@@ -1691,7 +1691,16 @@ pub async fn clear_agent_info_everywhere(app: AppHandle, state: State<'_, AppSta
     if let Some(p) = cfg.last_vault.as_ref() {
         paths.push(PathBuf::from(p));
     }
+    // The open vault is left to its epoch-pinned writer (set_agent_info): a
+    // slow disk in this list must never remove a file it just rewrote for
+    // whoever signed straight back in.
+    let open = require_vault_at(&state, None).ok().map(|(v, _)| same_dir_key(&v));
+    paths.retain(|p| Some(same_dir_key(p)) != open);
     Ok(clear_agent_info_in(&paths))
+}
+
+fn same_dir_key(p: &std::path::Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 fn clear_agent_info_in(vaults: &[PathBuf]) -> usize {

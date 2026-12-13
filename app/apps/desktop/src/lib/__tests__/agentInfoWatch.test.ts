@@ -87,6 +87,17 @@ describe("whoami.md across sign-out and sign-in", () => {
     expect(text).not.toContain("Mia Chen");
   });
 
+  it("a launch that finds the session gone clears every vault; offline does not", async () => {
+    useStore.setState({ vault: null, session: null, authStatus: "unknown", authOffline: false } as never);
+    stop = startAgentInfoWatch();
+    useStore.setState({ authStatus: "signed-out", authOffline: true } as never); // server didn't answer
+    expect(clears).toBe(0);
+    useStore.setState({ authStatus: "signed-out", authOffline: false } as never); // it answered: gone
+    expect(clears).toBe(1);
+    useStore.setState({ authError: "x" } as never); // nothing new: no second sweep
+    expect(clears).toBe(1);
+  });
+
   it("the same person signing back in gets the file back", async () => {
     signedIn("u1", "Mia Chen", "member");
     stop = startAgentInfoWatch();

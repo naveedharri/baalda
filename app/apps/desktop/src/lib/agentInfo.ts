@@ -205,8 +205,11 @@ export function startAgentInfoWatch(): () => void {
   };
   const unsub = useStore.subscribe((st, prev) => {
     // Signed out: no vault on this computer keeps naming them, including the
-    // ones left earlier in the session (not open, so not covered below).
-    if (prev.authStatus === "signed-in" && st.authStatus !== "signed-in") {
+    // ones left earlier in the session (not open, so not covered below), and
+    // at a launch that finds the session already gone. Offline is not signed
+    // out (`authOffline`: the server just didn't answer), so that waits.
+    const signedOut = (s: typeof st) => s.authStatus === "signed-out" && !s.authOffline;
+    if (signedOut(st) && !signedOut(prev)) {
       void ipc.clearAgentInfoEverywhere().catch((e: unknown) => console.warn("[agent-info] clear failed", e));
     }
     // Signed out, sync off or another vault: take our file away NOW, while
