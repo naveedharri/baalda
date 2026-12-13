@@ -13,8 +13,18 @@ describe("stripComments", () => {
     expect(stripComments("a\n%%\nsecret\n%%\nb")).toBe("a\nb");
     expect(stripComments("a\n%%\nsecret\nmore")).toBe("a");
   });
-  it("drops an inline comment that spans lines", () => {
-    expect(stripComments("a %%one\ntwo%% b")).toBe("a \n b");
+  it("drops an inline comment that spans lines of one paragraph", () => {
+    expect(stripComments("a %%one\ntwo%% b")).toBe("a  b");
+  });
+  it("an unpaired %% stays as text and hides nothing after it", () => {
+    const md = "Sale: 50%% off\n\nNext paragraph.\n\nAnd more %%x%%.";
+    expect(stripComments(md)).toBe("Sale: 50%% off\n\nNext paragraph.\n\nAnd more .");
+    expect(stripComments("a %%one\n\ntwo%% b")).toBe("a %%one\n\ntwo%% b");
+    expect(stripComments("%%a%% then 50%% off")).toBe(" then 50%% off");
+  });
+  it("a backtick inside a comment doesn't break it", () => {
+    expect(stripComments("x %%use `git` here%% y")).toBe("x  y");
+    expect(stripComments("x %%it`s fine%% y")).toBe("x  y");
   });
   it("keeps %% inside code", () => {
     const md = "```mermaid\n%%{init: {}}%%\nflowchart TD\n```\nuse `%%x%%` here";
@@ -52,19 +62,22 @@ describe("stripComments", () => {
           const parts = 1 + Math.floor(r() * 4);
           for (let p = 0; p < parts; p++) {
             const t = r();
-            if (t < 0.35) src += `%%Name ${w()}: hidden ${w()}%%`;
+            if (t < 0.25) src += `%%Name ${w()}: hidden ${w()}%%`;
+            else if (t < 0.35) src += `%%Name ${w()}: see \`${w()}\` here%%`;
             else if (t < 0.5) { const c = `\`%%${w()}%%\``; src += c; pub += c; }
             else { const x = ` ${w()} `; src += x; pub += x; }
           }
+          if (r() < 0.2) { src += " 50%% off"; pub += " 50%% off"; } // unpaired: stays
           srcLines.push(src);
           if (pub.trim() !== "" || src.trim() === "") pubLines.push(pub);
         }
       }
-      const got = stripComments(srcLines.join("\n"));
-      if (got !== pubLines.join("\n")) {
+      // Each piece its own paragraph; a dropped one leaves its blank line.
+      const got = stripComments(srcLines.join("\n\n")).split("\n").filter((x) => x !== "").join("\n");
+      if (got !== pubLines.filter((x) => x !== "").join("\n")) {
         throw new Error(`case ${n}:\n${srcLines.join("\n")}\n--- got\n${got}\n--- want\n${pubLines.join("\n")}`);
       }
-      expect(got.replace(/`[^`]*`/g, "").split("\n").filter((x) => !x.startsWith("%%{")).join("\n")).not.toContain("%%");
+      expect(got.replace(/`[^`]*`/g, "").replace(/50%% off/g, "").split("\n").filter((x) => !x.startsWith("%%{")).join("\n")).not.toContain("%%");
     }
   });
 });

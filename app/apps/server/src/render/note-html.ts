@@ -430,20 +430,26 @@ function renderBlocks(lines: string[], opts: RenderContext): string {
 
 /**
  * Leave `%%comments%%` out of the public page (#391): a comment is for the
- * team, not for whoever holds the link. Both Obsidian shapes: inline
- * `%%…%%` (may span lines, nearest pair wins) and a block opened by a line
- * of just `%%` (to the next such line, or the end, as Obsidian does). Code
- * keeps its `%%` (a fenced block, an inline code span).
+ * team, not for whoever holds the link. Read the way the editor reads them
+ * (`desktop lib/editor/ofm/comment.ts`):
+ *  - a block opened by a line of just `%%`, to the next such line (or the
+ *    end of the note, as Obsidian does);
+ *  - inline `%%…%%` paired WITHIN one paragraph, nearest pair first; an
+ *    unpaired `%%` ("50%% off") stays as text, never hides what follows;
+ *  - code keeps its `%%` (a fenced block, an inline code span).
  */
 export function stripComments(md: string): string {
-  const lines = md.split("\n");
   const out: string[] = [];
   let fence: string | null = null; // the open code fence's marker
-  let inComment = false; // inside an inline comment carried across lines
-  let inBlock = false; // inside a %% fenced comment block
-  for (const line of lines) {
+  let inBlock = false; // inside a %% comment block
+  let para: string[] = [];
+  const flush = () => {
+    if (para.length) out.push(...stripInlineComments(para));
+    para = [];
+  };
+  for (const line of md.split("\n")) {
     if (inBlock) {
-      if (/^\s*%%\s*$/.test(line)) inBlock = false;
+      if (COMMENT_FENCE.test(line)) inBlock = false;
       continue;
     }
     if (fence !== null) {
@@ -451,44 +457,53 @@ export function stripComments(md: string): string {
       if (line.trimStart().startsWith(fence)) fence = null;
       continue;
     }
-    if (!inComment) {
-      const f = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
-      if (f) {
-        fence = f[1];
-        out.push(line);
-        continue;
-      }
-      if (/^\s*%%\s*$/.test(line)) {
-        inBlock = true;
-        continue;
-      }
+    const f = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+    if (f) {
+      flush();
+      fence = f[1];
+      out.push(line);
+    } else if (COMMENT_FENCE.test(line)) {
+      flush();
+      inBlock = true;
+    } else if (line.trim() === "") {
+      flush();
+      out.push(line);
+    } else {
+      para.push(line);
     }
-    // Walk the line: inline code spans are copied as they are, %% toggles.
-    let kept = "";
-    let i = 0;
-    while (i < line.length) {
-      if (!inComment && line[i] === "`") {
-        const run = /^`+/.exec(line.slice(i))![0];
-        const close = line.indexOf(run, i + run.length);
-        if (close !== -1) {
-          kept += line.slice(i, close + run.length);
-          i = close + run.length;
-          continue;
-        }
-      }
-      if (line.startsWith("%%", i)) {
-        inComment = !inComment;
-        i += 2;
-        continue;
-      }
-      if (!inComment) kept += line[i];
+  }
+  flush();
+  return out.join("\n");
+}
+
+const COMMENT_FENCE = /^\s*%%\s*$/;
+
+/** One paragraph's lines without its paired inline comments. */
+function stripInlineComments(lines: string[]): string[] {
+  const text = lines.join("\n");
+  const marks: number[] = []; // %% outside inline code
+  for (let i = 0; i < text.length; ) {
+    if (text[i] === "`") {
+      const run = /^`+/.exec(text.slice(i))![0];
+      const close = text.indexOf(run, i + run.length);
+      i = close === -1 ? i + run.length : close + run.length;
+    } else if (text.startsWith("%%", i)) {
+      marks.push(i);
+      i += 2;
+    } else {
       i++;
     }
-    // A line that held only a comment goes with it.
-    if (kept.trim() === "" && line.trim() !== "") continue;
-    out.push(kept);
   }
-  return out.join("\n");
+  if (marks.length < 2) return lines;
+  let kept = "";
+  let from = 0;
+  for (let k = 0; k + 1 < marks.length; k += 2) {
+    kept += text.slice(from, marks[k]);
+    from = marks[k + 1] + 2;
+  }
+  kept += text.slice(from);
+  // A paragraph has no blank lines of its own: one now blank held only a comment.
+  return kept.split("\n").filter((l) => l.trim() !== "");
 }
 
 export function renderNoteHtml(md: string, opts: RenderOptions): RenderedNote {
