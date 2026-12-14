@@ -35,7 +35,7 @@
  */
 import type pg from "pg";
 import { pool as defaultPool } from "../db/pool.js";
-import { claimJobRun } from "../jobs/job-runs.js";
+import { claimJobRun, releaseJobRun } from "../jobs/job-runs.js";
 import {
   BLOB_GC_ENABLED,
   BLOB_GC_INTERVAL_MS,
@@ -616,7 +616,11 @@ export function blobGcDueIn(): { drain: number | null; pending: number | null } 
  * one never blocks the others across instances, and a failure in one is logged
  * rather than skipping the rest.
  */
-export async function runBlobGcTick(pool: pg.Pool = defaultPool): Promise<void> {
+export async function runBlobGcTick(
+  pool: pg.Pool = defaultPool,
+  /** Tests only: the orphan sweep to run. */
+  sweepOrphans: (pool: pg.Pool) => Promise<number> = sweepOrphansOnce,
+): Promise<void> {
   await sweepPendingOnce(pool)
     .then((n) => n > 0 && console.log(`[blob-gc] swept ${n} abandoned pending upload(s).`))
     .catch((err) => console.error("[blob-gc] pending sweep failed:", err));
@@ -631,14 +635,18 @@ export async function runBlobGcTick(pool: pg.Pool = defaultPool): Promise<void> 
     return false as const;
   });
   if (claimed === false) return;
-  await sweepOrphansOnce(pool)
+  await sweepOrphans(pool)
     .then((n) => {
       if (n <= 0) return;
       console.log(`[blob-gc] collected ${n} unreferenced attachment(s).`);
       // Their objects were queued: drain them now rather than at the next backstop.
       blobsDeleted();
     })
-    .catch((err) => console.error("[blob-gc] orphan sweep failed:", err));
+    .catch(async (err) => {
+      console.error("[blob-gc] orphan sweep failed:", err);
+      // Give the run back: the next backstop tries again, not a whole interval later.
+      await releaseJobRun(ORPHAN_SWEEP_JOB, BLOB_GC_INTERVAL_MS - 60_000, BLOB_GC_BACKSTOP_MS, pool).catch(() => {});
+    });
 }
 
 /** Start the lifecycle sweeps. Idempotent; a second call is a no-op. */
