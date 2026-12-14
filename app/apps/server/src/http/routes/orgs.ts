@@ -15,7 +15,7 @@ import {
   findByOrg,
   isActiveStatus,
 } from "../../billing/store.js";
-import { announceMemberJoined, announceMemberRemoved } from "../../sync/member-events.js";
+import { announceMemberJoined, announceMemberRemoved, announceVaultDeleted } from "../../sync/member-events.js";
 import { announceInvitationGone } from "../../sync/user-events.js";
 import { applyAdminStart, applyInvitationAccess, applyMemberLevel, applyNewMemberDefault, invitationHadChoice } from "../../members/invitation-access.js";
 import {
@@ -52,7 +52,8 @@ import { retireAgent } from "../../agents/service.js";
  *    admin — membership row, direct shares, live sockets — plus the leaver's
  *    sessions stop pointing at the vault, and the owner and the leaver are each
  *    emailed when the server can send mail. The owner gets 409
- *    `owner_cannot_leave`: their exit is DELETE below (or, one day, a transfer).
+ *    `owner_cannot_leave`: their exit is DELETE below, or giving the vault to a
+ *    member first (routes/vault-transfer.ts, #452).
  *  - GET    /api/orgs/:orgId/status → any member asks whether a vault still
  *    exists and whether they may see it. 404 `vault_not_found` (gone) vs 403
  *    `not_a_member` (someone else's) — the two states a stamped folder cannot
@@ -355,10 +356,14 @@ export const SUBSCRIPTION_CANCEL_FAILED_MESSAGE =
  *
  * The caller does the authz. This function assumes it has already happened.
  */
-async function deleteVaultEverywhere(
+export async function deleteVaultEverywhere(
   deps: OrgDeps,
   orgId: string,
   actorUserId: string,
+  /** `delete`: the owner deleted it, so it leaves every member's computer
+   *  too (decided 2026-12-14). `unsync` (made local only) and `account`
+   *  (the owner's account went) tell nobody. */
+  how: "delete" | "unsync" | "account" = "unsync",
 ): Promise<VaultTeardown> {
   const { rows: orgNameRows } = await pool.query<{ name: string }>(
     "SELECT name FROM organization WHERE id = $1",
@@ -445,6 +450,13 @@ async function deleteVaultEverywhere(
   const docIds = docs.rows.map((r) => r.id);
 
   const counts = await countVaultContents(orgId, vaultIds);
+  // Read before the cascade takes the member rows.
+  const others = how === "delete"
+    ? (await pool.query<{ userId: string }>(
+        `SELECT "userId" FROM member WHERE "organizationId" = $1 AND "userId" <> $2`,
+        [orgId, actorUserId],
+      )).rows.map((r) => r.userId)
+    : [];
 
   // Instant-kill live sockets so onChange can't resurrect purged doc_updates.
   for (const d of docs.rows) deps.disconnectDoc(d.vault_id, d.id);
@@ -491,8 +503,8 @@ async function deleteVaultEverywhere(
     // it with one row saying who deleted the vault.
     await client.query(
       `INSERT INTO access_audit (organization_id, actor_user_id, actor_name, entity_type, entity_id, action, before_state)
-       VALUES ($1, $2, (SELECT name FROM "user" WHERE id = $2), 'organization', $1, 'delete', jsonb_build_object('name', $3::text))`,
-      [orgId, actorUserId, orgName],
+       VALUES ($1, $2, (SELECT name FROM "user" WHERE id = $2), 'organization', $1, 'delete', jsonb_build_object('name', $3::text, 'how', $4::text))`,
+      [orgId, actorUserId, orgName, how],
     );
     // Its agent accounts (#435) go with it (their keys cascade below).
     await client.query(
@@ -516,6 +528,8 @@ async function deleteVaultEverywhere(
   // vault-channel sockets survive `disconnectDoc` and would otherwise keep
   // streaming content from a deleted vault until their tokens expired.
   for (const vaultId of vaultIds) deps.onAclChanged(vaultId);
+  // A deleted vault leaves its members' computers, like a removal.
+  if (others.length) announceVaultDeleted(orgId, vaultIds, others);
   // Detaching a vault can bring the account back under Free limits.
   if (teamAccountId) await onMembershipTrimmed(pool, orgId, teamAccountId);
 
@@ -528,7 +542,7 @@ async function deleteVaultEverywhere(
  * an admin is demoted with "Switch to groups" and, keeping the vault-wide
  * Can edit, when someone is promoted.
  */
-async function clearOwnSettings(
+export async function clearOwnSettings(
   client: { query: (text: string, values?: unknown[]) => Promise<unknown> },
   orgId: string,
   userId: string,
@@ -870,7 +884,7 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
     // Read the account BEFORE the teardown: once the org is gone it no longer
     // resolves, and the recheck needs it to lift a lapse.
     const accountId = await accountIdForOrg(pool, orgId).catch(() => null);
-    const out = await deleteVaultEverywhere(deps, orgId, session.userId);
+    const out = await deleteVaultEverywhere(deps, orgId, session.userId, "delete");
     if (!out.ok) return c.json({ error: out.error, message: out.message, detail: out.detail }, 502);
     await onMembershipTrimmed(pool, orgId, accountId);
 
@@ -999,6 +1013,21 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
       [orgIds, session.userId],
     );
     const found = new Map(rows.map((r) => [r.id, r.is_member]));
+    // A vault its owner DELETED is gone for its members too (decided
+    // 2026-12-14), so a computer that was closed at the time removes its folder
+    // like a removal. Only a delete says so: "make local only" and an account
+    // deletion leave the copies alone, and an id never seen stays unknown.
+    const missing = orgIds.filter((id) => !found.has(id));
+    if (missing.length) {
+      const { rows: gone } = await pool.query<{ id: string }>(
+        `SELECT DISTINCT organization_id AS id FROM access_audit
+          WHERE organization_id = ANY($1::text[])
+            AND entity_type = 'organization' AND action = 'delete'
+            AND before_state->>'how' = 'delete'`,
+        [missing],
+      );
+      for (const g of gone) found.set(g.id, false);
+    }
     const member: string[] = [];
     const notMember: string[] = [];
     const unknown: string[] = [];
@@ -1102,7 +1131,7 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
         {
           error: "owner_cannot_leave",
           message:
-            "You own this vault, so you can't leave it. Delete the vault instead, or hand it to someone else first.",
+            "You own this vault, so you can't leave it. Transfer ownership to another member first (Vault Settings, then General), or delete the vault.",
         },
         409,
       );

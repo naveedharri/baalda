@@ -12,6 +12,8 @@ import {
 import {
   isInvalidCredentials,
   signInErrorCopy,
+  signUpDomainsHint,
+  signUpErrorMessage,
   socialSignInErrorMessage,
   type SocialLabel,
 } from "../lib/auth/signInErrorCopy";
@@ -150,6 +152,7 @@ export function AuthDialog({
   // DISABLE_PASSWORD_SIGNUP on the server: no Sign up tab, new people use the
   // buttons. Assumed on until the server says otherwise (older servers never do).
   const [passwordSignUp, setPasswordSignUp] = useState(true);
+  const [signUpDomains, setSignUpDomains] = useState<string[] | null>(null);
   const socialButtons = SOCIAL_SIGN_INS.filter((s) => socialOffered.includes(s.id));
   const socialLabels = socialButtons.map((s) => s.label);
   // Same probe, same fail-closed rule: a server that cannot send email must not
@@ -294,6 +297,7 @@ export function AuthDialog({
           ...(m.microsoft ? (["microsoft"] as const) : []),
         ]);
         setPasswordSignUp(m.passwordSignUp !== false);
+        setSignUpDomains(m.signUpDomains);
         setResetAvailable(m.passwordReset);
       })
       .catch(() => {});
@@ -413,7 +417,7 @@ export function AuthDialog({
     } catch (e) {
       if (flow === socialFlow.current) {
         const raw = e instanceof Error ? e.message : String(e);
-        useStore.setState({ authError: socialSignInErrorMessage(raw, label) });
+        useStore.setState({ authError: socialSignInErrorMessage(raw, label, signUpDomains) });
       }
       // else: cancelled or superseded — the user isn't waiting on this anymore.
     } finally {
@@ -618,7 +622,7 @@ export function AuthDialog({
                   </button>
                 ))}
                 {socialBusy != null && (
-                  <p className="auth-hint">
+                  <p className="auth-hint auth-social-cancel">
                     <button type="button" className="link-btn" onClick={cancelSocialSignIn}>
                       Cancel
                     </button>
@@ -710,6 +714,9 @@ export function AuthDialog({
                   autoFocus
                   required
                 />
+                {mode === "sign-up" && signUpDomainsHint(signUpDomains) && (
+                  <p className="auth-hint">{signUpDomainsHint(signUpDomains)}</p>
+                )}
                 <input
                   type="password"
                   placeholder="Password"
@@ -798,7 +805,7 @@ export function AuthDialog({
                     socialLabels,
                     attempts: failedSignIns[email.trim().toLowerCase()] ?? 0,
                   })
-                : { message: authError, hint: null };
+                : { message: signUpErrorMessage(authError, signUpDomains), hint: null };
               return (
                 <div className="auth-error" role="alert">
                   {copy.message}

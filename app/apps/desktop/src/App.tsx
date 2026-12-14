@@ -51,6 +51,7 @@ import { MessagePopup } from "./components/MessagePopup";
 import { MessageBanner } from "./components/MessageBanner";
 import { VaultKeyPrompts } from "./components/VaultKeyPrompts";
 import { NewSignInPrompt } from "./components/NewSignInPrompt";
+import { VaultTransferPrompt } from "./components/VaultTransferPrompt";
 import { VaultKeyWaitingNotice } from "./components/VaultKeyWaitingNotice";
 import { toast } from "./lib/toast";
 import { RightPanel } from "./components/RightPanel";
@@ -101,6 +102,8 @@ import { effectiveHomeNote, homeSidebarVisitKey } from "./lib/pins";
 import { lockBlocksCaller, lockScopesByPath } from "./lib/locks";
 import { onOpenFileRequest } from "./lib/openFileRequest";
 import { notifySkillsChanged, startSkillsSync } from "./lib/skills/syncHost";
+import { startAgentInfoWatch } from "./lib/agentInfo";
+import { setCommentAuthorSource } from "./lib/editor/comments";
 import { SHOW_SKILLS_SHORTCUT, SkillsShortcut } from "./components/skills/SkillsShortcut";
 import { editorMeasureStyle } from "./lib/editorMeasure";
 import { noteLabel } from "./lib/notePath";
@@ -1192,6 +1195,12 @@ export default function App() {
     };
   }, [skillsUser, memberPicturesServer]);
 
+  // `.context/whoami.md` for local AI tools (#423): who is signed in here and
+  // what they may change. It watches the store itself.
+  useEffect(() => startAgentInfoWatch(), []);
+  // A new `%%Name: comment%%` carries the signed-in person's name (#391).
+  useEffect(() => setCommentAuthorSource(() => useStore.getState().session?.user.name ?? null), []);
+
   // Auto-reopen the last vault on launch, then restore the session (spec 04 §7)
   // and enable sync. Vault first so `enableSyncForVault` (called inside initAuth)
   // sees the loaded tree.
@@ -1917,6 +1926,7 @@ export default function App() {
             <ReconcileBanner />
           </SilentBoundary>
           <NewSignInPrompt />
+          <VaultTransferPrompt />
           <NoteRemovedNotice />
           <VaultUnsyncedBanner />
           <MembershipLostBanner />

@@ -200,14 +200,14 @@ describe("indexer — live doc", () => {
  * describing its previous body — forever, since nothing re-indexes it until the
  * next edit. Staleness is `note_index.updated_at < notes.updated_at`.
  */
-describe("indexer — boot backfill", () => {
+describe("indexer — re-indexes a stopped process left behind", () => {
   beforeEach(async () => {
     const { resetDb } = await import("./helpers/db.js");
     await resetDb();
   });
   it("re-indexes a stale row, leaves an up-to-date one alone, and fills a missing one", async () => {
     const { pool } = await import("../src/db/pool.js");
-    const { backfillIndex, indexDoc } = await import("../src/index/indexer.js");
+    const { indexOrphanedMarks, indexDoc } = await import("../src/index/indexer.js");
     const { appendUpdate } = await import("../src/yjs/persistence.js");
     const { seedOrg, seedVault, seedNote } = await import("./helpers/seed.js");
     const Y = await import("yjs");
@@ -251,7 +251,15 @@ describe("indexer — boot backfill", () => {
       )
     ).rows[0].updated_at.getTime();
 
-    expect(await backfillIndex()).toBe(2); // the stale one and the missing one
+    // Both were scheduled by a process that stopped before its timers ran:
+    // only their edit marks are left.
+    await pool.query(
+      `INSERT INTO index_pending (doc_id, vault_id, queued_at, reason)
+       SELECT unnest($1::text[]), $2, clock_timestamp() - interval '1 minute', 'edit'`,
+      [[stale, missing], vault],
+    );
+    expect(await indexOrphanedMarks(0)).toBe(2); // the stale one and the missing one
+    expect((await pool.query("SELECT 1 FROM index_pending")).rows).toHaveLength(0);
 
     expect(await indexedContent(stale)).toContain("rewritten by an agent");
     expect(await indexedContent(missing)).toBe("never indexed");

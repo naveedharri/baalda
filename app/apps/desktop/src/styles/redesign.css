@@ -960,6 +960,16 @@ html:not(.rd-off) .settings-nav .menu-item.active { box-shadow: 0 0 0 1px rgba(v
 /* Header actions clear the close button. */
 html:not(.rd-off) .members-access-header { padding-right: 48px; }
 html:not(.rd-off) .members-access-intro { color: var(--text-secondary); font-size: var(--fs-sm); }
+/* Delete account (#453): the row's button reads as a warning; the dialog's list and fields. */
+html:not(.rd-off) .delete-account-btn { color: var(--rdc-bb433a, #bb433a); }
+html:not(.rd-off) .delete-account-list { margin: 0 0 8px; padding-left: 18px; display: grid; gap: 6px; }
+html:not(.rd-off) .delete-account-field { display: grid; gap: 6px; margin-top: 10px; font-size: var(--fs-sm); color: var(--text-secondary); }
+/* An open offer to give the vault away (#452): a lavender line, never grey. */
+html:not(.rd-off) .members-transfer-line {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin: 4px 0 12px; padding: 8px 10px 8px 12px; border-radius: 10px;
+  background: var(--rd-fill); color: var(--text-primary); font-size: var(--fs-sm);
+}
 
 /* Everyone / New members rows: one white card. */
 html:not(.rd-off) .members-access-rows {
@@ -2384,7 +2394,10 @@ html:not(.rd-off) .modal.auth-dialog .segmented button.active { background: var(
 .auth-dialog .oauth-btn:hover:not(:disabled) { box-shadow: 0 0 0 1px rgba(var(--rd-ink), 0.14), 0 6px 16px -8px rgba(var(--rd-ink), 0.25) !important; transform: translateY(-1px); }
 .auth-dialog .oauth-btn svg { width: 18px; height: 18px; }
 .auth-dialog .oauth-btn + .oauth-btn { margin-top: 8px; }
-.auth-dialog .auth-hint.auth-social-note { margin-top: 10px; }
+/* The note and the Cancel under the Google/Microsoft buttons keep a clear gap
+   (.auth-hint's negative top margin otherwise pulls them onto the button). */
+.auth-dialog .auth-hint.auth-social-note,
+.auth-dialog .auth-hint.auth-social-cancel { margin-top: 10px; }
 .auth-dialog .auth-divider { display: flex; align-items: center; gap: 12px; margin: 16px 0; color: var(--text-tertiary); font-size: 12px; }
 .auth-dialog .auth-divider::before, .auth-dialog .auth-divider::after { content: ""; flex: 1; height: 1px; background: rgba(var(--rd-ink), 0.1); }
 .auth-dialog .auth-divider span { background: none !important; padding: 0 !important; }
@@ -2927,7 +2940,7 @@ html:not(.rd-off) .home-sidebar-row.is-unset {
    button (ink pill, like the list's "Open now"), not a grey tag. */
 html:not(.rd-off) .vaults-split-detail .vault-switch-chip,
 html:not(.rd-off) .account-vault-page .vault-switch-chip {
-  height: 30px; padding: 0 14px; border-radius: 99px;
+  height: 32px; padding: 0 14px; border-radius: 9px;
   background: var(--text-primary); color: var(--bg-surface);
   font: 600 13px var(--font-body); cursor: pointer;
 }
@@ -3044,7 +3057,9 @@ html:not(.rd-off) .account-popover > .rd-status {
 /* Account Settings → AI tools (option B): two profile-style rows. */
 html:not(.rd-off) .ai-tools-lede { margin: 0; color: var(--text-secondary); font-size: var(--fs-md); }
 html:not(.rd-off) .ai-tools-rows .profile-row { grid-template-columns: minmax(200px, 260px) 1fr; }
-html:not(.rd-off) .ai-tools-list { display: flex; flex-direction: column; gap: 2px; width: 100%; min-width: 0; }
+/* flex: none: the stacked rows are columns, so the narrow layout's 280px
+   control basis (narrow.css) would read as a height and leave a gap. */
+html:not(.rd-off) .ai-tools-list { display: flex; flex-direction: column; gap: 2px; width: 100%; min-width: 0; flex: none; }
 /* Each AI tools row stacks: a head (title + one-line hint, actions on the
    right) over a full-width list, so the hint never wraps in a narrow column
    and Check now + ⋯ sit level with the title. */
@@ -3057,7 +3072,8 @@ html:not(.rd-off) .ai-skill { display: flex; align-items: center; gap: 14px; pad
 html:not(.rd-off) .ai-tool:nth-child(odd),
 html:not(.rd-off) .ai-skill:nth-child(odd) { background: var(--bg-app); }
 html:not(.rd-off) .ai-tool { cursor: pointer; }
-html:not(.rd-off) .ai-tool-logos { flex: none; min-width: 34px; display: inline-flex; gap: 3px; }
+/* One width for one logo or three, so the tool names line up. */
+html:not(.rd-off) .ai-tool-logos { flex: none; width: 54px; display: inline-flex; gap: 3px; }
 html:not(.rd-off) .ai-tool-text,
 html:not(.rd-off) .ai-skill-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 html:not(.rd-off) .ai-tool-name,
@@ -3634,25 +3650,25 @@ html:not(.rd-off) .account-popover > .rd-status { font-size: 13px !important; }
    (the plain button.primary look), in light and dark. Last on purpose, so it
    wins over each earlier near-black ("ink") rule. Red danger buttons stay red.
    ============================================================ */
-html :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .vault-icon-settings .vault-icon-head-actions button.secondary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm),
-html[data-theme="dark"]:not(.rd-off) :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .vault-icon-settings .vault-icon-head-actions button.secondary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm) {
+html :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm),
+html[data-theme="dark"]:not(.rd-off) :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm) {
   background: var(--accent) !important;
   color: var(--text-on-accent) !important;
   border-color: transparent !important;
   opacity: 1;
 }
-html :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .vault-icon-settings .vault-icon-head-actions button.secondary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm):hover:not(:disabled),
-html[data-theme="dark"]:not(.rd-off) :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .vault-icon-settings .vault-icon-head-actions button.secondary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm):hover:not(:disabled) {
+html :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm):hover:not(:disabled),
+html[data-theme="dark"]:not(.rd-off) :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm):hover:not(:disabled) {
   background: var(--accent-hover) !important;
   opacity: 1 !important;
 }
-html :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .vault-icon-settings .vault-icon-head-actions button.secondary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm):disabled,
-html[data-theme="dark"]:not(.rd-off) :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .vault-icon-settings .vault-icon-head-actions button.secondary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm):disabled {
+html :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm):disabled,
+html[data-theme="dark"]:not(.rd-off) :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm):disabled {
   background: var(--accent) !important;
   color: var(--text-on-accent) !important;
   opacity: 0.45 !important;
 }
-html :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .vault-icon-settings .vault-icon-head-actions button.secondary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm) :is(.btn-spinner, .spinner-on-accent) {
+html :is(.ghost-pill.members-access-toolbar-btn, .modal.group-dialog .confirm-actions button.primary:not(.danger), button.primary.members-invite-btn, .invite-btn.accept, .plan-ink-btn, .encryption-ink-btn, .vaults-split-open, .message-btn-primary, .checkpoint-ink-btn, .update-card-btn.is-ink, .update-row-btn.is-ink, .vault-switch-chip, .mcp-new-token, .conn-foot button.primary:not(.danger), .vaults-page-head .vault-hdr-btn.primary, .vaults-page-head .vault-tab-form button.primary, .menu-create-org button.primary.sm) :is(.btn-spinner, .spinner-on-accent) {
   border-color: color-mix(in srgb, var(--text-on-accent) 35%, transparent);
   border-top-color: var(--text-on-accent);
 }
@@ -3738,4 +3754,128 @@ html:not(.rd-off) .home-sidebar-entry:has(.home-sidebar-menu) .home-sidebar-row.
 }
 @media (prefers-reduced-motion: reduce) {
   .members-access-header-actions, .members-access-view { animation: none; }
+}
+
+/* People | Access groups: the Sign in / Sign up switch's lavender well, with a
+   white chip that slides to the chosen tab (chosen 2026-12-13). Two equal
+   columns, so the chip moves by exactly one tab. */
+html:not(.rd-off) .members-access-switch {
+  position: relative; display: inline-grid; grid-template-columns: 1fr 1fr; gap: 0;
+  padding: 3px; border: 0; border-radius: 11px; background: var(--rd-fill);
+}
+html:not(.rd-off) .members-access-switch-thumb {
+  position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc(50% - 3px);
+  border-radius: 8px; background: var(--rd-surface); box-shadow: 0 1px 3px rgba(var(--rd-ink), 0.12);
+  transition: transform 220ms cubic-bezier(.3, .7, .2, 1); pointer-events: none;
+}
+html:not(.rd-off) .members-access-switch[data-active="groups"] .members-access-switch-thumb { transform: translateX(100%); }
+html:not(.rd-off) .members-access-switch-btn {
+  position: relative; z-index: 1; justify-content: center; padding: 0 14px; min-height: 30px;
+  border-radius: 8px; background: transparent; color: var(--text-secondary); font-weight: 500;
+}
+html:not(.rd-off) .members-access-switch-btn:hover { background: transparent; color: var(--text-primary); }
+html:not(.rd-off) .members-access-switch-btn.is-active { background: transparent; color: var(--text-primary); }
+html:not(.rd-off) .members-access-switch-btn.is-active .members-access-switch-count { color: var(--text-secondary); opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  html:not(.rd-off) .members-access-switch-thumb { transition: none; }
+}
+
+/* Vault icon → Upload image: a quiet button like the profile picture's, not
+   an ink one. */
+html:not(.rd-off) .vault-icon-settings .vault-icon-head-actions button.secondary.vault-icon-upload {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  box-shadow: none;
+}
+html:not(.rd-off) .vault-icon-settings .vault-icon-head-actions button.secondary.vault-icon-upload:hover:not(:disabled) {
+  background: var(--rd-fill, var(--accent-soft));
+  color: var(--text-primary);
+}
+
+/* Scrolling settings pages: the scrollbar gets its own lane, clear of the
+   cards and buttons, instead of sitting against their right edge. */
+html:not(.rd-off) .settings-content {
+  padding-right: 14px;
+  margin-right: -6px;
+  scrollbar-gutter: stable;
+}
+
+/* MCP → Access tokens with none yet: say what one is for and offer to make it. */
+html:not(.rd-off) .mcp-empty.mcp-empty-start {
+  display: flex; flex-direction: column; align-items: center; gap: 12px;
+  padding: 28px 22px; text-align: center;
+  background: none; color: var(--text-secondary); font-size: 13px;
+}
+
+/* People | Access groups: no colour, just a thin outline round the switch. */
+html:not(.rd-off) .members-access-switch {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px rgba(var(--rd-ink), 0.10);
+}
+html:not(.rd-off) .members-access-switch-thumb {
+  box-shadow: 0 0 0 1px rgba(var(--rd-ink), 0.08), 0 1px 3px rgba(var(--rd-ink), 0.10);
+}
+
+/* Settings pages: the page scrolls above, and its tip (SettingsTip) sits
+   below it, level with the link at the foot of the side menu. */
+.settings-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.settings-main > .settings-content { flex: 0 1 auto; align-self: stretch; max-height: none; min-height: 0; }
+.settings-tip-slot { position: relative; flex: none; margin-top: auto; padding-top: calc(var(--sp-2) + 1px); }
+/* The page fades out as it scrolls up behind the tip. */
+.settings-tip-slot::before {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 28px;
+  background: linear-gradient(to bottom, transparent, var(--bg-app));
+  pointer-events: none;
+}
+.settings-tip-slot:empty { display: none; }
+.settings-tip-slot > * + * { display: none; }
+.settings-tip {
+  display: flex; align-items: center; gap: var(--sp-2);
+  min-height: 36px; margin: 0; padding-left: var(--sp-1);
+  color: var(--text-tertiary); font-size: 12.5px; line-height: 1.45;
+}
+.settings-tip-icon { flex: none; }
+.settings-tip .link-btn { font-size: inherit; }
+.settings-tip-slot .skills-works-with,
+html:not(.rd-off) .settings-tip-slot .skills-works-with {
+  margin: 0; padding: 0 0 0 var(--sp-1); min-height: 36px; align-items: center;
+  background: none; border-radius: 0;
+}
+.settings-tip-slot .skills-works-with::before { display: none; }
+
+/* Vault Settings → Appearance: a small reset at the right of the section head. */
+.appearance-defaults-head .appearance-reset {
+  margin-left: auto; height: 26px; padding: 0 10px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--bg-surface); box-shadow: none;
+  font: 500 12px var(--font-body); letter-spacing: 0; text-transform: none;
+  color: var(--text-secondary); cursor: pointer;
+}
+.appearance-defaults-head .appearance-reset:hover { background: var(--rd-fill, var(--accent-soft)); color: var(--text-primary); }
+
+/* Buttons have soft corners, never a full pill. The primary one too (the
+   welcome screen's New vault beside Open existing); kept at the specificity
+   of `button.primary` so a button that sets its own corners keeps them. */
+html:not(.rd-off) .ghost-pill { border-radius: 10px; }
+:where(html:not(.rd-off)) button.primary { border-radius: 10px; }
+
+/* Account Settings → Profile: fields are white with a thin outline, no fill. */
+html:not(.rd-off) .settings-content .profile-row-control input:not([type="range"]):not([type="checkbox"]):not([type="radio"]),
+html:not(.rd-off) .settings-content .profile-row-control .profile-email {
+  background: var(--bg-surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+  border-color: transparent;
+}
+
+/* Account Settings → Vaults: Synced vaults keeps the height of its folded
+   list (8 cards and the Show all line) with any number of vaults, so Local
+   vaults below it never moves. */
+/* Its "New vaults are created in" line sits at the page's foot, like a tip. */
+.settings-tip-slot .vaults-root,
+html:not(.rd-off) .settings-tip-slot .vaults-root { min-height: 36px; padding: 0 0 0 var(--sp-1); border-top: 0; font-size: 12.5px; }
+html:not(.rd-off) .settings-tip-slot .vaults-root .link-btn { font-size: 12.5px; }
+
+/* Vault pages: the row buttons are square-cornered, like the page head's. */
+html:not(.rd-off) .account-vault-page .account-vault-action-control .ghost-pill {
+  height: 32px; padding: 0 14px; border-radius: 9px; font: 500 13px var(--font-body);
 }

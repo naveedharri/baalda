@@ -8,6 +8,29 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
+- **Comments (#391).** Leave a comment in a note with Cmd/Ctrl+Shift+M or /Comment: it is written as
+  `%%Your name: text%%` and shows as a small bubble with your name. Reply by adding one right after it. AI tools
+  read and answer comments the same way, by editing the note. Public pages leave comments out.
+- **AI tools know who they work for (#423).** While you're signed in to a synced vault, Baalda keeps a small file,
+  `.context/whoami.md`, in the vault folder: who you are, your role, which places you can only view, and what you
+  may delete or rename. AI tools working in the folder can read it. Connected AI tools get the same answer from the
+  new MCP tool `whoami`. The file stays on your computer and goes when you sign out.
+- **Agent tokens in one step, and copy a token again.** Adding an agent now makes its first token and shows it
+  to copy. A token can be copied again later from its row (MCP, or the agent's Tokens tab); tokens made
+  before this show once only.
+- **Delete my account (#453).** Account Settings → Profile → Delete account. It says first what will happen,
+  then deletes the vaults only you use, leaves the others, stops a paid plan and signs out every computer.
+  A vault other people use must be given away or deleted first. Notes on your computers stay.
+- **Transfer ownership (#452).** The owner can offer a vault to another member (Vault Settings → General →
+  Transfer ownership). They accept or decline from a notice in the app; nothing changes until they accept.
+  A vault on Team goes only to someone on Team. The new owner's plan takes the vault over, and the old owner
+  stays in it as an admin.
+- **Secrets from files (#445).** A self-hosted server can read each secret from a file (`JWT_SECRET_FILE`,
+  `DATABASE_URL_FILE`, …), the way Docker, Compose and Kubernetes secrets are passed in. A file that can't be
+  read stops the server at start.
+- **Sign-up for your own domains only (#447).** A self-hosted server can let only addresses at its own email
+  domains create an account (`SIGNUP_EMAIL_DOMAINS=example.com,example.org`), by password, Google or Microsoft.
+  Existing accounts keep signing in, and the app shows the allowed domains under Sign up.
 - **No more key steps.** The server now keeps each vault's encryption key itself, wrapped under one master key
   kept outside the database (`VAULT_MASTER_KEY`). Notes stay encrypted in the database and its backups. A new
   computer or a new member opens a vault at once: no waiting for a teammate, no approving a computer, no
@@ -38,6 +61,13 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   level, also set in Account Settings → Appearance → Zoom.
 
 ### Fixed
+- **Quieter, faster server restarts.** Work the server does on its own (search updates, clean-ups, billing and
+  invitation checks, attachment sweeps) runs when something calls for it or when its turn comes, no longer all at once
+  at every start; pending search updates are kept across a restart. Search answers only notes and files that match.
+- **Links open when clicked (#448).** A web address in a note opens in your browser even when it is written
+  without `https://`, in `<...>` or in capitals, and a bare address or `<https://...>` is clickable too. A
+  Markdown link to another note (`[text](Other%20note.md)`) opens that note. A link that can't open says so in
+  the log instead of doing nothing.
 - **Security fixes.** Invitations and join codes are harder to misuse, and content hidden from someone stays out
   of their reach in more places (attachments, Trash and diagrams in notes). A link in a note can no longer move
   the app's window to a web page; web links open in your browser.
@@ -105,8 +135,13 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   panel's own greys instead of a blue tint.
 
 ### Changed
+- **A deleted vault leaves every member's computer.** When the owner deletes a vault, it is removed from the other
+  members' computers too, the same as being removed from it; a computer that was closed does it when it next opens.
+  "Make local only" still leaves everyone's copy.
 - **The graph opens on Ring.** Ring is the default shape; saved graph settings keep their tuned values and move to
   Ring once.
+- **0.1.123 (silent).** Comments in notes, AI tools told who they work for, giving a vault to someone else, deleting your own account, and self-host options for sign-up domains and secrets from files.
+- **0.1.123 (silent).** Comments in notes, AI tools know who they work for, delete your account, give a vault to someone else, agent tokens in one step, quieter and faster server restarts, more reliable sync.
 - **0.1.122 (silent).** The server keeps each vault's key, so new computers, new members and AI tools need no key steps; a notice for new sign-ins; more reliable sync.
 - **0.1.121 (silent).** Performance, reliability and search improvements.
 - **0.1.120 (silent).** Security updates.

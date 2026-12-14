@@ -41,6 +41,7 @@ import { LimitNudge } from "./LimitNudge";
 import { MenuIcon } from "./MenuIcon";
 import { SettingsModal } from "./SettingsModal";
 import { SettingsCrossLink } from "./SettingsCrossLink";
+import { SettingsTip, SettingsTipSlot } from "./SettingsTip";
 import { Switch } from "./Switch";
 import { ThemeToggle } from "./ThemeToggle";
 import { AppearanceRows } from "./AppearanceRows";
@@ -60,6 +61,7 @@ import { AccountVaultsTab } from "./AccountVaultsTab";
 import { SkillsTab } from "./skills/SkillsTab";
 import { VaultKeySection } from "./VaultKeySection";
 import { SaveVaultKeyCard } from "./SaveVaultKeyCard";
+import { GiveVaultCard } from "./GiveVault";
 import { syncManager } from "../lib/sync/docSession";
 import { AGENT_SKILLS_ICON_PATH } from "./skills/parts";
 
@@ -213,6 +215,7 @@ export function VaultSettingsDialog({
   /** A `[data-settings-section]` in the opening tab to scroll to and highlight. */
   initialSection?: string;
 }) {
+  const [tipSlot, setTipSlot] = useState<HTMLElement | null>(null);
   const session = useStore((s) => s.session);
   const organizations = useStore((s) => s.organizations);
   const members = useStore((s) => s.members);
@@ -401,57 +404,62 @@ export function VaultSettingsDialog({
           )}
         </nav>
 
-        <section key={shown} ref={contentRef} className="settings-content rd-tab-in" aria-label={activeTab.label}>
-          {/* People and access (and Skills) swap the title for a back link
-              while a profile (or a skill) is open. */}
-          {!((shown === "members" || shown === "skills" || shown === "mcp") && !lockedTab) && <h2 className="settings-section-title">{rdLabel(activeTab)}</h2>}
-          {shown === "general" ? (
-            <GeneralTab
-              isSynced={isSynced}
-              canManage={canManage}
-              isOwner={isOwner}
-              activeOrgName={activeOrg?.name ?? null}
-              onRequestSignIn={onRequestSignIn}
-            />
-          ) : shown === "dashboards" ? (
-            <VaultDashboardsTab onClose={onClose} resetToken={tabReset} />
-          ) : lockedTab ? (
-            <SyncGate label={activeTab.label} onRequestSignIn={onRequestSignIn} />
-          ) : shown === "vaults" ? (
-            <AccountVaultsTab />
-          ) : shown === "members" ? (
-            <MembersAccessTab
-              canManage={canManage}
-              onOpenTab={setTab}
-              onCloseSettings={onClose}
-              resetToken={tabReset}
-              startAddAgent={addAgentAsked}
-              onAddAgentStarted={() => setAddAgentAsked(false)}
-            />
-          ) : shown === "billing" ? (
-            <BillingTab canManage={canManage} isSynced={isSynced} />
-          ) : shown === "mcp" ? (
-            <McpTab
-              manager={canManage}
-              onAddAgent={
-                canManage
-                  ? () => {
-                      setAddAgentAsked(true);
-                      setTab("members");
-                    }
-                  : undefined
-              }
-            />
-          ) : shown === "skills" ? (
-            <SkillsTab canManage={canManage} resetToken={tabReset} />
-          ) : shown === "versioning" ? (
-            <VersioningTab canManage={canManage} />
-          ) : shown === "import-export" ? (
-            <ImportExportTab />
-          ) : (
-            <AppearanceTab canManage={canManage} isSynced={isSynced} />
-          )}
-        </section>
+        <div className="settings-main">
+          <SettingsTipSlot.Provider value={tipSlot}>
+            <section key={shown} ref={contentRef} className="settings-content rd-tab-in" aria-label={activeTab.label}>
+              {/* People and access (and Skills) swap the title for a back link
+                  while a profile (or a skill) is open. */}
+              {!((shown === "members" || shown === "skills" || shown === "mcp" || shown === "vaults") && !lockedTab) && <h2 className="settings-section-title">{rdLabel(activeTab)}</h2>}
+              {shown === "general" ? (
+                <GeneralTab
+                  isSynced={isSynced}
+                  canManage={canManage}
+                  isOwner={isOwner}
+                  activeOrgName={activeOrg?.name ?? null}
+                  onRequestSignIn={onRequestSignIn}
+                />
+              ) : shown === "dashboards" ? (
+                <VaultDashboardsTab onClose={onClose} resetToken={tabReset} />
+              ) : lockedTab ? (
+                <SyncGate label={activeTab.label} onRequestSignIn={onRequestSignIn} />
+              ) : shown === "vaults" ? (
+                <AccountVaultsTab onRequestSignIn={onRequestSignIn} />
+              ) : shown === "members" ? (
+                <MembersAccessTab
+                  canManage={canManage}
+                  onOpenTab={setTab}
+                  onCloseSettings={onClose}
+                  resetToken={tabReset}
+                  startAddAgent={addAgentAsked}
+                  onAddAgentStarted={() => setAddAgentAsked(false)}
+                />
+              ) : shown === "billing" ? (
+                <BillingTab canManage={canManage} isSynced={isSynced} />
+              ) : shown === "mcp" ? (
+                <McpTab
+                  manager={canManage}
+                  onAddAgent={
+                    canManage
+                      ? () => {
+                          setAddAgentAsked(true);
+                          setTab("members");
+                        }
+                      : undefined
+                  }
+                />
+              ) : shown === "skills" ? (
+                <SkillsTab canManage={canManage} resetToken={tabReset} />
+              ) : shown === "versioning" ? (
+                <VersioningTab canManage={canManage} />
+              ) : shown === "import-export" ? (
+                <ImportExportTab />
+              ) : (
+                <AppearanceTab canManage={canManage} isSynced={isSynced} />
+              )}
+            </section>
+          </SettingsTipSlot.Provider>
+          <div className="settings-tip-slot" ref={setTipSlot} />
+        </div>
       </div>
     </SettingsModal>
   );
@@ -648,7 +656,6 @@ function UnsyncDangerZone() {
       s.organizations.find((o) => o.id === s.session?.activeOrganizationId)?.name ?? null,
   );
   const vaultPath = useStore((s) => s.vault?.path ?? null);
-  const serverUrl = useStore((s) => s.serverUrl);
   const [preview, setPreview] = useState<UnsyncPreview | null>(null);
   const [confirming, setConfirming] = useState(false);
   const reset = useResetLocalCopy();
@@ -676,6 +683,7 @@ function UnsyncDangerZone() {
     <>
       <div className="menu-sep" />
       <div className="subhead">Danger zone</div>
+      <GiveVaultCard orgId={orgId} vaultName={orgName} />
       {reset.available && (
         <div className="vault-local-only-card">
           <span className="vault-local-only-icon" aria-hidden="true">
@@ -686,10 +694,7 @@ function UnsyncDangerZone() {
           </span>
           <div className="vault-local-only-copy">
             <strong>Reset local copy</strong>
-            <span className="field-hint">
-              Delete {folder ? <>the <strong>{folder}</strong> folder</> : "this vault's folder"} on this
-              device and download a fresh copy from {serverHost(serverUrl)}. Nothing changes for your team.
-            </span>
+            <span className="field-hint">Download a fresh copy to this computer. Nothing changes for others.</span>
           </div>
           <button className="vault-local-only-action" onClick={reset.start}>
             Reset
@@ -706,25 +711,10 @@ function UnsyncDangerZone() {
         <div className="vault-local-only-copy">
           <strong>Make this vault local only</strong>
           <span className="field-hint">
-            {folder ? (
-              <>
-                Keep the <strong>{folder}</strong> folder on this device and remove its synced copy
-                from {serverHost(serverUrl)}.
-              </>
-            ) : (
-              <>Keep the local folder on this device and remove its synced copy from {serverHost(serverUrl)}.</>
-            )}{" "}
-            {preview ? (
-              <>
-                The server copy of {preview.notes} note{plural(preview.notes)} and {preview.files} file
-                {plural(preview.files)}, version history, and sharing will be deleted.{" "}
-                {preview.members > 0
-                  ? `${preview.members} teammate${plural(preview.members)} lose access.`
-                  : "No teammates currently have access."}
-              </>
-            ) : (
-              "Checking what will be removed…"
-            )}
+            Stop syncing. The files stay on this computer
+            {preview && preview.members > 0
+              ? `, and ${preview.members} other ${preview.members === 1 ? "person loses" : "people lose"} access.`
+              : "."}
           </span>
         </div>
         <button className="vault-local-only-action" onClick={() => setConfirming(true)}>
@@ -981,7 +971,7 @@ function SyncGate({ label, onRequestSignIn }: { label: string; onRequestSignIn?:
     if (authStatus === "signed-in") {
       void useStore.getState().turnOnSyncNow();
     } else if (onRequestSignIn) {
-      requestTurnOnSyncAfterAuth(true);
+      requestTurnOnSyncAfterAuth(true, useStore.getState().vault?.path);
       onRequestSignIn();
     }
   };
@@ -2161,7 +2151,7 @@ function ImportExportTab() {
           </button>
         </div>
       </div>
-      <p className="io-tip">Tip: drag files onto any folder in the sidebar, or right-click it to import there.</p>
+      <SettingsTip>Tip: drag files onto any folder in the sidebar, or right-click it to import there.</SettingsTip>
 
       {error ? (
         <div className="auth-error">{error}</div>
@@ -2238,6 +2228,11 @@ function AppearanceTab({ canManage, isSynced }: { canManage: boolean; isSynced: 
           <div className="subhead appearance-defaults-head">
             Defaults for everyone in this vault
             {!canManage && <span className="appearance-tag">Set by the vault owner</span>}
+            {canManage && (
+              <button type="button" className="appearance-reset" onClick={resetToDefaults}>
+                Reset to defaults
+              </button>
+            )}
           </div>
           <div className="muted">
             People can still override these in their own Appearance settings.
@@ -2248,11 +2243,6 @@ function AppearanceTab({ canManage, isSynced }: { canManage: boolean; isSynced: 
             onChange={change}
             readOnly={!canManage}
           />
-          {canManage && (
-            <button className="link-btn" onClick={resetToDefaults}>
-              Reset to defaults
-            </button>
-          )}
         </>
       ) : (
         <div className="menu-row">

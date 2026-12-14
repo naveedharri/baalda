@@ -19,6 +19,7 @@ import {
   LIST_NOTES_DEFAULT_PAGE,
   LIST_NOTES_MAX_PAGE,
   listVaults,
+  whoami,
   moveFolderTool,
   moveNoteTool,
   manageAccessTool,
@@ -275,6 +276,14 @@ export const TOOLS: McpTool[] = [
       "List the top-level note collections you can access, each with a vaultId. Start here to get a vaultId for the other tools.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     handler: (ctx) => listVaults(ctx),
+  },
+  {
+    name: "whoami",
+    annotations: { title: "Who am I", ...READ },
+    description:
+      "Who this connection acts for: the person (or agent account), the vault, their role (owner, admin or member) and the rules the server applies to them. Call it first to know what you may change.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    handler: (ctx) => whoami(ctx),
   },
   {
     name: "get_access_default",

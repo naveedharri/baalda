@@ -49,8 +49,12 @@ import { ConfirmDialog, type ConfirmChange } from "./ConfirmDialog";
 import { HeldBackDialog } from "./HeldBackDialog";
 import { InvitePeopleDialog, legacyNewMembersSetting } from "./InvitePeopleDialog";
 import { AddAgentDialog } from "./AddAgentDialog";
+import { SettingsTip } from "./SettingsTip";
 import { AgentTag } from "./AgentTag";
 import { AGENT_ACCOUNTS_FEATURE } from "../lib/agents";
+import { VAULT_TRANSFER_FEATURE } from "../lib/vaultTransfers";
+import { onVaultTransferHint } from "../lib/vaultTransferLive";
+import type { OpenVaultTransfer } from "../lib/api";
 import "./AgentAccounts.css";
 import { Switch } from "./Switch";
 import { PeopleLimitNotice, inviteLimitError, peopleLimitKind } from "./PeopleLimitNotice";
@@ -66,7 +70,6 @@ import { serverFeatures } from "../lib/serverFeatures";
 import { SKILL_ACCESS_FEATURE } from "../lib/skills/access";
 import { ACCESS_GROUPS_FEATURE, groupAccessSummary, groupDeleteNote, groupRemoveNote, type GroupTemplate } from "../lib/groups";
 import { GroupChip, GroupDialog, GroupPage, GroupsList, useAccessGroups, type GroupTab } from "./GroupsPanel";
-import { markGroupsTabOpened, showGroupsNewChip } from "../lib/groupsNewChip";
 
 
 /** How long a burst of per-item ticks settles before the shared side effects run. */
@@ -179,9 +182,21 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
   const groupsOn = features.has(ACCESS_GROUPS_FEATURE);
   // Agent accounts (#435): only on a server that has them.
   const agentsOn = features.has(AGENT_ACCOUNTS_FEATURE);
-  // Decided once per visit, once the tab is there, and only for the people
-  // who set access up (the first showing starts its 21 days).
-  const [groupsNew, setGroupsNew] = useState<boolean | null>(null);
+  // Giving the vault to someone else (#452): only on a server that can.
+  const transferOn = features.has(VAULT_TRANSFER_FEATURE);
+  const [transfer, setTransfer] = useState<OpenVaultTransfer | null>(null);
+  const reloadRef = useRef<(() => Promise<void>) | null>(null);
+  const reloadTransfer = useCallback(async () => {
+    if (!orgId || !transferOn) { setTransfer(null); return; }
+    setTransfer(await authManager.api.getVaultTransfer(orgId).catch(() => null));
+  }, [orgId, transferOn]);
+  useEffect(() => { void reloadTransfer(); }, [reloadTransfer]);
+  // The person declined or accepted on their computer: the line and the roles change.
+  useEffect(() => onVaultTransferHint((hint) => {
+    if (hint.orgId !== orgId) return;
+    void reloadTransfer();
+    if (hint.t === "vault-transfer-gone") void reloadRef.current?.();
+  }), [orgId, reloadTransfer]);
   const groupsState = useAccessGroups(orgId, groupsOn);
   const groups: AccessGroup[] = groupsState.list?.groups ?? [];
   const [listView, setListView] = useState<"people" | "groups">("people");
@@ -192,9 +207,6 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
   // opened; the overview is re-read on every open, so once it has answered
   // its `canManage` is the authority (a promotion made after launch, #admin).
   const manage = overview ? overview.canManage : canManage;
-  useEffect(() => {
-    if (groupsNew === null && groupsOn && manage) setGroupsNew(showGroupsNewChip());
-  }, [groupsNew, groupsOn, manage]);
   const seatAccount = useSeatAccount(orgId, manage);
 
   const reload = useCallback(async () => {
@@ -223,6 +235,7 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
       setError("Couldn't load everything on this page. Check your connection and reopen it.");
     }
   }, [orgId, canManage]);
+  reloadRef.current = reload;
 
   useEffect(() => {
     loadGen.current++;
@@ -667,6 +680,13 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
     body: <p>Its link stops working. You can invite them again later.</p>,
   });
 
+  // ── Giving the vault away (#452) ───────────────────────────────────────
+  const cancelGive = () => run(async () => {
+    if (!orgId) return;
+    await authManager.api.endVaultTransfer(orgId);
+    setTransfer(null);
+  });
+
   // ── Render ──────────────────────────────────────────────────────────────
   const members = overview?.members ?? [];
   const invitations = (overview?.invitations ?? []).filter((i) => i.status === "pending");
@@ -827,13 +847,20 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
         ))}
       </div>
       <p className="members-access-intro">Choose what each person can open: give them a level, add them to a group, or share folders with them. New admins can edit everything.</p>
+      {transfer && myRole === "owner" && (
+        <div className="members-transfer-line" role="status">
+          <span>Waiting for {transfer.toName} to accept {vaultName}. Until then, nothing changes.</span>
+          <button className="ghost-pill sm" disabled={busy} onClick={() => void cancelGive()}>Cancel offer</button>
+        </div>
+      )}
       {error && <div className="auth-error">{error}</div>}
       {limitCause != null && <PeopleLimitNotice error={limitCause} canManageBilling={myRole === "owner"} ownerName={ownerName(members)} freeLimit={seatAccount ? freeLimitOf(seatAccount) : null} />}
 
       <div className={`members-access-slot${selecting ? " is-selecting" : ""}`}>
       {groupsOn ? (
         <div className="members-access-toolbar">
-          <div className="members-access-switch" role="tablist" aria-label="Show">
+          <div className="members-access-switch" role="tablist" aria-label="Show" data-active={listView}>
+            <span className="members-access-switch-thumb" aria-hidden="true" />
             {(["people", "groups"] as const).map((v) => (
               <button
                 key={v}
@@ -841,10 +868,10 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
                 role="tab"
                 aria-selected={listView === v}
                 className={`members-access-switch-btn${listView === v ? " is-active" : ""}`}
-                onClick={() => { setListView(v); setQuery(""); setSelected(new Set()); if (v === "groups") markGroupsTabOpened(); }}
+                onClick={() => { setListView(v); setQuery(""); setSelected(new Set()); }}
               >
                 {v === "people" ? "People" : "Access groups"}
-                {v === "groups" && groupsNew && (
+                {v === "groups" && (
                   <span className="members-access-new" title="New: give a group of people the same access in one place">
                     <span className="members-access-new-text">New</span>
                   </span>
@@ -1118,13 +1145,10 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
       {/* Only people who can manage access, and only on a synced vault — this
           tab is behind the sync gate, so reaching it means synced. */}
       {manage && onOpenTab && (
-        <p className="members-access-mcp-hint">
-          <TerminalIcon />
-          <span>
-            Tip: you can also manage access by chatting with Claude or ChatGPT through MCP.{" "}
-            <button type="button" className="link-btn" onClick={() => onOpenTab("mcp")}>Set it up →</button>
-          </span>
-        </p>
+        <SettingsTip>
+          Tip: you can also manage access by chatting with Claude or ChatGPT through MCP.{" "}
+          <button type="button" className="link-btn" onClick={() => onOpenTab("mcp")}>Set it up →</button>
+        </SettingsTip>
       )}
 
       {heldAdd && (
@@ -1325,14 +1349,6 @@ function TableSkeleton({ manage, groups = false }: { manage: boolean; groups?: b
 }
 
 /** The MCP tab's own glyph (VaultSettingsDialog), so the hint points at it. */
-function TerminalIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M4 17l6-6-6-6" />
-      <path d="M12 19h8" />
-    </svg>
-  );
-}
 
 function SearchIcon() {
   return (

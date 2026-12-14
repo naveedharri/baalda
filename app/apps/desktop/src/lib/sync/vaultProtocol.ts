@@ -59,7 +59,7 @@ export interface HelloFrame {
 }
 
 /** What this build can handle beyond the original protocol. Sent in `hello`. */
-export const CLIENT_CAPS = ["voice", "revocation-batches", "bulk-regrant", "member-removed", "invitations", "messages"];
+export const CLIENT_CAPS = ["voice", "revocation-batches", "bulk-regrant", "member-removed", "invitations", "messages", "vault-transfers"];
 
 /** A teammate's live "who's viewing what" state (mirror of the server type).
  *  `docId` null means the user isn't viewing anything (or left) — clear them. */
@@ -185,6 +185,10 @@ export type ServerControl =
       role: string;
     }
   | { t: "invitation-gone"; invitationId: string }
+  /** A vault is being offered to THIS user (#452), or the offer ended
+   *  (`vault-transfers` cap). A hint to re-read the offers. */
+  | { t: "vault-transfer"; orgId: string; orgName: string; fromName: string }
+  | { t: "vault-transfer-gone"; orgId: string }
   /** The shrink burst brake (#252) paused — or stopped pausing — THIS user's
    *  content writes in this vault. `until` (ms epoch) and `count` come with a
    *  pause. Never a refusal: local edits stay and sync once it lifts. */
@@ -265,6 +269,13 @@ export function parseServerControl(text: string): ServerControl | null {
     if (typeof o.userId !== "string" || o.userId.length === 0) return null;
     if (o.reason !== "removed" && o.reason !== "left") return null;
     return { t: "member-removed", orgId: o.orgId, userId: o.userId, reason: o.reason };
+  }
+  if (t === "vault-transfer" || t === "vault-transfer-gone") {
+    const o = v as Record<string, unknown>;
+    if (typeof o.orgId !== "string" || !o.orgId) return null;
+    if (t === "vault-transfer-gone") return { t, orgId: o.orgId };
+    const str = (x: unknown) => (typeof x === "string" ? x : "");
+    return { t, orgId: o.orgId, orgName: str(o.orgName), fromName: str(o.fromName) };
   }
   if (t === "invitation" || t === "invitation-gone") {
     const o = v as Record<string, unknown>;

@@ -97,6 +97,41 @@ describe("membership removal", () => {
     });
   });
 
+  it("deleting a vault tells every other member, and a closed app's check answers notMember", async () => {
+    const owner = await signUp("owner@del.com");
+    const ada = await signUp("ada@del.com");
+    const sam = await signUp("sam@del.com");
+    const org = await seedOrg("Gone", "gone-del");
+    await seedMember(org, owner.userId, "owner");
+    await seedMember(org, ada.userId, "admin");
+    await seedMember(org, sam.userId, "member");
+    const vault = await seedVault(org);
+
+    const res = await req(owner.token, "DELETE", `/orgs/${org}`);
+    expect(res.status).toBe(200);
+    // Everyone but the owner, who deleted it from their own app.
+    expect(published.map((p) => p.userId).sort()).toEqual([ada.userId, sam.userId].sort());
+    expect(published.every((p) => p.vaultId === vault && p.orgId === org && p.reason === "removed")).toBe(true);
+
+    const check = await req(sam.token, "POST", "/orgs/membership-check", { orgIds: [org, "no-such-org"] });
+    expect(await check.json()).toEqual({ member: [], notMember: [org], unknown: ["no-such-org"] });
+  });
+
+  it("making a vault local only tells nobody, and its members' copies stay", async () => {
+    const owner = await signUp("owner@uns.com");
+    const sam = await signUp("sam@uns.com");
+    const org = await seedOrg("Kept", "kept-uns");
+    await seedMember(org, owner.userId, "owner");
+    await seedMember(org, sam.userId, "member");
+    await seedVault(org);
+
+    const res = await req(owner.token, "POST", `/orgs/${org}/unsync`, { confirmName: "Kept" });
+    expect(res.status).toBe(200);
+    expect(published).toEqual([]);
+    const check = await req(sam.token, "POST", "/orgs/membership-check", { orgIds: [org] });
+    expect(await check.json()).toEqual({ member: [], notMember: [], unknown: [org] });
+  });
+
   it("membership-check refuses anon, a bad body and too many ids", async () => {
     const me = await signUp("me@mc2.com");
     expect((await req(null, "POST", "/orgs/membership-check", { orgIds: [] })).status).toBe(401);

@@ -130,6 +130,7 @@ vi.mock("../lib/ipc", () => ({
 
 import type { VaultInfo } from "../lib/ipc";
 import { ApiError } from "../lib/api";
+import { knownMemberships } from "../lib/vault/membershipLost";
 import { REGISTRY_REFRESH_GAP_MS, REGISTRY_SERVER_QUIET_MS, REGISTRY_SERVER_MAX_WAIT_MS, requestJoinWithCode, useStore } from "../store";
 
 const ORG = "org-a";
@@ -181,6 +182,27 @@ beforeEach(() => {
     openingNotePath: null,
     openFolderIsSynced: null,
     tree: null,
+  });
+});
+
+describe("remembering memberships", () => {
+  it("records the vault list as this account's memberships when it loads", async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    });
+    try {
+      useStore.setState({ session: session(), serverUrl: "http://localhost:3010" } as never);
+      api.listOrganizations.mockResolvedValueOnce([{ id: ORG, name: "A" }, { id: "org-b", name: "B" }]);
+      await useStore.getState().refreshVault();
+      // The launch check asks only about vaults remembered here, so a vault
+      // deleted or left while the app was closed is caught next time it opens.
+      expect(knownMemberships("http://localhost:3010", "u1").sort()).toEqual([ORG, "org-b"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
@@ -238,6 +260,59 @@ describe("initAuth — detached, so it must never land late", () => {
     expect(useStore.getState().session).toBeNull();
     expect(useStore.getState().authStatus).toBe("signed-out");
     expect(useStore.getState().organizations).toEqual([]);
+  });
+});
+
+describe("signed out by another computer (the server refuses the session)", () => {
+  it("lands like a sign-out: synced vaults leave the list and the open synced vault closes", async () => {
+    useStore.setState({
+      session: session(),
+      authStatus: "signed-in",
+      organizations: [{ id: ORG, name: "H5" }] as never,
+      vault: vault(),
+      openFolderIsSynced: true,
+    });
+    useStore.getState().handleSessionExpired();
+    expect(useStore.getState().authStatus).toBe("signed-out");
+    await flush();
+    const s = useStore.getState();
+    expect(s.session).toBeNull();
+    expect(s.organizations).toEqual([]);
+    expect(s.vault).toBeNull();
+    expect(s.syncEnabled).toBe(false);
+  });
+
+  it("keeps an open local vault open, with no synced vaults listed", async () => {
+    useStore.setState({
+      session: session(),
+      authStatus: "signed-in",
+      organizations: [{ id: ORG, name: "H5" }] as never,
+      vault: vault(),
+      openFolderIsSynced: false,
+    });
+    useStore.getState().handleSessionExpired();
+    await flush();
+    const s = useStore.getState();
+    expect(s.organizations).toEqual([]);
+    expect(s.vault?.path).toBe("/vaults/a");
+  });
+
+  it("a sign-in that starts before the landing keeps its own state", async () => {
+    useStore.setState({
+      session: session(),
+      authStatus: "signed-in",
+      organizations: [{ id: ORG, name: "H5" }] as never,
+      vault: vault(),
+      openFolderIsSynced: true,
+    });
+    authManager.init.mockResolvedValue(session());
+    api.listOrganizations.mockResolvedValue([{ id: ORG, name: "H5" }]);
+    useStore.getState().handleSessionExpired();
+    const restoring = useStore.getState().initAuth();
+    await restoring;
+    await flush();
+    expect(useStore.getState().authStatus).toBe("signed-in");
+    expect(useStore.getState().organizations).toEqual([{ id: ORG, name: "H5" }]);
   });
 });
 

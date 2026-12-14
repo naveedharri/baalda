@@ -93,6 +93,15 @@ describe("future-member access snapshots", () => {
 
     expect(await effectivePermission(joiner, doc)).toBe("none");
     const later = await seedNote(vault, folder, "Existing/later.md", owner);
+    // Made after the join. Said outright: times are read to the millisecond,
+    // so two statements a fraction of a millisecond apart read as the same
+    // moment (and a database clock can step back between them).
+    await pool.query(
+      `UPDATE notes SET created_at = (SELECT snapshot_at FROM member_access_snapshots
+                                        WHERE organization_id = $2 AND user_id = $3) + interval '1 second'
+        WHERE id = $1`,
+      [later, org, joiner],
+    );
     expect(await effectivePermission(joiner, later)).toBe("edit");
   });
 

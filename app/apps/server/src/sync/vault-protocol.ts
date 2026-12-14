@@ -264,6 +264,9 @@ export type ServerControl =
       role: string;
     }
   | { t: "invitation-gone"; invitationId: string }
+  /** A vault offered to this user (#452) / the offer ended. Cap `vault-transfers`. */
+  | { t: "vault-transfer"; orgId: string; orgName: string; fromName: string }
+  | { t: "vault-transfer-gone"; orgId: string }
   /**
    * The shrink burst brake (#252) holds — or stopped holding — THIS user's
    * content writes in this vault. Addressed to that user only. `held: true`

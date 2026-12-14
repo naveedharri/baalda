@@ -64,6 +64,8 @@ import {
 } from "./imageSize";
 import { frontmatterField, frontmatterView } from "./frontmatter";
 import { bodyStart } from "./headerFocus";
+import { followLink } from "./followLink";
+import { linkAction } from "./linkTarget";
 import { MermaidWidget } from "./mermaid/MermaidWidget";
 import { CALLOUT_RE } from "./ofm/callout";
 import {
@@ -81,6 +83,9 @@ import { INLINE_ONLY_BLOCKS } from "./table/atomic";
 import { TableWidget } from "./table/TableWidget";
 import { TASK_RE } from "./tasks";
 import { wikilinkRe } from "./wikilinks";
+
+/** A `URL` node under these is part of their syntax, not a bare address. */
+const BARE_URL_SKIP = new Set(["Link", "Image", "Autolink", "LinkReference"]);
 
 const identityAsset: ResolveAsset = (src) => src;
 
@@ -806,7 +811,7 @@ export function openingCaret(state: EditorState): number | null {
 function buildBlockDecorations(
   state: EditorState,
   resolveAsset: ResolveAsset,
-  onNavigate?: (target: string) => void,
+  onNavigate?: (target: string, orWeb?: string) => void,
   inlineTitle?: string,
 ): BlockDecorations {
   const doc = state.doc;
@@ -1072,12 +1077,37 @@ function buildDecorations(
             }
             break;
           case "URL":
-          case "LinkTitle":
+          case "LinkTitle": {
             // Hide the (url "title") of a real link; leave autolinks as-is.
-            if (node.node.parent?.name === "Link" && !isActiveToken(node)) {
+            const parent = node.node.parent?.name;
+            if (parent === "Link" && !isActiveToken(node)) {
               hide(node.from, node.to);
+            } else if (node.name === "URL" && !BARE_URL_SKIP.has(parent ?? "") && !isActiveToken(node)) {
+              // A bare web address (`https://…`, `www.…`) is a link too (#448).
+              const url = doc.sliceString(node.from, node.to);
+              if (linkAction(url).kind === "web") {
+                decos.push(
+                  Decoration.mark({ class: "cm-md-link", attributes: { "data-href": url } }).range(node.from, node.to)
+                );
+              }
             }
             break;
+          }
+          case "Autolink": {
+            // `<https://…>`: its brackets hide like a link's (LinkMark); the
+            // address left showing opens like one (#448).
+            if (isActiveToken(node)) break;
+            const urlNode = node.node.getChild("URL");
+            const url = urlNode ? doc.sliceString(urlNode.from, urlNode.to) : "";
+            if (url) {
+              decos.push(
+                Decoration.mark({ class: "cm-md-link", attributes: { "data-href": url } }).range(node.from, node.to)
+              );
+            }
+            // Go on into its children: the LinkMark case hides the brackets
+            // (the URL child is skipped, BARE_URL_SKIP, so no second link).
+            break;
+          }
           case "Image": {
             // The embed scope, not the TOKEN one: a caret just before or after
             // the embed (where a freshly opened note puts it) keeps the file
@@ -1138,7 +1168,7 @@ function buildDecorations(
 export function livePreview(
   opts: {
     resolveAsset?: ResolveAsset;
-    onNavigate?: (target: string) => void;
+    onNavigate?: (target: string, orWeb?: string) => void;
     inlineTitle?: string;
   } = {}
 ) {
@@ -1195,11 +1225,14 @@ export function livePreview(
       decorations: (v) => v.decorations,
       eventHandlers: {
         mousedown(event) {
+          if (event.button !== 0) return false;
           const el = (event.target as HTMLElement).closest(".cm-md-link");
           const href = el?.getAttribute("data-href");
           if (!href) return false;
+          // A web address opens in the browser, a note link opens the note;
+          // anything else is plain text to the mouse (lib/editor/linkTarget.ts).
+          if (!followLink(href, onNavigate)) return false;
           event.preventDefault();
-          void ipc.openExternal(href);
           return true;
         },
       },

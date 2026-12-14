@@ -244,6 +244,7 @@ describe("ApiClient against a mocked fetch", () => {
       passwordReset: false,
       invitationEmail: false,
       bugReport: false,
+      signUpDomains: null,
     });
   });
 
@@ -261,6 +262,7 @@ describe("ApiClient against a mocked fetch", () => {
       passwordReset: false,
       invitationEmail: false,
       bugReport: false,
+      signUpDomains: null,
     });
   });
 
@@ -274,6 +276,7 @@ describe("ApiClient against a mocked fetch", () => {
         passwordReset: true,
         invitationEmail: true,
         bugReport: true,
+        signUpDomains: ["example.com", "example.org"],
       },
     }));
     const api = new ApiClient({ baseUrl: "http://localhost:3010", fetchImpl: impl });
@@ -285,7 +288,14 @@ describe("ApiClient against a mocked fetch", () => {
       passwordReset: true,
       invitationEmail: true,
       bugReport: true,
+      signUpDomains: ["example.com", "example.org"],
     });
+  });
+
+  it("getAuthMethods ignores a sign-up domain list it can't read (#447)", async () => {
+    const { impl } = fakeFetch(() => ({ json: { emailPassword: true, signUpDomains: ["example.com", 7] } }));
+    const api = new ApiClient({ baseUrl: "http://localhost:3010", fetchImpl: impl });
+    expect((await api.getAuthMethods()).signUpDomains).toBeNull();
   });
 
   it("requestPasswordReset posts only the email — never a redirectTo", async () => {

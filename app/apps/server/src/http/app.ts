@@ -56,7 +56,10 @@ import { SITE_ICON_PNG_BASE64 } from "../site-icon.js";
 import { bugReportRoutes } from "./routes/bug-reports.js";
 import { createShareRoutes, type ShareDeps } from "./routes/shares.js";
 import { createOrgRoutes } from "./routes/orgs.js";
+import { createVaultTransferRoutes, VAULT_TRANSFER_FEATURE } from "./routes/vault-transfer.js";
+import { createAccountDeleteRoutes, DELETE_ACCOUNT_FEATURE } from "./routes/account-delete.js";
 import { AGENT_ACCOUNTS_FEATURE, createAgentRoutes } from "./routes/agents.js";
+import { TOKEN_COPY_FEATURE } from "../mcp/token-secret.js";
 import { createVaultKeyRoutes } from "./routes/vault-keys.js";
 import { createKeyRecoveryRoutes } from "./routes/key-recovery.js";
 import { createComputerRoutes, isUnconfirmedSignIn, SIGN_IN_NOT_CONFIRMED } from "./routes/computers.js";
@@ -423,6 +426,8 @@ export function createApp(given: AppDeps): Hono {
         // Access groups (migration 097, `routes/groups.ts`).
         ACCESS_GROUPS_FEATURE,
         AGENT_ACCOUNTS_FEATURE,
+        // A token can be copied again (mcp/token-secret.ts).
+        TOKEN_COPY_FEATURE,
         SKILLS_FEATURE,
         SKILL_ACCESS_FEATURE,
         // In-app messages (`/api/messages`, docs/MESSAGES.md).
@@ -443,6 +448,8 @@ export function createApp(given: AppDeps): Hono {
         BAALDAIGNORE_FEATURE,
         // `POST /api/orgs/:orgId/join-code/rotate`: a new code, the old one stops.
         "join-code-rotate",
+        VAULT_TRANSFER_FEATURE,
+        DELETE_ACCOUNT_FEATURE,
         // The client-held key protocol older desktops follow: listed only while
         // some keyed vault still has no server copy (crypto/server-keys.ts), so
         // their keys keep reaching the server; after that they simply sync.
@@ -780,6 +787,8 @@ export function createApp(given: AppDeps): Hono {
       billingProvider,
     }),
   );
+  app.route("/api", createVaultTransferRoutes({ disconnectDoc: deps.disconnectDoc, onAclChanged: deps.onAclChanged }));
+  app.route("/api", createAccountDeleteRoutes({ disconnectDoc: deps.disconnectDoc, onAclChanged: deps.onAclChanged, billingProvider }));
   app.route(
     "/api",
     createAgentRoutes({ disconnectDoc: deps.disconnectDoc, onAclChanged: deps.onAclChanged, billingProvider }),

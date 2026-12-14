@@ -47,12 +47,14 @@ export function computerLabel(name: string | null, platform: string | null, user
   if (p === "macos") return "a Mac";
   if (p === "windows") return "a Windows computer";
   if (p === "linux") return "a Linux computer";
+  if (p === "mobile") return "a phone or tablet";
   return "a computer or app";
 }
 
 export function platformOf(userAgent: string | null | undefined): string | null {
   const ua = userAgent ?? "";
-  if (/iPhone|iPad/.test(ua)) return "other";
+  // Its own word: "other" is what a desktop on an unknown system reports.
+  if (/iPhone|iPad/.test(ua)) return "mobile";
   if (/Mac OS X|Macintosh/.test(ua)) return "macos";
   if (/Windows/.test(ua)) return "windows";
   if (/Linux|X11/.test(ua)) return "linux";
@@ -61,6 +63,15 @@ export function platformOf(userAgent: string | null | undefined): string | null 
 
 let signedOutPublisher: ((userId: string) => void) | null = null;
 /** index.ts: close the account's live sockets when one of its sign-ins ends. */
+/** Close every live connection of this person at once (their apps then find no session). */
+export function closeUserConnections(userId: string): void {
+  try {
+    signedOutPublisher?.(userId);
+  } catch (err) {
+    console.error("[sign-ins] closing connections failed:", (err as Error).message);
+  }
+}
+
 export function setSignedOutPublisher(fn: ((userId: string) => void) | null): void {
   signedOutPublisher = fn;
 }
@@ -201,6 +212,8 @@ export function createComputerRoutes(): Hono {
         ORDER BY x."updatedAt" DESC LIMIT 50`,
       [s.userId, s.sessionId, NOTICE_DAYS],
     );
+    // Only a confirmed sign-in is asked about others (the answer route's rule).
+    const callerConfirmed = !(await isUnconfirmedSignIn(s.sessionId));
     return c.json({
       computers: rows.map((r) => ({
         id: r.id,
@@ -210,7 +223,7 @@ export function createComputerRoutes(): Hono {
         lastUsedAt: r.updated_at.toISOString(),
         thisComputer: r.id === s.sessionId,
         // Asked only of sign-ins older than it, never of itself.
-        needsAnswer: r.needs && r.id !== s.sessionId && r.newer === true,
+        needsAnswer: callerConfirmed && r.needs && r.id !== s.sessionId && r.newer === true,
       })),
     });
   });
@@ -228,8 +241,9 @@ export function createComputerRoutes(): Hono {
       if (!t.newerThanCaller && (await isUnconfirmedSignIn(s.sessionId))) return c.json(SIGN_IN_NOT_CONFIRMED, 403);
       return c.json({ signedOut: await signOut(s.userId, id) });
     }
-    // "Yes, it's me" only from a sign-in made before it.
+    // "Yes, it's me" only from a confirmed sign-in made before it.
     if (!t.newerThanCaller) return c.json({ error: "Answer from a computer signed in earlier", code: "not_older" }, 403);
+    if (await isUnconfirmedSignIn(s.sessionId)) return c.json(SIGN_IN_NOT_CONFIRMED, 403);
     await pool.query(
       "UPDATE sign_ins SET needs_answer = false, answered_at = now() WHERE session_id = $1 AND user_id = $2",
       [id, s.userId],

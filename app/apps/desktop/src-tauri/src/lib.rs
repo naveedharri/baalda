@@ -364,6 +364,8 @@ pub fn run() {
             commands::set_vault_config,
             commands::get_vault_types,
             commands::set_vault_types,
+            commands::set_agent_info,
+            commands::clear_agent_info_everywhere,
             commands::list_property_keys,
             commands::list_property_values,
             commands::list_tags,

@@ -35,6 +35,7 @@
  */
 import type pg from "pg";
 import { pool as defaultPool } from "../db/pool.js";
+import { claimJobRun, releaseJobRun } from "../jobs/job-runs.js";
 import {
   BLOB_GC_ENABLED,
   BLOB_GC_INTERVAL_MS,
@@ -492,8 +493,9 @@ export async function sweepOrphansOnce(
 export const BLOB_GC_BACKSTOP_MS = Math.min(6 * 60 * 60_000, BLOB_GC_INTERVAL_MS);
 /** A delete's objects go this long after it: its transaction has committed by then. */
 export const BLOB_DRAIN_AFTER_DELETE_MS = 10_000;
-/** The first look after start (pending uploads and the deletion queue; never the orphan sweep). */
-export const BLOB_GC_FIRST_MS = 60_000;
+/** The first look after start (pending uploads and the deletion queue; never the
+ *  orphan sweep): after the first minutes' reconnects and the other start-up looks. */
+export const BLOB_GC_FIRST_MS = 3 * 60_000;
 /** Never sooner than this between two runs booked by leftover work. */
 const MIN_REBOOK_MS = 30_000;
 
@@ -502,9 +504,10 @@ let backstop: ReturnType<typeof setInterval> | null = null;
 type Slot = { at: number; timer: ReturnType<typeof setTimeout> } | null;
 let drainSlot: Slot = null;
 let pendingSlot: Slot = null;
-/** When the orphan sweep last ran, so it can be rate-limited to
- *  `BLOB_GC_INTERVAL_MS`. Epoch ms; 0 = never. */
-let lastOrphanSweep = 0;
+/** The orphan sweep's run record (`job_runs`): paced by its LAST run, across
+ *  restarts. Kept in memory before, from start, so a server restarted more
+ *  often than the interval never swept. */
+export const ORPHAN_SWEEP_JOB = "blob-orphan-sweep";
 
 function book(slot: Slot, ms: number, run: () => Promise<void>, set: (s: Slot) => void): void {
   const at = Date.now() + Math.max(0, ms);
@@ -613,7 +616,11 @@ export function blobGcDueIn(): { drain: number | null; pending: number | null } 
  * one never blocks the others across instances, and a failure in one is logged
  * rather than skipping the rest.
  */
-export async function runBlobGcTick(pool: pg.Pool = defaultPool): Promise<void> {
+export async function runBlobGcTick(
+  pool: pg.Pool = defaultPool,
+  /** Tests only: the orphan sweep to run. */
+  sweepOrphans: (pool: pg.Pool) => Promise<number> = sweepOrphansOnce,
+): Promise<void> {
   await sweepPendingOnce(pool)
     .then((n) => n > 0 && console.log(`[blob-gc] swept ${n} abandoned pending upload(s).`))
     .catch((err) => console.error("[blob-gc] pending sweep failed:", err));
@@ -623,26 +630,32 @@ export async function runBlobGcTick(pool: pg.Pool = defaultPool): Promise<void> 
     .catch((err) => console.error("[blob-gc] deletion queue drain failed:", err));
 
   if (!BLOB_GC_ENABLED) return;
-  const now = Date.now();
-  if (now - lastOrphanSweep < BLOB_GC_INTERVAL_MS - 60_000) return;
-  lastOrphanSweep = now;
-  await sweepOrphansOnce(pool)
+  const claimed = await claimJobRun(ORPHAN_SWEEP_JOB, BLOB_GC_INTERVAL_MS - 60_000, pool).catch((err) => {
+    console.error("[blob-gc] orphan sweep schedule failed:", (err as Error).message);
+    return false as const;
+  });
+  if (claimed === false) return;
+  await sweepOrphans(pool)
     .then((n) => {
       if (n <= 0) return;
       console.log(`[blob-gc] collected ${n} unreferenced attachment(s).`);
       // Their objects were queued: drain them now rather than at the next backstop.
       blobsDeleted();
     })
-    .catch((err) => console.error("[blob-gc] orphan sweep failed:", err));
+    .catch(async (err) => {
+      console.error("[blob-gc] orphan sweep failed:", err);
+      // Give the run back: the next backstop tries again, not a whole interval later.
+      // The backstop is its pace, so it is due at once: the next tick runs it.
+      await releaseJobRun(ORPHAN_SWEEP_JOB, BLOB_GC_INTERVAL_MS - 60_000, 0, pool).catch(() => {});
+    });
 }
 
 /** Start the lifecycle sweeps. Idempotent; a second call is a no-op. */
 export function startBlobGc(pool: pg.Pool = defaultPool, opts: { firstMs?: number } = {}): void {
   if (gcPool) return;
   gcPool = pool;
-  // The first orphan sweep waits a full interval rather than running at boot:
-  // a process that is restarting in a crash loop must not sweep on every start.
-  lastOrphanSweep = Date.now();
+  // The orphan sweep never runs at start: only from the backstop, and only
+  // once its last run (here or before a restart) is an interval old.
   // Work left from before the restart (a queue a crash interrupted, uploads
   // abandoned meanwhile) is looked at once; each look books its own follow-up.
   bookDrain(opts.firstMs ?? BLOB_GC_FIRST_MS);

@@ -42,25 +42,32 @@ button {
   cursor: pointer;
 }
 
-/* Subtle, thin scrollbars that match the surfaces */
+/* Subtle, thin scrollbars that match the surfaces: a faint 4px thumb that
+   darkens a little under the pointer, on a lane that takes 8px. */
 * {
   scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) transparent;
+  scrollbar-color: color-mix(in srgb, var(--text-primary) 14%, transparent) transparent;
 }
 *::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
 }
 *::-webkit-scrollbar-thumb {
-  background: var(--border-strong);
-  border: 3px solid transparent;
+  background: color-mix(in srgb, var(--text-primary) 13%, transparent);
+  border: 2px solid transparent;
   background-clip: padding-box;
   border-radius: var(--radius-pill);
 }
 *::-webkit-scrollbar-thumb:hover {
-  background: var(--text-tertiary);
-  border: 3px solid transparent;
+  background: color-mix(in srgb, var(--text-primary) 28%, transparent);
+  border: 2px solid transparent;
   background-clip: padding-box;
+}
+*::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 .booting {
@@ -6612,6 +6619,108 @@ button.secondary:disabled {
     border-color var(--t-fast) var(--ease),
     box-shadow var(--t-fast) var(--ease);
 }
+/* Account Settings → Profile: the same small red button, not a full-width bar. */
+.delete-account-btn {
+  align-self: flex-start;
+}
+.vault-local-only-action:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+/* Transfer ownership (#452): pick the new owner from the people in the vault. */
+.transfer-people {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 264px;
+  overflow-y: auto;
+  margin: 0 0 var(--sp-3);
+  padding: 2px 10px 2px 2px; /* room for the scrollbar beside the rows */
+}
+.transfer-search {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0 0 var(--sp-2);
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--fs-sm);
+}
+.transfer-search:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: var(--focus-ring);
+}
+.transfer-none {
+  margin: var(--sp-3) 12px;
+  font-size: var(--fs-sm);
+}
+.transfer-person {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.transfer-person:hover {
+  background: var(--rd-fill, var(--accent-soft));
+}
+.transfer-person:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.transfer-person.is-picked {
+  background: var(--rd-fill, var(--accent-soft));
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.transfer-person .avatar {
+  width: 32px;
+  height: 32px;
+  flex: none;
+}
+.transfer-person-names {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.transfer-person-names > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.transfer-person-name {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.transfer-person-email {
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+}
+.transfer-person-check {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 999px;
+  border: 1.5px solid var(--border-strong);
+  color: #fff;
+}
+.transfer-person.is-picked .transfer-person-check {
+  background: var(--accent);
+  border-color: var(--accent);
+}
 .vault-local-only-action:hover {
   background: var(--danger-soft);
   border-color: var(--danger);
@@ -11660,6 +11769,71 @@ body.access-board-grabbing * {
 .profile-row-control > input {
   width: 100%;
 }
+/* "Your computers": a quiet list, one computer per row. */
+.computers-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 10px);
+  overflow: hidden;
+}
+.computers-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: 10px 12px;
+}
+.computers-item + .computers-item {
+  border-top: 1px solid var(--border);
+}
+.computers-icon {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--text-secondary);
+}
+.computers-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.computers-name {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.computers-meta {
+  font-size: var(--fs-xs);
+  color: var(--text-tertiary);
+}
+.computers-tag {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  padding: 3px 7px;
+  border-radius: 999px;
+}
+.computers-tag-this {
+  background: var(--access-edit-bg);
+  color: var(--access-edit-fg);
+}
+.computers-tag-new {
+  background: var(--access-view-bg);
+  color: var(--access-view-fg);
+}
+.computers-signout {
+  flex: none;
+}
 .profile-photo-control {
   flex-direction: row;
   align-items: center;
@@ -12193,24 +12367,42 @@ button.group-chip-name:hover { text-decoration: underline; }
 .members-access-switch-btn.is-active { color: var(--accent); background: var(--accent-soft); font-weight: 500; }
 .members-access-switch-count { font-size: var(--fs-xs); color: var(--text-tertiary); }
 .members-access-switch-btn.is-active .members-access-switch-count { color: inherit; opacity: .75; }
-/* Access groups' quiet "New" chip (lib/groupsNewChip.ts): the Agent Skills
-   row's tag (SkillsShortcut.css), Baalda's logo green with one slow light
-   sweep through the letters and no sparkles, so it invites rather than
-   shouts. Reduced motion: the flat tag. */
+/* The Access groups tab's "New" badge: pinned to the tab's top-right corner,
+   outside the flow, so the tab's label never moves. A light sweep runs
+   through the letters and two small sparkles twinkle beside it. Reduced
+   motion: the flat badge. */
+.members-access-switch { overflow: visible; }
+.members-access-switch-btn { position: relative; }
 .members-access-new {
-  flex: none;
+  position: absolute;
+  top: -9px;
+  right: -4px;
+  z-index: 2;
   display: inline-flex;
   align-items: center;
   height: 16px;
   padding: 1px 6px 0;
   border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--brand-green) 40%, transparent);
-  background: color-mix(in srgb, var(--brand-green) 14%, transparent);
+  background: color-mix(in srgb, var(--brand-green) 14%, var(--bg-surface));
   font-size: 10px;
   font-weight: 600;
   line-height: 13px;
   letter-spacing: 0.02em;
+  pointer-events: none;
+  animation: members-access-new-glow 2.4s ease-in-out infinite;
 }
+.members-access-new::before,
+.members-access-new::after {
+  content: "✦";
+  position: absolute;
+  color: var(--brand-green-bright);
+  line-height: 1;
+  opacity: 0;
+  animation: members-access-new-twinkle 2.4s ease-in-out infinite;
+}
+.members-access-new::before { top: -7px; left: -6px; font-size: 9px; }
+.members-access-new::after { bottom: -5px; right: -7px; font-size: 7px; animation-delay: 1.2s; }
 .members-access-new-text {
   color: var(--access-edit-fg);
   background: linear-gradient(
@@ -12225,13 +12417,25 @@ button.group-chip-name:hover { text-decoration: underline; }
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
-  animation: members-access-new-sweep 4s ease-in-out infinite;
+  animation: members-access-new-sweep 2.4s ease-in-out infinite;
 }
 @keyframes members-access-new-sweep {
   0% { background-position: 100% 0; }
   55%, 100% { background-position: 0% 0; }
 }
+@keyframes members-access-new-twinkle {
+  0%, 100% { opacity: 0; transform: scale(0.4) rotate(0deg); }
+  30% { opacity: 1; transform: scale(1) rotate(25deg); }
+  60% { opacity: 0; transform: scale(0.6) rotate(45deg); }
+}
+@keyframes members-access-new-glow {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--brand-green) 0%, transparent); }
+  40% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand-green) 18%, transparent); }
+}
 @media (prefers-reduced-motion: reduce) {
+  .members-access-new { animation: none; }
+  .members-access-new::before,
+  .members-access-new::after { display: none; }
   .members-access-new-text {
     animation: none;
     background: none;

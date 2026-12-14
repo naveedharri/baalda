@@ -9,6 +9,7 @@
 // so it moved out here unchanged. `isDangerousUrl` stays in `urlSafety.ts`,
 // shared with the mermaid sanitizer.
 
+import { linkAction } from "./linkTarget";
 import { isDangerousUrl } from "./urlSafety";
 
 /** Turns an image `src` into a webview-loadable URL (see CreateEditorOptions). */
@@ -102,7 +103,9 @@ export function renderEmbeddedHtml(
       const href = el.getAttribute("href") ?? el.getAttribute("xlink:href") ?? "";
       el.removeAttribute("href");
       el.removeAttribute("xlink:href");
-      if (/^(https?:|mailto:)/i.test(href)) {
+      // A web address or a note link stays followable (lib/editor/linkTarget.ts
+      // decides again on click); `javascript:`, `file:` and the like go inert.
+      if (linkAction(href).kind !== "none") {
         el.setAttribute("data-href", href);
         el.classList.add("cm-md-link");
       }

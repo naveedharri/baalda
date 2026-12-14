@@ -22,7 +22,8 @@ import {
 } from "./sync/member-events.js";
 import { publishUserEvent, setUserEventPublisher } from "./sync/user-events.js";
 import { setMessagesPublisher } from "./messages/events.js";
-import { backfillIndex, setLiveDocLookup } from "./index/indexer.js";
+import { flushIndexQueue, indexOrphanedMarks, setLiveDocLookup } from "./index/indexer.js";
+import { runShutdown } from "./shutdown.js";
 import { startBlobGc, stopBlobGc } from "./blobs/gc.js";
 import { startTrashPurge, stopTrashPurge } from "./trash/scheduler.js";
 import { startKeyRecovery, stopKeyRecovery } from "./crypto/key-recovery.js";
@@ -92,6 +93,18 @@ function installProcessGuards(): void {
     console.error("[process] uncaught exception (keeping the process alive):", err);
   });
 }
+
+/**
+ * How long a clean stop may take before the process exits anyway. Below the
+ * platform's grace period (`drainingSeconds`, app/.railway/railway.ts).
+ */
+const SHUTDOWN_DEADLINE_MS = 25_000;
+/** After the old process's grace period (`drainingSeconds`), with room to spare. */
+const ORPHAN_MARKS_DELAY_MS = 90_000;
+const ORPHAN_MARKS_EVERY_MS = 60 * 60_000;
+const ORPHAN_MARKS_MIN_AGE_MS = 10 * 60_000;
+/** The open documents get this long to close; then the search rows and versions are written regardless. */
+const SHUTDOWN_DOCUMENTS_MS = 10_000;
 
 async function main() {
   installProcessGuards();
@@ -250,6 +263,24 @@ async function main() {
   // The indexer reads a loaded doc's text from memory rather than reloading it
   // from Postgres after every debounced edit burst.
   setLiveDocLookup((vaultId, docId) => sync.hocuspocus.documents.get(formatDocName(vaultId, docId)));
+  // Re-indexes a stopped process had scheduled but not run: only their marks
+  // are read, once, after the old process has had its grace period.
+  const startedAt = performance.now();
+  const orphanMarksTimer = setTimeout(() => {
+    indexOrphanedMarks(performance.now() - startedAt, undefined, { pauseMs: 200 })
+      .then((n) => n > 0 && console.log(`[indexer] indexed ${n} note(s) a restart had left waiting.`))
+      .catch((err) => console.error("[indexer] restart re-index failed:", err));
+  }, ORPHAN_MARKS_DELAY_MS);
+  orphanMarksTimer.unref?.();
+  // And hourly after that: a mark an overlapping old process wrote and never
+  // got to (it was killed) would otherwise wait for the next restart. Marks
+  // younger than ten minutes may still belong to a live timer here.
+  const orphanMarksEvery = setInterval(() => {
+    indexOrphanedMarks(ORPHAN_MARKS_MIN_AGE_MS, undefined, { pauseMs: 200 })
+      .then((n) => n > 0 && console.log(`[indexer] indexed ${n} note(s) a stopped process had left waiting.`))
+      .catch((err) => console.error("[indexer] waiting re-index failed:", err));
+  }, ORPHAN_MARKS_EVERY_MS);
+  orphanMarksEvery.unref?.();
 
   // Both structural and ACL changes drop this instance's display-only readable
   // sets for the vault first (#261, `permissions/readable-cache.ts`).
@@ -451,11 +482,6 @@ async function main() {
   if (releaseWatch) setReleaseAvailability((min) => releaseWatch.buildsAvailableAtLeast(min));
   setActiveReleaseWatch(releaseWatch);
 
-  // Index any pre-existing notes missing from note_index (best-effort, async).
-  backfillIndex()
-    .then((n) => n > 0 && console.log(`Indexer: backfilled ${n} note(s).`))
-    .catch((err) => console.error("Indexer backfill failed:", err));
-
   // Attachment lifecycle. Three sweeps, run after the deletes and uploads that
   // call for them (plus once after start and a 6 h backstop), each serialized
   // across instances by its own advisory lock:
@@ -492,25 +518,52 @@ async function main() {
   // configured) and one Activity notice per invitation that expired (#268).
   startInvitationSweep();
 
+  // A clean stop writes what lives only in memory, in this order, within
+  // SHUTDOWN_DEADLINE_MS (the platform's grace period, `drainingSeconds` in
+  // app/.railway/railway.ts, is longer): no new work; the open documents
+  // stored; their search rows (the index reads what was just stored); the
+  // edit-time stamps and versions they owe. Whatever the deadline cuts off is
+  // already written down (`index_pending` edit marks, `purge_after`,
+  // `blob_deletions`) and is picked up by the next process.
+  let stopping = false;
   const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
     console.log("Shutting down…");
-    // First, while the pool is certainly still there: a close below that
-    // hangs or throws must not cost the gathered MCP usage counts.
-    await flushMcpTokenUsage().catch(() => {});
-    versionCapture?.stop();
-    stopBlobGc();
-    stopTrashPurge();
-    stopKeyRecovery();
-    stopServerKeys();
-    stopCryptoBackfill();
-    stopLapseScheduler();
-    stopInvitationSweep();
-    syncWss.close();
-    releaseWatch?.stop();
-    vaultWss.close();
-    await pubsub.close();
-    await sync.destroy();
-    await flushMcpTokenUsage().catch(() => {});
+    clearTimeout(orphanMarksTimer);
+    const outcome = await runShutdown(
+      [
+        {
+          // First: take no new work while the rest is written.
+          name: "stop timers",
+          run: () => {
+            stopBlobGc();
+            stopTrashPurge();
+            stopKeyRecovery();
+            stopServerKeys();
+            stopCryptoBackfill();
+            stopLapseScheduler();
+            stopInvitationSweep();
+            clearTimeout(orphanMarksTimer);
+            clearInterval(orphanMarksEvery);
+            releaseWatch?.stop();
+            syncWss.close();
+            vaultWss.close();
+            httpServer.close();
+          },
+        },
+        { name: "mcp usage", run: () => flushMcpTokenUsage() },
+        // A document that never unloads must not hold up the search rows.
+        { name: "documents", run: () => sync.destroy(), limitMs: SHUTDOWN_DOCUMENTS_MS },
+        { name: "search rows", run: () => flushIndexQueue() },
+        { name: "versions", run: () => versionCapture?.drain() },
+        { name: "version timers", run: () => versionCapture?.stop() },
+        { name: "mcp usage", run: () => flushMcpTokenUsage() },
+        { name: "pubsub", run: () => pubsub.close() },
+      ],
+      SHUTDOWN_DEADLINE_MS,
+    );
+    if (outcome === "deadline") console.error(`[shutdown] not done after ${SHUTDOWN_DEADLINE_MS} ms, exiting`);
     process.exit(0);
   };
   process.on("SIGINT", shutdown);

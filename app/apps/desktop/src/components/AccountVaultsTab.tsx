@@ -13,7 +13,7 @@ import { folderErrorText } from "../lib/vault/folderErrors";
 import { authManager } from "../lib/auth/authManager";
 import { classifyLimitError, type LimitKind, limitFromError } from "../lib/billing";
 import * as ipc from "../lib/ipc";
-import { readOrgVaults, useStore } from "../store";
+import { readOrgVaults, requestTurnOnSyncAfterAuth, useStore } from "../store";
 import { AsyncButton } from "./AsyncButton";
 import { InvitationRows, useFreshInvitations } from "./InvitationRows";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -35,14 +35,21 @@ import {
   vaultSlugLabel,
   visibleSyncedVaults,
   type VaultsScope,
+  foldVaultCards,
+  SHARED_VAULT_ROWS,
+  vaultColumns,
+  vaultSections,
 } from "../lib/accountVaultsView";
 import { LimitNudge } from "./LimitNudge";
 import { UpgradeDialog } from "./UpgradeDialog";
 import { useLocalFolderClasses, useLocalVaults, useRecentVaults } from "./useVaultLists";
 import { visibleFolders } from "../lib/vault/vaultList";
 import { formatDate, UnsyncConfirmDialog } from "./VaultSettingsDialog";
-import { AccountVaultPage } from "./AccountVaultPage";
+import { AccountVaultPage, LocalVaultPage } from "./AccountVaultPage";
+import { TransferOwnershipDialog, useTransferFeature } from "./GiveVault";
+import { SettingsFoot } from "./SettingsTip";
 import {
+  localVaultPageDetails,
   vaultPageDetails,
   vaultPagePlanLine,
   vaultPageRole,
@@ -56,7 +63,7 @@ import {
  * switching swaps the sidebar to that vault's folder and repoints the
  * stable `current` symlink external tools point at.
  */
-export function AccountVaultsTab() {
+export function AccountVaultsTab({ onRequestSignIn }: { onRequestSignIn?: () => void } = {}) {
   const session = useStore((s) => s.session);
   // Pending invitations get their own section above the synced list, with the
   // account menu's rows; showing them here marks them seen, like the menu.
@@ -118,17 +125,35 @@ export function AccountVaultsTab() {
   // A vault the user is about to make LOCAL ONLY. Always the full dialog: the
   // counts, the teammates who lose access and the type-the-name gate have
   // nowhere to live in a two-click row.
+  const transferOn = useTransferFeature();
+  const [transferFor, setTransferFor] = useState<{ orgId: string; name: string } | null>(null);
   const [confirmUnsync, setConfirmUnsync] = useState<{ orgId: string; name: string } | null>(
     null,
   );
   const [actionError, setActionError] = useState<string | null>(null);
   // The vault whose page is open (a card was clicked); null = the list.
   const [pageOrgId, setPageOrgId] = useState<string | null>(null);
+  // The local vault whose page is open (its card was clicked); null = the list.
+  const [pagePath, setPagePath] = useState<string | null>(null);
   const [vaultQuery, setVaultQuery] = useState("");
   // All / Synced / Local: which sections the page shows.
   const [scope, setScope] = useState<VaultsScope>("all");
   // Synced cards past the six opened last are folded behind "Show all".
   const [showAll, setShowAll] = useState(false);
+  // Local cards past two rows, when both kinds share the page.
+  const [showAllLocal, setShowAllLocal] = useState(false);
+  // Cards per row, from the page's width (its CSS columns follow the same).
+  const [pageEl, setPageEl] = useState<HTMLDivElement | null>(null);
+  const [columns, setColumns] = useState(4);
+  useEffect(() => {
+    if (!pageEl || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width;
+      if (w) setColumns(vaultColumns(w));
+    });
+    ro.observe(pageEl);
+    return () => ro.disconnect();
+  }, [pageEl]);
   // Free-plan vault-cap hit while creating — shows an upgrade nudge instead.
   const [limitNudge, setLimitNudge] = useState<{ kind: LimitKind; limit: number | null } | null>(
     null,
@@ -493,7 +518,7 @@ export function AccountVaultsTab() {
     {
       key: "remove",
       label: "Remove from device",
-      title: "Stop syncing this vault here; server data is kept",
+      title: "Take it off this computer. Nothing changes for others.",
       onSelect: () => removeLocal(o.id),
     },
     // Only the open synced vault, and only while its folder is
@@ -502,7 +527,7 @@ export function AccountVaultsTab() {
       ? [{
           key: "reset",
           label: "Reset local copy",
-          title: "Delete this device's copy of the vault and download a fresh one",
+          title: "Download a fresh copy to this computer. Nothing changes for others.",
           onSelect: reset.start,
         }]
       : []),
@@ -512,7 +537,7 @@ export function AccountVaultsTab() {
           label: "Leave vault",
           danger: true,
           separated: true,
-          title: "Leave this vault. You lose access and it is removed from this device",
+          title: "You lose access, and it's taken off this computer.",
           onSelect: () => {
             setActionError(null);
             setConfirmLeave({ orgId: o.id, name: o.name });
@@ -522,14 +547,23 @@ export function AccountVaultsTab() {
     // Same owner heuristic as Delete: on the active row we know
     // the caller's role, elsewhere we don't, so we offer it and
     // let the server's 403 `owner_only` settle it.
+    ...(canDelete(o.id) && transferOn
+      ? [{
+          key: "transfer",
+          label: "Transfer ownership",
+          separated: !canLeave(o.id),
+          title: "Make someone else the owner. You stay as an admin.",
+          onSelect: () => setTransferFor({ orgId: o.id, name: o.name }),
+        }]
+      : []),
     ...(canDelete(o.id)
       ? [
           {
             key: "unsync",
             label: "Make local only",
             danger: true,
-            separated: !canLeave(o.id),
-            title: "Delete this vault from the server and keep its files on this device",
+            separated: !canLeave(o.id) && !transferOn,
+            title: "Stop syncing. The files stay on this computer; others lose access.",
             onSelect: () => {
               setActionError(null);
               setConfirmUnsync({ orgId: o.id, name: o.name });
@@ -539,7 +573,7 @@ export function AccountVaultsTab() {
             key: "delete",
             label: "Delete vault",
             danger: true,
-            title: "Permanently delete this vault and all its notes for everyone",
+            title: "Delete it for everyone. This can't be undone.",
             onSelect: () => askDelete(o.id, o.name),
           },
         ]
@@ -572,15 +606,27 @@ export function AccountVaultsTab() {
   const syncedOrdered = orderSyncedVaults(organizations, { openOrgId, openedAtByOrg });
   // Choosing Synced asks for the synced list, so it shows whole; only All
   // folds it to the ones opened last.
+  const sections = vaultSections(scope, !!session, organizations.length, localsOrdered.length);
+  const showSynced = sections.synced;
+  const showLocal = sections.local;
+  // Both kinds on the page: each shows two rows, the rest behind its own
+  // Show all. One kind alone keeps the longer synced fold, locals unfolded.
+  const sharedLimit = SHARED_VAULT_ROWS * columns;
+  const bothShown = showSynced && showLocal;
+  const syncedLimit = bothShown ? sharedLimit : RECENT_VAULT_CARDS;
   const listAll = showAll || scope === "synced";
   const { shown: syncedShown, hidden: syncedHidden } = visibleSyncedVaults(syncedOrdered, {
     query: vaultQuery,
     showAll: listAll,
+    limit: syncedLimit,
   });
   const localsMatching = localsOrdered.filter((r) => matchesVaultQuery(r.name ?? r.path, vaultQuery));
+  const { shown: localCards, hidden: localsHidden } = foldVaultCards(localsMatching, {
+    query: vaultQuery,
+    showAll: showAllLocal || !bothShown,
+    limit: sharedLimit,
+  });
   const totalVaults = (session ? organizations.length : 0) + localsOrdered.length;
-  const showSynced = !!session && scope !== "local";
-  const showLocal = !session || scope !== "synced";
 
   // What the server told us about each vault: the caller's role and its owner.
   // The open vault's member list wins; otherwise the billing listing (absent
@@ -704,6 +750,66 @@ export function AccountVaultsTab() {
     );
   };
 
+  // The open local vault page, while its folder is still in the list.
+  const pageLocal = pagePath ? localsOrdered.find((r) => r.path === pagePath) ?? null : null;
+  const turningOnSync = useStore((s) => s.turningOnSync);
+  const renderLocalPage = (r: (typeof localsOrdered)[number]) => {
+    const isCurrent = !syncEnabled && vault?.path === r.path;
+    const missing = isCurrent && rootMissing;
+    const labels = localCardLabels(r);
+    return (
+      <LocalVaultPage
+        name={labels.name}
+        letter={labels.letter}
+        path={r.path}
+        shortPath={shortFolderPath(r.path)}
+        isCurrent={isCurrent}
+        busy={busy}
+        signedIn={!!session}
+        turningOnSync={turningOnSync}
+        details={localVaultPageDetails({ path: r.path, openedAt: r.openedAt, formatDate })}
+        actions={localActions(r.path, r.name ?? r.path)}
+        folderMissing={
+          missing ? (
+            <VaultFolderMissingRowActions
+              synced={false}
+              busy={busy}
+              onRestore={recover(() => useStore.getState().restoreVaultFolder())}
+              onLocate={recover(() => useStore.getState().locateVaultFolder())}
+            />
+          ) : null
+        }
+        openFolderLabel={ipc.openVaultLabel()}
+        onSwitch={() => switchToLocal(r.path)}
+        onOpenFolder={() => ipc.openInFileManager(r.path)}
+        onTurnOnSync={async () => {
+          // Sync turns on for the open folder, so switch to it first.
+          if (!isCurrent) {
+            await switchToLocal(r.path);
+            if (useStore.getState().vault?.path !== r.path) return;
+          }
+          if (!session) {
+            // Signed out: the sign-in window opens right here, and sync turns
+            // on for this (now open) folder as soon as the account is loaded.
+            if (!onRequestSignIn) return;
+            requestTurnOnSyncAfterAuth(true, r.path);
+            onRequestSignIn();
+            return;
+          }
+          const ok = await useStore.getState().turnOnSyncNow();
+          if (!ok) return;
+          // It is a synced vault now: show its page instead.
+          setBound(readOrgVaults());
+          setLocalsNonce((n) => n + 1);
+          setPagePath(null);
+          const orgId = useStore.getState().session?.activeOrganizationId ?? null;
+          if (orgId) setPageOrgId(orgId);
+        }}
+        onBack={() => setPagePath(null)}
+      />
+    );
+  };
+
   const headerActions = (
     <span className="account-vaults-head-actions">
       {!creating && !joining && (
@@ -800,8 +906,14 @@ export function AccountVaultsTab() {
           {renderPage(pageOrg)}
           {actionError && !errorInDialog && <div className="auth-error">{actionError}</div>}
         </>
+      ) : pageLocal ? (
+        <>
+          <h2 className="settings-section-title">Vaults</h2>
+          {renderLocalPage(pageLocal)}
+          {actionError && !errorInDialog && <div className="auth-error">{actionError}</div>}
+        </>
       ) : (
-        <div className="vaults-page">
+        <div className="vaults-page" ref={setPageEl}>
           <div className="vaults-page-head">
             <div className="vaults-page-title">
               <h2 className="settings-section-title">Vaults</h2>
@@ -942,7 +1054,7 @@ export function AccountVaultsTab() {
                   })}
                 </div>
               )}
-              {(syncedHidden > 0 || (showAll && scope === "all" && !vaultQuery.trim() && organizations.length > RECENT_VAULT_CARDS)) && (
+              {(syncedHidden > 0 || (showAll && scope === "all" && !vaultQuery.trim() && organizations.length > syncedLimit)) && (
                 <button type="button" className="link-btn vaults-show-all" onClick={() => setShowAll((v) => !v)}>
                   {showAll ? "Show fewer" : `Show all ${organizations.length} synced vaults`}
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={showAll ? "is-up" : undefined}>
@@ -975,7 +1087,7 @@ export function AccountVaultsTab() {
                 </p>
               ) : (
                 <div className="vaults-cards">
-                  {localsMatching.map((r) => {
+                  {localCards.map((r) => {
                     const isCurrent = !syncEnabled && vault?.path === r.path;
                     const missing = isCurrent && rootMissing;
                     const labels = localCardLabels(r);
@@ -985,7 +1097,8 @@ export function AccountVaultsTab() {
                         ? { text: CARD_FOLDER_MISSING, tone: "danger" as const }
                         : { text: shortFolderPath(r.path) },
                     ];
-                    const open = () => (isCurrent ? undefined : switchToLocal(r.path));
+                    // Like a synced card: the card opens its page, Switch switches.
+                    const open = () => setPagePath(r.path);
                     return (
                       <div
                         key={r.path}
@@ -1044,12 +1157,21 @@ export function AccountVaultsTab() {
                   })}
                 </div>
               )}
+              {bothShown && (localsHidden > 0 || (showAllLocal && !vaultQuery.trim() && localsMatching.length > sharedLimit)) && (
+                <button type="button" className="link-btn vaults-show-all" onClick={() => setShowAllLocal((v) => !v)}>
+                  {showAllLocal ? "Show fewer" : `Show all ${localsOrdered.length} local vaults`}
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={showAllLocal ? "is-up" : undefined}>
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
+                </button>
+              )}
             </section>
           )}
 
           {actionError && !errorInDialog && <div className="auth-error">{actionError}</div>}
 
           {session && (
+            <SettingsFoot>
             <div className="vaults-root">
               <span className="vaults-root-label">New vaults are created in</span>
               <span
@@ -1075,6 +1197,7 @@ export function AccountVaultsTab() {
               )}
               {rootError && <span className="error">{rootError}</span>}
             </div>
+            </SettingsFoot>
           )}
         </div>
       )}
@@ -1110,6 +1233,9 @@ export function AccountVaultsTab() {
         </ConfirmDialog>
       )}
 
+      {transferFor && (
+        <TransferOwnershipDialog orgId={transferFor.orgId} vaultName={transferFor.name} onClose={() => setTransferFor(null)} />
+      )}
       {confirmUnsync && (
         <UnsyncConfirmDialog
           orgId={confirmUnsync.orgId}

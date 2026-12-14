@@ -10,6 +10,7 @@ import { toast } from "../lib/toast";
 import { copySensitiveText, SENSITIVE_COPIED_MESSAGE } from "../lib/clipboard";
 import { useStore } from "../store";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { AsyncButton } from "./AsyncButton";
 import { BusyButton } from "./skills/parts";
 import { ToolLogo } from "./skills/ToolLogos";
 import "./skills/skills.css";
@@ -173,7 +174,12 @@ export function McpTab({ onAddAgent, manager = true }: { onAddAgent?: () => void
         {loading ? (
           <div className="mcp-empty">Loading…</div>
         ) : tokens.length === 0 ? (
-          <div className="mcp-empty">No tokens yet.</div>
+          <div className="mcp-empty mcp-empty-start">
+            <span>No tokens yet. Make one to connect an AI app to this vault.</span>
+            <button type="button" className="primary members-invite-btn" onClick={() => setCreating(true)}>
+              Connect an AI app
+            </button>
+          </div>
         ) : (
           <ul className="mcp-conn-list">
             {tokens.map((t) => {
@@ -238,7 +244,10 @@ export function McpTab({ onAddAgent, manager = true }: { onAddAgent?: () => void
                     </div>
                   </div>
                   {open && (
-                    <McpToolGroups tools={shownTools} />
+                    <>
+                      <TokenCopy row={t} fetchToken={() => authManager.api.getMcpTokenSecret(t.id)} />
+                      <McpToolGroups tools={shownTools} />
+                    </>
                   )}
                 </li>
               );
@@ -312,6 +321,7 @@ export function NewMcpTokenDialog({
   onClose,
   mint,
   text,
+  preMinted,
 }: {
   mcpUrl: string;
   onCreated: (row: McpTokenRow) => void;
@@ -321,6 +331,9 @@ export function NewMcpTokenDialog({
   mint?: (name: string) => Promise<McpTokenRow & { token: string }>;
   /** Wording for an agent's key; default: the caller's own token. */
   text?: { title: string; done: string; intro: string; placeholder: string; create: string; fallbackName: string };
+  /** A token already made (an agent's first one, made as it is added): open
+   *  straight on the copy step. */
+  preMinted?: { name: string; token: string; copyable?: boolean };
 }) {
   const words = text ?? {
     title: "New access token",
@@ -332,7 +345,7 @@ export function NewMcpTokenDialog({
   };
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [created, setCreated] = useState<{ name: string; token: string } | null>(null);
+  const [created, setCreated] = useState<{ name: string; token: string; copyable?: boolean } | null>(preMinted ?? null);
   const [client, setClient] = useState<Client>("claude");
   const createRef = useRef<HTMLButtonElement | null>(null);
 
@@ -355,7 +368,7 @@ export function NewMcpTokenDialog({
         ? await mint(name.trim() || words.fallbackName)
         : await authManager.api.createMcpToken(name.trim() || words.fallbackName, syncManager.registry.vaultId);
       const { token, ...row } = minted;
-      setCreated({ name: minted.name, token });
+      setCreated({ name: minted.name, token, copyable: minted.copyable });
       onCreated(row);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
@@ -428,7 +441,7 @@ export function NewMcpTokenDialog({
         ) : (
           <>
             <p className="skills-form-intro">
-              Copy your token now. It won't be shown again.
+              {created.copyable ? "Copy your token. You can copy it again later from the token list." : "Copy your token now. It won't be shown again."}
             </p>
             <CopyField value={created.token} label="token" wrap />
 
@@ -531,6 +544,43 @@ function CopyButton({ value, label, sensitive = false }: { value: string; label:
 
 /** A monospace value with its copy button inside the field; one line unless `wrap`.
  *  `sensitive`: a secret, cleared from the clipboard 60 s after copying. */
+/**
+ * Inside an opened token row: copy the token again. Hidden until copied; the
+ * token is fetched only when the button is pressed. A token made before
+ * tokens were kept says so instead.
+ */
+export function TokenCopy({ row, fetchToken }: { row: McpTokenRow; fetchToken: () => Promise<string> }) {
+  const [copied, setCopied] = useState(false);
+  if (row.copyable === undefined) return null;
+  if (!row.copyable) {
+    return (
+      <div className="mcp-token-copy is-off">
+        This token can't be shown again. If you need it, revoke it and make a new one.
+      </div>
+    );
+  }
+  const copy = async () => {
+    try {
+      const token = await fetchToken();
+      if (!(await copySensitiveText(token))) return;
+      toast(SENSITIVE_COPIED_MESSAGE);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch (e) {
+      toast(`Couldn't copy the token: ${e instanceof Error ? e.message : String(e)}`, "error");
+    }
+  };
+  return (
+    <div className="mcp-token-copy">
+      <span className="mcp-token-copy-label">Token</span>
+      <code className="mcp-token-copy-value">{row.tokenPrefix.replace(/…$/, "")}••••••••••••</code>
+      <AsyncButton className="ghost-pill mcp-token-copy-btn" onClick={copy}>
+        {copied ? "Copied" : "Copy"}
+      </AsyncButton>
+    </div>
+  );
+}
+
 export function CopyField({
   value,
   label,

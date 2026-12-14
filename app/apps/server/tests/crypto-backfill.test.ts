@@ -465,10 +465,52 @@ describe("per-vault upkeep schedule (no global timer)", () => {
     const c = await keyVault(vaultId, false);
     expect(upkeepDueIn(vaultId)).toBeNull();
     vaultKeyCache.acquire(vaultId, c.key, 1);
-    // Listeners hear about the key a moment later (a microtask).
-    await new Promise((r) => setTimeout(r, 0));
-    expect(near(upkeepDueIn(vaultId), MAINTAIN_FIRST_MS)).toBe(true);
+    // Booked once the vault's last idle run is read (none here).
+    await vi.waitFor(() => expect(near(upkeepDueIn(vaultId), MAINTAIN_FIRST_MS)).toBe(true), { timeout: 5_000, interval: 10 });
     await upkeepIdle();
+  });
+
+  it("a restart remembers a run that found nothing: the reconnects after it book no extra run", async () => {
+    const { vaultId } = await plaintextVault(1);
+    const c = await keyQuietly(vaultId);
+    scheduleVaultUpkeep(vaultId, 0);
+    await vi.waitFor(() => expect(near(upkeepDueIn(vaultId), MAINTAIN_IDLE_MS)).toBe(true), { timeout: 30_000, interval: 50 });
+    await upkeepIdle();
+    await vi.waitFor(async () => {
+      const { rows } = await pool.query("SELECT upkeep_idle_at FROM vault_crypto_state WHERE vault_id = $1", [vaultId]);
+      expect(rows[0].upkeep_idle_at).not.toBeNull();
+    });
+    // The process stops (every booking and in-memory time gone) and starts again.
+    stopCryptoBackfill();
+    vaultKeyCache.clear();
+    startCryptoBackfill();
+    expect(upkeepDueIn(vaultId)).toBeNull();
+    vaultKeyCache.acquire(vaultId, c.key, 1);
+    await vi.waitFor(() => expect(upkeepDueIn(vaultId)).not.toBeNull(), { timeout: 5_000, interval: 10 });
+    expect(upkeepDueIn(vaultId)!).toBeGreaterThan(MAINTAIN_IDLE_MS - 60_000);
+  });
+
+  it("a vault whose sealing makes no progress backs off instead of coming back every 30 s", async () => {
+    const { vaultId } = await plaintextVault(2);
+    await keyQuietly(vaultId);
+    // Every table walked, a recount just made, rows still waiting: "stalled".
+    const tables = Object.keys((await encryptionStatus(vaultId)).remaining);
+    const cursors = {
+      tables: Object.fromEntries(tables.map((t) => [t, { after: null, done: true }])),
+      passes: 1,
+      recountAt: new Date().toISOString(),
+    };
+    await pool.query("UPDATE vault_crypto_state SET cursors = $2 WHERE vault_id = $1", [vaultId, JSON.stringify(cursors)]);
+    const waits: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      scheduleVaultUpkeep(vaultId, 0);
+      await new Promise((r) => setTimeout(r, 20));
+      await upkeepIdle();
+      waits.push(upkeepDueIn(vaultId)!);
+    }
+    expect(near(waits[0], MAINTAIN_BUSY_MS)).toBe(true);
+    expect(near(waits[1], MAINTAIN_BUSY_MS * 2)).toBe(true);
+    expect(near(waits[2], MAINTAIN_BUSY_MS * 4)).toBe(true);
   });
 
   /** The key held with no arrival run beside the test's own (that run would hold the vault's lock). */

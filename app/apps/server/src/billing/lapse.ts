@@ -25,8 +25,37 @@ export function setLapseNotifier(fn: LapseNotifier | null): void {
   notifier = fn;
 }
 
-/** Last verdict seen per account (process memory; unknown ⇒ fire). */
+/**
+ * Last verdict acted on per account: `billing_accounts.lapsed_verdict`, so a
+ * restart does not take every recently lapsed account for a new lapse and
+ * close its vaults' connections again. This map stands in only for an
+ * account with no row (unknown ⇒ fire).
+ */
 const lastVerdict = new Map<string, boolean>();
+
+/** Record `now` as `accountId`'s verdict; resolves the previous one (undefined = never judged) and whether it changed. */
+async function rememberVerdict(
+  db: Queryable,
+  accountId: string,
+  now: boolean,
+): Promise<{ before: boolean | undefined; changed: boolean }> {
+  const { rows } = await db.query<{ found: boolean; before: boolean | null; changed: boolean }>(
+    `WITH prev AS (SELECT lapsed_verdict FROM billing_accounts WHERE id = $1),
+          upd AS (UPDATE billing_accounts SET lapsed_verdict = $2
+                   WHERE id = $1 AND lapsed_verdict IS DISTINCT FROM $2 RETURNING 1)
+     SELECT EXISTS (SELECT 1 FROM prev) AS found,
+            (SELECT lapsed_verdict FROM prev) AS before,
+            EXISTS (SELECT 1 FROM upd) AS changed`,
+    [accountId, now],
+  );
+  const r = rows[0];
+  if (!r?.found) {
+    const before = lastVerdict.get(accountId);
+    lastVerdict.set(accountId, now);
+    return { before, changed: before !== now };
+  }
+  return { before: r.before ?? undefined, changed: r.changed };
+}
 
 export async function isAccountReadOnly(
   db: Queryable,
@@ -59,9 +88,8 @@ export async function recheckAccount(
   db: Queryable = defaultPool,
 ): Promise<boolean> {
   const now = (await resolveAccountPlan(db, { accountId })).lapsed;
-  const before = lastVerdict.get(accountId);
-  lastVerdict.set(accountId, now);
-  if (before !== now && (before !== undefined || now)) await fanOut(db, accountId);
+  const { before, changed } = await rememberVerdict(db, accountId, now);
+  if (changed && (before !== undefined || now)) await fanOut(db, accountId);
   return now;
 }
 
@@ -132,12 +160,20 @@ export async function lapseTick(db: Queryable = defaultPool, since?: Date): Prom
     [since ? since.toISOString() : null],
   );
   const ids = new Set(rows.map((r) => r.id));
+  const { rows: known } = await db.query<{ id: string; lapsed: boolean }>(
+    "SELECT id, lapsed_verdict AS lapsed FROM billing_accounts WHERE lapsed_verdict",
+  );
+  const before = new Map<string, boolean | undefined>();
+  for (const r of known) {
+    ids.add(r.id);
+    before.set(r.id, true);
+  }
   for (const [id, lapsed] of lastVerdict) if (lapsed) ids.add(id);
   let flipped = 0;
   for (const id of ids) {
-    const before = lastVerdict.get(id);
+    const was = before.has(id) ? before.get(id) : lastVerdict.get(id);
     const now = await recheckAccount(id, db);
-    if (before !== now) flipped++;
+    if (was !== now) flipped++;
   }
   return flipped;
 }

@@ -9,6 +9,7 @@
 //   Mod-e        `inline code`
 //   Mod-Shift-x  ~~strikethrough~~
 //   Mod-Shift-h  ==highlight==
+//   Mod-Shift-m  %%Name: comment%% (#391, comments.ts)
 //   Mod-k        [text](url)  — selection becomes the link text; caret lands
 //                in the empty () so you can type/paste the URL immediately.
 //                A selected URL goes the other way round: `[](url)`, caret in
@@ -22,6 +23,7 @@
 // produces nothing), and an empty selection wraps the word under the caret
 // instead of leaving two markers and an empty middle.
 
+import { addComment } from "./comments";
 import { EditorSelection, type EditorState, type SelectionRange } from "@codemirror/state";
 import { type Command, EditorView, keymap } from "@codemirror/view";
 
@@ -182,6 +184,9 @@ export function formattingKeymap() {
     { key: "Mod-Shift-x", run: toggleInline("~~"), preventDefault: true },
     { key: "Mod-Shift-h", run: toggleInline("=="), preventDefault: true },
     { key: "Mod-k", run: insertLink, preventDefault: true },
+    // A comment others (and AI tools) can answer (#391). Not Mod-Alt-m: on a
+    // Mac that is Minimize All, which the Window menu takes first.
+    { key: "Mod-Shift-m", run: addComment, preventDefault: true },
     // Shift-Enter is a distinct key name from Enter, so lang-markdown's
     // `Prec.high` Enter binding (list continuation) never sees it — but the
     // default keymap DOES bind Enter's `shift` slot, which is why this must be

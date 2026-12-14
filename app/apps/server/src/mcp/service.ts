@@ -30,7 +30,7 @@ import {
   resolveFolderParent,
   resolveParentFolder,
 } from "../registry/tree-ops.js";
-import { indexDoc, newSearchStats, purgeNoteIndex, searchNoteIndex } from "../index/indexer.js";
+import { indexDoc, newSearchStats, onlyMatches, purgeNoteIndex, searchNoteIndex } from "../index/indexer.js";
 
 /** A search slower than this logs where its time went. */
 const SLOW_SEARCH_MS = 5_000;
@@ -420,6 +420,51 @@ async function folderWritePermission(
 }
 
 // ── vaults / folders ────────────────────────────────────────────────────────
+
+/**
+ * Who this connection acts for (#423): the person (or agent account) the
+ * token belongs to, the vault, their role and the rules the server applies to
+ * them. The per-item answer stays the server's: every write is checked again.
+ */
+export async function whoami(ctx: McpContext) {
+  const { rows } = await pool.query<{
+    id: string;
+    name: string;
+    email: string;
+    role: string;
+    vault_name: string;
+    agent: boolean;
+  }>(
+    `SELECT u.id, u.name, u.email, m.role, o.name AS vault_name,
+            EXISTS (SELECT 1 FROM agent_accounts a WHERE a.user_id = u.id) AS agent
+       FROM "user" u
+       JOIN member m ON m."userId" = u.id AND m."organizationId" = $2
+       JOIN organization o ON o.id = m."organizationId"
+      WHERE u.id = $1`,
+    [ctx.auth.userId, ctx.auth.organizationId],
+  );
+  const me = rows[0];
+  if (!me) throw new McpToolError("This connection no longer belongs to a member of the vault.", "no_access");
+  const manages = me.role === "owner" || me.role === "admin";
+  return {
+    userId: me.id,
+    name: me.name || null,
+    // An agent account's address is a placeholder nobody reads.
+    email: me.agent ? null : me.email,
+    agent: me.agent,
+    vault: { orgId: ctx.auth.organizationId, name: me.vault_name },
+    role: me.role,
+    rules: [
+      "Only notes and files this account may read are listed or searched; others do not exist for it.",
+      "An edit to something this account may only view is refused (no_edit_permission).",
+      manages
+        ? "This account may delete, rename and move anything it can edit."
+        : "This account may delete, rename or move only what it created; anything else is refused.",
+      "Comments in notes are written %%Name: text%%. Reply by adding %%YourName: reply%% right after the comment you answer (edit_note); never change or remove anyone else's.",
+      "The server checks every write again, so its answer is the final word.",
+    ],
+  };
+}
 
 export async function listVaults(ctx: McpContext) {
   const { rows } = await pool.query<{ id: string; name: string }>(
@@ -1586,18 +1631,22 @@ export async function searchNotes(
   const stats = newSearchStats();
   const beforeScore = Date.now();
   try {
-    return await writeOrToolError(() =>
-      searchNoteIndex({
-        vaultId,
-        query,
-        k: limit,
-        readableDocIds: readable,
-        includeFiles,
-        vaultWideReader: wholeVault,
-        everyLiveDoc: wholeVault,
-        crypto,
-        stats,
-      }),
+    return await writeOrToolError(async () =>
+      // A note or file that shares no word with the query is not a result,
+      // even when fewer than k things match.
+      onlyMatches(
+        await searchNoteIndex({
+          vaultId,
+          query,
+          k: limit,
+          readableDocIds: readable,
+          includeFiles,
+          vaultWideReader: wholeVault,
+          everyLiveDoc: wholeVault,
+          crypto,
+          stats,
+        }),
+      ),
     );
   } finally {
     // Where a slow search went (production showed 9-25 s with no breakdown).

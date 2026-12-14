@@ -303,6 +303,13 @@ export interface VersionCapture {
   flushTopUp(vaultId: string): Promise<void>;
   /** Resolves once in-flight daily-checkpoint checks have settled (test hook). */
   settled(): Promise<void>;
+  /**
+   * Write what is owed now (a clean shutdown): every owed last-edited stamp,
+   * every open edit session's version and every pending checkpoint top-up.
+   * All of it lives only in this process, so a stop that skipped this lost
+   * the last versions and stamps of whatever was being edited.
+   */
+  drain(): Promise<void>;
   /** Drop every pending timer. */
   stop(): void;
 }
@@ -368,6 +375,8 @@ export function createVersionCapture(deps: VersionCaptureDeps): VersionCapture {
     { checkpointId: string; docIds: Set<string>; timer?: ReturnType<typeof setTimeout> }
   >();
   const inFlight = new Set<Promise<unknown>>();
+  /** Each note's last queued stamp write (see `stamp`). */
+  const stampChains = new Map<string, Promise<void>>();
   const keyCache = deps.keyCache ?? vaultKeyCache;
   const keyRetryMs = deps.keyRetryMs ?? KEY_DEFER_RETRY_MS;
   /** Keyed vaults with idle captures waiting for a key, and their fallback timer. */
@@ -611,7 +620,7 @@ export function createVersionCapture(deps: VersionCaptureDeps): VersionCapture {
    * `stampLastEdited` reports whether a live note row was actually updated, so a
    * soft-deleted (or unknown) doc still broadcasts nothing.
    */
-  async function stamp(
+  function stamp(
     vaultId: string,
     docId: string,
     userId: string,
@@ -620,6 +629,19 @@ export function createVersionCapture(deps: VersionCaptureDeps): VersionCapture {
      *  it names no note, so every member hears it, as before. */
     wholeVault = false,
   ): Promise<void> {
+    // One note's writes go in order: two sent together could otherwise land
+    // the other way round and leave the row naming the wrong last editor.
+    const next = (stampChains.get(docId) ?? Promise.resolve()).then(() =>
+      writeStamp(vaultId, docId, userId, notify, wholeVault),
+    );
+    stampChains.set(docId, next);
+    void next.finally(() => {
+      if (stampChains.get(docId) === next) stampChains.delete(docId);
+    });
+    return next;
+  }
+
+  async function writeStamp(vaultId: string, docId: string, userId: string, notify: boolean, wholeVault: boolean): Promise<void> {
     try {
       const stamped = await stampLastEdited(docId, userId, db);
       if (stamped && notify) deps.onRegistryChanged?.(vaultId, null, wholeVault ? undefined : docId);
@@ -817,6 +839,20 @@ export function createVersionCapture(deps: VersionCaptureDeps): VersionCapture {
     },
 
     async settled() {
+      while (inFlight.size > 0) await Promise.all([...inFlight]);
+    },
+
+    async drain() {
+      const owed: Promise<void>[] = [];
+      for (const [docId, gate] of stampGates) {
+        clearTimeout(gate.timer);
+        if (gate.owed) owed.push(stamp(gate.owed.vaultId, docId, gate.owed.userId, gate.owed.notify, gate.owed.wholeVault));
+      }
+      stampGates.clear();
+      await Promise.all(owed);
+      await Promise.all([...stampChains.values()]);
+      for (const docId of [...sessions.keys()]) await captureIdle(docId);
+      if (deps.checkpointTopUp) for (const vaultId of [...topUpPending.keys()]) await runTopUp(vaultId);
       while (inFlight.size > 0) await Promise.all([...inFlight]);
     },
 

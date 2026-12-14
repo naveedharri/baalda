@@ -699,6 +699,21 @@ export const editorThemeSpec: Record<string, Record<string, string>> = {
     margin: "0 -0.1em",
   },
 
+  // ---- Comments (#391, see lib/editor/comments.ts) -------------------------
+  //
+  // A soft lavender bubble around `%%Name: text%%`, the author's name upright
+  // and in the accent colour, the text staying faint and italic.
+  ".cm-ofm-comment": {
+    backgroundColor: "var(--rd-fill, var(--accent-soft))",
+    borderRadius: "6px",
+    padding: "0.05em 0.35em",
+  },
+  ".cm-ofm-comment-author": {
+    fontStyle: "normal",
+    fontWeight: "600",
+    color: "var(--accent)",
+  },
+
   // ---- Folding (see lib/editor/folding.ts) ----
   //
   // The chevron is pulled OUT of the prose column with a transform rather than

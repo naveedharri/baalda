@@ -6,13 +6,13 @@ import { agentErrorMessage } from "../lib/agents";
 import { toast } from "../lib/toast";
 import { useStore } from "../store";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { CopyField, McpToolGroups, NewMcpTokenDialog, clientLabel, isConnected, relTime, withoutManagerTools } from "./McpTab";
+import { CopyField, McpToolGroups, NewMcpTokenDialog, TokenCopy, clientLabel, isConnected, relTime, withoutManagerTools } from "./McpTab";
 import "./McpTab.css";
 
 /**
  * An agent's tokens (#435), on its page: each one connects one AI tool to the
  * vault as the agent, with the agent's access. Owners and admins make and
- * revoke them; the token itself is shown once.
+ * revoke them, and can copy one again from its opened row.
  */
 export function AgentTokens({ orgId, agentId, agentName }: { orgId: string; agentId: string; agentName: string }) {
   const serverUrl = useStore((s) => s.serverUrl);
@@ -82,10 +82,10 @@ export function AgentTokens({ orgId, agentId, agentName }: { orgId: string; agen
         ) : tokens.length === 0 ? (
           <div className="mcp-empty">No tokens yet.</div>
         ) : (
-          <ul className={`mcp-conn-list${tools.length ? "" : " is-static"}`}>
+          <ul className={`mcp-conn-list${tools.length || tokens.some((x) => x.copyable !== undefined) ? "" : " is-static"}`}>
             {tokens.map((t) => {
               const on = isConnected(t.lastUsedAt);
-              const canOpen = tools.length > 0;
+              const canOpen = tools.length > 0 || t.copyable !== undefined;
               const isOpen = canOpen && open === t.id;
               const toggle = () => setOpen((o) => (o === t.id ? null : t.id));
               return (
@@ -97,7 +97,7 @@ export function AgentTokens({ orgId, agentId, agentName }: { orgId: string; agen
                           role: "button",
                           tabIndex: 0,
                           "aria-expanded": isOpen,
-                          title: isOpen ? "Hide tools" : "Show tools",
+                          title: isOpen ? "Hide details" : "Show details",
                           onClick: toggle,
                           onKeyDown: (ev: React.KeyboardEvent<HTMLDivElement>) => {
                             if (ev.target !== ev.currentTarget) return;
@@ -137,7 +137,12 @@ export function AgentTokens({ orgId, agentId, agentName }: { orgId: string; agen
                     </div>
                   </div>
                   {isOpen && (
-                    <McpToolGroups tools={tools} note={`It only reaches the notes ${agentName} can open (see Access).`} />
+                    <>
+                      <TokenCopy row={t} fetchToken={() => authManager.api.getAgentKeySecret(orgId, agentId, t.id)} />
+                      {tools.length > 0 && (
+                        <McpToolGroups tools={tools} note={`It only reaches the notes ${agentName} can open (see Access).`} />
+                      )}
+                    </>
                   )}
                 </li>
               );

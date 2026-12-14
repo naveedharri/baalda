@@ -127,6 +127,7 @@ const SERVER_ENV = [
   "MICROSOFT_CLIENT_SECRET",
   "MICROSOFT_TENANT_ID",
   "DISABLE_PASSWORD_SIGNUP",
+  "SIGNUP_EMAIL_DOMAINS",
   "POLAR_ACCESS_TOKEN",
   "POLAR_SERVER",
   "POLAR_PRODUCT_MONTHLY_ID",
@@ -167,6 +168,23 @@ const SERVER_ENV = [
   "INVITATION_EXPIRES_HOURS",
   "RELEASE_MANIFEST_URL",
   "RELEASE_POLL_MINUTES",
+  // Secrets from files (#445, src/secret-files.ts): X_FILE names a file holding X.
+  "DATABASE_URL_FILE",
+  "JWT_SECRET_FILE",
+  "ACCOUNT_KEY_PEPPER_FILE",
+  "VAULT_MASTER_KEY_PREVIOUS_FILE",
+  "KEY_RECOVERY_ADMIN_TOKEN_FILE",
+  "BAALDA_ADMIN_TOKEN_FILE",
+  "SMTP_URL_FILE",
+  "RESEND_API_KEY_FILE",
+  "REDIS_URL_FILE",
+  "OPENAI_API_KEY_FILE",
+  "POLAR_ACCESS_TOKEN_FILE",
+  "POLAR_WEBHOOK_SECRET_FILE",
+  "GOOGLE_CLIENT_SECRET_FILE",
+  "MICROSOFT_CLIENT_SECRET_FILE",
+  "S3_ACCESS_KEY_ID_FILE",
+  "S3_SECRET_ACCESS_KEY_FILE",
 ] as const;
 
 export default defineRailway((ctx) => {
@@ -190,6 +208,10 @@ export default defineRailway((ctx) => {
       healthcheckTimeout: 300,
       restartPolicyType: "ON_FAILURE",
       restartPolicyMaxRetries: 5,
+      // Time between the stop signal and a forced stop (Railway's default is 0):
+      // the server's clean stop (`SHUTDOWN_DEADLINE_MS`, src/index.ts) stores
+      // open documents and writes the versions and search rows they owe.
+      drainingSeconds: 30,
       // Every limit set on the service lives here too, or an apply clears it.
       limitOverride: { containers: { memoryBytes: 3000000000, cpu: 24 } },
     },

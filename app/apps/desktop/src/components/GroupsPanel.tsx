@@ -39,6 +39,7 @@ import { MenuSelect } from "./MenuSelect";
 import { RowActionsMenu, type RowAction } from "./RowActionsMenu";
 import { Switch } from "./Switch";
 import { AccessRowsSkeleton } from "./skills/parts";
+import { SettingsTip } from "./SettingsTip";
 
 /**
  * Access groups (server migration 097) in Vault Settings → Members and access:
@@ -950,9 +951,9 @@ export function GroupPage({
               </tbody>
             </table>
           )}
-          <p className="field-hint group-members-note">
-            Someone in two groups gets the higher level. If someone has their own access, you'll be asked first.
-          </p>
+          <SettingsTip>
+            Tip: someone in two groups gets the higher level. If someone has their own access, you'll be asked first.
+          </SettingsTip>
         </div>
       ) : tab === "access" ? (
         <GroupAccessTab orgId={orgId} group={group} includesMe={includesMe} teamAccess={teamAccess} onGrantsChanged={onGrantsChanged} onItemWritten={onItemWritten} nameOf={nameOf} imageOf={imageOf} />

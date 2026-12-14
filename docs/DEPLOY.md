@@ -379,6 +379,7 @@ confirm `/health` and a real sync round-trip, then promote.
 | `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` | no | unset | Turns on **Continue with Microsoft** (same section). |
 | `MICROSOFT_TENANT_ID` | no | `common` | Which Microsoft accounts may sign in: `common` (work and personal), `organizations` (work only), `consumers` (personal only), or your company's tenant id to let only your own staff in. |
 | `DISABLE_PASSWORD_SIGNUP` | no | `false` | `true`: no new email+password accounts; new people use Google or Microsoft. Existing passwords keep working. |
+| `SIGNUP_EMAIL_DOMAINS` | no | unset | Comma-separated email domains (`example.com,example.org`). Only addresses at these domains may create an account, by password, Google or Microsoft. Existing accounts keep signing in. ([Only your company's people](#only-your-companys-people)) |
 | `CORS_ORIGINS` | no | unset | Comma-separated list of allowed origins, if you serve a web client from a different origin. |
 | `OPENAI_API_KEY` | no | unset | Optional upgrade path for semantic search embeddings; the server works fully offline without it. |
 | `REDIS_URL` | no | unset | **Multi-instance only.** Unset ⇒ single-instance (in-memory fanout), which is the default and covers hundreds of concurrent users. Set ⇒ the vault replication channel and the Hocuspocus editing path both fan out via Redis so N instances stay consistent (spec 05 §5). |
@@ -474,6 +475,43 @@ active rows from the provider, so our Postgres and the provider converge on thei
 own — never edit `subscriptions` by hand to fix a mismatch.
 
 See `app/apps/server/.env.example` for the same list with inline comments.
+
+### Secrets from files
+
+Any secret setting can be read from a file instead: set `NAME_FILE` to the
+file's path and leave `NAME` unset. This is how Docker and Compose secrets,
+Swarm secrets and Kubernetes secret volumes hand values to a container, and it
+keeps them out of `docker inspect` and the compose file.
+
+```yaml
+services:
+  server:
+    environment:
+      JWT_SECRET_FILE: /run/secrets/baalda_jwt_secret
+    secrets:
+      - baalda_jwt_secret
+
+secrets:
+  baalda_jwt_secret:
+    file: ./secrets/jwt_secret
+```
+
+It works for `DATABASE_URL`, `JWT_SECRET`, `ACCOUNT_KEY_PEPPER`,
+`VAULT_MASTER_KEY`, `VAULT_MASTER_KEY_PREVIOUS`, `KEY_RECOVERY_ADMIN_TOKEN`,
+`BAALDA_ADMIN_TOKEN`, `SMTP_URL`, `RESEND_API_KEY`, `REDIS_URL`,
+`OPENAI_API_KEY`, `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`,
+`GOOGLE_CLIENT_SECRET`, `MICROSOFT_CLIENT_SECRET`, `S3_ACCESS_KEY_ID` and
+`S3_SECRET_ACCESS_KEY`.
+
+- A newline at the end of the file is dropped (`echo secret > file` adds one).
+- The server runs as the image's `node` user (uid 1000), so the file must be
+  readable by it (for example `chmod 444`, or owned by uid 1000).
+- The server refuses to start if the file can't be read or is empty, or if
+  `NAME` is also set to a different value. The same value in both is fine.
+- Moving a secret into a file doesn't change it: the server reads exactly the
+  value it read before, so nobody is signed out.
+- The bundled `deploy/compose` file passes `JWT_SECRET` from `.env`; to use a
+  file there, replace that line with `JWT_SECRET_FILE` as above.
 
 ## Attachments storage
 
@@ -721,6 +759,23 @@ If the point is "only my company's people", also set `MICROSOFT_TENANT_ID` to
 your tenant id. Left on `common`, a Microsoft account from any organization
 can still create a NEW account (with an address Microsoft didn't vouch for), and
 an invitation is accepted by whoever signs in with the invited address.
+
+### Only your company's people
+
+Set `SIGNUP_EMAIL_DOMAINS` to your email domains, comma-separated:
+
+```
+SIGNUP_EMAIL_DOMAINS=example.com,example.org
+```
+
+From then on only addresses at those domains can create an account, whichever
+way they sign up: password, Google or Microsoft. The match is exact, so list
+every domain your people use (`example.com` does not cover
+`eu.example.com`). Accounts that already exist keep signing in, and the app
+shows the allowed domains under **Sign up**. Someone you invite from another
+domain can join only with an account they already have here. A value that is
+not a list of domains stops the server at start, so a typo never opens or
+closes sign-up by accident.
 
 ## Outbound email (password reset, invitations)
 

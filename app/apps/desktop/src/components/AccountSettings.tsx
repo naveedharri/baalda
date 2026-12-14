@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { DEFAULT_SERVER_URL } from "../lib/api";
 import type { AccountSettingsTab } from "../lib/settingsTabs";
 import { authManager } from "../lib/auth/authManager";
@@ -38,6 +38,9 @@ import { serverFailureMessage } from "./serverFailureMessage";
 import { SecurityCodeField } from "./SecurityCodeField";
 import { SettingsModal } from "./SettingsModal";
 import { SettingsCrossLink } from "./SettingsCrossLink";
+import { SettingsTipSlot } from "./SettingsTip";
+import { YourComputers } from "./YourComputers";
+import { DeleteAccount } from "./DeleteAccount";
 import { Switch } from "./Switch";
 import { AppearanceRows } from "./AppearanceRows";
 import { MenuSelect } from "./MenuSelect";
@@ -52,10 +55,6 @@ import { CheckIcon } from "./CheckIcon";
 import { signInMethods, type SignInMethod } from "../lib/auth/signInMethods";
 import { SIGN_IN_GLYPHS } from "./SignInGlyphs";
 import "./signInWays.css";
-import { AsyncButton } from "./AsyncButton";
-import type { SignInRow } from "../lib/api";
-import { signOutSignIn } from "../lib/signIns";
-import { relativeTime } from "../lib/health/format";
 
 /**
  * Account settings — a centered modal over the app (sibling to Vault settings,
@@ -171,6 +170,7 @@ export function AccountSettings({
   onClose: () => void;
   initialTab?: AccountSettingsTab;
 }) {
+  const [tipSlot, setTipSlot] = useState<HTMLElement | null>(null);
   const session = useStore((s) => s.session);
   const [tab, setTab] = useState<AccountTab>(initialTab ?? "profile");
   const vaultOpen = useStore((s) => s.vault !== null);
@@ -213,94 +213,39 @@ export function AccountSettings({
           )}
         </nav>
 
-        <section key={tab} className="settings-content rd-tab-in" aria-label={activeTab.label}>
-          {/* The Vaults tab draws its own title row (title, subtitle, actions). */}
-          {tab !== "vaults" && <h2 className="settings-section-title">{activeTab.label}</h2>}
-          {tab === "profile" ? (
-            <ProfileTab />
-          ) : tab === "status" ? (
-            <StatusTab />
-          ) : tab === "plan" ? (
-            <AccountPlanTab />
-          ) : tab === "vaults" ? (
-            <AccountVaultsTab />
-          ) : tab === "appearance" ? (
-            <AppearanceTab />
-          ) : tab === "notifications" ? (
-            <NotificationsTab />
-          ) : tab === "ai-tools" ? (
-            <AiToolsTab />
-          ) : tab === "connection" ? (
-            <ConnectionTab />
-          ) : (
-            <AboutTab onClose={onClose} />
-          )}
-        </section>
+        <div className="settings-main">
+          <SettingsTipSlot.Provider value={tipSlot}>
+            <section key={tab} className="settings-content rd-tab-in" aria-label={activeTab.label}>
+              {/* The Vaults tab draws its own title row (title, subtitle, actions). */}
+              {tab !== "vaults" && <h2 className="settings-section-title">{activeTab.label}</h2>}
+              {tab === "profile" ? (
+                <ProfileTab />
+              ) : tab === "status" ? (
+                <StatusTab />
+              ) : tab === "plan" ? (
+                <AccountPlanTab />
+              ) : tab === "vaults" ? (
+                <AccountVaultsTab />
+              ) : tab === "appearance" ? (
+                <AppearanceTab />
+              ) : tab === "notifications" ? (
+                <NotificationsTab />
+              ) : tab === "ai-tools" ? (
+                <AiToolsTab />
+              ) : tab === "connection" ? (
+                <ConnectionTab />
+              ) : (
+                <AboutTab onClose={onClose} />
+              )}
+            </section>
+          </SettingsTipSlot.Provider>
+          <div className="settings-tip-slot" ref={setTipSlot} />
+        </div>
       </div>
     </SettingsModal>
   );
 }
 
-/**
- * Every computer (or app) signed in to this account, with Sign out for the
- * others (lib/signIns.ts). Hidden when the server has no such list.
- */
-function YourComputers() {
-  const userId = useStore((s) => s.session?.user.id);
-  const [rows, setRows] = useState<SignInRow[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const load = useCallback(async () => {
-    setRows(await authManager.api.listComputers().catch(() => null));
-  }, []);
-  useEffect(() => {
-    if (userId) void load();
-  }, [userId, load]);
-  if (!rows || rows.length === 0) return null;
-  const now = Date.now();
-  return (
-    <div className="profile-row profile-row-top">
-      <div className="profile-row-label">
-        <span className="profile-row-title">Your computers</span>
-        <span className="profile-row-hint">Where your account is signed in. Sign out any you don't know.</span>
-      </div>
-      <div className="profile-row-control">
-        <ul className="profile-signin-ways">
-          {rows.map((r) => (
-            <li key={r.id} className="profile-signin-way">
-              <span>
-                {r.name}
-                {r.thisComputer ? " (this computer)" : `, used ${relativeTime(Date.parse(r.lastUsedAt), now)}`}
-                {r.needsAnswer && " (new sign-in)"}
-              </span>
-              {!r.thisComputer && (
-                <AsyncButton
-                  className="linkish"
-                  onClick={async () => {
-                    setError(null);
-                    try {
-                      await signOutSignIn(r.id);
-                    } catch (e) {
-                      const code = (e as { body?: { code?: unknown } } | null)?.body?.code;
-                      setError(
-                        code === "sign_in_not_confirmed"
-                          ? "This computer was signed in only recently, so it can't sign out the others yet. Do it from a computer that was signed in before, or reset your password: that signs out every computer."
-                          : "Could not sign it out. Try again.",
-                      );
-                    }
-                    await load();
-                  }}
-                >
-                  Sign out
-                </AsyncButton>
-              )}
-            </li>
-          ))}
-        </ul>
-        {error && <span className="update-status error">{error}</span>}
-      </div>
-    </div>
-  );
-}
 
 export function ProfileTab() {
   const session = useStore((s) => s.session);
@@ -527,6 +472,7 @@ export function ProfileTab() {
         )}
         <SecurityCodeField />
         <YourComputers />
+        <DeleteAccount />
       </div>
 
       {error && <div className="auth-error">{error}</div>}

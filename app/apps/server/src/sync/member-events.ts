@@ -171,6 +171,22 @@ export function setMemberRemovedPublisher(fn: MemberRemovedPublisher | null): vo
 }
 
 /**
+ * Tell each of `userIds` that a vault they were in was deleted, the same way
+ * as a removal (their apps remove its folder). The vault's collection rows are
+ * already gone by then, so the caller passes the ids it read before.
+ */
+export function announceVaultDeleted(
+  organizationId: string,
+  vaultIds: readonly string[],
+  userIds: readonly string[],
+): void {
+  if (!publishRemoved) return;
+  for (const vaultId of vaultIds) {
+    for (const userId of userIds) publishRemoved(vaultId, organizationId, userId, "removed");
+  }
+}
+
+/**
  * Tell `userId`'s live vault-channel connections that their membership of
  * `organizationId` ended, which also closes them. Call AFTER the member row is
  * gone, so the client's reconnect fails at the token mint. Same fan-out and

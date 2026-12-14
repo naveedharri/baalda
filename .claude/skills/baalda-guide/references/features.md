@@ -39,13 +39,16 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   the top level once the structure is settled.
 - **Deleting a vault** is the owner's call and it is permanent on the server: the notes, the
   history and everyone's access go. Your own `.md` files stay on your disk unless you also
-  choose to move the folder to your computer's Trash. Deleting a vault never ends a Team subscription: the
+  choose to move the folder to your computer's Trash. The other members' copies are removed from their
+  computers, the same as when someone is removed from a vault (a computer that was closed does it when it
+  next opens). "Make local only" is different: everyone keeps their copy. Deleting a vault never ends a Team subscription: the
   plan belongs to the owner's account, not to one vault.
 
 ## Writing
 
 - Markdown editor with live preview (headings, lists, links, images, tables, code blocks render
-  in place while you type). Inline HTML is rendered but sanitized.
+  in place while you type). Inline HTML is rendered but sanitized. Clicking a link opens it: a web
+  address (also `www.…` or a bare `https://…`) in the browser, a link to another note in Baalda.
 - **Tables are edited like a table, not like text.** A table in a note shows as a real table
   and stays that way: click any cell to type in it, Tab and Shift-Tab step between cells, Enter
   drops to the next row and adds a new row when you are on the last one, and the arrow keys walk
@@ -178,9 +181,26 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   confirm. Access ends on all your devices at once, the vault disappears from your switcher and
   recents, and its folder on that device moves to your computer's Trash (it is not kept as a local copy). The
   owner gets an email that you left and you get a receipt, on servers that send email. To come
-  back you need a new invitation or join code. The **owner cannot leave** — their way out is to
-  delete the vault. "Remove from device" is the gentler option: it only detaches the folder on
-  that one device and keeps your membership.
+  back you need a new invitation or join code. The **owner cannot leave**: they first give the
+  vault to another member, or delete it. "Remove from device" is the gentler option: it only
+  detaches the folder on that one device and keeps your membership.
+- **Giving a vault to someone else** (transfer ownership): the owner opens Vault Settings →
+  Vault Settings → General → **Transfer ownership**, then pick the person (not an agent). That person
+  sees a notice (and an email) and presses Accept or Decline; nothing changes until they accept,
+  the owner can cancel before then, and the offer ends by itself after 7 days. On accepting they
+  become the owner and the old owner becomes an admin who can still edit everything (they can then
+  leave). No notes, files or other people's access change. A vault on Team can only go to someone
+  who is on Team too (offering it to someone on Free is refused, and so is accepting after leaving
+  Team). The vault moves to the new owner's plan, so it must have room for one more synced vault
+  and the vault's people; otherwise Accept says what is missing and the offer stays open. The old
+  owner's own subscription stays theirs. Only one offer per vault at a time.
+- **Deleting your account**: Account Settings → Profile → **Delete account…**. The window first
+  says what will happen: vaults only you use are deleted from Baalda (their notes stay on your
+  computer), you leave every other vault (what you wrote there stays with the team), and a paid
+  plan stops (no further charges). If you own a vault other people use, you must first give it to
+  someone else or delete it. You confirm by typing your email, and your password if your account
+  has one. Every computer is signed out at once, you get a receipt by email, and it can't be undone;
+  the notes already on your computers are never touched.
 - **Live presence**: coloured cursors and selections in the note, "who is viewing" avatars,
   and small presence dots in the sidebar showing who is in which note or folder. Ping a
   teammate to get their attention.
@@ -280,8 +300,17 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
 
 - **Local agents** (Claude Code, Codex, any script): nothing to configure. They edit the `.md`
   files; Baalda notices and syncs. A human typing and an AI rewriting the same note merge.
+  **Comments**: anyone (and any AI) can leave a comment in a note: Cmd/Ctrl+Shift+M or /Comment
+  writes `%%Name: text%%`, shown as a lavender bubble with the name. A reply is another comment right
+  after it. Comments are part of the note's text (they sync, and anyone who can open the note sees them),
+  same syntax as Obsidian comments; public links leave them out.
+  While someone is signed in to a synced vault, Baalda keeps `.context/whoami.md` in the vault
+  folder: who they are, their role, which places they can only view, and what they may delete or
+  rename. An AI tool can read it to know what it may change. It never leaves that computer and is
+  removed when they sign out. Baalda still checks every change: one it refuses is put back.
 - **Remote / cloud agents** use the built-in **MCP endpoint** (`<server>/api/mcp`). Create a
-  token in Vault Settings → MCP. Tools: list vaults, list/create/move/delete folders,
+  token in Vault Settings → MCP. Tools: list vaults, who am I (the person, role and rules),
+  list/create/move/delete folders,
   list/read/search/create/update/append/edit/move/delete notes, list files and read their
   extracted text, and move/rename/delete files. The AI is bound by the exact same
   permissions as the person who created the token. If a note is open, you watch the AI type.
@@ -292,7 +321,10 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   behind, and on Free or Team it takes its place only then. An agent is a member
   that is not a person: no email, no password, it never signs in to the app. You give it access
   like anyone (Can edit everything, Can view everything, No access plus shared folders, or access
-  groups), then make tokens for it on its page (Tokens tab). The AI using a token can open only
+  groups). Clicking Add agent also makes its first token and shows it to copy; more tokens are
+  made on its page (Tokens tab). Any token can be copied again later: open its row and click
+  Copy (owners and admins for an agent's tokens; your own tokens only by you). Tokens made
+  before this was possible show once only. The AI using a token can open only
   what the agent can. Removing the agent stops its tokens at once; what it wrote stays. Agents
   can't be made admins. Free includes one agent on top of its 2 people; on Team agents are
   unlimited and take no seat. Self-hosted servers have no limit. Not yet: setting up agents through MCP, and a
@@ -306,7 +338,8 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   Microsoft** (work, school or personal Microsoft accounts) are available when the server has them
   configured. A self-hosted server can limit Microsoft sign-in to its own company, and can turn off
   new password accounts so new people join only with Google or Microsoft (existing passwords keep
-  working). A Microsoft sign-in joins an existing account with the same email only when Microsoft
+  working). It can also let only addresses at its own email domains create an account
+  (`SIGNUP_EMAIL_DOMAINS`); the app then shows those domains under Sign up. A Microsoft sign-in joins an existing account with the same email only when Microsoft
   vouches for the address (always for a personal Microsoft account; for a work account when its
   company owns the email's domain); otherwise it asks the person to sign in the way they did before.
   One email is one account: Password, Google and Microsoft are different ways into it, and Account
