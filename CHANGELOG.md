@@ -60,6 +60,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   level, also set in Account Settings → Appearance → Zoom.
 
 ### Fixed
+- **Quieter, faster server restarts.** Work the server does on its own (search updates, clean-ups, billing and
+  invitation checks, attachment sweeps) runs when something calls for it or when its turn comes, no longer all at once
+  at every start; pending search updates are kept across a restart. Search answers only notes and files that match.
 - **Links open when clicked (#448).** A web address in a note opens in your browser even when it is written
   without `https://`, in `<...>` or in capitals, and a bare address or `<https://...>` is clickable too. A
   Markdown link to another note (`[text](Other%20note.md)`) opens that note. A link that can't open says so in
