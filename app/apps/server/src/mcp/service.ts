@@ -30,7 +30,7 @@ import {
   resolveFolderParent,
   resolveParentFolder,
 } from "../registry/tree-ops.js";
-import { indexDoc, newSearchStats, purgeNoteIndex, searchNoteIndex } from "../index/indexer.js";
+import { indexDoc, newSearchStats, onlyMatches, purgeNoteIndex, searchNoteIndex } from "../index/indexer.js";
 
 /** A search slower than this logs where its time went. */
 const SLOW_SEARCH_MS = 5_000;
@@ -1631,18 +1631,22 @@ export async function searchNotes(
   const stats = newSearchStats();
   const beforeScore = Date.now();
   try {
-    return await writeOrToolError(() =>
-      searchNoteIndex({
-        vaultId,
-        query,
-        k: limit,
-        readableDocIds: readable,
-        includeFiles,
-        vaultWideReader: wholeVault,
-        everyLiveDoc: wholeVault,
-        crypto,
-        stats,
-      }),
+    return await writeOrToolError(async () =>
+      // A note or file that shares no word with the query is not a result,
+      // even when fewer than k things match.
+      onlyMatches(
+        await searchNoteIndex({
+          vaultId,
+          query,
+          k: limit,
+          readableDocIds: readable,
+          includeFiles,
+          vaultWideReader: wholeVault,
+          everyLiveDoc: wholeVault,
+          crypto,
+          stats,
+        }),
+      ),
     );
   } finally {
     // Where a slow search went (production showed 9-25 s with no breakdown).

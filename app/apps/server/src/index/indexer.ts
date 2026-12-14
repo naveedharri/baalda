@@ -607,6 +607,13 @@ export async function purgeNoteIndex(
  * hits, and `docId` is null for the one kind of file that has no doc of its own
  * — a hash-named `attachments/` drop.
  */
+/** Hits that share at least one word with the query. The ranking fills its k
+ *  places from every candidate, so a short list of matches came back padded
+ *  with unrelated notes at score 0. */
+export function onlyMatches<T extends { score: number }>(hits: T[]): T[] {
+  return hits.filter((h) => h.score > 0);
+}
+
 export interface NoteSearchHit {
   docId: string | null;
   title: string;
