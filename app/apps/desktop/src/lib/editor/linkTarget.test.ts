@@ -76,7 +76,10 @@ describe("linkAction (#448): what a clicked link does", () => {
     expect(linkAction("John.Smith/notes.md")).toEqual({ kind: "note", target: "John.Smith/notes.md" });
     expect(linkAction("Projects.archive/plan.md")).toEqual({ kind: "note", target: "Projects.archive/plan.md" });
     expect(linkAction("Team.notes/2026/report.pdf")).toEqual({ kind: "note", target: "Team.notes/2026/report.pdf" });
-    // Still the web: a site's page, a www address, a bare site.
+    // Still the web: a site's page (with or without a file at the end), a www address, a bare site.
+    expect(linkAction("github.com/org/repo/README.md")).toEqual({ kind: "web", url: "https://github.com/org/repo/README.md" });
+    expect(linkAction("example.com/report.pdf")).toEqual({ kind: "web", url: "https://example.com/report.pdf" });
+    expect(linkAction("docs.example.co.uk/guide.md")).toEqual({ kind: "web", url: "https://docs.example.co.uk/guide.md" });
     expect(linkAction("example.com/page")).toEqual({ kind: "web", url: "https://example.com/page" });
     expect(linkAction("www.example.com/notes.md")).toEqual({ kind: "web", url: "https://www.example.com/notes.md" });
     expect(linkAction("example.com")).toEqual({ kind: "web", url: "https://example.com/" });

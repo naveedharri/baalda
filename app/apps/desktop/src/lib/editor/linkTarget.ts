@@ -21,6 +21,13 @@ const EMAIL = /^[^\s@/:<>()]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/i;
 /** A host name with a dotted top-level label, an optional port, then a path. */
 const HOST_FIRST = /^((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+([a-z]{2,24}))(:\d{1,5})?(?:[/?#]|$)/i;
 const FILE_EXTS = new Set(SURFACED_EXTS.map((e) => e.toLowerCase()));
+/** Common web endings beyond the two-letter country ones: a dotted first part
+ *  ending in one of these is a site, never a folder. */
+const WEB_ENDINGS = new Set([
+  "com", "net", "org", "edu", "gov", "mil", "int", "info", "biz", "io", "ai", "app", "dev", "xyz", "tech", "site",
+  "online", "cloud", "page", "blog", "shop", "store", "so", "me", "tv", "fm", "gg", "sh", "news", "wiki", "pro",
+  "art", "design", "live", "world", "today", "space", "website", "link", "email", "systems", "tools", "software",
+]);
 
 function web(candidate: string): LinkAction {
   try {
@@ -48,6 +55,10 @@ function decode(s: string): string {
  */
 function intoFolder(s: string): boolean {
   if (/^www\./i.test(s)) return false;
+  // `github.com/org/repo/README.md` is a web page: its first part ends in a
+  // real web ending. `John.Smith/…` does not.
+  const tld = HOST_FIRST.exec(s)?.[2]?.toLowerCase() ?? "";
+  if (tld.length === 2 || WEB_ENDINGS.has(tld)) return false;
   const path = s.split(/[?#]/)[0];
   if (!path.includes("/")) return false;
   const last = path.slice(path.lastIndexOf("/") + 1);
