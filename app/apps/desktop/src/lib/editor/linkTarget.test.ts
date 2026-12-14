@@ -12,7 +12,11 @@ describe("isExactNotePath: a link that may also be a web address", () => {
     expect(isExactNotePath("Cafe\u0301.EU/a.md", "Café.EU/a.md")).toBe(true);
     // Found by its name elsewhere: not this link's note, so the site opens.
     expect(isExactNotePath("github.com/org/repo/README.md", "README.md")).toBe(false);
-    expect(isExactNotePath("Team.QA/plan.md", "Other/Team.QA/plan.md")).toBe(false);
+    // Written relative to the note's folder: the same path under a folder.
+    expect(isExactNotePath("Team.QA/plan.md", "Projects/Team.QA/plan.md")).toBe(true);
+    // Only whole names: `xTeam.QA/plan.md` is another folder.
+    expect(isExactNotePath("Team.QA/plan.md", "Projects/xTeam.QA/plan.md")).toBe(false);
+    expect(isExactNotePath("Team.QA/plan.md", "Team.QA/other.md")).toBe(false);
   });
 });
 

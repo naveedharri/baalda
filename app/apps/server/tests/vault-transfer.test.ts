@@ -214,6 +214,15 @@ describe("with billing (managed service, Team model)", () => {
     expect(sub).toEqual({ billing_account_id: giverAccount, status: "active" });
   });
 
+  it("a teammate with no plan of their own (on the owner's seats) needs their own Team first", async () => {
+    await subscribe(await ensureAccountForOrg(pool, org), "giver");
+    // The member is in a Team vault, but owns no account on Team.
+    const res = await call(owner, "POST", `/orgs/${org}/transfer`, { toUserId: member.userId });
+    expect(res.status).toBe(402);
+    expect(res.body.code).toBe("team_plan_required");
+    expect(res.body.message).toMatch(/Ask them to upgrade to Team first/);
+  });
+
   it("someone who left Team after the offer can't accept it, and nothing changes", async () => {
     const giverAccount = await ensureAccountForOrg(pool, org);
     await subscribe(giverAccount, "giver");

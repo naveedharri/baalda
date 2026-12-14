@@ -122,5 +122,9 @@ export function linkAction(raw: string): LinkAction {
  *  name elsewhere): how a link that may also be a web address decides. */
 export function isExactNotePath(target: string, resolvedPath: string): boolean {
   const key = (p: string) => p.normalize("NFC").toLowerCase().replace(/\.md$/, "");
-  return key(target) === key(resolvedPath);
+  const t = key(target);
+  const r = key(resolvedPath);
+  // At that path from the vault root, or from a folder (a link written
+  // relative to the note's own folder).
+  return r === t || r.endsWith(`/${t}`);
 }
