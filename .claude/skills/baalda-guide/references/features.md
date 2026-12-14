@@ -39,7 +39,9 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   the top level once the structure is settled.
 - **Deleting a vault** is the owner's call and it is permanent on the server: the notes, the
   history and everyone's access go. Your own `.md` files stay on your disk unless you also
-  choose to move the folder to your computer's Trash. Deleting a vault never ends a Team subscription: the
+  choose to move the folder to your computer's Trash. The other members' copies are removed from their
+  computers, the same as when someone is removed from a vault (a computer that was closed does it when it
+  next opens). "Make local only" is different: everyone keeps their copy. Deleting a vault never ends a Team subscription: the
   plan belongs to the owner's account, not to one vault.
 
 ## Writing

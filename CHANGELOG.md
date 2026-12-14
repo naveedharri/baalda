@@ -135,6 +135,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   panel's own greys instead of a blue tint.
 
 ### Changed
+- **A deleted vault leaves every member's computer.** When the owner deletes a vault, it is removed from the other
+  members' computers too, the same as being removed from it; a computer that was closed does it when it next opens.
+  "Make local only" still leaves everyone's copy.
 - **The graph opens on Ring.** Ring is the default shape; saved graph settings keep their tuned values and move to
   Ring once.
 - **0.1.123 (silent).** Comments in notes, AI tools told who they work for, giving a vault to someone else, deleting your own account, and self-host options for sign-up domains and secrets from files.

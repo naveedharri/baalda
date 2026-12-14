@@ -127,7 +127,7 @@ export function createAccountDeleteRoutes(deps: OrgDeps): Hono {
         return c.json({ error: "owns_shared_vaults", message: OWNS_SHARED_MESSAGE, vaults: [{ ...v, people: Number(rows[0]?.others) }] }, 409);
       }
       const accountId = await accountIdForOrg(pool, v.orgId).catch(() => null);
-      const out = await deleteVaultEverywhere(deps, v.orgId, s.userId);
+      const out = await deleteVaultEverywhere(deps, v.orgId, s.userId, "account");
       if (!out.ok) return c.json({ error: out.error, message: out.message }, 502);
       await onMembershipTrimmed(pool, v.orgId, accountId);
     }
