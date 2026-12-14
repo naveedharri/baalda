@@ -3853,8 +3853,11 @@ html:not(.rd-off) .settings-tip-slot .skills-works-with {
 }
 .appearance-defaults-head .appearance-reset:hover { background: var(--rd-fill, var(--accent-soft)); color: var(--text-primary); }
 
-/* Buttons have soft corners, never a full pill. */
+/* Buttons have soft corners, never a full pill. The primary one too (the
+   welcome screen's New vault beside Open existing); kept at the specificity
+   of `button.primary` so a button that sets its own corners keeps them. */
 html:not(.rd-off) .ghost-pill { border-radius: 10px; }
+:where(html:not(.rd-off)) button.primary { border-radius: 10px; }
 
 /* Account Settings → Profile: fields are white with a thin outline, no fill. */
 html:not(.rd-off) .settings-content .profile-row-control input:not([type="range"]):not([type="checkbox"]):not([type="radio"]),
