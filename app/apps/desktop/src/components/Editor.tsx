@@ -14,6 +14,7 @@ import { dispatchAfterCommit } from "../lib/editor/effectDispatch";
 import { openingCaret } from "../lib/editor/livePreview";
 import { wikilinkTitlesChanged } from "../lib/editor/wikilinks";
 import { wikilinkClickAction } from "../lib/editor/wikilinkResolve";
+import { isExactNotePath } from "../lib/editor/linkTarget";
 import { setActiveNote } from "../lib/editor/activeView";
 import { bindActiveNote } from "../lib/editor/activeNoteBinding";
 import { saveAttachment } from "../lib/attachments";
@@ -568,11 +569,17 @@ export function Editor() {
     setMountedNotePath(null);
     setReadyNotePath(null);
 
-    const navigate = async (target: string) => {
+    const navigate = async (target: string, orWeb?: string) => {
       try {
         // A link to a note that does not exist does nothing — it is greyed out
         // in the editor, and a click never creates a note at the vault root.
         const action = wikilinkClickAction(await ipc.resolveWikilink(target));
+        // A link that is also a web address opens the note only at its exact
+        // path (never one found by name elsewhere), else the site.
+        if (orWeb && (action.kind !== "open" || !isExactNotePath(target, action.path))) {
+          await ipc.openExternal(orWeb);
+          return;
+        }
         if (action.kind === "open") {
           await useStore.getState().openNoteByPath(action.path);
         } else {
@@ -684,7 +691,7 @@ export function Editor() {
           on: useStore.getState().lineNumbers,
           compartment: lineNumberCompartment,
         },
-        onNavigate: (t) => void navigate(t),
+        onNavigate: (t, orWeb) => void navigate(t, orWeb),
         resolveAsset: makeResolveAsset(
           useStore.getState().vault?.path ?? null,
           notePath

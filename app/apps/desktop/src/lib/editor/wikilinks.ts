@@ -47,7 +47,7 @@ export interface WikilinkOptions {
   /** Current note titles for autocomplete (read fresh on each request). */
   getTitles: () => NoteTitle[];
   /** Navigate to a target name (resolve + open; a dangling link does nothing). */
-  onNavigate: (target: string) => void;
+  onNavigate: (target: string, orWeb?: string) => void;
 }
 
 // ---- Autocomplete ---------------------------------------------------------

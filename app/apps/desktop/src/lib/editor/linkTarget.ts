@@ -13,7 +13,10 @@ import { SURFACED_EXTS } from "../formats";
 
 export type LinkAction =
   | { kind: "web"; url: string }
-  | { kind: "note"; target: string }
+  /** `orWeb`: the link also reads as a web address (`Team.QA/plan.md`,
+   *  `github.com/org/repo/README.md`); it opens the note only when that exact
+   *  path is in the vault, else the site. */
+  | { kind: "note"; target: string; orWeb?: string }
   | { kind: "none" };
 
 const SCHEME = /^([a-z][a-z0-9+.-]*):/i;
@@ -55,10 +58,6 @@ function decode(s: string): string {
  */
 function intoFolder(s: string): boolean {
   if (/^www\./i.test(s)) return false;
-  // `github.com/org/repo/README.md` is a web page: its first part ends in a
-  // real web ending. `John.Smith/…` does not.
-  const tld = HOST_FIRST.exec(s)?.[2]?.toLowerCase() ?? "";
-  if (tld.length === 2 || WEB_ENDINGS.has(tld)) return false;
   const path = s.split(/[?#]/)[0];
   if (!path.includes("/")) return false;
   const last = path.slice(path.lastIndexOf("/") + 1);
@@ -93,7 +92,18 @@ export function linkAction(raw: string): LinkAction {
   // `example.com` or `example.com/page`: a host, unless its last label is a
   // file type the vault holds (`notes.md`, `report.pdf`, `archive.zip`).
   const host = HOST_FIRST.exec(s);
-  if (host && !FILE_EXTS.has(host[2].toLowerCase()) && !/\s/.test(s) && !intoFolder(s)) return web(`https://${s}`);
+  let orWeb: string | undefined;
+  if (host && !FILE_EXTS.has(host[2].toLowerCase()) && !/\s/.test(s)) {
+    if (!intoFolder(s)) return web(`https://${s}`);
+    // `John.Smith/notes.md` is a folder; `Team.QA/plan.md` or
+    // `github.com/org/repo/README.md` may be either: a note at that exact
+    // path wins, else the site opens.
+    const tld = host[2].toLowerCase();
+    if (tld.length === 2 || WEB_ENDINGS.has(tld)) {
+      const w = web(`https://${s}`);
+      if (w.kind === "web") orWeb = w.url;
+    }
+  }
 
   // A note in this vault, written relative to this note or to the vault root.
   let path = decode(s.split("#")[0].split("?")[0]).replace(/\\/g, "/").trim();
@@ -105,5 +115,12 @@ export function linkAction(raw: string): LinkAction {
   path = path.replace(/^\/+/, "");
   // An encoded scheme (`%20javascript:…`) is not a note either.
   if (!path || SCHEME.test(path)) return { kind: "none" };
-  return { kind: "note", target: path };
+  return orWeb ? { kind: "note", target: path, orWeb } : { kind: "note", target: path };
+}
+
+/** Whether a link resolved to the very note it names (not one found by its
+ *  name elsewhere): how a link that may also be a web address decides. */
+export function isExactNotePath(target: string, resolvedPath: string): boolean {
+  const key = (p: string) => p.normalize("NFC").toLowerCase().replace(/\.md$/, "");
+  return key(target) === key(resolvedPath);
 }

@@ -80,7 +80,7 @@ const INSET = "cm-block-inset";
 
 export interface TableWidgetOptions {
   /** Follow a `[[wikilink]]` clicked inside a cell. */
-  onNavigate?: (target: string) => void;
+  onNavigate?: (target: string, orWeb?: string) => void;
   readOnly?: boolean;
 }
 
@@ -173,7 +173,7 @@ function EditableTable({
   host: HTMLElement;
   source: string;
   readOnly: boolean;
-  onNavigate?: (target: string) => void;
+  onNavigate?: (target: string, orWeb?: string) => void;
 }) {
   // Rendered from the widget's own source, never from live offsets — see the
   // module comment. `Text.of` makes the same parser usable off-document.

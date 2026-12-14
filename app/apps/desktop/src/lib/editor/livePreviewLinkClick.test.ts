@@ -69,6 +69,14 @@ describe("clicking a link in a note", () => {
     expect(open).not.toHaveBeenCalled();
   });
 
+  it("hands a link that may also be a web address to the app with its site", async () => {
+    const r = click("Intro\n\n[Plan](Team.QA/plan.md)\n\nEnd");
+    await settle();
+    // The app opens Team.QA/plan.md if that exact note exists, else the site.
+    expect(r.navigate).toEqual([["Team.QA/plan.md", "https://team.qa/plan.md"]]);
+    expect(open).not.toHaveBeenCalled();
+  });
+
   it("leaves a link nothing can follow to the caret", async () => {
     const r = click("Intro\n\n[x](javascript:alert(1))\n\nEnd");
     await settle();

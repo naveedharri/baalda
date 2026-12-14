@@ -811,7 +811,7 @@ export function openingCaret(state: EditorState): number | null {
 function buildBlockDecorations(
   state: EditorState,
   resolveAsset: ResolveAsset,
-  onNavigate?: (target: string) => void,
+  onNavigate?: (target: string, orWeb?: string) => void,
   inlineTitle?: string,
 ): BlockDecorations {
   const doc = state.doc;
@@ -1168,7 +1168,7 @@ function buildDecorations(
 export function livePreview(
   opts: {
     resolveAsset?: ResolveAsset;
-    onNavigate?: (target: string) => void;
+    onNavigate?: (target: string, orWeb?: string) => void;
     inlineTitle?: string;
   } = {}
 ) {

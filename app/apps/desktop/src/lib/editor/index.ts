@@ -49,7 +49,7 @@ export interface CreateEditorOptions {
    * (the version-preview view, the tests) → typing `#` suggests nothing.
    */
   getTags?: () => TagSuggestion[];
-  onNavigate: (target: string) => void;
+  onNavigate: (target: string, orWeb?: string) => void;
   /** Phase-0 buffer callback; omitted for CRDT-managed notes (yCollab syncs). */
   onChange?: (doc: string) => void;
   /** Later phases (Yjs binding) append here. */

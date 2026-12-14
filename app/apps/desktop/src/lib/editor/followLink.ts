@@ -8,7 +8,7 @@ import { linkAction } from "./linkTarget";
  * Act on a clicked link. Returns whether the click was a link this handles
  * (the caller then swallows it). A browser that fails to open is logged.
  */
-export function followLink(raw: string, onNavigate?: (target: string) => void): boolean {
+export function followLink(raw: string, onNavigate?: (target: string, orWeb?: string) => void): boolean {
   const action = linkAction(raw);
   if (action.kind === "web") {
     void Promise.resolve()
@@ -17,7 +17,8 @@ export function followLink(raw: string, onNavigate?: (target: string) => void): 
     return true;
   }
   if (action.kind === "note" && onNavigate) {
-    onNavigate(action.target);
+    if (action.orWeb) onNavigate(action.target, action.orWeb);
+    else onNavigate(action.target);
     return true;
   }
   return false;

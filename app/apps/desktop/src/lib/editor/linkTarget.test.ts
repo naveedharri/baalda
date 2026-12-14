@@ -1,9 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { linkAction } from "./linkTarget";
+import { isExactNotePath, linkAction } from "./linkTarget";
 
 const web = (url: string) => ({ kind: "web", url });
 const note = (target: string) => ({ kind: "note", target });
 const none = { kind: "none" };
+
+describe("isExactNotePath: a link that may also be a web address", () => {
+  it("opens the note only at the path the link names", () => {
+    expect(isExactNotePath("Team.QA/plan.md", "Team.QA/plan.md")).toBe(true);
+    expect(isExactNotePath("team.qa/Plan", "Team.QA/plan.md")).toBe(true);
+    expect(isExactNotePath("Cafe\u0301.EU/a.md", "Café.EU/a.md")).toBe(true);
+    // Found by its name elsewhere: not this link's note, so the site opens.
+    expect(isExactNotePath("github.com/org/repo/README.md", "README.md")).toBe(false);
+    expect(isExactNotePath("Team.QA/plan.md", "Other/Team.QA/plan.md")).toBe(false);
+  });
+});
 
 describe("linkAction (#448): what a clicked link does", () => {
   it("opens web addresses as written", () => {
@@ -76,10 +87,20 @@ describe("linkAction (#448): what a clicked link does", () => {
     expect(linkAction("John.Smith/notes.md")).toEqual({ kind: "note", target: "John.Smith/notes.md" });
     expect(linkAction("Projects.archive/plan.md")).toEqual({ kind: "note", target: "Projects.archive/plan.md" });
     expect(linkAction("Team.notes/2026/report.pdf")).toEqual({ kind: "note", target: "Team.notes/2026/report.pdf" });
-    // Still the web: a site's page (with or without a file at the end), a www address, a bare site.
-    expect(linkAction("github.com/org/repo/README.md")).toEqual({ kind: "web", url: "https://github.com/org/repo/README.md" });
-    expect(linkAction("example.com/report.pdf")).toEqual({ kind: "web", url: "https://example.com/report.pdf" });
-    expect(linkAction("docs.example.co.uk/guide.md")).toEqual({ kind: "web", url: "https://docs.example.co.uk/guide.md" });
+    // Either: a folder whose name ends like a web address, or a file on a site.
+    // The note opens only at that exact path; otherwise the site does.
+    for (const [s, url] of [
+      ["github.com/org/repo/README.md", "https://github.com/org/repo/README.md"],
+      ["example.com/report.pdf", "https://example.com/report.pdf"],
+      ["docs.example.co.uk/guide.md", "https://docs.example.co.uk/guide.md"],
+      ["Team.QA/plan.md", "https://team.qa/plan.md"],
+      ["Sales.EU/report.pdf", "https://sales.eu/report.pdf"],
+      ["Smith.Jr/notes.md", "https://smith.jr/notes.md"],
+      ["Ideas.app/launch.md", "https://ideas.app/launch.md"],
+    ] as const) {
+      expect(linkAction(s)).toEqual({ kind: "note", target: s, orWeb: url });
+    }
+    // Still the web: a site's page, a www address, a bare site.
     expect(linkAction("example.com/page")).toEqual({ kind: "web", url: "https://example.com/page" });
     expect(linkAction("www.example.com/notes.md")).toEqual({ kind: "web", url: "https://www.example.com/notes.md" });
     expect(linkAction("example.com")).toEqual({ kind: "web", url: "https://example.com/" });
