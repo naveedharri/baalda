@@ -4270,6 +4270,12 @@ export const useStore = create<AppStore>((set, get) => ({
       // Cache the vault list locally so the signed-out welcome screen can
       // still offer them (kept across sign-out; refreshed here while signed in).
       writeKnownVaults(organizations.map((o) => ({ id: o.id, name: o.name })));
+      // Remember them as this account's memberships, so the launch check can
+      // later ask about one that is gone (removed, or deleted by its owner,
+      // while this app was closed). The check itself runs at sign-in, before
+      // this list has loaded, so recording it only there recorded nothing.
+      const memberId = get().session?.user.id;
+      if (memberId) rememberMemberships(get().serverUrl, memberId, organizations.map((o) => o.id));
       // Three independent GETs. Run serially they were three round trips in the
       // launch chain; none of them depends on another's answer.
       const roster = (async () => {
