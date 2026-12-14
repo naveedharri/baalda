@@ -265,9 +265,9 @@ async function main() {
   setLiveDocLookup((vaultId, docId) => sync.hocuspocus.documents.get(formatDocName(vaultId, docId)));
   // Re-indexes a stopped process had scheduled but not run: only their marks
   // are read, once, after the old process has had its grace period.
-  const startedAt = new Date();
+  const startedAt = performance.now();
   const orphanMarksTimer = setTimeout(() => {
-    indexOrphanedMarks(startedAt, undefined, { pauseMs: 200 })
+    indexOrphanedMarks(performance.now() - startedAt, undefined, { pauseMs: 200 })
       .then((n) => n > 0 && console.log(`[indexer] indexed ${n} note(s) a restart had left waiting.`))
       .catch((err) => console.error("[indexer] restart re-index failed:", err));
   }, ORPHAN_MARKS_DELAY_MS);
@@ -276,7 +276,7 @@ async function main() {
   // got to (it was killed) would otherwise wait for the next restart. Marks
   // younger than ten minutes may still belong to a live timer here.
   const orphanMarksEvery = setInterval(() => {
-    indexOrphanedMarks(new Date(Date.now() - ORPHAN_MARKS_MIN_AGE_MS), undefined, { pauseMs: 200 })
+    indexOrphanedMarks(ORPHAN_MARKS_MIN_AGE_MS, undefined, { pauseMs: 200 })
       .then((n) => n > 0 && console.log(`[indexer] indexed ${n} note(s) a stopped process had left waiting.`))
       .catch((err) => console.error("[indexer] waiting re-index failed:", err));
   }, ORPHAN_MARKS_EVERY_MS);

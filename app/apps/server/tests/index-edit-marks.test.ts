@@ -116,14 +116,14 @@ describe("scheduled re-indexes survive a restart", () => {
          SELECT unnest($1::text[]), $2, clock_timestamp() - interval '5 seconds', 'edit'`,
         [[docId, other], vaultId],
       );
-      const startedAt = new Date();
       // A mark this process writes belongs to its own timer: left alone.
       const mine = await seedNote(vaultId, null, "c.md");
       await pool.query(
         "INSERT INTO index_pending (doc_id, vault_id, queued_at, reason) VALUES ($1, $2, clock_timestamp() + interval '1 second', 'edit')",
         [mine, vaultId],
       );
-      expect(await indexOrphanedMarks(startedAt, pool, { batch: 1 })).toBe(2);
+      // Marks over a second old (on the database's clock) are the old process's.
+      expect(await indexOrphanedMarks(1000, pool, { batch: 1 })).toBe(2);
       expect((await rows(vaultId)).map((r) => r.doc_id)).toEqual([mine]);
       const { rows: hits } = await pool.query("SELECT doc_id FROM note_index WHERE vault_id = $1 ORDER BY doc_id", [vaultId]);
       expect(hits.map((r) => r.doc_id).sort()).toEqual([docId, other].sort());
@@ -137,7 +137,7 @@ describe("scheduled re-indexes survive a restart", () => {
       "INSERT INTO index_pending (doc_id, vault_id, queued_at, reason) VALUES ($1, $2, clock_timestamp() - interval '5 seconds', 'edit')",
       [docId, vaultId],
     );
-    expect(await indexOrphanedMarks(new Date(), pool)).toBe(0);
+    expect(await indexOrphanedMarks(0, pool)).toBe(0);
     expect(await rows(vaultId)).toEqual([{ doc_id: docId, reason: "queued" }]);
   });
 
@@ -186,7 +186,7 @@ describe("scheduled re-indexes survive a restart", () => {
       [docId, vaultId],
     );
     await pool.query("UPDATE notes SET deleted_at = now() WHERE id = $1", [docId]);
-    await indexOrphanedMarks(new Date());
+    await indexOrphanedMarks(0);
     expect(await rows(vaultId)).toEqual([]);
   });
 });

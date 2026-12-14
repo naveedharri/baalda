@@ -258,7 +258,7 @@ describe("indexer — re-indexes a stopped process left behind", () => {
        SELECT unnest($1::text[]), $2, clock_timestamp() - interval '1 minute', 'edit'`,
       [[stale, missing], vault],
     );
-    expect(await indexOrphanedMarks(new Date())).toBe(2); // the stale one and the missing one
+    expect(await indexOrphanedMarks(0)).toBe(2); // the stale one and the missing one
     expect((await pool.query("SELECT 1 FROM index_pending")).rows).toHaveLength(0);
 
     expect(await indexedContent(stale)).toContain("rewritten by an agent");

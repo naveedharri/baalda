@@ -151,27 +151,36 @@ export async function flushIndexMarks(): Promise<void> {
 
 /**
  * Index the notes whose `edit` mark a stopped process left behind: marks
- * written before `startedAt` cannot belong to a timer of this process. Run
+ * older than `olderThanMs` (the time since this process started) cannot
+ * belong to a timer of this process. The age is cut on the database's clock,
+ * which wrote the marks, so a clock difference between the two machines
+ * moves nothing. Run
  * once, a little after start (the old process has finished or died by then).
  * This is the only recovery an unkeyed vault has; a keyed one's upkeep also
  * drains them. Reads only `index_pending`, which holds just these few rows.
  * A keyed vault whose key is not held defers the note as usual.
  */
 export async function indexOrphanedMarks(
-  startedAt: Date,
+  olderThanMs: number,
   db: Queryable = defaultPool,
   opts: { batch?: number; pauseMs?: number; stopped?: () => boolean } = {},
 ): Promise<number> {
   const batch = opts.batch ?? 200;
   let count = 0;
   let after = "";
+  // One cut for the whole pass: marks written while it runs are never read.
+  const { rows: cutRows } = await db.query<{ cut: Date }>(
+    "SELECT now() - make_interval(secs => $1::float8 / 1000) AS cut",
+    [Math.max(0, olderThanMs)],
+  );
+  const cut = cutRows[0].cut;
   for (;;) {
     if (opts.stopped?.()) break;
     const { rows } = await db.query<{ doc_id: string }>(
       `SELECT doc_id FROM index_pending
         WHERE reason = 'edit' AND queued_at < $1 AND doc_id > $2
         ORDER BY doc_id LIMIT $3`,
-      [startedAt, after, batch],
+      [cut, after, batch],
     );
     for (const { doc_id } of rows) {
       after = doc_id;
