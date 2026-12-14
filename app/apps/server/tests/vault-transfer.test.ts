@@ -8,6 +8,7 @@ import { config } from "../src/config.js";
 import { createDocWriter } from "../src/mcp/doc-writer.js";
 import type { SyncContext } from "../src/sync/hocuspocus.js";
 import { ensureAccountForOrg, ensureAccountForUser } from "../src/billing/accounts.js";
+import { resolveAccountPlan } from "../src/billing/plan.js";
 import { effectivePermission } from "../src/permissions/resolver.js";
 import { CLIENT_VERSION_HEADER, VAULT_KEYS_MIN_DESKTOP } from "../src/http/client-version.js";
 import { testAppDeps } from "./helpers/app.js";
@@ -179,6 +180,50 @@ describe("with billing (managed service, Team model)", () => {
     const theirs = await ensureAccountForUser(pool, member.userId);
     expect(await ensureAccountForOrg(pool, org)).toBe(theirs);
     expect(theirs).not.toBe(before);
+  });
+
+  it("a paid vault: the giver's subscription stays with the giver, and the vault takes the new owner's plan", async () => {
+    const giverAccount = await ensureAccountForOrg(pool, org);
+    await pool.query(
+      `INSERT INTO subscriptions (organization_id, billing_account_id, provider, provider_customer_id,
+         provider_subscription_id, plan, status, current_period_end, cancel_at_period_end,
+         interval, amount, currency, seats, list_amount)
+       VALUES ($1, $2, 'polar', 'cus_giver', 'sub_giver', 'team', 'active', now() + interval '30 days', false,
+         'month', 3000, 'usd', 3, 3000)`,
+      [org, giverAccount],
+    );
+    expect((await resolveAccountPlan(pool, { orgId: org })).plan).toBe("team");
+    await call(owner, "POST", `/orgs/${org}/transfer`, { toUserId: member.userId });
+    const res = await call(member, "POST", `/orgs/${org}/transfer/accept`);
+    expect(res.status).toBe(200);
+    const sub = (await pool.query("SELECT organization_id, billing_account_id, status FROM subscriptions WHERE provider_subscription_id = 'sub_giver'")).rows[0];
+    // Still the giver's, still running (they cancel it themselves), no longer this vault's.
+    expect(sub).toEqual({ organization_id: null, billing_account_id: giverAccount, status: "active" });
+    expect((await resolveAccountPlan(pool, { accountId: giverAccount })).plan).toBe("team");
+    // The vault now has the new owner's plan: Free here.
+    expect(await ensureAccountForOrg(pool, org)).toBe(await ensureAccountForUser(pool, member.userId));
+    expect((await resolveAccountPlan(pool, { orgId: org })).plan).toBe("free");
+  });
+
+  it("a paid vault the receiver's Free plan can't hold: refused, and the subscription is untouched", async () => {
+    const giverAccount = await ensureAccountForOrg(pool, org);
+    await pool.query(
+      `INSERT INTO subscriptions (organization_id, billing_account_id, provider, provider_customer_id,
+         provider_subscription_id, plan, status, current_period_end, cancel_at_period_end,
+         interval, amount, currency, seats, list_amount)
+       VALUES ($1, $2, 'polar', 'cus_giver2', 'sub_giver2', 'team', 'active', now() + interval '30 days', false,
+         'month', 3000, 'usd', 3, 3000)`,
+      [org, giverAccount],
+    );
+    await seedMember(org, (await signUp(`third-${randomBytes(3).toString("hex")}@transfer.test`)).userId, "member");
+    await call(owner, "POST", `/orgs/${org}/transfer`, { toUserId: member.userId });
+    const res = await call(member, "POST", `/orgs/${org}/transfer/accept`);
+    expect(res.status).toBe(402);
+    expect(res.body.code).toBe("member_limit_reached");
+    const sub = (await pool.query("SELECT organization_id, billing_account_id FROM subscriptions WHERE provider_subscription_id = 'sub_giver2'")).rows[0];
+    expect(sub).toEqual({ organization_id: org, billing_account_id: giverAccount });
+    expect(await ensureAccountForOrg(pool, org)).toBe(giverAccount);
+    expect((await resolveAccountPlan(pool, { orgId: org })).plan).toBe("team");
   });
 
   it("refuses when the receiver's Free account already has its synced vault, and changes nothing", async () => {
