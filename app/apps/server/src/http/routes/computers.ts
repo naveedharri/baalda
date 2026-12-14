@@ -212,8 +212,7 @@ export function createComputerRoutes(): Hono {
         ORDER BY x."updatedAt" DESC LIMIT 50`,
       [s.userId, s.sessionId, NOTICE_DAYS],
     );
-    // A sign-in nobody has confirmed is not asked about others: its answer
-    // would be refused (see the answer route).
+    // Only a confirmed sign-in is asked about others (the answer route's rule).
     const callerConfirmed = !(await isUnconfirmedSignIn(s.sessionId));
     return c.json({
       computers: rows.map((r) => ({
@@ -242,10 +241,8 @@ export function createComputerRoutes(): Hono {
       if (!t.newerThanCaller && (await isUnconfirmedSignIn(s.sessionId))) return c.json(SIGN_IN_NOT_CONFIRMED, 403);
       return c.json({ signedOut: await signOut(s.userId, id) });
     }
-    // "Yes, it's me" only from a sign-in made before it...
+    // "Yes, it's me" only from a confirmed sign-in made before it.
     if (!t.newerThanCaller) return c.json({ error: "Answer from a computer signed in earlier", code: "not_older" }, 403);
-    // ...that is itself confirmed: two sign-ins nobody has confirmed could
-    // otherwise confirm each other and then sign out the older computers.
     if (await isUnconfirmedSignIn(s.sessionId)) return c.json(SIGN_IN_NOT_CONFIRMED, 403);
     await pool.query(
       "UPDATE sign_ins SET needs_answer = false, answered_at = now() WHERE session_id = $1 AND user_id = $2",

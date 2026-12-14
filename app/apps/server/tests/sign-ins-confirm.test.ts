@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// A sign-in nobody has confirmed can't confirm another: two of a stranger's
-// sign-ins must not vouch for each other and then sign out the older computers.
+// "Yes, it's me" about a new sign-in is answered only by a confirmed sign-in
+// made before it.
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/http/app.js";
 import { pool } from "../src/db/pool.js";
@@ -56,7 +56,7 @@ describe("confirming a new sign-in", () => {
   afterAll(async () => {
     await pool.end();
   });
-  it("refuses a confirmation from a sign-in that is not confirmed itself", async () => {
+  it("asks and accepts an answer only from a confirmed, older sign-in", async () => {
     const owner = await signUp("byp@signins.test");
     await flush();
     const s1 = await signIn("byp@signins.test", "curl/8.0");
