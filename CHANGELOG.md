@@ -141,6 +141,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - **The graph opens on Ring.** Ring is the default shape; saved graph settings keep their tuned values and move to
   Ring once.
 - **0.1.123 (silent).** Comments in notes, AI tools told who they work for, giving a vault to someone else, deleting your own account, and self-host options for sign-up domains and secrets from files.
+- **0.1.123 (silent).** Comments in notes, AI tools know who they work for, delete your account, give a vault to someone else, agent tokens in one step, quieter and faster server restarts, more reliable sync.
 - **0.1.122 (silent).** The server keeps each vault's key, so new computers, new members and AI tools need no key steps; a notice for new sign-ins; more reliable sync.
 - **0.1.121 (silent).** Performance, reliability and search improvements.
 - **0.1.120 (silent).** Security updates.
