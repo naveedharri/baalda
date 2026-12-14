@@ -31,15 +31,15 @@ describe("orphan sweep pacing", () => {
     await runBlobGcTick(pool, async () => {
       throw new Error("boom");
     });
-    const failedAt = (await lastJobRun(ORPHAN_SWEEP_JOB))!.getTime();
-    // Due within one check of now, not a day from now.
-    expect(failedAt + (DAY - 60_000) - Date.now()).toBeLessThanOrEqual(BLOB_GC_BACKSTOP_MS + 5_000);
-
+    // The very next check runs it again, not a day later.
     let runs = 0;
-    await pool.query("UPDATE job_runs SET last_run_at = now() - interval '2 days' WHERE name = $1", [ORPHAN_SWEEP_JOB]);
+    await runBlobGcTick(pool, async () => (runs++, 0));
+    expect(runs).toBe(1);
+    // A good run waits its interval.
     await runBlobGcTick(pool, async () => (runs++, 0));
     await runBlobGcTick(pool, async () => (runs++, 0));
     expect(runs).toBe(1);
+    expect(BLOB_GC_BACKSTOP_MS).toBeLessThan(DAY);
     const okAt = (await lastJobRun(ORPHAN_SWEEP_JOB))!.getTime();
     expect(okAt + (DAY - 60_000) - Date.now()).toBeGreaterThan(DAY - 5 * 60_000);
   });

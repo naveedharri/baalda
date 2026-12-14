@@ -645,7 +645,8 @@ export async function runBlobGcTick(
     .catch(async (err) => {
       console.error("[blob-gc] orphan sweep failed:", err);
       // Give the run back: the next backstop tries again, not a whole interval later.
-      await releaseJobRun(ORPHAN_SWEEP_JOB, BLOB_GC_INTERVAL_MS - 60_000, BLOB_GC_BACKSTOP_MS, pool).catch(() => {});
+      // The backstop is its pace, so it is due at once: the next tick runs it.
+      await releaseJobRun(ORPHAN_SWEEP_JOB, BLOB_GC_INTERVAL_MS - 60_000, 0, pool).catch(() => {});
     });
 }
 
