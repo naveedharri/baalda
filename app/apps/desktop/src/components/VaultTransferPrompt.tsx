@@ -77,7 +77,7 @@ export function VaultTransferPrompt() {
             You will manage the vault and its people. {confirming.fromName} stays in it and can still edit everything.
           </p>
           <p className="confirm-note">
-            If the vault is on a paid plan, your plan pays for it from now on. Only you can give it back later.
+            If the vault is on Team, you need Team too, and your plan pays for it from now on. Only you can give it back later.
           </p>
         </ConfirmDialog>
       )}

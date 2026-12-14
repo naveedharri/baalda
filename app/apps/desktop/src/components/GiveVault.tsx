@@ -61,7 +61,8 @@ function useTransferState(orgId: string, on: boolean) {
 export function GiveVaultCopy({ name, replacing }: { name: string; replacing?: string | null }) {
   return (
     <p className="confirm-note">
-      {name} becomes the owner when they accept, and pays for the vault if it's on a paid plan. You stay as an admin.
+      {name} becomes the owner when they accept. You stay as an admin. If the vault is on Team, {name} needs Team too,
+      and their plan pays for it from then on.
       {replacing ? ` Your offer to ${replacing} is cancelled.` : ""}
     </p>
   );

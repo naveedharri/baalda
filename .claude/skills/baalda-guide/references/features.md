@@ -187,9 +187,11 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   sees a notice (and an email) and presses Accept or Decline; nothing changes until they accept,
   the owner can cancel before then, and the offer ends by itself after 7 days. On accepting they
   become the owner and the old owner becomes an admin who can still edit everything (they can then
-  leave). No notes, files or other people's access change. On a paid plan the vault moves to the
-  new owner's plan, so it must have room for one more synced vault and the vault's people;
-  otherwise Accept says what is missing and the offer stays open. Only one offer per vault at a time.
+  leave). No notes, files or other people's access change. A vault on Team can only go to someone
+  who is on Team too (offering it to someone on Free is refused, and so is accepting after leaving
+  Team). The vault moves to the new owner's plan, so it must have room for one more synced vault
+  and the vault's people; otherwise Accept says what is missing and the offer stays open. The old
+  owner's own subscription stays theirs. Only one offer per vault at a time.
 - **Deleting your account**: Account Settings → Profile → **Delete account…**. The window first
   says what will happen: vaults only you use are deleted from Baalda (their notes stay on your
   computer), you leave every other vault (what you wrote there stays with the team), and a paid

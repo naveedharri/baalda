@@ -8,7 +8,9 @@
 //     promotion to admin (their other settings just for them are replaced);
 //   - the previous owner becomes an admin and keeps Can edit everything;
 //   - everyone else's role and access stay exactly as they were;
-//   - with billing on, the vault moves to the new owner's account, which must
+//   - with billing on, a vault on Team goes only to someone whose own account
+//     is on Team (refused at the offer and again at the accept; decided
+//     2026-12-14), and the vault moves to the new owner's account, which must
 //     have room for it (its vault, people and agent limits); the previous
 //     owner's subscription stays with their own account, so nobody is charged
 //     anything extra. Without billing there is nothing to check.
@@ -129,6 +131,7 @@ export async function offerVault(
   if (await isAgent(input.toUserId)) {
     throw new TransferError(409, "agent_cannot_own", "An agent account can't own a vault.");
   }
+  await requireTeamReceiver(db, input.orgId, input.toUserId, "owner");
   await db.query(
     `INSERT INTO vault_transfers (organization_id, from_user_id, to_user_id, created_at, expires_at)
      VALUES ($1, $2, $3, now(), now() + make_interval(days => $4))
@@ -162,6 +165,25 @@ export async function endOffer(
 }
 
 /** Can the receiver's account take this vault? Throws the refusal. In the transaction. */
+/**
+ * A vault on Team goes only to someone on Team: it never drops to Free by
+ * being given away. Asked when the owner offers it and again when the person
+ * accepts (they may have left Team meanwhile).
+ */
+async function requireTeamReceiver(db: Db, orgId: string, toUserId: string, asker: "owner" | "receiver"): Promise<void> {
+  if (!planEnforced() || !teamModel()) return;
+  if ((await resolveAccountPlan(db, { orgId })).plan !== "team") return;
+  const theirs = await resolveAccountPlan(db, { userId: toUserId });
+  if (theirs.plan === "team" && !theirs.lapsed) return;
+  throw new TransferError(
+    402,
+    "team_plan_required",
+    asker === "owner"
+      ? "This vault is on a Team plan, so only someone on a Team plan can own it. Ask them to upgrade to Team first."
+      : "This vault is on a Team plan, so you need a Team plan to own it. Upgrade to Team, then accept.",
+  );
+}
+
 async function checkReceiverPlan(client: pg.PoolClient, orgId: string, toUserId: string): Promise<string | null> {
   if (!planEnforced()) return null;
   if (!teamModel()) {
@@ -175,6 +197,7 @@ async function checkReceiverPlan(client: pg.PoolClient, orgId: string, toUserId:
     }
     return null;
   }
+  await requireTeamReceiver(client, orgId, toUserId, "receiver");
   const toAccount = await ensureAccountForUser(client, toUserId);
   if (!toAccount) throw new TransferError(404, "not_a_member", "That person isn't a member of this vault.");
   // The same per-account lock joins take, so a join racing the transfer can't
