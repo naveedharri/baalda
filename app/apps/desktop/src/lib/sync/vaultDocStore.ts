@@ -52,6 +52,15 @@ export const STREAM_IDLE_MS = 5_000;
  * update), and the cold path it replaces wrote every update at once.
  */
 export const STREAM_MAX_LAG_MS = 1_000;
+/**
+ * A teammate's change this computer could not write into the note's file (on
+ * Windows, another program holding the file open): written again after these
+ * waits, doubling up to the max, at most `LAG_RETRY_TRIES` times. The next
+ * change to the note, or opening it, writes it too.
+ */
+export const LAG_RETRY_BASE_MS = 2_000;
+export const LAG_RETRY_MAX_MS = 5 * 60_000;
+export const LAG_RETRY_TRIES = 12;
 const RECENT_CAP = 64;
 /** How long state-vector writes are coalesced before hitting SQLite. */
 const SV_FLUSH_MS = 1_000;
@@ -224,6 +233,14 @@ export class VaultDocStore implements DocUpdateSink {
   private readonly streamIdle = new Map<string, ReturnType<typeof setTimeout>>();
   /** When each kept doc's file was last written on purpose (see STREAM_MAX_LAG_MS). */
   private readonly streamFlushedAt = new Map<string, number>();
+  /**
+   * Docs whose last background write the OS refused: the paths a save warning
+   * was shown for, tries so far and the next try (see `LAG_RETRY_BASE_MS`).
+   */
+  private readonly lagging = new Map<
+    string,
+    { paths: Set<string>; tries: number; timer: ReturnType<typeof setTimeout> | null }
+  >();
 
   /** Updates for docs the registry could not resolve yet, oldest first. Never
    *  written anywhere until the doc_id maps to a path — see `settleParked`. */
@@ -560,17 +577,88 @@ export class VaultDocStore implements DocUpdateSink {
 
   private async coldCatchUp(docId: string): Promise<void> {
     // Resident: that bridge owns the file and retries its own failed writes.
-    if (this.destroyed || docId === this.suppressed || this.hot.has(docId) || this.dropped.has(docId)) return;
+    if (this.destroyed || docId === this.suppressed || this.hot.has(docId) || this.dropped.has(docId)) {
+      this.forgetLag(docId);
+      return;
+    }
     const path = this.resolvePath(docId);
-    if (!path) return;
+    if (!path) {
+      this.forgetLag(docId);
+      return;
+    }
     const bridge = await NoteBridge.open(this.io, { docId, path, seedFromFile: false });
+    let failed = false;
     try {
       const seen = bridge.diskSeenHash;
-      if (seen) await bridge.writeIfFileIs(seen);
+      if (!seen) {
+        this.forgetLag(docId);
+        return;
+      }
+      // Unreadable is still held (another program has it open): asked again.
+      if ((await this.io.readFile(path).then(() => true, () => false)) === false) failed = true;
+      else {
+        await bridge.writeIfFileIs(seen);
+        failed = bridge.pendingWriteFailures > 0;
+      }
     } finally {
       await bridge.whenPersisted();
       bridge.destroy();
     }
+    this.afterColdWrite(docId, path, failed);
+  }
+
+  /**
+   * After a background write of `docId` at `path`: one the OS refused is
+   * tried again later (`catchUp`, bounded); one that landed, or that is no
+   * longer needed, clears the save warning it raised.
+   */
+  private afterColdWrite(docId: string, path: string, failed: boolean): void {
+    const lag = this.lagging.get(docId);
+    if (lag?.timer) this.clearT(lag.timer);
+    if (!failed) {
+      if (!lag) return;
+      this.lagging.delete(docId);
+      for (const p of lag.paths) {
+        try {
+          this.io.onWriteRecovered?.(p);
+        } catch (e) {
+          console.warn("[vaultDocStore] onWriteRecovered failed", e);
+        }
+      }
+      return;
+    }
+    const tries = (lag?.tries ?? 0) + 1;
+    if (this.destroyed || tries > LAG_RETRY_TRIES) {
+      this.lagging.delete(docId);
+      return;
+    }
+    const paths = lag?.paths ?? new Set<string>();
+    paths.add(path);
+    const entry = { paths, tries, timer: null as ReturnType<typeof setTimeout> | null };
+    entry.timer = this.setT(
+      () => {
+        entry.timer = null;
+        void this.catchUp(docId).catch((e) => console.warn("[vaultDocStore] write retry failed", e));
+      },
+      Math.min(LAG_RETRY_MAX_MS, LAG_RETRY_BASE_MS * 2 ** (tries - 1)),
+    );
+    this.lagging.set(docId, entry);
+  }
+
+  /**
+   * A bridge outside this store (the editor's, on close) let go of `docId` with
+   * its last write at `path` refused: ask again from here.
+   */
+  writeRefused(docId: string, path: string): void {
+    this.afterColdWrite(docId, path, true);
+  }
+
+  /** Stop retrying a refused background write: something else owns the file now. */
+  private forgetLag(docId: string): void {
+    const lag = this.lagging.get(docId);
+    if (!lag) return;
+    if (lag.timer) this.clearT(lag.timer);
+    this.lagging.delete(docId);
   }
 
   drop(docId: string): void {
@@ -583,6 +671,7 @@ export class VaultDocStore implements DocUpdateSink {
     }
     this.svCache.delete(docId);
     this.dropped.add(docId);
+    this.forgetLag(docId);
     this.dirtySv.delete(docId);
     this.unpark(docId);
     this.overflowed.delete(docId);
@@ -737,6 +826,8 @@ export class VaultDocStore implements DocUpdateSink {
     this.overflowed.clear();
     for (const t of this.streamIdle.values()) this.clearT(t);
     this.streamIdle.clear();
+    for (const l of this.lagging.values()) if (l.timer) this.clearT(l.timer);
+    this.lagging.clear();
     this.streamFlushedAt.clear();
     this.lastColdAt.clear();
     await Promise.all([
@@ -963,6 +1054,7 @@ export class VaultDocStore implements DocUpdateSink {
     const keepResident = this.streaming(docId);
     const bridge = await NoteBridge.open(this.io, { docId, path, seedFromFile: false });
     let kept = false;
+    let writeFailed = false;
     try {
       // Whether this doc held ANY local CRDT ops before the remote state landed.
       // Only a doc that had none — the empty placeholder a fresh join
@@ -1041,9 +1133,16 @@ export class VaultDocStore implements DocUpdateSink {
         // dropping them here would leave the store behind its own file — the exact
         // gap the next cold apply re-inserts from, and doubles.
         await bridge.whenPersisted();
+        writeFailed = bridge.pendingWriteFailures > 0;
         bridge.destroy();
       }
     }
+    // A write the OS refused (on Windows, the file held open elsewhere) went
+    // with this bridge's own retry: asked again from here. A resident retries
+    // its own. A doc still behind from an earlier refusal is checked once more.
+    if (kept) this.forgetLag(docId);
+    else if (writeFailed) this.afterColdWrite(docId, path, true);
+    else if (this.lagging.has(docId)) void this.catchUp(docId).catch(() => {});
   }
 
   private evictIfNeeded(): void {
@@ -1092,6 +1191,9 @@ export class VaultDocStore implements DocUpdateSink {
       console.error("[vaultDocStore] flush on retire failed", e);
     }
     await bridge.whenPersisted();
+    // Its own retry goes with it: a refused final write is asked again from here.
+    const failed = bridge.pendingWriteFailures > 0;
     bridge.destroy();
+    if (failed) this.afterColdWrite(bridge.docId, bridge.path, true);
   }
 }

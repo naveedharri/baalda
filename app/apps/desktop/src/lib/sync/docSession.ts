@@ -8822,6 +8822,11 @@ export class SyncManager implements InboundHost {
       },
     });
     this.docStore = store;
+    // The open note closed with its last write refused (on Windows, the file
+    // held open elsewhere): the background store writes it once it can.
+    bridgeManager.onFileLeftBehind = (left) => {
+      if (this.docStore === store && scope.isCurrent()) store.writeRefused(left.docId, left.path);
+    };
     // Skip the server's cold backfill when the bulk engine is going to page the
     // same content out over HTTP (with a cursor, and without a WS frame per
     // doc). Decided from the doc count we know at THIS moment: the prime window
