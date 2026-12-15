@@ -213,6 +213,22 @@ describe("SyncManager — idle registry pull brake", () => {
     vi.useRealTimers();
   });
 
+  it("the next vault's first access change re-asks at once, whatever the last vault asked", async () => {
+    const sm = await enabled();
+    type Scope = Parameters<SyncManager["handleServerReauth"]>[0];
+    const scopeOf = () => (sm as unknown as { scope: Scope }).scope;
+    fakeRegistry.pull.mockReset().mockResolvedValue(false);
+    fakeRegistry.retryHeldRefusals.mockReset().mockReturnValue(true);
+    sm.handleServerReauth(scopeOf());
+    expect(fakeRegistry.retryHeldRefusals).toHaveBeenCalledTimes(1);
+    sm.disable();
+    await sm.enable(session(), { orgId: "org-b", name: "b", path: "/vaults/b", epoch: 2 });
+    sm.handleServerReauth(scopeOf());
+    expect(fakeRegistry.retryHeldRefusals).toHaveBeenCalledTimes(2);
+    sm.disable();
+    vi.useRealTimers();
+  });
+
   it("a folder swap check that is owed is not braked", async () => {
     const sm = await enabled();
     loop(sm, "watcher", () => false);

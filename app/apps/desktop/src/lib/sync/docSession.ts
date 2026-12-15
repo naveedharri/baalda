@@ -9070,6 +9070,8 @@ export class SyncManager implements InboundHost {
       clearTimeout(this.heldReaskTimer);
       this.heldReaskTimer = null;
     }
+    // The next vault's first access change asks at once.
+    this.heldReaskAt = 0;
     this.vaultEngine?.stop();
     this.vaultEngine = null;
     vaultKeysClosed();
