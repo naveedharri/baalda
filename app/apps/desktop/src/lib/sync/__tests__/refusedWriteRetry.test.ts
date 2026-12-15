@@ -7,7 +7,8 @@
 
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { BridgeManager } from "../../bridge/adapter";
+import { BridgeManager, reportSaveFailure, reportSaveRecovered } from "../../bridge/adapter";
+import { clearToasts, getToasts } from "../../toast";
 import { NoteBridge } from "../../bridge/noteBridge";
 import { makeHarness, sha256Hex } from "../../bridge/__tests__/helpers";
 import { LAG_RETRY_BASE_MS, LAG_RETRY_MAX_MS, LAG_RETRY_TRIES, VaultDocStore } from "../vaultDocStore";
@@ -185,6 +186,34 @@ describe("a teammate's change the OS refused to write into the note's file", () 
     expect(h.fs.get("a.md")).toBe("uno\nescrito a mano\n");
     expect(h.retries()).toEqual([]);
     await h.store.destroyAll();
+  });
+});
+
+describe("what the person sees", () => {
+  it("the 'Couldn't save' notice shows while the file is held and gives way to 'Saved' once it lands", async () => {
+    clearToasts();
+    const h = await setup();
+    h.io.onWriteFailed = reportSaveFailure;
+    h.io.onWriteRecovered = reportSaveRecovered;
+    h.lock(true);
+    await h.change("dos\n");
+    const failing = getToasts().filter((t) => t.text.startsWith("Couldn't save \"a.md\""));
+    expect(failing).toHaveLength(1);
+    expect(failing[0]!.tone).toBe("error");
+    // Asked again while still held: no second notice.
+    await h.fire(h.retries()[0]!);
+    expect(getToasts().filter((t) => t.text.startsWith("Couldn't save"))).toHaveLength(1);
+    h.lock(false);
+    await h.fire(h.retries()[0]!);
+    expect(getToasts().some((t) => t.text.startsWith("Couldn't save"))).toBe(false);
+    expect(getToasts().map((t) => t.text)).toContain('Saved "a.md"');
+    // A later refusal on the same note warns again (the old one no longer stands in its way).
+    h.tick(60_000);
+    h.lock(true);
+    await h.change("tres\n");
+    expect(getToasts().filter((t) => t.text.startsWith("Couldn't save \"a.md\""))).toHaveLength(1);
+    await h.store.destroyAll();
+    clearToasts();
   });
 });
 
