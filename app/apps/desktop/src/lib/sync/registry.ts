@@ -715,8 +715,9 @@ export const INBOUND_RENAME_RETRY_BUDGET_MS = 3_000;
  * #129; the file is gone; a path it never syncs) is settled: another try gets
  * the same answer.
  */
+const OS_REFUSAL = /\(os error (\d+)\)/;
 export function renameMayClear(reason: string): boolean {
-  const m = /\(os error (\d+)\)/.exec(reason);
+  const m = OS_REFUSAL.exec(reason);
   return m !== null && m[1] !== "2" && m[1] !== "3";
 }
 /** Each refused re-ask doubles the hold (10 → 20 → 40 min …), up to this. */
@@ -3545,7 +3546,14 @@ export class VaultRegistry {
         // the old file read as a new note: it registered again with its old
         // folder (a folder the team had moved or deleted came back for
         // everyone) and the note was written a second time at the new path.
-        if (renameMayClear(reasonOf(e))) {
+        // Also for an OS refusal `renameMayClear` calls settled (Windows says
+        // "path not found" for some destination problems) while the file is
+        // still here: the same split otherwise.
+        const why = reasonOf(e);
+        if (
+          renameMayClear(why) ||
+          (OS_REFUSAL.test(why) && (await ipc.noteExists(move.from, this.epoch()).catch(() => false)))
+        ) {
           this.heldRenames.set(move.docId, move.from);
           this.renameRetryDocs.add(move.docId);
           renameRetryOwed = true;
@@ -3564,8 +3572,15 @@ export class VaultRegistry {
       this.host?.pullAfter?.(
         Math.min(INBOUND_RENAME_REPULL_MS * 2 ** (this.inboundRenameRetries - 1), INBOUND_RENAME_REPULL_MAX_MS),
       );
-    } else if (plan.renames.length > 0) {
-      this.inboundRenameRetries = 0;
+    } else {
+      // A note that was waiting and no longer has a move planned (deleted, its
+      // access gone, moved back) waits for nothing, and the next refusal starts
+      // from the short wait again.
+      if (this.renameRetryDocs.size > 0) {
+        const planned = new Set(plan.renames.map((m) => m.docId));
+        for (const id of this.renameRetryDocs) if (!planned.has(id)) this.renameRetryDocs.delete(id);
+      }
+      if (this.renameRetryDocs.size === 0) this.inboundRenameRetries = 0;
     }
     if (linksOwed) {
       // Best effort: a failure here leaves the owed pass recorded in the index,

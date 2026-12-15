@@ -26,6 +26,7 @@ vi.mock("../../ipc", () => ({
   writeTrashCopy: vi.fn(),
   rebindNoteId: vi.fn(async () => true),
   isVaultMismatch: vi.fn(() => false),
+  noteExists: vi.fn(async () => false),
 }));
 vi.mock("../../vault/seed", () => ({ seedWelcomeContent: vi.fn(async () => {}) }));
 
@@ -401,7 +402,7 @@ describe("VaultRegistry never registers this disk's spelling of a stripped serve
 describe("VaultRegistry keeps a note where it is when the OS refuses a teammate's rename", () => {
   const LOCKED = "The process cannot access the file because it is being used by another process. (os error 32)";
 
-  async function lockedMove(opts: { unlockAfter: number }) {
+  async function lockedMove(opts: { unlockAfter: number; error?: string; gone?: boolean }) {
     const disk = new FakeDisk();
     disk.notes.set("a.md", "d1");
     install(disk);
@@ -416,7 +417,10 @@ describe("VaultRegistry keeps a note where it is when the OS refuses a teammate'
     const real = vi.mocked(ipc.renamePath).getMockImplementation()!;
     let tries = 0;
     vi.mocked(ipc.renamePath).mockClear().mockImplementation((async (from: string, to: string, ...rest: unknown[]) => {
-      if (++tries <= opts.unlockAfter) throw new Error(LOCKED);
+      if (++tries <= opts.unlockAfter) {
+        if (opts.gone) disk.notes.delete(from);
+        throw new Error(opts.error ?? LOCKED);
+      }
       return (real as (...a: unknown[]) => Promise<string>)(from, to, ...rest);
     }) as never);
     vi.mocked(ipc.writeNoteIfMissing).mockClear();
@@ -469,6 +473,31 @@ describe("VaultRegistry keeps a note where it is when the OS refuses a teammate'
     // Asked only once the mapping names the new path, so the write lands there.
     expect(fileMayLag).toHaveBeenCalledTimes(1);
     expect(fileMayLag).toHaveBeenCalledWith("d1");
+  }, 15_000);
+
+  it("an OS refusal read as 'not found' while the file is still here keeps the note where it is too", async () => {
+    vi.mocked(ipc.noteExists).mockImplementation(async (p: string) => p === "a.md");
+    const { disk, reg, api, pullAfter } = await lockedMove({
+      unlockAfter: 99,
+      // Windows says this for some problems with the destination path.
+      error: "The system cannot find the path specified. (os error 3)",
+    });
+    expect(disk.notes.has("a.md")).toBe(true);
+    expect(reg.pathForDocId("d1")).toBe("a.md");
+    const created = vi.mocked(api.createNote).mock.calls.map((c) => (c[0] as { relPath: string }).relPath);
+    expect(created).not.toContain("a.md");
+    expect(pullAfter).toHaveBeenCalledWith(INBOUND_RENAME_REPULL_MS);
+  }, 15_000);
+
+  it("'not found' with the file really gone is settled: the note maps where the team has it", async () => {
+    vi.mocked(ipc.noteExists).mockImplementation(async () => false);
+    const { reg, pullAfter } = await lockedMove({
+      unlockAfter: 99,
+      error: "The system cannot find the file specified. (os error 2)",
+      gone: true,
+    });
+    expect(reg.pathForDocId("d1")).toBe("Destino/a.md");
+    expect(pullAfter).not.toHaveBeenCalled();
   }, 15_000);
 
   it("only what the OS refused is asked again; Rust's own refusals are settled (#129 keeps its rule)", () => {
