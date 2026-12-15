@@ -123,8 +123,10 @@ fn atomic_write(vault: &Path, rel: &str, bytes: &[u8]) -> AppResult<()> {
         .and_then(|s| s.to_str())
         .ok_or_else(|| AppError::new("invalid file name"))?;
     let tmp = parent.join(format!(".{file_name}.tmp"));
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, &abs)?;
+    if let Err(e) = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &abs)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     Ok(())
 }
 

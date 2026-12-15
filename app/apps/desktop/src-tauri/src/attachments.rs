@@ -200,8 +200,13 @@ fn write_bytes_atomic(vault: &Path, rel: &str, bytes: &[u8]) -> AppResult<()> {
     // path would otherwise interleave into it (see `notefile::temp_sibling`).
     let tmp = crate::notefile::temp_sibling(parent, file_name);
 
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, &abs)?;
+    // A failed write or rename takes its temp file with it: on Windows a file
+    // another program holds open (a PDF in a viewer) refuses the rename, which
+    // left one hidden copy of the whole file beside it per attempt.
+    if let Err(e) = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &abs)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     Ok(())
 }
 
@@ -945,7 +950,12 @@ async fn fetch_into(
             )));
         }
     }
-    std::fs::rename(&tmp, abs)?;
+    // Refused (on Windows, the file held open by another program): the
+    // download is not kept beside it as a hidden copy.
+    if let Err(e) = std::fs::rename(&tmp, abs) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     Ok(DownloadOutcome { status, bytes: written, sha256 })
 }
 
@@ -1053,6 +1063,44 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty());
+    }
+
+    /// A replace the OS refuses (on Windows, another program holding the file
+    /// open) leaves no hidden temp copy beside it, for a write or a download.
+    /// A folder in the file's place refuses the final rename on every platform.
+    #[test]
+    fn a_refused_replace_leaves_no_temp_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path();
+        std::fs::create_dir_all(vault.join("Docs/report.pdf/inside")).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut sock, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf);
+                let _ = sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 3\r\n\r\nnew");
+            }
+        });
+        let written = write_tree_binary(vault, "Docs/report.pdf", b"new");
+        let fetched = block_on(download_file(
+            vault,
+            "Docs/report.pdf",
+            &format!("http://{addr}/blob"),
+            &HashMap::new(),
+            None,
+            true,
+        ));
+        assert!(written.is_err());
+        // Refused at the rename, after the bytes arrived (not a failed request).
+        let why = fetched.unwrap_err().to_string();
+        assert!(why.contains("os error"), "{why}");
+        let names: Vec<String> = std::fs::read_dir(vault.join("Docs"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["report.pdf".to_string()]);
     }
 
     #[test]
