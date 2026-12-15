@@ -576,6 +576,9 @@ export class VaultDocStore implements DocUpdateSink {
   }
 
   private async coldCatchUp(docId: string): Promise<void> {
+    // A resident being opened for it owns the file once it lands.
+    const opening = this.promoting.get(docId);
+    if (opening) await opening.catch(() => {});
     // Resident: that bridge owns the file and retries its own failed writes.
     if (this.destroyed || docId === this.suppressed || this.hot.has(docId) || this.dropped.has(docId)) {
       this.forgetLag(docId);
@@ -586,6 +589,13 @@ export class VaultDocStore implements DocUpdateSink {
       this.forgetLag(docId);
       return;
     }
+    // Its updates are held (a folder swap being checked, its removal, its
+    // delete being judged): the path may stop being this note's. Nothing is
+    // written now; asked again later, like a refused write.
+    if (this.holdUpdates?.(docId)) {
+      this.afterColdWrite(docId, path, true);
+      return;
+    }
     const bridge = await NoteBridge.open(this.io, { docId, path, seedFromFile: false });
     let failed = false;
     try {
@@ -594,8 +604,15 @@ export class VaultDocStore implements DocUpdateSink {
         this.forgetLag(docId);
         return;
       }
+      // The same checks again after the open's wait: a hold or a move that
+      // came meanwhile means later; a resident that appeared owns the file.
+      if (this.hot.has(docId) || docId === this.suppressed || this.dropped.has(docId)) {
+        this.forgetLag(docId);
+        return;
+      }
+      if (this.holdUpdates?.(docId) || this.resolvePath(docId) !== path) failed = true;
       // Unreadable is still held (another program has it open): asked again.
-      if ((await this.io.readFile(path).then(() => true, () => false)) === false) failed = true;
+      else if ((await this.io.readFile(path).then(() => true, () => false)) === false) failed = true;
       else {
         await bridge.writeIfFileIs(seen);
         failed = bridge.pendingWriteFailures > 0;

@@ -8,6 +8,7 @@
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { BridgeManager } from "../../bridge/adapter";
+import { NoteBridge } from "../../bridge/noteBridge";
 import { makeHarness, sha256Hex } from "../../bridge/__tests__/helpers";
 import { LAG_RETRY_BASE_MS, LAG_RETRY_MAX_MS, LAG_RETRY_TRIES, VaultDocStore } from "../vaultDocStore";
 
@@ -35,9 +36,11 @@ async function setup() {
   io.onWriteRecovered = recovered;
   const timers: Timer[] = [];
   let clock = 1_000_000;
+  let held = false;
   const store = new VaultDocStore({
     io,
     resolvePath: (id) => (id === "n" ? "a.md" : null),
+    holdUpdates: () => held,
     now: () => clock,
     setTimeoutImpl: (fn, ms) => {
       const t = { fn, ms, live: true };
@@ -68,9 +71,13 @@ async function setup() {
     await settle();
   };
   return {
+    io,
     fs,
     store,
     change,
+    hold: (v: boolean) => {
+      held = v;
+    },
     retries,
     fire,
     failed,
@@ -177,6 +184,64 @@ describe("a teammate's change the OS refused to write into the note's file", () 
     await h.fire(h.retries()[0]!);
     expect(h.fs.get("a.md")).toBe("uno\nescrito a mano\n");
     expect(h.retries()).toEqual([]);
+    await h.store.destroyAll();
+  });
+});
+
+describe("a refused write asked again", () => {
+  it("writes nothing while the note's updates are held (a folder swap being checked), then lands", async () => {
+    const h = await setup();
+    h.lock(true);
+    await h.change("dos\n");
+    h.lock(false);
+    // A swap check started: the path may stop being this note's.
+    h.hold(true);
+    await h.fire(h.retries()[0]!);
+    expect(h.fs.get("a.md")).toBe("uno\n");
+    const r = h.retries();
+    expect(r).toHaveLength(1);
+    h.hold(false);
+    await h.fire(r[0]!);
+    expect(h.fs.get("a.md")).toBe("dos\nuno\n");
+    await h.store.destroyAll();
+  });
+
+  it("never opens a second bridge beside a resident still being opened", async () => {
+    const h = await setup();
+    h.lock(true);
+    await h.change("dos\n");
+    h.lock(false);
+    const open = vi.spyOn(NoteBridge, "open");
+    try {
+      const promoting = h.store.promote("n", "a.md");
+      const catching = h.store.catchUp("n");
+      await Promise.all([promoting, catching]);
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(h.retries()).toEqual([]);
+    } finally {
+      open.mockRestore();
+    }
+    await h.store.destroyAll();
+  });
+
+  it("the open note's refused last write, handed to the store, lands once the file is free", async () => {
+    const h = await setup();
+    // The editor's own bridge on the note (not the store's).
+    const editor = await NoteBridge.open(h.io, { docId: "n", path: "a.md" });
+    h.lock(true);
+    editor.text.insert(0, "tecleado\n");
+    await editor.flushEgest();
+    expect(editor.pendingWriteFailures).toBeGreaterThan(0);
+    await editor.whenPersisted();
+    editor.destroy();
+    expect(h.fs.get("a.md")).toBe("uno\n");
+    h.store.writeRefused("n", "a.md");
+    const r = h.retries();
+    expect(r.map((t) => t.ms)).toEqual([LAG_RETRY_BASE_MS]);
+    h.lock(false);
+    await h.fire(r[0]!);
+    expect(h.fs.get("a.md")).toBe("tecleado\nuno\n");
+    expect(h.recovered).toHaveBeenCalledWith("a.md");
     await h.store.destroyAll();
   });
 });
