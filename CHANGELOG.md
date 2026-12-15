@@ -61,6 +61,10 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   level, also set in Account Settings → Appearance → Zoom.
 
 ### Fixed
+- **Notes an AI moves land in one place on Windows.** When a note or folder was moved by someone else (or an AI
+  tool) while another program on a Windows computer had the file open, that computer kept the old copy, wrote the
+  note a second time at its new place, and could bring a deleted folder back for everyone ("Folder was kept").
+  The note now waits where it is and moves as soon as the file is free, with any edits made meanwhile.
 - **Quieter, faster server restarts.** Work the server does on its own (search updates, clean-ups, billing and
   invitation checks, attachment sweeps) runs when something calls for it or when its turn comes, no longer all at once
   at every start; pending search updates are kept across a restart. Search answers only notes and files that match.

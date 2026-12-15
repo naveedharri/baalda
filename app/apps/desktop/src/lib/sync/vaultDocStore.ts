@@ -540,6 +540,39 @@ export class VaultDocStore implements DocUpdateSink {
     }
   }
 
+  /**
+   * A doc whose file was held up (a teammate's move this computer could not
+   * carry out at once, the file being held open elsewhere): updates that came
+   * meanwhile may have failed to reach the file. On the doc's cold chain, write
+   * its text at the path the registry gives now, but only into a file that still
+   * holds exactly what this computer last wrote there (its disk base: merely
+   * behind, nobody edited it). Anything else is left for the watcher.
+   */
+  catchUp(docId: string): Promise<void> {
+    const prev = this.coldChains.get(docId) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(() => this.coldCatchUp(docId));
+    const chain: Promise<void> = run.finally(() => {
+      if (this.coldChains.get(docId) === chain) this.coldChains.delete(docId);
+    });
+    this.coldChains.set(docId, chain);
+    return chain;
+  }
+
+  private async coldCatchUp(docId: string): Promise<void> {
+    // Resident: that bridge owns the file and retries its own failed writes.
+    if (this.destroyed || docId === this.suppressed || this.hot.has(docId) || this.dropped.has(docId)) return;
+    const path = this.resolvePath(docId);
+    if (!path) return;
+    const bridge = await NoteBridge.open(this.io, { docId, path, seedFromFile: false });
+    try {
+      const seen = bridge.diskSeenHash;
+      if (seen) await bridge.writeIfFileIs(seen);
+    } finally {
+      await bridge.whenPersisted();
+      bridge.destroy();
+    }
+  }
+
   drop(docId: string): void {
     const entry = this.hot.get(docId);
     if (entry) {
