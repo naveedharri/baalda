@@ -506,18 +506,32 @@ export async function loadDocDiff(
 
     const merged = mergeParts(snapshotBuf, updates.rows);
     const serverStateVector = Y.encodeStateVectorFromUpdate(merged);
+    const uptoUpdateId =
+      updates.rows.length > 0 ? (updates.rows[updates.rows.length - 1]?.id ?? null) : null;
+    // A client that is merely behind lands here even when the cache already
+    // holds exactly this answer, and every such read used to rewrite the row.
+    // Two readers of one doc doing that at once is a serialization failure
+    // (absorbed below, but logged by Postgres as an error each time). The row
+    // as this same snapshot sees it is compared first; equal means nothing to
+    // write.
+    const cachedNow = await q.query<{ state_vector: Buffer; upto_update_id: string | null }>(
+      "SELECT state_vector, upto_update_id FROM doc_state_vectors WHERE doc_id = $1",
+      [docId],
+    );
+    const row = cachedNow.rows[0];
+    const alreadyCached =
+      row != null &&
+      (row.upto_update_id ?? null) === uptoUpdateId &&
+      bytesEqual(new Uint8Array(row.state_vector), serverStateVector);
     // The THROWING write: `bestEffort` is what absorbs a failure, by rolling its
     // savepoint back. A write that swallowed its own error left the transaction
     // aborted under a "successful" call, so the RELEASE that followed failed too
     // — two error lines per read, and the cache never written for a busy doc.
-    await bestEffort(q, inTx, "sv_cache", (qq) =>
-      writeStateVector(
-        docId,
-        serverStateVector,
-        updates.rows.length > 0 ? (updates.rows[updates.rows.length - 1]?.id ?? null) : null,
-        qq,
-      ),
-    );
+    if (!alreadyCached) {
+      await bestEffort(q, inTx, "sv_cache", (qq) =>
+        writeStateVector(docId, serverStateVector, uptoUpdateId, qq),
+      );
+    }
     return { merged, serverStateVector };
   });
   if (!read) return null;
