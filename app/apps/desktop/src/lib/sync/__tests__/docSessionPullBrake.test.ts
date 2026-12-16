@@ -64,7 +64,7 @@ vi.mock("../registry", () => ({
 }));
 
 import type { SessionInfo } from "../../api";
-import { SyncManager } from "../docSession";
+import { HELD_REASK_GAP_MS, SyncManager } from "../docSession";
 import { api } from "../../auth/authManager";
 import { vaultScopes } from "../vaultScope";
 
@@ -182,6 +182,49 @@ describe("SyncManager — idle registry pull brake", () => {
     expect(streak()).toBeGreaterThanOrEqual(3);
     sm.handleServerReauth(scope, { readableChanged: true });
     expect(streak()).toBe(0);
+    sm.disable();
+    vi.useRealTimers();
+  });
+
+  it("re-asks refused creates at most once per gap for other people's access changes, at once for this member's", async () => {
+    const sm = await enabled();
+    const scope = (sm as unknown as { scope: Parameters<SyncManager["handleServerReauth"]>[0] }).scope;
+    fakeRegistry.pull.mockReset().mockResolvedValue(false);
+    fakeRegistry.retryHeldRefusals.mockReset().mockReturnValue(true);
+    // An admin working through the access board: a change every few seconds.
+    sm.handleServerReauth(scope);
+    expect(fakeRegistry.retryHeldRefusals).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 20; i++) {
+      await vi.advanceTimersByTimeAsync(5_000);
+      sm.handleServerReauth(scope);
+    }
+    // Before, each of those sent the whole refused batch again.
+    expect(fakeRegistry.retryHeldRefusals).toHaveBeenCalledTimes(1);
+    // The gap ends: one re-ask covers everything heard meanwhile.
+    await vi.advanceTimersByTimeAsync(HELD_REASK_GAP_MS - 100_000 + 10);
+    expect(fakeRegistry.retryHeldRefusals).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(HELD_REASK_GAP_MS * 2);
+    expect(fakeRegistry.retryHeldRefusals).toHaveBeenCalledTimes(2);
+    // Past the gap the next one asks at once; one made for this member always does.
+    sm.handleServerReauth(scope);
+    sm.handleServerReauth(scope, { readableChanged: true });
+    expect(fakeRegistry.retryHeldRefusals).toHaveBeenCalledTimes(4);
+    sm.disable();
+    vi.useRealTimers();
+  });
+
+  it("the next vault's first access change re-asks at once, whatever the last vault asked", async () => {
+    const sm = await enabled();
+    type Scope = Parameters<SyncManager["handleServerReauth"]>[0];
+    const scopeOf = () => (sm as unknown as { scope: Scope }).scope;
+    fakeRegistry.pull.mockReset().mockResolvedValue(false);
+    fakeRegistry.retryHeldRefusals.mockReset().mockReturnValue(true);
+    sm.handleServerReauth(scopeOf());
+    expect(fakeRegistry.retryHeldRefusals).toHaveBeenCalledTimes(1);
+    sm.disable();
+    await sm.enable(session(), { orgId: "org-b", name: "b", path: "/vaults/b", epoch: 2 });
+    sm.handleServerReauth(scopeOf());
+    expect(fakeRegistry.retryHeldRefusals).toHaveBeenCalledTimes(2);
     sm.disable();
     vi.useRealTimers();
   });

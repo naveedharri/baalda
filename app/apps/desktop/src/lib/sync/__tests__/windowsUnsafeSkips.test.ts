@@ -26,6 +26,7 @@ vi.mock("../../ipc", () => ({
   writeTrashCopy: vi.fn(),
   rebindNoteId: vi.fn(async () => true),
   isVaultMismatch: vi.fn(() => false),
+  noteExists: vi.fn(async () => false),
 }));
 vi.mock("../../vault/seed", () => ({ seedWelcomeContent: vi.fn(async () => {}) }));
 
@@ -33,7 +34,7 @@ import type { ApiClient } from "../../api";
 import * as ipc from "../../ipc";
 import type { TreeNode } from "../../ipc";
 import { AttachmentSync, type AttachmentSyncDeps } from "../attachments";
-import { VaultRegistry, type InboundHost } from "../registry";
+import { INBOUND_RENAME_REPULL_MS, VaultRegistry, renameMayClear, type InboundHost } from "../registry";
 import { sha256Hex } from "../../bridge/adapter";
 import { UnmaterializablePaths } from "../windowsPaths";
 
@@ -396,4 +397,178 @@ describe("VaultRegistry never registers this disk's spelling of a stripped serve
     expect(folderPaths).toContain("Team/X");
     expect(notePaths).toContain("Team/X/a.md");
   });
+});
+
+describe("VaultRegistry keeps a note where it is when the OS refuses a teammate's rename", () => {
+  const LOCKED = "The process cannot access the file because it is being used by another process. (os error 32)";
+
+  async function lockedMove(opts: { unlockAfter: number; error?: string; gone?: boolean }) {
+    const disk = new FakeDisk();
+    disk.notes.set("a.md", "d1");
+    install(disk);
+    const state = { notes: [{ id: "d1", rel_path: "a.md" }] };
+    const reg1 = new VaultRegistry(fakeApi(state));
+    reg1.setInboundHost(host());
+    await reg1.reconcile({ organizationId: ORG, vaultName: "v" });
+    const writes = vi.mocked(ipc.setVaultConfig).mock.calls;
+    vi.mocked(ipc.getVaultConfig).mockResolvedValue(writes[writes.length - 1]?.[0] as never);
+
+    // Windows: something else has the file open for the first few tries.
+    const real = vi.mocked(ipc.renamePath).getMockImplementation()!;
+    let tries = 0;
+    vi.mocked(ipc.renamePath).mockClear().mockImplementation((async (from: string, to: string, ...rest: unknown[]) => {
+      if (++tries <= opts.unlockAfter) {
+        if (opts.gone) disk.notes.delete(from);
+        throw new Error(opts.error ?? LOCKED);
+      }
+      return (real as (...a: unknown[]) => Promise<string>)(from, to, ...rest);
+    }) as never);
+    vi.mocked(ipc.writeNoteIfMissing).mockClear();
+
+    state.notes = [{ id: "d1", rel_path: "Destino/a.md" }];
+    const api = fakeApi(state);
+    const reg = new VaultRegistry(api);
+    const pullAfter = vi.fn();
+    const fileMayLag = vi.fn();
+    reg.setInboundHost({ ...host(), pullAfter, fileMayLag } as InboundHost);
+    await reg.reconcile({ organizationId: ORG, vaultName: "v" });
+    return { disk, reg, api, pullAfter, fileMayLag, tries: () => tries };
+  }
+
+  it("a short lock: the rename goes through on a later try in the same pass", async () => {
+    const { disk, reg, pullAfter, fileMayLag, tries } = await lockedMove({ unlockAfter: 2 });
+    expect(tries()).toBe(3);
+    expect(disk.notes.has("Destino/a.md")).toBe(true);
+    expect(disk.notes.has("a.md")).toBe(false);
+    expect(reg.pathForDocId("d1")).toBe("Destino/a.md");
+    expect(pullAfter).not.toHaveBeenCalled();
+    expect(fileMayLag).toHaveBeenCalledWith("d1");
+  });
+
+  it("a lasting lock: the note stays mapped at its old path, nothing is registered or written twice, and the next pass moves it", async () => {
+    const { disk, reg, api, pullAfter, fileMayLag } = await lockedMove({ unlockAfter: 99 });
+    expect(fileMayLag).not.toHaveBeenCalled();
+    expect(disk.notes.has("a.md")).toBe(true);
+    expect(disk.notes.has("Destino/a.md")).toBe(false);
+    // Before: mapped at the new path, the old file registered again as a new note
+    // (with its old folder) and the note was written a second time there.
+    expect(reg.pathForDocId("d1")).toBe("a.md");
+    const created = vi.mocked(api.createNote).mock.calls.map((c) => (c[0] as { relPath: string }).relPath);
+    expect(created).not.toContain("a.md");
+    expect(vi.mocked(ipc.writeNoteIfMissing).mock.calls.map((c) => c[0])).not.toContain("Destino/a.md");
+    expect(pullAfter).toHaveBeenCalledWith(INBOUND_RENAME_REPULL_MS);
+
+    // The lock is gone by the next pass.
+    vi.mocked(ipc.renamePath).mockImplementation((async (from: string, to: string) => {
+      const docId = disk.notes.get(from);
+      if (docId === undefined) throw new Error("source path does not exist");
+      disk.notes.delete(from);
+      disk.notes.set(to, docId);
+      return to;
+    }) as never);
+    await reg.reconcile({ organizationId: ORG, vaultName: "v" });
+    expect(disk.notes.has("Destino/a.md")).toBe(true);
+    expect(disk.notes.has("a.md")).toBe(false);
+    expect(reg.pathForDocId("d1")).toBe("Destino/a.md");
+    // Asked only once the mapping names the new path, so the write lands there.
+    expect(fileMayLag).toHaveBeenCalledTimes(1);
+    expect(fileMayLag).toHaveBeenCalledWith("d1");
+  }, 15_000);
+
+  it("an OS refusal read as 'not found' while the file is still here keeps the note where it is too", async () => {
+    vi.mocked(ipc.noteExists).mockImplementation(async (p: string) => p === "a.md");
+    const { disk, reg, api, pullAfter } = await lockedMove({
+      unlockAfter: 99,
+      // Windows says this for some problems with the destination path.
+      error: "The system cannot find the path specified. (os error 3)",
+    });
+    expect(disk.notes.has("a.md")).toBe(true);
+    expect(reg.pathForDocId("d1")).toBe("a.md");
+    const created = vi.mocked(api.createNote).mock.calls.map((c) => (c[0] as { relPath: string }).relPath);
+    expect(created).not.toContain("a.md");
+    expect(pullAfter).toHaveBeenCalledWith(INBOUND_RENAME_REPULL_MS);
+  }, 15_000);
+
+  it("'not found' with the file really gone is settled: the note maps where the team has it", async () => {
+    vi.mocked(ipc.noteExists).mockImplementation(async () => false);
+    const { reg, pullAfter } = await lockedMove({
+      unlockAfter: 99,
+      error: "The system cannot find the file specified. (os error 2)",
+      gone: true,
+    });
+    expect(reg.pathForDocId("d1")).toBe("Destino/a.md");
+    expect(pullAfter).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it("only what the OS refused is asked again; Rust's own refusals are settled (#129 keeps its rule)", () => {
+    // The exact strings notefile.rs rename_path_opts returns.
+    expect(renameMayClear("destination already exists")).toBe(false);
+    expect(renameMayClear("source path does not exist")).toBe(false);
+    expect(renameMayClear("that path is never synced")).toBe(false);
+    expect(renameMayClear("The system cannot find the file specified. (os error 2)")).toBe(false);
+    expect(renameMayClear("The system cannot find the path specified. (os error 3)")).toBe(false);
+    expect(renameMayClear(LOCKED)).toBe(true);
+    expect(renameMayClear("Access is denied. (os error 5)")).toBe(true);
+    expect(renameMayClear("Operation not permitted (os error 1)")).toBe(true);
+  });
+
+  it("a folder the AI moved: its old folder is never registered again while the notes wait, then they follow", async () => {
+    const disk = new FakeDisk();
+    disk.folders.add("ejidos");
+    disk.folders.add("Destino");
+    for (const n of [1, 2, 3]) disk.notes.set(`ejidos/nota ${n}.md`, `d${n}`);
+    install(disk);
+    const folders = [
+      { id: "f-ej", path: "ejidos", name: "ejidos", parent_id: null },
+      { id: "f-de", path: "Destino", name: "Destino", parent_id: null },
+    ];
+    const state = { notes: [1, 2, 3].map((n) => ({ id: `d${n}`, rel_path: `ejidos/nota ${n}.md`, folder_id: "f-ej" })) };
+    const api1 = fakeApi(state);
+    vi.mocked(api1.listFolderRegistry).mockImplementation(async () => ({ folders, tombstones: [] }) as never);
+    const reg1 = new VaultRegistry(api1);
+    reg1.setInboundHost(host());
+    await reg1.reconcile({ organizationId: ORG, vaultName: "v" });
+    const writes = vi.mocked(ipc.setVaultConfig).mock.calls;
+    vi.mocked(ipc.getVaultConfig).mockResolvedValue(writes[writes.length - 1]?.[0] as never);
+
+    // The AI moves the folder into Destino.
+    const moved = [
+      { id: "f-ej", path: "Destino/ejidos", name: "ejidos", parent_id: "f-de" },
+      { id: "f-de", path: "Destino", name: "Destino", parent_id: null },
+    ];
+    state.notes = [1, 2, 3].map((n) => ({ id: `d${n}`, rel_path: `Destino/ejidos/nota ${n}.md`, folder_id: "f-ej" }));
+    const real = vi.mocked(ipc.renamePath).getMockImplementation()!;
+    let locked = true;
+    vi.mocked(ipc.renamePath).mockClear().mockImplementation((async (from: string, to: string, ...rest: unknown[]) => {
+      if (locked && from.endsWith(".md")) throw new Error(LOCKED);
+      if (!from.endsWith(".md")) {
+        // A whole folder: refused too while its files are held open.
+        if (locked) throw new Error(LOCKED);
+      }
+      return (real as (...a: unknown[]) => Promise<string>)(from, to, ...rest);
+    }) as never);
+    const api = fakeApi(state);
+    vi.mocked(api.listFolderRegistry).mockImplementation(async () => ({ folders: moved, tombstones: [] }) as never);
+    const reg = new VaultRegistry(api);
+    reg.setInboundHost({ ...host(), pullAfter: vi.fn() } as InboundHost);
+    await reg.reconcile({ organizationId: ORG, vaultName: "v" });
+    await reg.reconcile({ organizationId: ORG, vaultName: "v" });
+
+    const createdFolders = vi.mocked(api.createFolder).mock.calls.map((c) => (c[0] as { path: string }).path);
+    const createdNotes = vi.mocked(api.createNote).mock.calls.map((c) => (c[0] as { relPath: string }).relPath);
+    expect(createdFolders).not.toContain("ejidos");
+    expect(createdNotes.filter((p) => p.startsWith("ejidos/"))).toEqual([]);
+    expect(vi.mocked(ipc.writeNoteIfMissing).mock.calls.map((c) => c[0]).filter((p) => String(p).startsWith("Destino/"))).toEqual([]);
+    for (const n of [1, 2, 3]) expect(reg.pathForDocId(`d${n}`)).toBe(`ejidos/nota ${n}.md`);
+
+    // The other program lets go: the next pass moves them.
+    locked = false;
+    await reg.reconcile({ organizationId: ORG, vaultName: "v" });
+    for (const n of [1, 2, 3]) {
+      expect(disk.notes.has(`Destino/ejidos/nota ${n}.md`)).toBe(true);
+      expect(disk.notes.has(`ejidos/nota ${n}.md`)).toBe(false);
+      expect(reg.pathForDocId(`d${n}`)).toBe(`Destino/ejidos/nota ${n}.md`);
+    }
+    expect(vi.mocked(api.createFolder).mock.calls.map((c) => (c[0] as { path: string }).path)).not.toContain("ejidos");
+  }, 30_000);
 });

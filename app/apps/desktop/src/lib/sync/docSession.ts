@@ -345,6 +345,13 @@ const GAP_DELAYED_PULL_REASONS: ReadonlySet<RegistryPullReason> = new Set<Regist
  */
 export const REGISTRY_PULL_BRAKE_AFTER = 3;
 export const REGISTRY_PULL_BRAKE_MAX_MS = 30_000;
+
+/**
+ * At most one re-ask of the creates the server refused for access per this gap,
+ * for access changes made for someone else (see `reaskHeldRefusals`). A change
+ * for this member, a Sync now or their own access edit still asks at once.
+ */
+export const HELD_REASK_GAP_MS = 5 * 60_000;
 const REGISTRY_PULL_BRAKE_BASE_MS = 2_000;
 const BRAKED_PULL_REASONS: ReadonlySet<RegistryPullReason> = new Set<RegistryPullReason>([
   "watcher",
@@ -2406,6 +2413,46 @@ export class SyncManager implements InboundHost {
     this.serverRevokedAt.set(docId, Date.now());
   }
 
+  /** Last time held create refusals were re-asked for an access change. */
+  private heldReaskAt = 0;
+  private heldReaskTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /**
+   * Re-ask held create refusals for an access change: at once when `named` (the
+   * change was for this member, or moved what they may read) or when the last
+   * re-ask is `HELD_REASK_GAP_MS` old; otherwise once, when that gap is up.
+   */
+  private reaskHeldRefusals(scope: VaultScope, named: boolean): void {
+    const now = Date.now();
+    if (named || now - this.heldReaskAt >= HELD_REASK_GAP_MS) {
+      if (this.heldReaskTimer) {
+        clearTimeout(this.heldReaskTimer);
+        this.heldReaskTimer = null;
+      }
+      this.heldReaskAt = now;
+      this.registry.retryHeldRefusals();
+      return;
+    }
+    if (this.heldReaskTimer) return;
+    this.heldReaskTimer = setTimeout(() => {
+      this.heldReaskTimer = null;
+      if (!this.enabled || !scope.isCurrent()) return;
+      this.heldReaskAt = Date.now();
+      if (this.registry.retryHeldRefusals()) this.handleRegistryChanged("reauth");
+    }, HELD_REASK_GAP_MS - (now - this.heldReaskAt));
+  }
+
+  /**
+   * This user just changed access in this vault (the Access panel saved). The
+   * server's `reauth` frame does the same thing when it arrives; this covers
+   * the window before it, and a server that does not echo it to the author.
+   */
+  retryHeldRegistrations(): void {
+    const scope = this.scope;
+    if (!this.enabled || !scope || !scope.isCurrent()) return;
+    if (this.registry.retryHeldRefusals()) this.handleRegistryChanged("reauth");
+  }
+
   /**
    * The `reauth` frame: the server says access in this vault moved.
    *
@@ -2423,17 +2470,6 @@ export class SyncManager implements InboundHost {
    * took away arrive as `drop` frames just ahead of this one, and those name
    * themselves ({@link handleServerDrop}).
    */
-  /**
-   * This user just changed access in this vault (the Access panel saved). The
-   * server's `reauth` frame does the same thing when it arrives; this covers
-   * the window before it, and a server that does not echo it to the author.
-   */
-  retryHeldRegistrations(): void {
-    const scope = this.scope;
-    if (!this.enabled || !scope || !scope.isCurrent()) return;
-    if (this.registry.retryHeldRefusals()) this.handleRegistryChanged("reauth");
-  }
-
   handleServerReauth(scope: VaultScope, opts: { readableChanged?: boolean } = {}): void {
     if (!scope.isCurrent()) return;
     // What this user may read moved (a server that says so): the pull below is
@@ -2443,6 +2479,12 @@ export class SyncManager implements InboundHost {
     this.note("info", "reauth", "Permissions changed. Re-checking access");
     // An access change can be exactly what was failing: retry everything now.
     this.retryBackoff.clearAll();
+    // Re-ask the creates the server refused for access. A change named for this
+    // member asks at once; anyone else's access change in the vault (an admin
+    // working through the access board sends many) asks at most once per
+    // `HELD_REASK_GAP_MS`. Asked on every one, each member's app sent its whole
+    // refused batch again every few seconds.
+    this.reaskHeldRefusals(scope, opts.readableChanged === true);
     // Two things follow from "the ACL moved". The open note re-mints its token so
     // a view<->edit flip lands live...
     this.current?.refreshAccess();
@@ -2450,10 +2492,9 @@ export class SyncManager implements InboundHost {
     // changed too. That pull is what removes a note this user just lost access to
     // from their disk, and without it the removal would wait for the next
     // structural change or an app restart - long enough to look like the
-    // revocation hadn't worked. It is also the pass that re-asks every create
-    // the server refused for access: a grant that lifts the refusal lets those
-    // new notes register by themselves.
-    this.registry.retryHeldRefusals();
+    // revocation hadn't worked. When the creates refused for access were just
+    // released (above), it is also the pass that re-asks them: a grant that
+    // lifts the refusal lets those new notes register by themselves.
     // Notes whose push was refused for access are re-asked too: a grant is
     // exactly what lifts that refusal. Rationed per doc, since `reauth` also
     // arrives for changes that grant nothing.
@@ -5011,6 +5052,12 @@ export class SyncManager implements InboundHost {
 
   notePathChanged(docId: string, from: string, to: string): void {
     this.onNotePathChanged?.(docId, from, to);
+  }
+
+  fileMayLag(docId: string): void {
+    const store = this.docStore;
+    if (!store) return;
+    void store.catchUp(docId).catch((e) => console.warn("[sync] couldn't write a moved note out", e));
   }
 
   notePathsChanged(moves: ReadonlyArray<{ docId: string; from: string; to: string }>): void {
@@ -8775,6 +8822,11 @@ export class SyncManager implements InboundHost {
       },
     });
     this.docStore = store;
+    // The open note closed with its last write refused (on Windows, the file
+    // held open elsewhere): the background store writes it once it can.
+    bridgeManager.onFileLeftBehind = (left) => {
+      if (this.docStore === store && scope.isCurrent()) store.writeRefused(left.docId, left.path);
+    };
     // Skip the server's cold backfill when the bulk engine is going to page the
     // same content out over HTTP (with a cursor, and without a WS frame per
     // doc). Decided from the doc count we know at THIS moment: the prime window
@@ -9019,6 +9071,12 @@ export class SyncManager implements InboundHost {
 
   private stopVaultEngine(): void {
     this.deferredArrivalFlush.cancel();
+    if (this.heldReaskTimer) {
+      clearTimeout(this.heldReaskTimer);
+      this.heldReaskTimer = null;
+    }
+    // The next vault's first access change asks at once.
+    this.heldReaskAt = 0;
     this.vaultEngine?.stop();
     this.vaultEngine = null;
     vaultKeysClosed();

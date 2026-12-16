@@ -451,6 +451,67 @@ describe("loadDocDiff (vault-channel backfill)", () => {
     expect((await loadDocDiff(DOC, null))!.clientAhead).toBe(false);
   });
 
+  it("a behind client does not rewrite a cached vector that already holds the answer", async () => {
+    // Every member's computer that is behind on a note lands on the slow path,
+    // and each used to rewrite the cache row with the same bytes. Two at once is
+    // a serialization failure in Postgres's log; here the row must not move.
+    await seedDoc("cached once");
+    const behind = Y.encodeStateVector(new Y.Doc());
+    expect((await loadDocDiff(DOC, behind))!.upToDate).toBe(false);
+    const rowVersion = async () =>
+      (
+        await pool.query<{ v: string }>(
+          "SELECT xmin::text AS v FROM doc_state_vectors WHERE doc_id = $1",
+          [DOC],
+        )
+      ).rows[0]?.v;
+    const first = await rowVersion();
+    expect(first).toBeDefined();
+    for (let i = 0; i < 3; i++) expect((await loadDocDiff(DOC, behind))!.upToDate).toBe(false);
+    expect(await rowVersion()).toBe(first);
+
+    // A stale cache is still refreshed: a new update moves the row.
+    const more = new Y.Doc();
+    const upd: Uint8Array[] = [];
+    more.on("update", (u: Uint8Array) => upd.push(u));
+    more.getText("content").insert(0, "x");
+    for (const u of upd) await appendUpdate(DOC, u, pool, 1000);
+    await loadDocDiff(DOC, behind);
+    expect(await rowVersion()).not.toBe(first);
+  });
+
+  it("behind clients reading one doc at once raise no serialization failures", async () => {
+    await seedDoc("many readers");
+    const behind = Y.encodeStateVector(new Y.Doc());
+    await loadDocDiff(DOC, behind); // the cache now holds the answer
+    const failures: string[] = [];
+    // The pool, with every transaction's statements watched for 40001.
+    const db = {
+      query: (text: unknown, params?: unknown) =>
+        (pool.query as (t: unknown, p?: unknown) => Promise<unknown>)(text, params),
+      connect: async () => {
+        const client = await pool.connect();
+        const run = client.query.bind(client) as (...a: unknown[]) => Promise<unknown>;
+        return Object.assign(Object.create(client), {
+          query: async (...a: unknown[]) => {
+            try {
+              return await run(...a);
+            } catch (err) {
+              if ((err as { code?: string }).code === "40001") failures.push(String(a[0]).slice(0, 60));
+              throw err;
+            }
+          },
+          release: () => client.release(),
+        });
+      },
+    } as unknown as Queryable;
+    for (let round = 0; round < 15; round++) {
+      const all = await Promise.all(Array.from({ length: 6 }, () => loadDocDiff(DOC, behind, db)));
+      for (const d of all) expect(d!.upToDate).toBe(false);
+    }
+    expect(failures).toEqual([]);
+  });
+
   it("a client with no state vector gets the full state", async () => {
     const doc = await seedDoc("# Full\nbody");
     const diff = await loadDocDiff(DOC, null);

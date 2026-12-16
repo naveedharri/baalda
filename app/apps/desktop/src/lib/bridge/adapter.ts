@@ -135,6 +135,12 @@ export function createTauriBridgeIO(epoch?: ipc.VaultEpoch): BridgeIO {
  * this; the watcher subscription funnels `file-changed` events into the live
  * bridge's debounced ingest.
  */
+/** A closed note whose final write the OS refused: its file is behind its text. */
+export interface FileLeftBehind {
+  docId: string;
+  path: string;
+}
+
 export class BridgeManager {
   /** Injected IO (tests). When absent, production IO is built per `openNote` so
    *  it can be pinned to the vault epoch that open ran under. */
@@ -157,6 +163,9 @@ export class BridgeManager {
   private chain: Promise<unknown> = Promise.resolve();
   /** Bumped per `openNote` call: only the newest request may install a bridge. */
   private generation = 0;
+
+  /** Told when a note let go with its last write refused (its file is behind). */
+  onFileLeftBehind: ((left: FileLeftBehind) => void) | null = null;
 
   constructor(io?: BridgeIO) {
     this.io = io ?? null;
@@ -266,7 +275,17 @@ export class BridgeManager {
     // `NoteBridge.whenPersisted`, and `VaultDocStore.retire`, which already
     // does this).
     await bridge.whenPersisted();
+    // Its retry goes with it: a final write the OS refused (on Windows, the
+    // file held open elsewhere) is handed on so the background store asks again.
+    const left = write && bridge.pendingWriteFailures > 0 ? { docId: bridge.docId, path: bridge.path } : null;
     bridge.destroy();
+    if (left) {
+      try {
+        this.onFileLeftBehind?.(left);
+      } catch (e) {
+        console.error("[bridge] onFileLeftBehind failed", e);
+      }
+    }
   }
 }
 

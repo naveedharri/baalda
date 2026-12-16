@@ -1294,7 +1294,9 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
     // read-only ones. Kick every live socket AFTER the update so reconnects
     // mint tokens against the new role, then tell the vault channels.
     for (const d of docs.rows) deps.disconnectDoc(d.vault_id, d.id);
-    for (const vaultId of vaultIds) deps.onAclChanged(vaultId);
+    // Named: a promotion can let them add notes where they couldn't, and their
+    // app re-asks what was refused at once only for a change made for them.
+    for (const vaultId of vaultIds) deps.onAclChanged(vaultId, [targetUserId]);
 
     return c.json({ updated: true, role });
   });

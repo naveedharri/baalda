@@ -61,6 +61,14 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   level, also set in Account Settings → Appearance → Zoom.
 
 ### Fixed
+- **Notes an AI moves land in one place on Windows.** When a note or folder was moved by someone else (or an AI
+  tool) while another program on a Windows computer had the file open, that computer kept the old copy, wrote the
+  note a second time at its new place, and could bring a deleted folder back for everyone ("Folder was kept").
+  The note now waits where it is and moves as soon as the file is free, with any edits made meanwhile.
+- **Changes reach a note that another program has open.** When a teammate's or an AI's change could not be
+  written into a note because another program had its file open (Windows), the file stayed behind until the
+  note's next change. It is now written as soon as the file is free, and the "Couldn't save" notice clears.
+  A failed save no longer leaves a hidden copy of the file beside it.
 - **Quieter, faster server restarts.** Work the server does on its own (search updates, clean-ups, billing and
   invitation checks, attachment sweeps) runs when something calls for it or when its turn comes, no longer all at once
   at every start; pending search updates are kept across a restart. Search answers only notes and files that match.
@@ -140,6 +148,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   "Make local only" still leaves everyone's copy.
 - **The graph opens on Ring.** Ring is the default shape; saved graph settings keep their tuned values and move to
   Ring once.
+- **0.1.124 (silent).** More reliable sync when another program has a note or file open, and when an AI tool moves notes and folders.
 - **0.1.123 (silent).** Comments in notes, AI tools told who they work for, giving a vault to someone else, deleting your own account, and self-host options for sign-up domains and secrets from files.
 - **0.1.123 (silent).** Comments in notes, AI tools know who they work for, delete your account, give a vault to someone else, agent tokens in one step, quieter and faster server restarts, more reliable sync.
 - **0.1.122 (silent).** The server keeps each vault's key, so new computers, new members and AI tools need no key steps; a notice for new sign-ins; more reliable sync.
