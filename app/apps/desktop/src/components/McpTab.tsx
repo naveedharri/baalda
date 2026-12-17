@@ -27,7 +27,7 @@ import "./McpTab.css";
  */
 /** `onAddAgent`: given to owners and admins, who can add agent accounts; the
  *  tip under the tokens opens People and access → Add agent. */
-export function McpTab({ onAddAgent, manager = true }: { onAddAgent?: () => void; manager?: boolean }) {
+export function McpTab({ onAddAgent, manager = true, embedded = false, actionsEl }: { onAddAgent?: () => void; manager?: boolean; embedded?: boolean; actionsEl?: HTMLElement | null }) {
   const session = useStore((s) => s.session);
   const serverUrl = useStore((s) => s.serverUrl);
   // Agent accounts (#435): offered only on a server that has them.
@@ -95,16 +95,19 @@ export function McpTab({ onAddAgent, manager = true }: { onAddAgent?: () => void
     }
   };
 
-  const header = (
+  const newToken = hasVault && (
+    <button type="button" className="primary members-invite-btn" onClick={() => setCreating(true)}>
+      New token
+    </button>
+  );
+  // Inside the Connect AI card the card's own header is the header: New token
+  // goes up into its right side (`actionsEl`).
+  const header = embedded ? (
+    actionsEl && createPortal(newToken, actionsEl)
+  ) : (
     <div className="members-access-header">
       <h2 className="settings-section-title">MCP</h2>
-      {hasVault && (
-        <span className="members-access-header-actions">
-          <button type="button" className="primary members-invite-btn" onClick={() => setCreating(true)}>
-            New token
-          </button>
-        </span>
-      )}
+      {newToken && <span className="members-access-header-actions">{newToken}</span>}
     </div>
   );
 
@@ -122,7 +125,7 @@ export function McpTab({ onAddAgent, manager = true }: { onAddAgent?: () => void
   return (
     <>
       {header}
-      <p className="mcp-lede">Connect an AI app to this vault. It can do everything you can.</p>
+      {!embedded && <p className="mcp-lede">Connect an AI app to this vault. It can do everything you can.</p>}
 
       <div className="profile-rows mcp-rows">
         {isManagedServer(serverUrl) && (
@@ -271,7 +274,7 @@ export function McpTab({ onAddAgent, manager = true }: { onAddAgent?: () => void
 }
 
 /** The directory listing points at the managed server, so self-hosters never see it. */
-const CLAUDE_DIRECTORY_URL = "https://claude.ai/directory/baalda";
+export const CLAUDE_DIRECTORY_URL = "https://claude.ai/directory/baalda";
 
 function ClaudeDirectoryButton() {
   return (
@@ -485,7 +488,7 @@ export function NewMcpTokenDialog({
 }
 
 /** Copies on click; the glyph flips to a tick for 1.5 s in the same 28px box. */
-function CopyButton({ value, label, sensitive = false }: { value: string; label: string; sensitive?: boolean }) {
+export function CopyButton({ value, label, sensitive = false }: { value: string; label: string; sensitive?: boolean }) {
   const [copied, setCopied] = useState(false);
   const timer = useRef<number | null>(null);
   useEffect(() => () => {

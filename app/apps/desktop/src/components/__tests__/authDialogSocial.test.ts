@@ -11,7 +11,7 @@ import { useStore } from "../../store";
 const methods = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
 vi.mock("../../store", async () => {
   const { create } = await import("zustand");
-  return { useStore: create(() => ({})) };
+  return { useStore: create(() => ({})), isTurnOnSyncAfterAuthRequested: () => false };
 });
 vi.mock("../../lib/auth/authManager", () => ({
   authManager: { api: { getAuthMethods: async () => methods.current } },
@@ -90,9 +90,11 @@ it("with new password accounts off: no Sign up tab, and a card opened on sign-up
   expect(document.body.textContent).toContain("New here? Use Continue with Microsoft.");
 });
 
-it("an older server that never says keeps the Sign up tab", async () => {
+it("an older server that never says keeps the way to create an account", async () => {
   methods.current = { emailPassword: true, google: true };
   await render();
-  expect(button("Sign up")).toBeDefined();
+  // The redesigned card (onboarding direction 1) switches with a "Create
+  // account" link under the form instead of a Sign up tab.
+  expect(button("Create account")).toBeDefined();
   expect(document.body.textContent).not.toContain("New here?");
 });

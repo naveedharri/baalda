@@ -43,7 +43,7 @@ Word documents will work. Give them a correct, short, plain answer.
    a blunt no. If the docs and website disagree, the repo is newer; say so if it matters.
 
 5. **Point to where it is.** When relevant, end with where the person finds the thing in the app
-   ("right-click the note → Share", "Vault Settings → MCP") or a single link (a docs file or a
+   ("right-click the note → Share", "Vault Settings → Connect AI") or a single link (a docs file or a
    baalda.com page). One pointer, not a bibliography.
 
 6. **Match the depth asked.** A yes/no question gets a paragraph. "Explain how Baalda works" gets

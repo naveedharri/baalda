@@ -8,6 +8,15 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
+- **A better start for new vaults.** Your first vault asks how you want to start: with your AI (copy one prompt and
+  it builds the vault around your work), from one of 8 templates, or with starter notes. An empty vault offers the
+  same three. Someone who already has a vault still gets the starter notes straight away.
+- **Getting started.** A small list, opened from the top bar, for a first note, sync, connecting an AI and inviting
+  someone. Each step ticks itself when you do it, and you can hide the list for good.
+- **Connect AI.** The MCP page in Vault Settings is now Connect AI and works without sync too: copy the folder and a
+  prompt for an AI app on this computer, or use MCP for an AI you use online. Each part has a short how-to.
+- **New accounts get two optional questions**: how you heard about Baalda and who it is for. The answers stay on your
+  computer.
 - **Make a new join code.** Owners and admins can replace a vault's join code (Invite people → Join code →
   Make a new code). The old code stops working at once; people who already joined keep their access.
 - **Sign in with Microsoft (#404).** Work, school and personal Microsoft accounts can sign in with Continue with
@@ -29,7 +38,13 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   too on Windows and Linux. A short message says the new size and offers Reset. Each computer remembers its own
   level, also set in Account Settings → Appearance → Zoom.
 
+### Changed
+- **New sign-in card.** It says why it is open (turning on sync, joining a vault, accepting an invitation), shows the
+  vault it is about, and keeps the self-hosted server one click away. The top bar is flat, with a line under it.
+
 ### Fixed
+- **Deleting the vault you have open works on Windows.** Windows refused to move the folder while Baalda still had
+  files open in it.
 - **Security fixes.** Invitations and join codes are harder to misuse, and content hidden from someone stays out
   of their reach in more places (attachments, Trash and diagrams in notes). A link in a note can no longer move
   the app's window to a web page; web links open in your browser.

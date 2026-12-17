@@ -613,6 +613,7 @@ export function VaultPicker() {
           transition={SPRING}
         >
           <Wordmark />
+          <span className="ob-eyebrow">Team second brain</span>
         </motion.h1>
 
         <motion.div
@@ -696,7 +697,7 @@ export function VaultPicker() {
                     {/* Joining is a round trip plus a full vault switch — folder,
                         registry reconcile, first pull. Seconds, not a blink. */}
                     <span className="async-btn-label">
-                      {busy ? "Joining…" : "Join team"}
+                      {busy ? "Joining…" : "Join vault"}
                     </span>
                     {busy && <Spinner size="xs" tone="on-accent" />}
                   </button>
@@ -815,7 +816,7 @@ export function VaultPicker() {
                   whileTap={reduceMotion ? undefined : { scale: 0.97 }}
                   transition={SPRING}
                 >
-                  Join a team
+                  Join vault
                 </motion.button>
               </motion.div>
             )}
@@ -1029,6 +1030,7 @@ export function VaultPicker() {
           <AuthDialog
             // Someone arriving with a join code most likely has no account yet.
             initialMode={signInFor === "join" ? "sign-up" : "sign-in"}
+            context={signInFor === "join" ? { kind: "join" } : undefined}
             // Success: for the "open" route, keep the pending open target — the
             // store's post-sign-in landing opens exactly that vault, so just
             // dismiss. For the "join" route the landing was suppressed on

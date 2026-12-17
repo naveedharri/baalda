@@ -24,6 +24,10 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   that Baalda downloads to your machine).
 - Create a new vault, open any existing folder, or type a path (even a whole drive) on the
   welcome screen. Recent vaults are listed for quick switching.
+- Your first vault asks how you want to start: **With your AI** (copy one prompt into Claude Code,
+  Codex, Cursor or the Claude desktop app, and it builds the vault with you), **From a template**
+  (8 ready-made setups) or **With starter notes**. A small **Get started** list in the top bar then
+  walks through a first note, sync, connecting an AI and inviting someone.
 - Default location for new vaults: `~/Documents/Baalda Vaults/<vault name>` (under Documents so it
   shows in the Finder/Explorer sidebar). Change the root in settings; existing vaults stay put.
   A `current` shortcut inside that root always points at the vault you have open, handy for
@@ -265,7 +269,7 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   Can edit, amber for Can view, grey for No access. **Activity** lists what
   they did recently: joining, notes they created or edited, and access they were given. You only
   see notes you can open yourself. Owners and
-  admins can see anyone's profile; members can see their own activity. A short tip points to the MCP tab for managing access by chatting
+  admins can see anyone's profile; members can see their own activity. A short tip points to the Connect AI tab for managing access by chatting
   with an AI assistant.
 
 ## History and recovery
@@ -281,7 +285,7 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
 - **Local agents** (Claude Code, Codex, any script): nothing to configure. They edit the `.md`
   files; Baalda notices and syncs. A human typing and an AI rewriting the same note merge.
 - **Remote / cloud agents** use the built-in **MCP endpoint** (`<server>/api/mcp`). Create a
-  token in Vault Settings → MCP. Tools: list vaults, list/create/move/delete folders,
+  token in Vault Settings → Connect AI. Tools: list vaults, list/create/move/delete folders,
   list/read/search/create/update/append/edit/move/delete notes, list files and read their
   extracted text, and move/rename/delete files. The AI is bound by the exact same
   permissions as the person who created the token. If a note is open, you watch the AI type.
@@ -344,9 +348,8 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
 
 - **Local only**: no server, no account, free.
 - **Self-hosted server**: Node + Postgres. Railway one-click, Docker Compose, or plain Docker.
-  The app asks which server before your first sign-in ("Baalda managed service" or "Your own
-  server"), and the URL is checked against the server before it is saved; you can change it
-  later in Account settings → Connection. An account belongs to one server, so the sign-in form
+  On the sign-in card, **Use a self-hosted server** takes the address; the URL is checked against
+  the server before it is saved, and you can change it later in Account settings → Connection. An account belongs to one server, so the sign-in form
   always names the server it is signing you in to. Admins can send teammates one link,
   `https://<your-server>/open/connect`, which opens the app and asks them to confirm.
   No plan limits, and Google / Microsoft sign-in and billing are optional switches.

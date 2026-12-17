@@ -1119,7 +1119,7 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
           tab is behind the sync gate, so reaching it means synced. */}
       {manage && onOpenTab && (
         <p className="members-access-mcp-hint">
-          <TerminalIcon />
+          <ConnectAiIcon />
           <span>
             Tip: you can also manage access by chatting with Claude or ChatGPT through MCP.{" "}
             <button type="button" className="link-btn" onClick={() => onOpenTab("mcp")}>Set it up →</button>
@@ -1324,12 +1324,11 @@ function TableSkeleton({ manage, groups = false }: { manage: boolean; groups?: b
   );
 }
 
-/** The MCP tab's own glyph (VaultSettingsDialog), so the hint points at it. */
-function TerminalIcon() {
+/** The Connect AI tab's own glyph (VaultSettingsDialog), so the hint points at it. */
+function ConnectAiIcon() {
   return (
     <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M4 17l6-6-6-6" />
-      <path d="M12 19h8" />
+      <path d="m12 3 2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2Z" />
     </svg>
   );
 }

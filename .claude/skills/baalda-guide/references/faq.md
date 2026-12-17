@@ -156,7 +156,7 @@ renaming, moving and deleting, keep Baalda open (or use the sidebar, or the AI t
 Two ways. (1) Local: because notes are plain files, any tool on your computer, for example
 Claude Code, can edit them directly; Baalda notices the change and syncs it. (2) Remote: Baalda
 has a built-in MCP endpoint (Model Context Protocol, the standard way AI assistants connect to
-tools). Create a token in Vault Settings → MCP, give it to your AI client, and the AI can list,
+tools). Create a token in Vault Settings → Connect AI, give it to your AI client, and the AI can list,
 search, read, create, update, move and delete notes, limited by the same permissions as a person.
 There is no built-in chat panel or bundled AI model; you bring your own AI.
 

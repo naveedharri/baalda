@@ -220,7 +220,7 @@ That's the core move behind [[Wikilinks and backlinks]]. Back to [[How Baalda wo
     path: "Getting Started/Working with your AI.md",
     body: `Baalda exposes your vault over **MCP**, so an assistant like **Claude** (in Claude Desktop or Cowork) can read and write these notes directly.
 
-1. Open **Vault Settings → MCP** and create a connection token.
+1. Open **Vault Settings → Connect AI** and create a connection token.
 2. Add it to Claude as an MCP server.
 3. Ask Claude to search, summarise, and write notes. Its edits appear here live, exactly the way a teammate's would (see [[Collaborating with your team]]).
 
@@ -428,6 +428,16 @@ Start from [[Welcome]] and follow the links.
   },
 ];
 
+let startChoiceHandler: (() => Promise<boolean>) | null = null;
+/**
+ * Let the app ask "How do you want to start?" about a new vault first. The
+ * handler answers true when it took the vault over (its first one); false seeds
+ * the starter notes straight away (a signed-in person's next vault).
+ */
+export function setStartChoiceHandler(fn: (() => Promise<boolean>) | null): void {
+  startChoiceHandler = fn;
+}
+
 /** True when a vault has no notes and no folders (a brand-new, empty vault). */
 export function vaultIsEmpty(tree: TreeNode): boolean {
   return (tree.children ?? []).length === 0;
@@ -443,6 +453,14 @@ export function vaultIsEmpty(tree: TreeNode): boolean {
  * remaining starter notes into the vault the user just opened.
  */
 export async function seedWelcomeContent(
+  expectedEpoch?: ipc.VaultEpoch,
+): Promise<string | null> {
+  if (startChoiceHandler && (await startChoiceHandler())) return null;
+  return writeStarterNotes(expectedEpoch);
+}
+
+/** The starter notes themselves, with no question asked first. */
+export async function writeStarterNotes(
   expectedEpoch?: ipc.VaultEpoch,
 ): Promise<string | null> {
   try {

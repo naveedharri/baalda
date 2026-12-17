@@ -121,7 +121,9 @@ import type { PropertiesMode } from "./lib/editor/frontmatter";
 import { renameInFolderSorts, type FolderSorts, type TreeSort } from "./lib/tree/sort";
 import type { AccountSettingsTab, SettingsTab } from "./lib/settingsTabs";
 import type { BackendStatus } from "./lib/serverFeatures";
-import { seedWelcomeContent, vaultIsEmpty, WELCOME_NOTE_PATH } from "./lib/vault/seed";
+import { forgetGettingStarted, INVITED } from "./lib/gettingStarted";
+import { isNewAccount } from "./lib/signupQuestions";
+import { seedWelcomeContent, setStartChoiceHandler, vaultIsEmpty, WELCOME_NOTE_PATH } from "./lib/vault/seed";
 import { planLanding } from "./lib/vault/landing";
 import { foreignFolderMessage, planTurnOnSync } from "./lib/vault/turnOnSync";
 import { planUnsyncStamp } from "./lib/vault/unsyncPlan";
@@ -412,6 +414,14 @@ interface AppStore {
    */
   newVaultPrompt: boolean;
   clearNewVaultPrompt: () => void;
+  /** A just-created vault is empty and waits on "How do you want to start?"
+   *  (components/onboarding/StartScreen). Set from `seedWelcomeContent`. */
+  startChoice: boolean;
+  setStartChoice: (open: boolean) => void;
+  /** A new account was just made: ask the two sign up questions
+   *  (components/onboarding/SignupQuestions). Not when joining a vault. */
+  signupQuestions: boolean;
+  setSignupQuestions: (open: boolean) => void;
   /** `turnOnSyncNow` is running, so every "Turn on sync" button can say so. */
   turningOnSync: boolean;
   /**
@@ -1380,6 +1390,7 @@ async function clearVaultStamp(vault: ipc.VaultInfo, orgId: string): Promise<boo
  * nothing tries to reopen a path that went to the Trash.
  */
 export function forgetVaultPath(path: string): void {
+  forgetGettingStarted(path);
   for (const [orgId, p] of Object.entries(readOrgVaults())) {
     if (p !== path) continue;
     forgetOrgVault(orgId);
@@ -1475,6 +1486,10 @@ export function requestJoinWithCode(on: boolean): void {
 // sign-in/sign-up flow finishes the job once the account is loaded (the open
 // local folder stays put through the landing, so it is the one that syncs).
 let turnOnSyncAfterAuth = false;
+/** Whether a "Turn on sync" is waiting on this sign-in (AuthDialog names the vault). */
+export function isTurnOnSyncAfterAuthRequested(): boolean {
+  return turnOnSyncAfterAuth;
+}
 export function requestTurnOnSyncAfterAuth(on: boolean): void {
   turnOnSyncAfterAuth = on;
 }
@@ -2338,6 +2353,10 @@ export const useStore = create<AppStore>((set, get) => ({
   landingVault: false,
   newVaultPrompt: false,
   clearNewVaultPrompt: () => set({ newVaultPrompt: false }),
+  startChoice: false,
+  setStartChoice: (open) => set({ startChoice: open }),
+  signupQuestions: false,
+  setSignupQuestions: (open) => set({ signupQuestions: open }),
   turningOnSync: false,
   switchingVault: null,
   organizations: [],
@@ -3671,6 +3690,10 @@ export const useStore = create<AppStore>((set, get) => ({
       if (!joined) await get().openWelcomeIfPresent();
       await consumeQueuedNoteLink(get);
       if (!joined) await consumeTurnOnSyncAfterAuth(get);
+      // One button signs in and signs up here, so a new account is told by age.
+      if (!joined && !joiningWithCode && isNewAccount(session.user.createdAt)) {
+        set({ signupQuestions: true });
+      }
     }
   },
 
@@ -3716,6 +3739,7 @@ export const useStore = create<AppStore>((set, get) => ({
         if (!joined && !joiningWithCode && !get().vault && get().organizations.length === 0) {
           set({ newVaultPrompt: true });
         }
+        if (!joined && !joiningWithCode) set({ signupQuestions: true });
         // The dialog closes the instant the session lands, so this is the only
         // place the person hears that a confirmation email went out. Raised
         // AFTER landing, because <Toasts /> only mounts once a vault is open —
@@ -4628,6 +4652,8 @@ export const useStore = create<AppStore>((set, get) => ({
       }
     }
     await get().refreshVault();
+    // Getting started ticks "Invite a teammate" on this.
+    window.dispatchEvent(new Event(INVITED));
     // Returned, not just refreshed into `pendingInvitations`: the caller needs
     // THIS invitation's id to build its link, and the roster list is keyed by
     // email with no promise about which row is the one just created.
@@ -5805,7 +5831,8 @@ export const useStore = create<AppStore>((set, get) => ({
         if (stale()) return;
         // A brand-new vault was just seeded with welcome content — greet the
         // user with the welcome note if nothing else is open.
-        if (result.seeded && !get().openNote) {
+        // Not when the start pop-up took the vault instead: nothing is written yet.
+        if (result.seeded && !get().openNote && get().titles.some((t) => t.path === WELCOME_NOTE_PATH)) {
           await get().openNoteByPath(WELCOME_NOTE_PATH);
         }
       } else {
@@ -5985,3 +6012,31 @@ vaultVisibility.subscribe((v) => useStore.setState({ vaultVisibility: v }));
 
 // A timed status set before a restart still clears on time.
 scheduleStatusClear(useStore.getState().activityStatusUntil);
+
+/**
+ * Is the open vault one more vault for someone who is signed in and already has
+ * one? Then they know Baalda: no onboarding, just the starter notes. Signed
+ * out, every new vault gets it.
+ */
+export async function isExtraVault(): Promise<boolean> {
+  const { vault, authStatus, organizations, session, syncEnabled, turningOnSync } = useStore.getState();
+  if (!vault || authStatus !== "signed-in") return false;
+  const bound = Object.entries(readOrgVaults()).find(([, path]) => path === vault.path)?.[0];
+  // Turning on sync makes this vault's own org before its folder is bound.
+  const own = bound ?? (syncEnabled || turningOnSync ? session?.activeOrganizationId : null);
+  if (organizations.some((o) => o.id !== own)) return true;
+  try {
+    return (await ipc.getRecentVaults()).some((r) => r.path !== vault.path);
+  } catch {
+    return false;
+  }
+}
+
+// A person's first vault asks "How do you want to start?"; later ones are
+// seeded straight away (lib/vault/seed.ts).
+setStartChoiceHandler(async () => {
+  const epoch = useStore.getState().vault?.epoch;
+  if (await isExtraVault()) return false;
+  if (sameVault(useStore.getState, epoch)) useStore.getState().setStartChoice(true);
+  return true;
+});
