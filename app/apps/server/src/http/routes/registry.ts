@@ -29,6 +29,7 @@ import {
   folderVisibility,
 } from "../../permissions/vault-docs.js";
 import { purgeNoteIndex } from "../../index/indexer.js";
+import { keyVaultOnServer } from "../../crypto/server-keys.js";
 import {
   isRootFrozen,
   normalizeColor,
@@ -217,6 +218,25 @@ async function readablePage<T extends Record<string, unknown>>(
   }
 }
 
+/**
+ * Up to this many readable ids, a listing asks the database for exactly those
+ * rows (`id = ANY`) instead of reading the vault's rows in order and dropping
+ * the hidden ones here: a member who sees one folder of a big vault had every
+ * row of the vault read; with the ids it is one query. Past about one page
+ * it stops paying (every page sorts all the ids again), so a member who sees
+ * more keeps the ordered read. The same rows either way: the filter here stays.
+ */
+export const ID_FILTER_MAX = 5000;
+let idFilterMax = ID_FILTER_MAX;
+/** Tests: force either read (0 = always the ordered read). */
+export function setIdFilterMaxForTests(n?: number): void {
+  idFilterMax = n ?? ID_FILTER_MAX;
+}
+
+function idFilter(ids: Set<string>): string[] | null {
+  return ids.size <= idFilterMax ? [...ids] : null;
+}
+
 /** Byte-wise string order — the JS twin of `COLLATE "C"`, used where a page is
  *  cut in memory (folders) so it matches the SQL-side cut (notes, files). A
  *  locale collation is not a stable total order across libc versions, and a
@@ -350,6 +370,9 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
         [organizationId],
       );
     }
+    // Encrypted from its first note: the server keys it now when it holds the
+    // keys itself (crypto/server-keys.ts); otherwise a member's app does.
+    await keyVaultOnServer(id);
     return c.json({ id, organizationId, name, rootFrozen: false }, 201);
   });
 
@@ -732,15 +755,17 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
       page.after === null,
       () => folderVisibility(session.userId, vaultId),
     );
+    const onlyFolders = visibility?.kind === "only" ? idFilter(visibility.ids) : null;
     const { rows: window, nextAfter } = await readablePage(
       async (after, n) =>
         (
           await pool.query(
             `SELECT id, vault_id, parent_id, name, path, sort, created_by, created_at, color
                FROM folders
-              WHERE vault_id = $1 AND ($3::text IS NULL OR path COLLATE "C" > $3::text)
+              WHERE vault_id = $1${onlyFolders ? " AND id = ANY($4::text[])" : ""}
+                AND ($3::text IS NULL OR path COLLATE "C" > $3::text)
               ORDER BY path COLLATE "C" LIMIT $2`,
-            [vaultId, n, after],
+            onlyFolders ? [vaultId, n, after, onlyFolders] : [vaultId, n, after],
           )
         ).rows,
       (f) => f.path as string,
@@ -799,14 +824,15 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
           `notes\u0000${session.userId}\u0000${vaultId}`,
           vaultId,
         ) ?? (await listReadableDocsInVault(session.userId, vaultId)));
+    const onlyFiles = idFilter(readable);
     if (page) {
       const { rows: files, nextAfter } = await readablePage(
         async (after, n) =>
           (
             await pool.query(
-              `${SELECT} AND ($3::text IS NULL OR path COLLATE "C" > $3::text)
+              `${SELECT}${onlyFiles ? " AND id = ANY($4::text[])" : ""} AND ($3::text IS NULL OR path COLLATE "C" > $3::text)
                 ORDER BY path COLLATE "C" LIMIT $2`,
-              [vaultId, n, after],
+              onlyFiles ? [vaultId, n, after, onlyFiles] : [vaultId, n, after],
             )
           ).rows,
         (f) => f.path as string,
@@ -815,7 +841,10 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
       );
       return c.json({ files, nextAfter });
     }
-    const { rows } = await pool.query(`${SELECT} ORDER BY path`, [vaultId]);
+    const { rows } = await pool.query(
+      `${SELECT}${onlyFiles ? " AND id = ANY($2::text[])" : ""} ORDER BY path`,
+      onlyFiles ? [vaultId, onlyFiles] : [vaultId],
+    );
     return c.json({ files: rows.filter((f) => readable.has(f.id)) });
   });
 
@@ -1173,14 +1202,15 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
       : await listReadableDocsInVault(session.userId, vaultId);
     let notes: Array<Record<string, unknown>>;
     let nextAfter: string | null = null;
+    const onlyNotes = idFilter(readable);
     if (page) {
       ({ rows: notes, nextAfter } = await readablePage(
         async (after, n) =>
           (
             await pool.query(
-              `${SELECT} AND ($3::text IS NULL OR n.rel_path COLLATE "C" > $3::text)
+              `${SELECT}${onlyNotes ? " AND n.id = ANY($4::text[])" : ""} AND ($3::text IS NULL OR n.rel_path COLLATE "C" > $3::text)
                 ORDER BY n.rel_path COLLATE "C" LIMIT $2`,
-              [vaultId, n, after],
+              onlyNotes ? [vaultId, n, after, onlyNotes] : [vaultId, n, after],
             )
           ).rows,
         (n) => n.rel_path as string,
@@ -1188,7 +1218,12 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
         page,
       ));
     } else {
-      notes = (await pool.query(`${SELECT} ORDER BY n.rel_path`, [vaultId])).rows.filter((n) => readable.has(n.id));
+      notes = (
+        await pool.query(
+          `${SELECT}${onlyNotes ? " AND n.id = ANY($2::text[])" : ""} ORDER BY n.rel_path`,
+          onlyNotes ? [vaultId, onlyNotes] : [vaultId],
+        )
+      ).rows.filter((n) => readable.has(n.id));
     }
     const more = nextAfter !== null;
     // Private-by-default: notes the caller can't read are hidden (title/path
@@ -1396,7 +1431,7 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
     // full plain-text copy of the body — leaving it behind grew those tables
     // without bound and kept "deleted" content readable server-side. The Yjs
     // doc and the doc_id survive untouched, so re-creating the note re-indexes
-    // it on its next store (indexer.scheduleIndex / backfillIndex).
+    // it on its next store (indexer.scheduleIndex).
     await purgeNoteIndex([id]);
     changed(c, row.vault_id);
     trashChanged(row.vault_id);
@@ -1592,6 +1627,21 @@ export async function vaultHasHiddenContent(
   vaultId: string,
   readable: Set<string>,
 ): Promise<boolean> {
+  // `readable` is drawn only from this vault's live notes and its files
+  // (`listDocsInVault`), so something is hidden exactly when the vault holds
+  // more of them than the set: two counts of the vault's own rows, where
+  // matching every readable id against the primary keys was among the
+  // heaviest reads on the server (most people can read the whole vault).
+  const { rows: totals } = await pool.query<{ total: string }>(
+    `SELECT (SELECT count(*) FROM notes WHERE vault_id = $1 AND deleted_at IS NULL)
+           + (SELECT count(*) FROM files WHERE vault_id = $1) AS total`,
+    [vaultId],
+  );
+  const total = Number(totals[0]?.total ?? 0);
+  if (total > readable.size) return true;
+  if (total === readable.size) return false;
+  // Fewer rows than readable ids: a note in the set was deleted since the set
+  // was built (a listing reuses one briefly). Answer exactly.
   const ids = [...readable];
   const { rows } = await pool.query<{ hidden: boolean }>(
     `SELECT (SELECT count(*) FROM notes n

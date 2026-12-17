@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// How a vault key (VK) reaches the server (W3), and how it is checked. A key a
-// user request presents is verified against `vaults.vk_check` on every request
-// and kept on that request/connection only. The process key cache
-// (`key-cache.ts`) is never consulted for a user request.
+// How a request gets its vault key (VK), and how a presented one is checked.
+// Since 2026-12-12 the server keeps each vault key wrapped under its master
+// key (server-keys.ts), so a request needs to bring nothing: a key a device
+// still presents is verified against `vaults.vk_check` (and deposited), and
+// otherwise the server's own copy is used. `key_required` remains only for a
+// keyed vault the server has no copy of yet.
 //
 // Never log a VK: not the `X-Baalda-VK` header, not a per-doc token's suffix.
 // `redactToken` is the only form of a sync token that may reach a log line.
@@ -19,6 +21,7 @@ import { vaultKeysEnabled } from "./config.js";
 import { KEY_BYTES } from "./envelope.js";
 import { verifyVk } from "./vk-check.js";
 import { vaultKeyCache } from "./key-cache.js";
+import { keyVaultSoon, serverVaultKey } from "./server-keys.js";
 
 type Queryable = Pick<pg.Pool, "query">;
 
@@ -137,15 +140,22 @@ export async function requireVaultKey(
 ): Promise<VaultKeyResult> {
   if (!vaultKeysEnabled()) return { ok: true, key: null, keyed: false };
   const state = await loadVkCheck(vaultId, db);
-  if (!state) return { ok: true, key: null, keyed: false };
+  if (!state) {
+    // Used while unkeyed: the server keys it itself once it may (server-keys.ts).
+    keyVaultSoon(vaultId);
+    return { ok: true, key: null, keyed: false };
+  }
   const vk = (c.get("presentedVk" as never) as Buffer | undefined) ?? decodeVk(c.req.header(VK_HEADER));
   if (vk && verifyVk(vk, vaultId, state.vkCheck)) {
-    // A member's device just proved it holds the key: keep the vault keyed for
-    // background work (index, idle versions) as a vault channel would. Fills
-    // the cache only; this request is still served from ITS key, never from it.
+    // A device presented the key: keep the vault keyed for background work
+    // (index, idle versions) as a vault channel would; the cache's acquire
+    // event also keeps a server copy of it (server-keys.ts).
     vaultKeyCache.holdForRequest(vaultId, vk, state.generation);
     return { ok: true, key: vk, keyed: true, generation: state.generation };
   }
+  // No key, or not this vault's: the server's own copy (server-held keys).
+  const held = await serverVaultKey(vaultId, db, { state });
+  if (held) return { ok: true, key: held.key, keyed: true, generation: held.generation };
   return { ok: false, response: keyRequiredResponse(c, vaultId) };
 }
 
@@ -189,6 +199,12 @@ export async function refuseKeyIncapableClient(
   if (!state) return null;
   const vk = (c.get("presentedVk" as never) as Buffer | undefined) ?? decodeVk(c.req.header(VK_HEADER));
   if (vk && verifyVk(vk, vaultId, state.vkCheck)) return null;
+  // The server holds this vault's key: the build needs to know nothing about keys.
+  const held = await serverVaultKey(vaultId, db, { state, hold: false });
+  if (held) {
+    held.key.fill(0);
+    return null;
+  }
   return c.json(vaultKeysOutdatedBody(), 426);
 }
 

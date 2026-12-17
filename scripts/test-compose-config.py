@@ -23,7 +23,10 @@ def main():
         empty_env.touch()
 
         def config(optional=False, values=None):
+            # The project directory is the temp one, so the stack's own
+            # `env_file: .env` reads the empty file there, never a user's.
             command = ["docker", "compose", "--env-file", str(empty_env),
+                       "--project-directory", temp,
                        "-f", str(COMPOSE / "docker-compose.yml")]
             if optional:
                 command += ["-f", str(COMPOSE / "docker-compose.minio.yml")]

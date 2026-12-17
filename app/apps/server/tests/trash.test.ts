@@ -9,10 +9,10 @@ import { pool } from "../src/db/pool.js";
 import { resetDb } from "./helpers/db.js";
 import { authHeaders, createOrg, signUp, type TestUser } from "./helpers/auth.js";
 import { recordingAppDeps } from "./helpers/app.js";
-import { seedFolder, seedMember, seedNote, seedVault, seedVaultGrant } from "./helpers/seed.js";
+import { seedFolder, seedMember, seedNote, seedOrg, seedVault, seedVaultGrant } from "./helpers/seed.js";
 import { appendUpdate, loadDocState } from "../src/yjs/persistence.js";
 import { recordVersion } from "../src/versions/capture.js";
-import { purgeExpiredTrash, restoredPath, scrubPurgedContent } from "../src/trash/service.js";
+import { PURGE_BATCH, purgeAllDue, purgeExpiredTrash, restoredPath, scrubPurgedContent } from "../src/trash/service.js";
 import { VaultChannel } from "../src/sync/vault-channel.js";
 import { InMemoryPubSub } from "../src/sync/pubsub.js";
 import { mintVaultToken } from "../src/tokens/vault-token.js";
@@ -497,5 +497,37 @@ describe("note trash", () => {
       expect(ready.tombstones).toBeUndefined();
       expect(ready.tombstonesTruncated).toBeUndefined();
     });
+  });
+});
+
+describe("the deleted-note purge works in steps", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it("a delete bigger than one step is purged whole, one step at a time; a note not due is left", async () => {
+    const vault = await seedVault(await seedOrg("Purge", `purge-${Date.now()}`));
+    const n = PURGE_BATCH * 2 + 7;
+    await pool.query(
+      `INSERT INTO notes (id, vault_id, title, rel_path, doc_id, deleted_at, purge_after)
+       SELECT 'p-' || g, $1, 'n' || g, 'n' || g || '.md', 'p-' || g, now(), now() - interval '1 second'
+         FROM generate_series(1, $2::int) AS g`,
+      [vault, n],
+    );
+    const later = await seedNote(vault, null, "later.md");
+    await pool.query("UPDATE notes SET deleted_at = now(), purge_after = now() + interval '1 day' WHERE id = $1", [later]);
+    const spy = vi.spyOn(pool, "query");
+    expect(await purgeAllDue()).toBe(n);
+    // (Only this sweep's steps: an earlier test's just-deleted purge names its notes.)
+    const steps = spy.mock.calls.filter(
+      (c) => /UPDATE notes n SET purged_at/.test(String(c[0])) && (c[1] as unknown[])[0] === null,
+    ).length;
+    spy.mockRestore();
+    expect(steps).toBe(3);
+    const { rows } = await pool.query<{ waiting: string }>(
+      "SELECT count(*) AS waiting FROM notes WHERE vault_id = $1 AND purged_at IS NULL",
+      [vault],
+    );
+    expect(Number(rows[0].waiting)).toBe(1);
   });
 });

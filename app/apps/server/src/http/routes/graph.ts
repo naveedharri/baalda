@@ -3,7 +3,7 @@ import { pool } from "../../db/pool.js";
 import { orgRole, vaultOrg } from "../../permissions/lookup.js";
 import { listReadableDocsInVault, readsWholeVault } from "../../permissions/vault-docs.js";
 import { getSession } from "../session.js";
-import { searchNoteIndex } from "../../index/indexer.js";
+import { onlyMatches, searchNoteIndex } from "../../index/indexer.js";
 import { docCryptoOf, requireVaultKey } from "../../crypto/transport.js";
 
 /**
@@ -147,15 +147,17 @@ graphRoutes.get("/vaults/:vaultId/search", async (c) => {
   // and keeps only {docId, score} per note — note bodies and embedding vectors
   // are no longer all pulled into the heap just to slice off the top k.
   // Identical ranking + response shape.
-  const results = await searchNoteIndex({
-    vaultId,
-    query: q,
-    k,
-    readableDocIds: readable,
-    vaultWideReader: wholeVault,
-    everyLiveDoc: wholeVault,
-    crypto: docCryptoOf(vaultId, vkr),
-  });
+  const results = onlyMatches(
+    await searchNoteIndex({
+      vaultId,
+      query: q,
+      k,
+      readableDocIds: readable,
+      vaultWideReader: wholeVault,
+      everyLiveDoc: wholeVault,
+      crypto: docCryptoOf(vaultId, vkr),
+    }),
+  );
 
   return c.json({ results });
 });

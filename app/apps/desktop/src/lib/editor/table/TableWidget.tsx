@@ -34,7 +34,7 @@ import { type EditorState, Text, Transaction } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { createElement, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { openExternal } from "../../ipc";
+import { followLink } from "../followLink";
 import { placeMenu, type Placement } from "../../menuPlacement";
 import { ReactWidget } from "../reactWidget";
 import {
@@ -80,7 +80,7 @@ const INSET = "cm-block-inset";
 
 export interface TableWidgetOptions {
   /** Follow a `[[wikilink]]` clicked inside a cell. */
-  onNavigate?: (target: string) => void;
+  onNavigate?: (target: string, orWeb?: string) => void;
   readOnly?: boolean;
 }
 
@@ -173,7 +173,7 @@ function EditableTable({
   host: HTMLElement;
   source: string;
   readOnly: boolean;
-  onNavigate?: (target: string) => void;
+  onNavigate?: (target: string, orWeb?: string) => void;
 }) {
   // Rendered from the widget's own source, never from live offsets — see the
   // module comment. `Text.of` makes the same parser usable off-document.
@@ -527,9 +527,8 @@ function EditableTable({
     if (range) setRange(null);
     const target = e.target as HTMLElement;
     const link = target.closest<HTMLElement>(".cm-md-link");
-    if (link?.dataset.href) {
+    if (link?.dataset.href && followLink(link.dataset.href, onNavigate)) {
       e.preventDefault();
-      void openExternal(link.dataset.href);
       return;
     }
     const wiki = target.closest<HTMLElement>(".cm-wikilink");

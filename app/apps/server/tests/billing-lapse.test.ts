@@ -247,6 +247,33 @@ describe("billing lapse: remaining content writes answer 402, management stays o
   });
 });
 
+describe("a lapse is acted on once, across restarts", () => {
+  it("a restart does not take a lapse already acted on for a new one", async () => {
+    const f = await fixture({ status: "canceled", periodEnd: new Date(Date.now() - 30 * 60_000).toISOString() });
+    const fired = vi.fn();
+    setLapseNotifier(fired);
+    await lapseTick(pool, new Date(Date.now() - 60 * 60_000));
+    expect(fired).toHaveBeenCalledWith(f.vault);
+    fired.mockClear();
+    // The process restarts: memory is gone, the start look reaches back a day.
+    resetLapseMemory();
+    expect(await lapseTick(pool, new Date(Date.now() - 26 * 60 * 60_000))).toBe(0);
+    expect(fired).not.toHaveBeenCalled();
+  });
+
+  it("an account known lapsed is judged again after a restart, and its lift is acted on", async () => {
+    const f = await fixture({ status: "canceled", periodEnd: PAST });
+    expect(await recheckAccount(f.account, pool)).toBe(true);
+    resetLapseMemory();
+    // Paid again with no webhook reaching this process (an override by hand).
+    await pool.query("UPDATE billing_accounts SET plan_override = 'team' WHERE id = $1", [f.account]);
+    const fired = vi.fn();
+    setLapseNotifier(fired);
+    expect(await lapseTick(pool, new Date())).toBe(1);
+    expect(fired).toHaveBeenCalledWith(f.vault);
+  });
+});
+
 describe("when lapses are judged (no hourly timer)", () => {
   afterEach(() => stopLapseScheduler());
 

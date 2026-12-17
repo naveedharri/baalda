@@ -99,9 +99,16 @@ describe("renderEmbeddedHtml", () => {
     expect(web.getAttribute("data-href")).toBe("https://example.test/x");
     expect(web.classList.contains("cm-md-link")).toBe(true);
     expect(mail.getAttribute("data-href")).toBe("mailto:a@b.test");
-    // A vault-relative link is not an external target: href removed, no rewire.
+    // A vault-relative link opens that note in the app (#448): href removed,
+    // followed only through the click handler, never by the webview.
     expect(rel.getAttribute("href")).toBeNull();
-    expect(rel.getAttribute("data-href")).toBeNull();
+    expect(rel.getAttribute("data-href")).toBe("/local.md");
+    // A link nothing may follow stays inert.
+    const bad = render('<a href="javascript:alert(1)">x</a><a href="file:///etc/passwd">y</a>');
+    for (const a of Array.from(bad.querySelectorAll("a"))) {
+      expect(a.getAttribute("href")).toBeNull();
+      expect(a.getAttribute("data-href")).toBeNull();
+    }
   });
 
   // Red team 3: a note must not be able to swap the app window for a look-alike

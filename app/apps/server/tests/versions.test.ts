@@ -193,9 +193,10 @@ describe("per-note versions", () => {
 
   // The row and the broadcast are on different clocks on purpose (#104): a
   // script or an agent polls `notes.updated_at` to learn whether its write
-  // landed, so every stored change has to move it — while the vault-wide
-  // `registry-changed` re-pull it triggers stays throttled to once a minute.
-  it("stamps the row on every touch but broadcasts at most once a minute", async () => {
+  // landed, so every stored change has to move it (at once for the first, then
+  // within the gap) — while the vault-wide `registry-changed` re-pull it
+  // triggers stays throttled to once a minute.
+  it("stamps the row for every touch but broadcasts at most once a minute", async () => {
     const user = await signUp("stamp2@t.com");
     const org = await seedOrg("Acme", "acme-v5b");
     await seedMember(org, user.userId, "owner");
@@ -207,6 +208,7 @@ describe("per-note versions", () => {
       docWriter: rec.docWriter,
       onRegistryChanged: rec.deps.onRegistryChanged,
       idleMs: 60_000,
+      stampGapMs: 300,
     });
     const stampedAt = async (): Promise<{ updated: number; edited: number }> => {
       const { rows } = await pool.query<{ updated_at: Date; last_edited_at: Date }>(
@@ -222,13 +224,166 @@ describe("per-note versions", () => {
     expect(rec.registryBroadcasts).toHaveLength(1);
 
     capture.touch(vault, docId, user.userId); // same editor, well inside the 60 s window
-    await new Promise((r) => setTimeout(r, 100));
+    await new Promise((r) => setTimeout(r, 450)); // …written when the gap ends
     capture.stop();
 
     const second = await stampedAt();
     expect(second.updated).toBeGreaterThan(first.updated);
     expect(second.edited).toBeGreaterThan(first.edited);
     expect(rec.registryBroadcasts).toHaveLength(1); // …and still only one fan-out
+  });
+
+  it("one note's stamps land in the order they were made, even when the first is slow", async () => {
+    const user = await signUp("stamp-order@t.com");
+    const other = await signUp("stamp-order2@t.com");
+    const org = await seedOrg("Acme", "acme-order");
+    await seedMember(org, user.userId, "owner");
+    await seedMember(org, other.userId, "admin");
+    const vault = await seedVault(org);
+    const docId = await seedNote(vault, null, "n.md", user.userId);
+    rec.docWriter.store.set(docId, "hello");
+    // The first row write is held back, as on a busy connection.
+    let held = true;
+    const slowFirst = {
+      query: (async (text: string, params?: unknown[]) => {
+        if (held && /UPDATE notes\s+SET last_edited_by/.test(text)) {
+          held = false;
+          await new Promise((r) => setTimeout(r, 300));
+        }
+        return pool.query(text, params as unknown[]);
+      }) as typeof pool.query,
+    };
+    const capture = createVersionCapture({
+      docWriter: rec.docWriter,
+      onRegistryChanged: rec.deps.onRegistryChanged,
+      idleMs: 60_000,
+      stampGapMs: 60_000,
+      db: slowFirst as never,
+    });
+    capture.touch(vault, docId, user.userId); // written at once (slowly)
+    capture.touch(vault, docId, other.userId); // another editor's first edit: at once too
+    await capture.drain();
+    capture.stop();
+    await new Promise((r) => setTimeout(r, 500)); // past the held write
+    const { rows } = await pool.query<{ last_edited_by: string }>("SELECT last_edited_by FROM notes WHERE id = $1", [docId]);
+    expect(rows[0].last_edited_by).toBe(other.userId);
+  });
+
+  it("a clean stop writes the owed stamp and the open session's version at once", async () => {
+    const user = await signUp("stamp-drain@t.com");
+    const other = await signUp("stamp-drain2@t.com");
+    const org = await seedOrg("Acme", "acme-drain");
+    await seedMember(org, user.userId, "owner");
+    await seedMember(org, other.userId, "admin");
+    const vault = await seedVault(org);
+    const docId = await seedNote(vault, null, "n.md", user.userId);
+    rec.docWriter.store.set(docId, "hello");
+    const capture = createVersionCapture({
+      docWriter: rec.docWriter,
+      onRegistryChanged: rec.deps.onRegistryChanged,
+      idleMs: 60_000,
+      stampGapMs: 60_000,
+    });
+    capture.touch(vault, docId, user.userId);
+    await new Promise((r) => setTimeout(r, 100));
+    // Inside the gap: owed one write when the gap ends, a minute from now.
+    capture.touch(vault, docId, other.userId);
+    capture.touch(vault, docId, user.userId);
+    await capture.drain();
+    capture.stop();
+    const { rows } = await pool.query<{ last_edited_by: string }>("SELECT last_edited_by FROM notes WHERE id = $1", [docId]);
+    expect(rows[0].last_edited_by).toBe(user.userId);
+    await versionCount(docId, 1)();
+  });
+
+  it("typing writes the row at once, then once per gap, and once more after the last key", async () => {
+    const GAP = 1_000;
+    const user = await signUp("stamp-burst@t.com");
+    const other = await signUp("stamp-burst2@t.com");
+    const org = await seedOrg("Acme", "acme-v5c");
+    await seedMember(org, user.userId, "owner");
+    await seedMember(org, other.userId, "admin");
+    const vault = await seedVault(org);
+    const docId = await seedNote(vault, null, "n.md", user.userId);
+    const quiet = await seedNote(vault, null, "quiet.md", user.userId);
+    rec.docWriter.store.set(docId, "hello");
+
+    // Count the row writes themselves.
+    const writes: string[] = [];
+    const counting = {
+      query: ((text: string, params?: unknown[]) => {
+        if (/UPDATE notes\s+SET last_edited_by/.test(text)) writes.push(String(params?.[1]));
+        return pool.query(text, params as unknown[]);
+      }) as typeof pool.query,
+    };
+    const capture = createVersionCapture({
+      docWriter: rec.docWriter,
+      onRegistryChanged: rec.deps.onRegistryChanged,
+      idleMs: 60_000,
+      stampGapMs: GAP,
+      db: counting as never,
+    });
+    const row = async (id = docId) =>
+      (
+        await pool.query<{ last_edited_by: string | null; last_edited_at: Date | null }>(
+          "SELECT last_edited_by, last_edited_at FROM notes WHERE id = $1",
+          [id],
+        )
+      ).rows[0];
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    // A write that is due is waited for (a busy machine runs timers late).
+    const until = async (ok: () => Promise<boolean> | boolean, ms = 5_000) => {
+      const end = Date.now() + ms;
+      while (!(await ok()) && Date.now() < end) await wait(20);
+    };
+
+    // A key every 25 ms for one and a half gaps: the first is written at once…
+    const began = Date.now();
+    capture.touch(vault, docId, user.userId);
+    await until(async () => (await row()).last_edited_at != null);
+    expect(writes).toEqual([user.userId]);
+    const first = (await row()).last_edited_at!.getTime();
+    while (Date.now() - began < GAP * 1.5) {
+      capture.touch(vault, docId, user.userId);
+      await wait(25);
+    }
+    const typedFor = Date.now() - began;
+    // …the rest once per gap, not once per key…
+    expect(writes.length).toBeLessThanOrEqual(Math.ceil(typedFor / GAP) + 1);
+    expect(writes.length).toBeGreaterThanOrEqual(2);
+    // …and the row is exact one gap after the last key.
+    await until(async () => (await row()).last_edited_at!.getTime() > first + typedFor - GAP);
+    expect((await row()).last_edited_at!.getTime()).toBeGreaterThan(first + typedFor - GAP);
+    await wait(GAP + 100);
+    const settled = writes.length;
+    await wait(GAP + 100);
+    expect(writes.length).toBe(settled); // nothing owed, nothing written
+
+    // Another editor's first edit is written at once, even inside the gap…
+    capture.touch(vault, docId, user.userId);
+    capture.touch(vault, docId, other.userId);
+    await until(async () => (await row()).last_edited_by === other.userId);
+    expect((await row()).last_edited_by).toBe(other.userId);
+    // …and after that the two share the gap: the last one typing is on the row.
+    capture.touch(vault, docId, user.userId);
+    await wait(60);
+    expect((await row()).last_edited_by).toBe(other.userId);
+    await until(async () => (await row()).last_edited_by === user.userId);
+    expect((await row()).last_edited_by).toBe(user.userId);
+
+    // One note's gap never delays another note.
+    capture.touch(vault, quiet, user.userId);
+    await until(async () => (await row(quiet)).last_edited_by === user.userId, GAP / 2);
+    expect((await row(quiet)).last_edited_by).toBe(user.userId);
+
+    // What a gap still owes is written when the server stops.
+    capture.touch(vault, quiet, user.userId);
+    const before = writes.length;
+    capture.stop();
+    await until(() => writes.length > before);
+    expect(writes.length).toBe(before + 1);
+    await wait(GAP + 100);
+    expect(writes.length).toBe(before + 1);
   });
 
   /**
@@ -244,6 +399,71 @@ describe("per-note versions", () => {
    * when the editor changes hands, else at most once a minute"), applied at the
    * scope the broadcast actually has.
    */
+  it("two people typing in one note: one notice each, a row write per gap, the last one typing is on the row", async () => {
+    const a = await signUp("co-a@t.com");
+    const b = await signUp("co-b@t.com");
+    const org = await seedOrg("Acme", "acme-v5co");
+    await seedMember(org, a.userId, "owner");
+    await seedMember(org, b.userId, "admin");
+    const vault = await seedVault(org);
+    const docId = await seedNote(vault, null, "shared.md", a.userId);
+    const writes: string[] = [];
+    const counting = {
+      query: ((text: string, params?: unknown[]) => {
+        if (/UPDATE notes\s+SET last_edited_by/.test(text)) writes.push(String(params?.[1]));
+        return pool.query(text, params as unknown[]);
+      }) as typeof pool.query,
+    };
+    const heard: Array<string | undefined> = [];
+    const capture = createVersionCapture({
+      docWriter: rec.docWriter,
+      onRegistryChanged: (_v, _o, id) => heard.push(id),
+      idleMs: 60_000,
+      stampGapMs: 300,
+      db: counting as never,
+    });
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const began = Date.now();
+    for (let i = 0; i < 30; i++) {
+      capture.touch(vault, docId, i % 2 === 0 ? a.userId : b.userId);
+      await wait(20);
+    }
+    capture.touch(vault, docId, a.userId); // A types last
+    const typedFor = Date.now() - began;
+    await wait(450);
+    capture.stop();
+    await wait(100);
+    // Before: 31 row writes and 31 notices (each one a notes listing by every reader's app).
+    expect(heard).toEqual([docId, docId]);
+    expect(writes.length).toBeLessThanOrEqual(Math.ceil(typedFor / 300) + 2);
+    const { rows } = await pool.query<{ last_edited_by: string }>("SELECT last_edited_by FROM notes WHERE id = $1", [docId]);
+    expect(rows[0].last_edited_by).toBe(a.userId);
+  });
+
+  it("a person's edit names its note in the notice; a bulk push names none, so everyone hears it", async () => {
+    const user = await signUp("notice-named@t.com");
+    const org = await seedOrg("Acme", "acme-v5n");
+    await seedMember(org, user.userId, "owner");
+    const vault = await seedVault(org);
+    const live = await seedNote(vault, null, "live.md", user.userId);
+    const pushed = [await seedNote(vault, null, "p1.md", user.userId), await seedNote(vault, null, "p2.md", user.userId)];
+    const heard: Array<string | undefined> = [];
+    const capture = createVersionCapture({
+      docWriter: rec.docWriter,
+      onRegistryChanged: (_vaultId, _origin, docId) => heard.push(docId),
+      idleMs: 60_000,
+    });
+    capture.touch(vault, live, user.userId);
+    await new Promise((r) => setTimeout(r, 150));
+    expect(heard).toEqual([live]);
+    for (const id of pushed) capture.touch(vault, id, user.userId, BULK_ORIGIN);
+    await new Promise((r) => setTimeout(r, 150));
+    capture.stop();
+    // One notice for the push, and it must not single out one of its notes:
+    // someone who reads p2 but not p1 has to hear it too.
+    expect(heard).toEqual([live, undefined]);
+  });
+
   it("a 50-doc batch from one editor is at most ONE broadcast", async () => {
     const user = await signUp("batch-stamp@t.com");
     const org = await seedOrg("Acme", "acme-v5d");

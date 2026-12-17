@@ -343,6 +343,8 @@ export async function purgeExpiredTrash(
   db: Queryable = defaultPool,
   /** Only these notes (a delete that just committed); default: every one due. */
   onlyIds?: readonly string[],
+  /** At most this many per call: each purge drops their content in a few statements. */
+  limit: number = PURGE_BATCH,
 ): Promise<string[]> {
   if (onlyIds && onlyIds.length === 0) return [];
   // A deleted note is deleted (decided 2026-11-19): a delete now sets
@@ -355,14 +357,14 @@ export async function purgeExpiredTrash(
           AND purge_after IS NOT NULL AND purge_after <= COALESCE($2::timestamptz, now())
           AND ($1::text[] IS NULL OR id = ANY($1::text[]))
         ORDER BY purge_after ASC
-        LIMIT 5000
+        LIMIT $3
      )
      UPDATE notes n SET purged_at = now()
        FROM due
       WHERE n.id = due.id AND n.deleted_at IS NOT NULL AND n.purged_at IS NULL
         AND n.purge_after IS NOT NULL AND n.purge_after <= COALESCE($2::timestamptz, now())
      RETURNING n.id, n.vault_id`,
-    [onlyIds ? [...onlyIds] : null, now ?? null],
+    [onlyIds ? [...onlyIds] : null, now ?? null, limit],
   );
   const ids = rows.map((r) => r.id);
   if (ids.length === 0) return [];
@@ -412,6 +414,23 @@ export async function scrubPurgedContent(
   return ids.length;
 }
 
+/** Notes purged per statement chain: a large delete is purged in steps. */
+export const PURGE_BATCH = 1000;
+
+/**
+ * Purge every due note (or every due one of `onlyIds`), `PURGE_BATCH` at a
+ * time; returns how many. Before, one call took 5000 and a bigger delete
+ * waited a day for the rest.
+ */
+export async function purgeAllDue(onlyIds?: readonly string[], db: Queryable = defaultPool): Promise<number> {
+  let total = 0;
+  for (;;) {
+    const purged = await purgeExpiredTrash(undefined, db, onlyIds, PURGE_BATCH);
+    total += purged.length;
+    if (purged.length < PURGE_BATCH) return total;
+  }
+}
+
 /** When the just-deleted notes are checked once more for late writes. */
 export const SCRUB_AFTER_DELETE_MS = 60_000;
 
@@ -445,8 +464,8 @@ export function purgeDeletedSoon(ids: readonly string[]): void {
     if (vaults.length > 0) await processAttachmentCleanup(vaults);
   };
   const t = setTimeout(() => {
-    void purgeExpiredTrash(undefined, defaultPool, batch)
-      .then((purged) => (purged.length > 0 ? cleanUp() : undefined))
+    void purgeAllDue(batch)
+      .then((purged) => (purged > 0 ? cleanUp() : undefined))
       .catch((err) => console.error("[trash] purging just-deleted notes failed:", err));
   }, PURGE_AFTER_DELETE_MS);
   if (typeof t.unref === "function") t.unref();

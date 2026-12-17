@@ -5,9 +5,11 @@ import { syncManager } from "../lib/sync/docSession";
 import { groupAccessSummary } from "../lib/groups";
 import { AGENT_NAME_MAX, agentErrorMessage, agentNameProblem, pickAgentName } from "../lib/agents";
 import { toast } from "../lib/toast";
+import { useStore } from "../store";
 import { AsyncButton } from "./AsyncButton";
 import { CheckIcon } from "./CheckIcon";
 import { Modal } from "./GroupsPanel";
+import { NewMcpTokenDialog } from "./McpTab";
 import { MemberAccessBoard } from "./MemberAccessBoard";
 import { useWizardMorph } from "./wizardMorph";
 import "./AgentAccounts.css";
@@ -19,7 +21,8 @@ import "./AgentAccounts.css";
  * nobody else sees it, it can't get tokens), since the board writes access for
  * a real member; Add agent finishes it. Cancel, Escape or the close button
  * removes it without a trace. Left empty, the name is a suggested one
- * ("Agent Brown"). Its tokens are made next, on its page.
+ * ("Agent Brown"). Add agent also makes its first token ("<name> token") and
+ * shows it to copy; more are made on its page.
  */
 export function AddAgentDialog({
   orgId,
@@ -48,6 +51,9 @@ export function AddAgentDialog({
   // The groups the draft is in now (step 1 can change them on the way back).
   const joined = useRef<ReadonlySet<string>>(new Set());
   const [boardKey, setBoardKey] = useState(0);
+  // Added, with its first token on screen to copy.
+  const [ready, setReady] = useState<{ agent: AgentAccount; name: string; token: string; copyable?: boolean } | null>(null);
+  const serverUrl = useStore((s) => s.serverUrl);
   // Closed some other way (Settings shut) before Add agent: remove it too.
   const pending = useRef<string | null>(null);
   useEffect(() => () => {
@@ -107,18 +113,49 @@ export function AddAgentDialog({
     onClose();
   };
 
+  const finishing = useRef(false);
   const finish = async () => {
-    if (!draft) return;
+    if (!draft || finishing.current) return;
+    finishing.current = true;
     setError(null);
+    let done: AgentAccount;
     try {
-      const done = await authManager.api.finishAgent(orgId, draft.userId);
+      done = await authManager.api.finishAgent(orgId, draft.userId);
       pending.current = null;
-      toast(`Added ${done.name}. Make it a token to connect an AI tool.`);
-      onAdded(done);
     } catch (e) {
+      finishing.current = false;
       setError(agentErrorMessage(e, canManageBilling));
+      return;
+    }
+    // Added for good from here: its first token, to copy straight away.
+    try {
+      const name = `${done.name} token`;
+      const minted = await authManager.api.createAgentKey(orgId, done.userId, name, syncManager.registry.vaultId);
+      setReady({ agent: done, name: minted.name, token: minted.token, copyable: minted.copyable });
+    } catch (e) {
+      toast(`Added ${done.name}, but its token couldn't be made: ${agentErrorMessage(e, false)}. Make one on its Tokens tab.`, "error");
+      onAdded(done);
     }
   };
+
+  if (ready) {
+    return (
+      <NewMcpTokenDialog
+        mcpUrl={`${serverUrl.replace(/\/+$/, "")}/api/mcp`}
+        preMinted={{ name: ready.name, token: ready.token, copyable: ready.copyable }}
+        text={{
+          title: `New token for ${ready.agent.name}`,
+          done: `${ready.agent.name} is ready`,
+          intro: "",
+          placeholder: "",
+          create: "Create token",
+          fallbackName: "Agent token",
+        }}
+        onCreated={() => {}}
+        onClose={() => onAdded(ready.agent)}
+      />
+    );
+  }
 
   const member: MemberOverview | null = draft
     ? {
@@ -206,7 +243,7 @@ export function AddAgentDialog({
           <>
             <p className="field-hint group-wizard-note">
               Choose what {draft.name} can open. <span className="access-board-intro-drag">Drag</span> things between the
-              columns. Then add it, and make it a token so an AI tool can use it.
+              columns. Then add it: you get its token to paste into the AI tool.
             </p>
             <MemberAccessBoard
               key={boardKey}

@@ -30,7 +30,7 @@ import {
   resolveFolderParent,
   resolveParentFolder,
 } from "../registry/tree-ops.js";
-import { indexDoc, newSearchStats, purgeNoteIndex, searchNoteIndex } from "../index/indexer.js";
+import { indexDoc, newSearchStats, onlyMatches, purgeNoteIndex, searchNoteIndex } from "../index/indexer.js";
 
 /** A search slower than this logs where its time went. */
 const SLOW_SEARCH_MS = 5_000;
@@ -62,6 +62,7 @@ import { registerCtx, registerFile } from "../registry/batch-ops.js";
 import { vaultKeysEnabled } from "../crypto/config.js";
 import { KeyRequiredError, KEY_REQUIRED_CODE, loadVkCheck } from "../crypto/transport.js";
 import { verifyVk } from "../crypto/vk-check.js";
+import { keyVaultNow, serverVaultKey } from "../crypto/server-keys.js";
 import type { DocCrypto } from "../crypto/doc-crypto.js";
 import { openBlobTextRow } from "../index/sealed-index.js";
 
@@ -119,13 +120,21 @@ const KEY_REQUIRED_MESSAGE =
  */
 async function vaultCrypto(auth: McpAuth, vaultId: string): Promise<DocCrypto | undefined> {
   if (!vaultKeysEnabled()) return undefined;
-  const state = await loadVkCheck(vaultId);
-  if (!state) return undefined;
-  const held = auth.vaultKeys?.get(vaultId);
-  if (!held || held.generation !== state.generation) {
-    throw new McpToolError(KEY_REQUIRED_MESSAGE, KEY_REQUIRED_CODE);
+  let state = await loadVkCheck(vaultId);
+  if (!state) {
+    // Not keyed yet: keyed first (when the server may), so this call's
+    // write is sealed at once. Otherwise unkeyed, as before.
+    await keyVaultNow(vaultId);
+    state = await loadVkCheck(vaultId);
+    if (!state) return undefined;
   }
-  return { vaultId, key: held.key, generation: held.generation };
+  const held = auth.vaultKeys?.get(vaultId);
+  if (held && held.generation === state.generation) return { vaultId, key: held.key, generation: held.generation };
+  // The token carries no key for this vault (made before it was keyed, or
+  // after keys moved to the server): the server's own copy.
+  const own = await serverVaultKey(vaultId, undefined, { state });
+  if (!own) throw new McpToolError(KEY_REQUIRED_MESSAGE, KEY_REQUIRED_CODE);
+  return { vaultId, key: own.key, generation: own.generation };
 }
 
 /**
@@ -411,6 +420,51 @@ async function folderWritePermission(
 }
 
 // ── vaults / folders ────────────────────────────────────────────────────────
+
+/**
+ * Who this connection acts for (#423): the person (or agent account) the
+ * token belongs to, the vault, their role and the rules the server applies to
+ * them. The per-item answer stays the server's: every write is checked again.
+ */
+export async function whoami(ctx: McpContext) {
+  const { rows } = await pool.query<{
+    id: string;
+    name: string;
+    email: string;
+    role: string;
+    vault_name: string;
+    agent: boolean;
+  }>(
+    `SELECT u.id, u.name, u.email, m.role, o.name AS vault_name,
+            EXISTS (SELECT 1 FROM agent_accounts a WHERE a.user_id = u.id) AS agent
+       FROM "user" u
+       JOIN member m ON m."userId" = u.id AND m."organizationId" = $2
+       JOIN organization o ON o.id = m."organizationId"
+      WHERE u.id = $1`,
+    [ctx.auth.userId, ctx.auth.organizationId],
+  );
+  const me = rows[0];
+  if (!me) throw new McpToolError("This connection no longer belongs to a member of the vault.", "no_access");
+  const manages = me.role === "owner" || me.role === "admin";
+  return {
+    userId: me.id,
+    name: me.name || null,
+    // An agent account's address is a placeholder nobody reads.
+    email: me.agent ? null : me.email,
+    agent: me.agent,
+    vault: { orgId: ctx.auth.organizationId, name: me.vault_name },
+    role: me.role,
+    rules: [
+      "Only notes and files this account may read are listed or searched; others do not exist for it.",
+      "An edit to something this account may only view is refused (no_edit_permission).",
+      manages
+        ? "This account may delete, rename and move anything it can edit."
+        : "This account may delete, rename or move only what it created; anything else is refused.",
+      "Comments in notes are written %%Name: text%%. Reply by adding %%YourName: reply%% right after the comment you answer (edit_note); never change or remove anyone else's.",
+      "The server checks every write again, so its answer is the final word.",
+    ],
+  };
+}
 
 export async function listVaults(ctx: McpContext) {
   const { rows } = await pool.query<{ id: string; name: string }>(
@@ -721,10 +775,8 @@ export const LIST_NOTES_MAX_PAGE = 5000;
 export const LIST_NOTES_SCAN_CHUNK = 1000;
 /**
  * An unpaged list_notes is read and resolved this many notes at a time (the
- * answer is the same), and refused past {@link LIST_NOTES_UNPAGED_MAX} notes:
- * at 10× production (a 717k-note vault) the whole list, its access answers and
- * the JSON twice over were more than the server's memory (2026-12 load test).
- * Production's largest vault holds 71,741 notes, under the bound.
+ * answer is the same), and refused past {@link LIST_NOTES_UNPAGED_MAX} notes,
+ * since the whole list, its access answers and the JSON grow with the vault.
  */
 export const LIST_NOTES_UNPAGED_MAX = 100_000;
 let unpagedChunk = 5000;
@@ -841,8 +893,8 @@ export async function listNotes(
     // Paged: fetch one past what the page still needs, so a full page knows
     // whether a readable note follows it.
     // The first chunk is just the page (+1): most callers read everything they
-    // list, and resolving 1000 notes for a page of 200 was most of MCP's
-    // database time in the 2026-12 load test. Hidden notes that keep a page
+    // list, and resolving 1000 notes for a page of 200 was wasted work.
+    // Hidden notes that keep a page
     // short make later chunks the full scan size.
     const want = paged ? Math.max(pageSize - out.length + 1, after === firstAfter ? 0 : LIST_NOTES_SCAN_CHUNK) : unpagedChunk;
     params.push(want);
@@ -1579,18 +1631,22 @@ export async function searchNotes(
   const stats = newSearchStats();
   const beforeScore = Date.now();
   try {
-    return await writeOrToolError(() =>
-      searchNoteIndex({
-        vaultId,
-        query,
-        k: limit,
-        readableDocIds: readable,
-        includeFiles,
-        vaultWideReader: wholeVault,
-        everyLiveDoc: wholeVault,
-        crypto,
-        stats,
-      }),
+    return await writeOrToolError(async () =>
+      // A note or file that shares no word with the query is not a result,
+      // even when fewer than k things match.
+      onlyMatches(
+        await searchNoteIndex({
+          vaultId,
+          query,
+          k: limit,
+          readableDocIds: readable,
+          includeFiles,
+          vaultWideReader: wholeVault,
+          everyLiveDoc: wholeVault,
+          crypto,
+          stats,
+        }),
+      ),
     );
   } finally {
     // Where a slow search went (production showed 9-25 s with no breakdown).

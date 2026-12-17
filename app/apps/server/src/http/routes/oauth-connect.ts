@@ -479,8 +479,8 @@ oauthConnectRoutes.post("/oauth/consent", async (c) => {
         400,
       );
     }
-    // A keyed vault: only the user's desktop can hand over the
-    // vault key (security rule 2). Until it has, show the hand-off page; it
+    // A keyed vault the server holds no key for yet: only the user's desktop
+    // can hand the key over. Until it has, show the hand-off page; it
     // re-submits this same form once the desktop finished.
     if (await consentNeedsDesktop(organizationId)) {
       if (!(await readyConsent(session.userId, clientId, organizationId))) {

@@ -38,6 +38,9 @@ import { serverFailureMessage } from "./serverFailureMessage";
 import { SecurityCodeField } from "./SecurityCodeField";
 import { SettingsModal } from "./SettingsModal";
 import { SettingsCrossLink } from "./SettingsCrossLink";
+import { SettingsTipSlot } from "./SettingsTip";
+import { YourComputers } from "./YourComputers";
+import { DeleteAccount } from "./DeleteAccount";
 import { Switch } from "./Switch";
 import { AppearanceRows } from "./AppearanceRows";
 import { MenuSelect } from "./MenuSelect";
@@ -167,6 +170,7 @@ export function AccountSettings({
   onClose: () => void;
   initialTab?: AccountSettingsTab;
 }) {
+  const [tipSlot, setTipSlot] = useState<HTMLElement | null>(null);
   const session = useStore((s) => s.session);
   const [tab, setTab] = useState<AccountTab>(initialTab ?? "profile");
   const vaultOpen = useStore((s) => s.vault !== null);
@@ -209,33 +213,39 @@ export function AccountSettings({
           )}
         </nav>
 
-        <section key={tab} className="settings-content rd-tab-in" aria-label={activeTab.label}>
-          {/* The Vaults tab draws its own title row (title, subtitle, actions). */}
-          {tab !== "vaults" && <h2 className="settings-section-title">{activeTab.label}</h2>}
-          {tab === "profile" ? (
-            <ProfileTab />
-          ) : tab === "status" ? (
-            <StatusTab />
-          ) : tab === "plan" ? (
-            <AccountPlanTab />
-          ) : tab === "vaults" ? (
-            <AccountVaultsTab />
-          ) : tab === "appearance" ? (
-            <AppearanceTab />
-          ) : tab === "notifications" ? (
-            <NotificationsTab />
-          ) : tab === "ai-tools" ? (
-            <AiToolsTab />
-          ) : tab === "connection" ? (
-            <ConnectionTab />
-          ) : (
-            <AboutTab onClose={onClose} />
-          )}
-        </section>
+        <div className="settings-main">
+          <SettingsTipSlot.Provider value={tipSlot}>
+            <section key={tab} className="settings-content rd-tab-in" aria-label={activeTab.label}>
+              {/* The Vaults tab draws its own title row (title, subtitle, actions). */}
+              {tab !== "vaults" && <h2 className="settings-section-title">{activeTab.label}</h2>}
+              {tab === "profile" ? (
+                <ProfileTab />
+              ) : tab === "status" ? (
+                <StatusTab />
+              ) : tab === "plan" ? (
+                <AccountPlanTab />
+              ) : tab === "vaults" ? (
+                <AccountVaultsTab />
+              ) : tab === "appearance" ? (
+                <AppearanceTab />
+              ) : tab === "notifications" ? (
+                <NotificationsTab />
+              ) : tab === "ai-tools" ? (
+                <AiToolsTab />
+              ) : tab === "connection" ? (
+                <ConnectionTab />
+              ) : (
+                <AboutTab onClose={onClose} />
+              )}
+            </section>
+          </SettingsTipSlot.Provider>
+          <div className="settings-tip-slot" ref={setTipSlot} />
+        </div>
       </div>
     </SettingsModal>
   );
 }
+
 
 export function ProfileTab() {
   const session = useStore((s) => s.session);
@@ -461,6 +471,8 @@ export function ProfileTab() {
           </div>
         )}
         <SecurityCodeField />
+        <YourComputers />
+        <DeleteAccount />
       </div>
 
       {error && <div className="auth-error">{error}</div>}

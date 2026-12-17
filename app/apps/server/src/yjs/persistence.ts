@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import * as Y from "yjs";
 import type pg from "pg";
 import { pool as defaultPool } from "../db/pool.js";
 import { config } from "../config.js";
 import { vaultKeyCache } from "../crypto/key-cache.js";
 import { KeyRequiredError, loadVkCheck } from "../crypto/transport.js";
+import { serverVaultKey } from "../crypto/server-keys.js";
 import { verifyVk } from "../crypto/vk-check.js";
 import { inc } from "../metrics/sync-metrics.js";
 import {
@@ -504,18 +506,32 @@ export async function loadDocDiff(
 
     const merged = mergeParts(snapshotBuf, updates.rows);
     const serverStateVector = Y.encodeStateVectorFromUpdate(merged);
+    const uptoUpdateId =
+      updates.rows.length > 0 ? (updates.rows[updates.rows.length - 1]?.id ?? null) : null;
+    // A client that is merely behind lands here even when the cache already
+    // holds exactly this answer, and every such read used to rewrite the row.
+    // Two readers of one doc doing that at once is a serialization failure
+    // (absorbed below, but logged by Postgres as an error each time). The row
+    // as this same snapshot sees it is compared first; equal means nothing to
+    // write.
+    const cachedNow = await q.query<{ state_vector: Buffer; upto_update_id: string | null }>(
+      "SELECT state_vector, upto_update_id FROM doc_state_vectors WHERE doc_id = $1",
+      [docId],
+    );
+    const row = cachedNow.rows[0];
+    const alreadyCached =
+      row != null &&
+      (row.upto_update_id ?? null) === uptoUpdateId &&
+      bytesEqual(new Uint8Array(row.state_vector), serverStateVector);
     // The THROWING write: `bestEffort` is what absorbs a failure, by rolling its
     // savepoint back. A write that swallowed its own error left the transaction
     // aborted under a "successful" call, so the RELEASE that followed failed too
     // — two error lines per read, and the cache never written for a busy doc.
-    await bestEffort(q, inTx, "sv_cache", (qq) =>
-      writeStateVector(
-        docId,
-        serverStateVector,
-        updates.rows.length > 0 ? (updates.rows[updates.rows.length - 1]?.id ?? null) : null,
-        qq,
-      ),
-    );
+    if (!alreadyCached) {
+      await bestEffort(q, inTx, "sv_cache", (qq) =>
+        writeStateVector(docId, serverStateVector, uptoUpdateId, qq),
+      );
+    }
     return { merged, serverStateVector };
   });
   if (!read) return null;
@@ -563,11 +579,40 @@ export async function loadDocDiff(
  * to the rest the next day instead of starving them forever, which is what the
  * old `ORDER BY id LIMIT cap` did. The answer itself is sorted by id.
  */
+/** How many empty docs one `ready` frame names at most. */
+export const EMPTY_DOCS_CAP = 2000;
+
+/** Today's rotation of the empty-doc order (the UTC day). */
+export function emptyRotation(now = new Date()): string {
+  return now.toISOString().slice(0, 10);
+}
+
+/**
+ * The `cap` empty docs a frame names out of `ids`, by the same key
+ * {@link listEmptyDocs} orders on (`md5(id || ':' || rotation)`, then id),
+ * sorted by id. For a caller that already knows which docs are empty.
+ */
+export function rankEmptyIds(
+  ids: Iterable<string>,
+  cap = EMPTY_DOCS_CAP,
+  rotation: string = emptyRotation(),
+): { empty: string[]; truncated: boolean } {
+  const keyed = [...new Set(ids)].map((id) => [id, createHash("md5").update(`${id}:${rotation}`).digest("hex")] as [string, string]);
+  return cutRanked(keyed, cap);
+}
+
+function cutRanked(keyed: [string, string][], cap: number): { empty: string[]; truncated: boolean } {
+  const ranked = keyed.sort((a, b) =>
+    a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0,
+  );
+  return { empty: ranked.slice(0, cap).map(([id]) => id).sort(), truncated: ranked.length > cap };
+}
+
 export async function listEmptyDocs(
   docIds: string[],
   db: Queryable = defaultPool,
-  cap = 2000,
-  rotation: string = new Date().toISOString().slice(0, 10),
+  cap = EMPTY_DOCS_CAP,
+  rotation: string = emptyRotation(),
 ): Promise<{ empty: string[]; truncated: boolean }> {
   if (docIds.length === 0) return { empty: [], truncated: false };
 
@@ -596,15 +641,7 @@ export async function listEmptyDocs(
   // sort the kept ids so the frame reads the same however the chunks fell.
   const byId = new Map<string, string>();
   for (const r of found) byId.set(r.id, r.k);
-  const ranked = [...byId].sort((a, b) =>
-    a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0,
-  );
-  const truncated = ranked.length > cap;
-  const empty = ranked
-    .slice(0, cap)
-    .map(([id]) => id)
-    .sort();
-  return { empty, truncated };
+  return cutRanked([...byId], cap);
 }
 
 function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
@@ -619,7 +656,37 @@ export async function appendUpdate(
   update: Uint8Array,
   db: Queryable = defaultPool,
   threshold: number = config.compactionThreshold,
-  crypto?: DocCrypto,
+  given?: DocCrypto,
+): Promise<{ compacted: boolean }> {
+  let crypto = given;
+  let own: Buffer | null = null;
+  if (!crypto) {
+    try {
+      await assertWritableWithoutKey(docId, crypto, db);
+    } catch (err) {
+      if (!(err instanceof KeyRequiredError)) throw err;
+      // Keyed since this writer looked: sealed with the server's copy. No
+      // copy: refused, as before.
+      const vaultId = await vaultOfDoc(docId, db);
+      const held = vaultId ? await serverVaultKey(vaultId) : null;
+      if (!vaultId || !held) throw err;
+      own = held.key;
+      crypto = { vaultId, key: held.key, generation: held.generation };
+    }
+  }
+  try {
+    return await appendWith(docId, update, db, threshold, crypto);
+  } finally {
+    own?.fill(0);
+  }
+}
+
+async function appendWith(
+  docId: string,
+  update: Uint8Array,
+  db: Queryable,
+  threshold: number,
+  crypto: DocCrypto | undefined,
 ): Promise<{ compacted: boolean }> {
   if (crypto) {
     // W3: keyed vault — only the sealed column is written.
@@ -628,7 +695,6 @@ export async function appendUpdate(
       [docId, sealDocBytes(crypto, "doc_updates.update", docId, update)],
     );
   } else {
-    await assertWritableWithoutKey(docId, crypto, db);
     await db.query(
       "INSERT INTO doc_updates (doc_id, update) VALUES ($1, $2)",
       [docId, Buffer.from(update)],

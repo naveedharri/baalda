@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * How "the notes and files this person can read in this vault" is built when
- * many requests want it at once (2026-12 load test at ten times production).
+ * many requests want it at once.
  *
- * For a vault of 700k notes one such set is about 80 MB of ids and takes
- * seconds of database time. Every request built its own: a desktop paging
- * through `GET /api/notes` rebuilt it for each of its 144 pages, and a few
- * MCP searches at once ran the server out of memory. Three rules here, none of
+ * For a big vault one such set is a lot of ids and database time. Every
+ * request built its own: a desktop paging through `GET /api/notes` rebuilt it
+ * for each of its pages. Three rules here, none of
  * which hands anyone an answer older than the last change they could have
  * heard about:
  *
@@ -149,10 +148,8 @@ export async function forListingPage<T>(
     while (listingSets.size > LISTING_SET_MAX) listingSets.delete(listingSets.keys().next().value as string);
     // Let go of it once no page may use it: kept until pushed out, sixteen
     // sets of a large vault's ids sat in memory long after their listings
-    // ended (about 80 MB more at rest than before, production copy 2026-12-09).
-    // The timer names the set by key and id only: holding the set itself kept
-    // every pushed-out one alive for its whole minute, and a burst of desktops
-    // reconnecting ran a 512 MB server out of memory (2026-12-10).
+    // ended. The timer names the set by key and id only: holding the set
+    // itself kept every pushed-out one alive for its whole minute.
     const expire = setTimeout(() => {
       if (listingSets.get(key)?.id === id) listingSets.delete(key);
     }, LISTING_SET_TTL_MS + 1_000);

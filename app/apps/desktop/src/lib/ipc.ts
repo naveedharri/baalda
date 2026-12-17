@@ -1263,6 +1263,12 @@ export const getVaultTypes = (expectedEpoch?: VaultEpoch) =>
 export const setVaultTypes = (content: string, expectedEpoch?: VaultEpoch) =>
   invoke<void>("set_vault_types", { content, expectedEpoch: expectedEpoch ?? null });
 
+/** `.context/whoami.md` for local AI tools (#423); null removes it. */
+export const setAgentInfo = (content: string | null, expectedEpoch?: VaultEpoch) =>
+  invoke<void>("set_agent_info", { content, expectedEpoch: expectedEpoch ?? null });
+/** Sign-out: remove whoami.md from every vault in the app's recent list. */
+export const clearAgentInfoEverywhere = () => invoke<number>("clear_agent_info_everywhere");
+
 /** One frontmatter key and how many notes use it, most-used first. */
 export interface PropertyKeyCount {
   key: string;

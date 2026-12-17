@@ -116,6 +116,7 @@ describe("MCP access-management HTTP surface", () => {
     const tools = new Map(body.result.tools.map((tool: any) => [tool.name, tool]));
     expect([...tools.keys()]).toEqual([
       "list_vaults",
+      "whoami",
       "get_access_default",
       "set_access_default",
       "list_resource_access",
@@ -171,6 +172,7 @@ describe("MCP access-management HTTP surface", () => {
     const tools: any[] = body.result.tools;
     const readOnly = new Set([
       "list_vaults",
+      "whoami",
       "list_folders",
       "list_notes",
       "read_note",

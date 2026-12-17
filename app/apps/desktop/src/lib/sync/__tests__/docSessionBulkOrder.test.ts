@@ -1257,6 +1257,16 @@ describe("SyncManager — disk deletes propagate under a grace window", () => {
     }
   }
 
+  /** `drain`, then keep giving real turns until `done` holds (bounded): a
+   *  loaded runner can need more than twelve for the digest to land. */
+  async function drainUntil(done: () => boolean, maxTurns = 200) {
+    await drain();
+    for (let i = 0; i < maxTurns && !done(); i++) {
+      await vi.advanceTimersByTimeAsync(300);
+      await realTick();
+    }
+  }
+
   function mapOne(relPath: string, docId = "d1") {
     fakeRegistry.getMapping.mockImplementation((p: string) =>
       p === relPath ? { vaultId: "collection-1", docId } : null,
@@ -1556,7 +1566,7 @@ describe("SyncManager — disk deletes propagate under a grace window", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(fakeRegistry.pull).not.toHaveBeenCalled();
 
-    await drain();
+    await drainUntil(() => fakeRegistry.renamePath.mock.calls.length > 0 && fakeRegistry.pull.mock.calls.length > 0);
     expect(fakeRegistry.renamePath).toHaveBeenCalledWith("Old.md", "New.md");
     expect(fakeRegistry.deletePath).not.toHaveBeenCalled();
     // The index row the watcher minted a fresh uuid for gets the doc_id back.
@@ -1584,7 +1594,7 @@ describe("SyncManager — disk deletes propagate under a grace window", () => {
         { path: "Old.md", kind: "modified" },
         { path: "New.md", kind: "removed" },
       ]);
-      await drain();
+      await drainUntil(() => fakeRegistry.renamePath.mock.calls.length > 0);
       expect(fakeRegistry.renamePath).toHaveBeenCalledWith("New.md", "Old.md");
       expect(fakeRegistry.deletePath).not.toHaveBeenCalled();
       expect(fakeRegistry.deletePaths).not.toHaveBeenCalled();
@@ -1624,7 +1634,7 @@ describe("SyncManager — disk deletes propagate under a grace window", () => {
         { path: "F/B.md", kind: "modified" },
         { path: "Top.md", kind: "removed" },
       ]);
-      await drain();
+      await drainUntil(() => fakeRegistry.renamePath.mock.calls.length > 0);
       expect(fakeRegistry.renamePath).toHaveBeenCalledWith("Top.md", "F/B.md");
       expect(fakeRegistry.deletePath).not.toHaveBeenCalled();
     } finally {

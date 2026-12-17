@@ -559,14 +559,18 @@ async function connectAndWait(channel: VaultChannel): Promise<FakeWs> {
 
 describe("ready.empty (server-side-empty notes)", () => {
   it("names a readable doc that has no updates and no snapshot", async () => {
-    // The probe is handed the readable set and answers from it; "B" is the doc
-    // with nothing behind it.
+    // The catch-up read of "B" finds no server state at all (loadDiff null), so
+    // "B" is named without asking the probe a second time.
+    const probe = vi.fn(async (ids: string[]) => ({ empty: ids, truncated: false }));
     const { channel } = channelWith(
       () => new Set(["A", "B"]),
-      async (docIds) => ({ empty: docIds.filter((d) => d === "B"), truncated: false }),
+      probe,
+      async (docId) => (docId === "B" ? null : diffFor(docId)),
     );
     const ws = await connectAndWait(channel);
     expect(readyFrame(ws)).toEqual({ t: "ready", empty: ["B"] });
+    // The probe confirms only what the reads named, never the whole set.
+    expect(probe).toHaveBeenCalledWith(["B"]);
   });
 
   it("omits `empty` entirely when every readable doc has content", async () => {
@@ -579,15 +583,18 @@ describe("ready.empty (server-side-empty notes)", () => {
     expect("emptyTruncated" in frame).toBe(false);
   });
 
-  it("is asked about exactly the readable set, so a doc outside it can't appear", async () => {
+  it("asks the probe only about readable docs whose read failed, so a doc outside the set can't appear", async () => {
     let asked: string[] = [];
     const { channel } = channelWith(
       () => new Set(["A", "B"]),
       async (docIds) => {
         asked = [...docIds];
         // A hostile/buggy probe naming an unreadable doc still can't leak it,
-        // because the probe is only ever given the readable set.
+        // because the probe is only ever given readable ids.
         return { empty: docIds, truncated: false };
+      },
+      async (docId) => {
+        throw new Error("read failed for " + docId);
       },
     );
     const ws = await connectAndWait(channel);

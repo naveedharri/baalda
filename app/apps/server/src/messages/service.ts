@@ -119,8 +119,9 @@ export async function pendingMessages(
   /** The open vault's org (null: none). Undefined: a build that doesn't say, gets every vault. */
   openOrgId?: string | null,
 ): Promise<DeliveredMessage[]> {
-  const ctx = await loadUserContext(userId, db);
-  if (!ctx) return [];
+  // The messages first: almost always none is live, and then nothing about
+  // the person needs reading (every desktop asks every 10 minutes; the
+  // person's vaults, plans and key copies used to be read before this).
   const { rows: messages } = await db.query<{ id: string; spec: MessageSpec }>(
     `SELECT id, spec FROM app_messages
       WHERE archived_at IS NULL
@@ -129,6 +130,8 @@ export async function pendingMessages(
       ORDER BY priority DESC, created_at ASC, id`,
   );
   if (messages.length === 0) return [];
+  const ctx = await loadUserContext(userId, db);
+  if (!ctx) return [];
   const { rows: receipts } = await db.query<ReceiptRow>(
     `SELECT message_id, org_id, last_shown_at, show_count, snoozed_until, done_at, dismissed_at
        FROM app_message_receipts WHERE user_id = $1`,

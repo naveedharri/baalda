@@ -3,12 +3,12 @@ import type { IncomingMessage, Server as HttpServer } from "node:http";
 import type { Socket } from "node:net";
 import { config } from "../config.js";
 import { type PubSub, vaultTopic } from "./pubsub.js";
-import { decodeUserEvent, MESSAGES_CAP, USER_EVENTS_CAP, userTopic } from "./user-events.js";
+import { decodeUserEvent, MESSAGES_CAP, TRANSFERS_CAP, USER_EVENTS_CAP, userTopic } from "./user-events.js";
 import { verifyVaultToken } from "../tokens/vault-token.js";
 import { listReadableDocsInVault, type SharedVaultReads } from "../permissions/vault-docs.js";
 import { bumpVaultSetGeneration } from "../permissions/set-builds.js";
 import { Admission } from "../http/admission.js";
-import { freshStateVectors, listEmptyDocs, loadDocDiff, relationToCached } from "../yjs/persistence.js";
+import { freshStateVectors, listEmptyDocs, loadDocDiff, rankEmptyIds, relationToCached } from "../yjs/persistence.js";
 import { deletedNotesAmong } from "../trash/access.js";
 import { pool } from "../db/pool.js";
 import { vaultKeysEnabled } from "../crypto/config.js";
@@ -16,6 +16,7 @@ import { kickVaultBackfill } from "../crypto/backfill.js";
 import { vaultKeyCache } from "../crypto/key-cache.js";
 import { CLOSE_KEY_REQUIRED, KEY_REQUIRED_CODE, decodeVk, loadVkCheck } from "../crypto/transport.js";
 import { verifyVk } from "../crypto/vk-check.js";
+import { keyVaultSoon, serverVaultKey } from "../crypto/server-keys.js";
 import type { DocCrypto } from "../crypto/doc-crypto.js";
 import { observeCount } from "../metrics/sync-metrics.js";
 import {
@@ -160,6 +161,9 @@ export const WS_CLOSE_PROTOCOL = 4400;
 
 export const REGISTRY_COALESCE_MS = 120;
 
+/** Most stamped note ids one meta frame names; a window past it goes to everyone. */
+export const META_IDS_MAX = 500;
+
 /** Most docs one `ready.behind` names — the same bound `ready.empty` uses. */
 export const BEHIND_CAP = 2000;
 
@@ -214,7 +218,10 @@ export class VaultChannel {
   /** Pending last-edited-stamp and Activity broadcasts, per vault. Same
    *  coalescing window as the registry: a returning device pushing 40 notes
    *  stamps 40 rows inside a second, and that is one announcement. */
-  private readonly pendingMeta = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly pendingMeta = new Map<
+    string,
+    { timer: ReturnType<typeof setTimeout>; docIds: Set<string>; anonymous: boolean }
+  >();
   private readonly pendingActivity = new Map<string, ReturnType<typeof setTimeout>>();
   /**
    * One memo per delivered pubsub message. Both pubsub implementations hand the
@@ -320,8 +327,46 @@ export class VaultChannel {
    * readable set is left alone and the client is told it may fold the stamp into
    * a throttled pull.
    */
-  async publishMetaChanged(vaultId: string): Promise<void> {
-    this.publishCoalesced(this.pendingMeta, vaultId, encodePubsubMetaChanged);
+  async publishMetaChanged(vaultId: string, docIds?: string[]): Promise<void> {
+    // The stamped notes ride along so a connection that reads none of them is
+    // not sent a frame (it answered with a whole notes listing that could not
+    // change). A window that folds in any announcement without ids, or more ids
+    // than one frame should carry, goes to everyone, as before.
+    const named = docIds && docIds.length > 0 ? docIds : null;
+    if (this.registryCoalesceMs <= 0) {
+      this.sendMeta(vaultId, named ?? []);
+      return;
+    }
+    const pending = this.pendingMeta.get(vaultId);
+    if (pending) {
+      if (!named) pending.anonymous = true;
+      else if (!pending.anonymous) {
+        for (const id of named) pending.docIds.add(id);
+        if (pending.docIds.size > META_IDS_MAX) pending.anonymous = true;
+      }
+      return;
+    }
+    const entry = {
+      timer: setTimeout(() => this.flushMeta(vaultId), this.registryCoalesceMs),
+      docIds: new Set<string>(named ?? []),
+      anonymous: !named || named.length > META_IDS_MAX,
+    };
+    entry.timer.unref?.();
+    this.pendingMeta.set(vaultId, entry);
+  }
+
+  private flushMeta(vaultId: string): void {
+    const entry = this.pendingMeta.get(vaultId);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    this.pendingMeta.delete(vaultId);
+    this.sendMeta(vaultId, entry.anonymous ? [] : [...entry.docIds]);
+  }
+
+  private sendMeta(vaultId: string, docIds: string[]): void {
+    void this.pubsub
+      .publish(vaultTopic(vaultId), encodePubsubMetaChanged(docIds))
+      .catch((err) => console.error("Vault channel publish failed:", err));
   }
 
   /**
@@ -368,17 +413,13 @@ export class VaultChannel {
       if (entry) clearTimeout(entry.timer);
       this.flushRegistry(vaultId);
     }
-    for (const [pending, encode] of [
-      [this.pendingMeta, encodePubsubMetaChanged],
-      [this.pendingActivity, encodePubsubActivityChanged],
-    ] as const) {
-      for (const [vaultId, timer] of [...pending]) {
-        clearTimeout(timer);
-        pending.delete(vaultId);
-        void this.pubsub
-          .publish(vaultTopic(vaultId), encode())
-          .catch((err) => console.error("Vault channel publish failed:", err));
-      }
+    for (const vaultId of [...this.pendingMeta.keys()]) this.flushMeta(vaultId);
+    for (const [vaultId, timer] of [...this.pendingActivity]) {
+      clearTimeout(timer);
+      this.pendingActivity.delete(vaultId);
+      void this.pubsub
+        .publish(vaultTopic(vaultId), encodePubsubActivityChanged())
+        .catch((err) => console.error("Vault channel publish failed:", err));
     }
   }
 
@@ -446,6 +487,13 @@ export class VaultChannel {
         ? encodePubsubBrake(userId, true, state.until, state.count)
         : encodePubsubBrake(userId, false),
     );
+  }
+
+  /** Close every connection of `userId` on THIS instance (a computer of theirs was signed out). */
+  reconnectUser(userId: string): number {
+    let n = 0;
+    for (const conn of [...this.connections]) if (conn.reconnectIfUser(userId)) n++;
+    return n;
   }
 
   /** `userId` is no longer a member of `orgId`, whose note collection is
@@ -607,7 +655,7 @@ export const HELLO_QUEUE_MAX = 5_000;
  * A connection that waits longer than this is closed and reconnects later.
  * Long on purpose: a waiting socket is paused and costs next to nothing, the
  * desktop has no deadline of its own for `ready`, and a close only sends it
- * to the back of the queue (2026-12 restart storm: at 2 min, 1,440 of 1,500).
+ * to the back of the queue.
  */
 export const HELLO_WAIT_MS = 600_000;
 
@@ -724,9 +772,8 @@ class VaultConnection {
       }, HELLO_TIMEOUT_MS);
     };
     // A hello carries the client's whole manifest, and answering it holds that
-    // and the readable set until `ready`. Only so many are answered at once
-    // (2026-12 load test: hundreds of reconnects at once ran the server out of
-    // memory); the rest wait with their socket paused, so an unread hello stays
+    // and the readable set until `ready`. Only so many are answered at once;
+    // the rest wait with their socket paused, so an unread hello stays
     // in the network buffers, not on our heap.
     const gate = deps.helloGate;
     if (!gate) {
@@ -848,9 +895,9 @@ class VaultConnection {
 
     // W3: a hello may carry the vault key. Verified against `vk_check`, it is
     // held in the process cache for this connection (background work only);
-    // released in cleanup(). Flag off or no key: exactly today's path.
-    // A keyed vault without a valid key is refused: close 4409, err frame
-    // message `key_required` (the desktop asks a member's device for the key).
+    // released in cleanup(). Without one, the server's own copy is held
+    // instead (server-keys.ts). Only a keyed vault the server has no copy of
+    // is refused: close 4409, err frame message `key_required`.
     if (vaultKeysEnabled()) {
       let state;
       try {
@@ -860,11 +907,16 @@ class VaultConnection {
         return this.fail("key check failed");
       }
       if (this.closed) return;
+      if (!state) keyVaultSoon(this.vaultId);
       if (state) {
-        const vk = decodeVk(hello.vk);
+        let vk = decodeVk(hello.vk);
         try {
           if (!vk || !verifyVk(vk, this.vaultId, state.vkCheck)) {
-            return this.fail(KEY_REQUIRED_CODE, CLOSE_KEY_REQUIRED);
+            // No key, or not this vault's: the server's own copy, if it has one.
+            vk?.fill(0);
+            vk = (await serverVaultKey(this.vaultId, pool, { state, hold: false }))?.key ?? null;
+            if (this.closed) return;
+            if (!vk) return this.fail(KEY_REQUIRED_CODE, CLOSE_KEY_REQUIRED);
           }
           this.releaseKey = vaultKeyCache.acquire(this.vaultId, vk, state.generation);
           // Index notes skipped while no key was held, and seal old rows.
@@ -924,11 +976,16 @@ class VaultConnection {
     // Events addressed to this USER (an invitation to another vault, a change
     // to their messages) ride whichever vault channel they have open. Opt-in by
     // cap, per frame: an old client would not know the frame.
-    if (this.caps.has(USER_EVENTS_CAP) || this.caps.has(MESSAGES_CAP)) {
+    if (this.caps.has(USER_EVENTS_CAP) || this.caps.has(MESSAGES_CAP) || this.caps.has(TRANSFERS_CAP)) {
       const offUser = await this.pubsub.subscribe(userTopic(this.userId), (p) => {
         const event = decodeUserEvent(p);
         if (!event || this.closed) return;
-        const cap = event.t === "messages-changed" ? MESSAGES_CAP : USER_EVENTS_CAP;
+        const cap =
+          event.t === "messages-changed"
+            ? MESSAGES_CAP
+            : event.t === "vault-transfer" || event.t === "vault-transfer-gone"
+              ? TRANSFERS_CAP
+              : USER_EVENTS_CAP;
         if (this.caps.has(cap)) this.send(event);
       });
       if (this.closed || this.ws.readyState !== this.ws.OPEN) {
@@ -969,9 +1026,23 @@ class VaultConnection {
     let empty: string[] = [];
     let emptyTruncated = false;
     try {
-      const probe = await this.deps.listEmpty([...this.readable]);
-      empty = probe.empty;
-      emptyTruncated = probe.truncated;
+      if (hello.mode !== "live-only") {
+        // The backfill just read every doc it could not settle from a current
+        // cached vector (those hold content), and its read answers "no state"
+        // exactly when the probe would call the doc empty: no second pass over
+        // the readable set. Only docs whose read failed are asked.
+        // The probe still confirms the few it names: a live note (not a file
+        // whose lookup failed, not a note deleted during the backfill).
+        const ask = [...this.emptySeen, ...this.emptyUnknown].filter((d) => this.readable.has(d));
+        const probe = await this.deps.listEmpty(ask);
+        const ranked = rankEmptyIds(probe.empty);
+        empty = ranked.empty;
+        emptyTruncated = ranked.truncated || probe.truncated;
+      } else {
+        const probe = await this.deps.listEmpty([...this.readable]);
+        empty = probe.empty;
+        emptyTruncated = probe.truncated;
+      }
     } catch (err) {
       console.error("Vault channel empty-doc probe failed:", err);
     }
@@ -1240,6 +1311,10 @@ class VaultConnection {
    * bounded however large the vault.
    */
   private behind: string[] = [];
+  /** Docs this backfill read and found with no server state at all (`loadDiff` null). */
+  private emptySeen: string[] = [];
+  /** Docs whose read failed: the empty probe answers for these. */
+  private emptyUnknown: string[] = [];
   private behindTruncated = false;
   /**
    * Manifest docs whose hello state vector the server's stored state fully
@@ -1254,6 +1329,8 @@ class VaultConnection {
 
   /** Stream missing ops for every readable doc, priority docs first. */
   private async backfill(manifest: Record<string, string>, priority: string[]): Promise<void> {
+    this.emptySeen = [];
+    this.emptyUnknown = [];
     this.behind = [];
     this.behindTruncated = false;
     this.covered = [];
@@ -1342,10 +1419,12 @@ class VaultConnection {
     } catch (err) {
       if (this.closed) return; // the socket went away mid-read; the next connect re-sends
       console.error(`Vault channel backfill failed for ${docId}:`, err);
+      this.emptyUnknown.push(docId);
       return;
     } finally {
       crypto?.key.fill(0);
     }
+    if (!diff) this.emptySeen.push(docId);
     if (diff?.clientAhead) {
       if (this.behind.length < BEHIND_CAP) this.behind.push(docId);
       else this.behindTruncated = true;
@@ -1457,8 +1536,21 @@ class VaultConnection {
       // A stamp moves no row and grants nothing, so the readable set is NOT
       // recomputed — that recompute, times every subscriber, times every
       // stamped doc, was the bulk of what one returning device cost the vault.
-      // Every subscriber hears it (the stamp has no origin to skip), and a
-      // current client folds it into a throttled pull (#262).
+      // A current client folds it into a throttled pull (#262). The stamp has
+      // no origin to skip; a frame that names its notes skips a connection
+      // that can read none of them (its listing cannot change). Without ids
+      // (an older instance, a mixed or oversized window), before the first
+      // ACL read, or while a refresh is still landing (a note just created or
+      // shared may not be in `readable` yet), everyone hears it as before.
+      if (
+        msg.docIds &&
+        msg.docIds.length > 0 &&
+        this.aclLoaded &&
+        this.aclRefreshApplied >= this.aclRefreshStarted &&
+        !msg.docIds.some((id) => this.readable.has(id))
+      ) {
+        return;
+      }
       this.send({ t: "registry", meta: true });
       return;
     }
@@ -1845,6 +1937,21 @@ class VaultConnection {
       /* already gone */
     }
     this.cleanup();
+  }
+
+  /**
+   * One of this user's computers was signed out (http/routes/computers.ts):
+   * close so every app reconnects. The signed-out one fails at the token mint
+   * (its session is gone); the others are back at once.
+   */
+  reconnectIfUser(userId: string): boolean {
+    if (this.closed || this.userId !== userId) return false;
+    try {
+      this.ws.close(1012, "signed_out_elsewhere");
+    } catch {
+      /* already gone */
+    }
+    return true;
   }
 
   /** Forward a release hint once this connection has authenticated. */

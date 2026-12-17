@@ -21,6 +21,7 @@
 //   • honest — a per-item failure is retried with backoff and then RECORDED
 //     (`failures()`), so a vault with failures can never report fully synced.
 
+import { VersionedMap } from "../versionedMap";
 import { UnmaterializablePaths, isWindowsHost, strippedServerIndex, windowsStrip } from "./windowsPaths";
 import { NO_RULES, type SyncRuleSet } from "../syncRules/match";
 import { formatFor, setEnabledOptIns, type OptInGroup } from "../formats";
@@ -469,6 +470,12 @@ export interface InboundHost {
    */
   materializeContent(docId: string, path: string): Promise<boolean>;
   /**
+   * A teammate's move of this doc's file landed late (the file was held open
+   * elsewhere): write the doc out where it is mapped now, if the file is merely
+   * behind it.
+   */
+  fileMayLag?(docId: string): void;
+  /**
    * May this pass act on a wholesale loss of access — is the session live AND
    * did the server announce an access change moments ago
    * (`SyncManager.revocationAuthority`)?
@@ -691,6 +698,28 @@ export const REVOKE_UNSENT_SETTLE_MS = 2_000;
  *  since it last synced (`commands.rs CHANGED_ON_DISK`). */
 export const CHANGED_ON_DISK = "changed on disk since it last synced; kept";
 export const HELD_REFUSAL_RETRY_MS = 10 * 60_000;
+/** Waits between tries of one teammate rename the OS refused, within a pass. */
+export const INBOUND_RENAME_RETRY_MS = [250, 750];
+/** The next pass after a refused teammate rename, doubling per pass up to the max. */
+export const INBOUND_RENAME_REPULL_MS = 2_000;
+export const INBOUND_RENAME_REPULL_MAX_MS = 5 * 60_000;
+
+/** Total time one pass spends re-trying refused teammate renames. */
+export const INBOUND_RENAME_RETRY_BUDGET_MS = 3_000;
+
+/**
+ * A teammate rename the OS itself refused (`(os error N)`, other than "not
+ * found"): on Windows another program holding the file open, a virus scan or a
+ * cloud drive uploading it. That clears by itself, so it is asked again and the
+ * note waits at its old path. Anything else Rust refuses (the new name is taken,
+ * #129; the file is gone; a path it never syncs) is settled: another try gets
+ * the same answer.
+ */
+const OS_REFUSAL = /\(os error (\d+)\)/;
+export function renameMayClear(reason: string): boolean {
+  const m = OS_REFUSAL.exec(reason);
+  return m !== null && m[1] !== "2" && m[1] !== "3";
+}
 /** Each refused re-ask doubles the hold (10 → 20 → 40 min …), up to this. */
 export const HELD_REFUSAL_MAX_MS = 6 * 60 * 60_000;
 /** First hold for a create that failed for no stated reason (network, 5xx). */
@@ -944,7 +973,7 @@ export class VaultRegistry {
   /** Lazy case-folded view of `byPath` (lowercased path → the path as mapped).
    *  Null = not built / invalidated; see `canonicalNotePath`. */
   private byPathCi: Map<string, string> | null = null;
-  private folderByPath = new Map<string, string>();
+  private folderByPath = new VersionedMap<string, string>();
   /**
    * Folders awaiting removal, path → last server id. Includes revocations and
    * deleted folders whose removal failed on disk.
@@ -956,7 +985,7 @@ export class VaultRegistry {
    * gated, empty-only removal is retried; dropped once the folder is gone or
    * listed again. Persisted so a failed removal retries after restart.
    */
-  private revokedFolders = new Map<string, string>();
+  private revokedFolders = new VersionedMap<string, string>();
   /** Folder paths (pathKey) the server refused to register with
    *  `no_write_access` during the current pass. */
   private noWriteFolderRefusals = new Set<string>();
@@ -1197,6 +1226,12 @@ export class VaultRegistry {
    * plans the move again.
    */
   private heldRenames = new Map<string, string>();
+  /** Passes in a row whose teammate renames the OS refused (backs off the re-pull). */
+  private inboundRenameRetries = 0;
+  /** Docs whose teammate rename the OS refused and that have not moved yet. */
+  private renameRetryDocs = new Set<string>();
+  /** Docs whose refused rename landed this pass: their file may be behind the doc. */
+  private renamesLanded = new Set<string>();
   /**
    * Lower-cased local paths the server answered `not_readable` for: a folder or
    * note already exists there, and this user cannot see it (an item set to
@@ -1274,7 +1309,7 @@ export class VaultRegistry {
    * (and its backoff with it) when its path registers or leaves the disk;
    * wholesale on `reset`.
    */
-  private heldRefused = new Map<
+  private heldRefused = new VersionedMap<
     string,
     { failure: RegistryFailure; at: number; attempts: number; baseMs: number }
   >();
@@ -1310,7 +1345,7 @@ export class VaultRegistry {
   private parkedFiles = new Map<string, string>();
   /** Binaries a teammate moved into a hidden folder: id → the VISIBLE path
    *  this device keeps them at, unsynced and tagged Local. */
-  private frozenFiles = new Map<string, string>();
+  private frozenFiles = new VersionedMap<string, string>();
   /**
    * Paths the same-path conflict step ({@link resolveSamePathConflicts}) just
    * moved a local file away from or onto, with the time it did so.
@@ -3449,6 +3484,9 @@ export class VaultRegistry {
     // vault, all under the index lock the UI and the watcher wait on.
     const deferLinks = plan.renames.length > 1;
     let linksOwed = false;
+    /** A rename the OS refused this pass: the next pass asks again (see below). */
+    let renameRetryOwed = false;
+    let renameRetryMs = 0;
     for (const move of plan.renames) {
       if (this.stopRun()) break;
       // A destination this OS cannot hold (Windows): keep the old local path.
@@ -3468,18 +3506,58 @@ export class VaultRegistry {
       try {
         // Rust refuses a rename onto an existing file, so this cannot overwrite
         // content — we lean on that rather than pre-checking and racing.
-        if (deferLinks) {
-          linksOwed = true;
-          await ipc.renamePath(move.from, move.to, this.epoch(), { deferLinks: true });
-        } else {
-          await ipc.renamePath(move.from, move.to, this.epoch());
+        if (deferLinks) linksOwed = true;
+        let retried = false;
+        // Asked again a few times within the pass: on Windows a file another
+        // program has open (a virus scan of a note just written, a cloud drive
+        // uploading it) refuses the rename for a moment.
+        for (let attempt = 0; ; attempt++) {
+          try {
+            if (deferLinks) await ipc.renamePath(move.from, move.to, this.epoch(), { deferLinks: true });
+            else await ipc.renamePath(move.from, move.to, this.epoch());
+            break;
+          } catch (e) {
+            const wait = INBOUND_RENAME_RETRY_MS[attempt];
+            // Bounded per pass: a lock that lasts would otherwise hold the pull
+            // chain for every note of a big folder move. The next pass asks again.
+            if (wait === undefined || renameRetryMs + wait > INBOUND_RENAME_RETRY_BUDGET_MS) throw e;
+            if (ipc.isVaultMismatch(e) || !renameMayClear(reasonOf(e))) throw e;
+            renameRetryMs += wait;
+            retried = true;
+            await new Promise((r) => setTimeout(r, wait));
+            if (this.stale()) {
+              this.forgetOwnMove(move.from, move.to);
+              return { changedDisk, suppress: plan.suppress };
+            }
+          }
         }
         changedDisk = true;
         this.host?.notePathChanged(move.docId, move.from, move.to);
+        // The file was held open for a while: a teammate's edit that came
+        // meanwhile may not have reached it. Written out once the mapping
+        // below points at the new path (see `renamesLanded`).
+        if (this.renameRetryDocs.delete(move.docId) || retried) this.renamesLanded.add(move.docId);
       } catch (e) {
         if (ipc.isVaultMismatch(e)) return { changedDisk, suppress: plan.suppress };
         // Not moved: the old path is still this note, and deleting it is a real delete.
         this.forgetOwnMove(move.from, move.to);
+        // The file is still at its old path, so the note stays mapped there and
+        // the next pass moves it (see `heldRenames`). Mapped at the new path,
+        // the old file read as a new note: it registered again with its old
+        // folder (a folder the team had moved or deleted came back for
+        // everyone) and the note was written a second time at the new path.
+        // Also for an OS refusal `renameMayClear` calls settled (Windows says
+        // "path not found" for some destination problems) while the file is
+        // still here: the same split otherwise.
+        const why = reasonOf(e);
+        if (
+          renameMayClear(why) ||
+          (OS_REFUSAL.test(why) && (await ipc.noteExists(move.from, this.epoch()).catch(() => false)))
+        ) {
+          this.heldRenames.set(move.docId, move.from);
+          this.renameRetryDocs.add(move.docId);
+          renameRetryOwed = true;
+        }
         this.recordFailure({
           kind: "inbound",
           path: move.to,
@@ -3488,6 +3566,21 @@ export class VaultRegistry {
           code: null,
         });
       }
+    }
+    if (renameRetryOwed) {
+      this.inboundRenameRetries++;
+      this.host?.pullAfter?.(
+        Math.min(INBOUND_RENAME_REPULL_MS * 2 ** (this.inboundRenameRetries - 1), INBOUND_RENAME_REPULL_MAX_MS),
+      );
+    } else {
+      // A note that was waiting and no longer has a move planned (deleted, its
+      // access gone, moved back) waits for nothing, and the next refusal starts
+      // from the short wait again.
+      if (this.renameRetryDocs.size > 0) {
+        const planned = new Set(plan.renames.map((m) => m.docId));
+        for (const id of this.renameRetryDocs) if (!planned.has(id)) this.renameRetryDocs.delete(id);
+      }
+      if (this.renameRetryDocs.size === 0) this.inboundRenameRetries = 0;
     }
     if (linksOwed) {
       // Best effort: a failure here leaves the owed pass recorded in the index,
@@ -5724,6 +5817,13 @@ export class VaultRegistry {
       const rp = noteRelPath(n);
       if (rp && !heldConflicts.has(pathKey(rp))) resolveNote(rp, noteDocId(n));
     }
+    // Mapped at their new paths now: write out what reached the doc while the
+    // file could not be moved.
+    if (this.renamesLanded.size > 0) {
+      const landed = [...this.renamesLanded];
+      this.renamesLanded.clear();
+      for (const id of landed) this.host?.fileMayLag?.(id);
+    }
     // The note twin of the folder collapse above: a mapping under a spelling this
     // pass did not resolve, whose case-variant it DID, is the leftover of a
     // merged pair. `byDocId` already points at the spelling we kept, so only the
@@ -7819,7 +7919,7 @@ export class VaultRegistry {
       const movedFiles = [...this.fileByPath]
         .filter(([rp]) => ring.some((f) => within(rp, f.path)))
         .map(([rp, id]) => ({ from: rp, to: move(rp), id }));
-      this.folderByPath = remap(this.folderByPath);
+      this.folderByPath = new VersionedMap(remap(this.folderByPath));
       this.byPath = remap(this.byPath);
       this.fileByPath = remap(this.fileByPath);
       // The blob mirror keeps its own path → id cache: untold, its next pass
@@ -8034,7 +8134,7 @@ export class VaultRegistry {
       }
       return out;
     };
-    this.folderByPath = move(this.folderByPath);
+    this.folderByPath = new VersionedMap(move(this.folderByPath));
     this.byPath = move(this.byPath);
     this.fileByPath = move(this.fileByPath);
     for (const [id, rp] of this.baselineDocs) {
@@ -8120,7 +8220,7 @@ export class VaultRegistry {
       // The maps may belong to a different vault by now — remapping them would
       // rewrite that vault's paths with this one's move.
       if (this.stale() || this.serverVaultId !== vaultId) return fail(null);
-      this.folderByPath = remapPrefix(this.folderByPath, oldPath, newPath);
+      this.folderByPath = new VersionedMap(remapPrefix(this.folderByPath, oldPath, newPath));
       this.byPath = remapPrefix(this.byPath, oldPath, newPath);
       // The server moved the subtree's `files` rows too (`planFolderMove`), so
       // the binaries under it keep their registrations at the new paths.
@@ -8337,6 +8437,17 @@ export class VaultRegistry {
     return [...this.folderByPath.keys()];
   }
 
+  /** Changes whenever {@link mappedFolderPaths} may answer differently. */
+  mappedFoldersVersion(): number {
+    return this.folderByPath.version;
+  }
+
+  /** Changes whenever {@link heldRefusals}, {@link frozenFilePaths} or
+   *  {@link keptFolderPaths} may answer differently. */
+  localOnlyVersion(): string {
+    return `${this.heldRefused.version}.${this.frozenFiles.version}.${this.revokedFolders.version}`;
+  }
+
   /** Registered folder paths at or under `path`, deepest first. */
   mappedFoldersUnder(path: string): string[] {
     const root = pathKey(path);
@@ -8423,7 +8534,7 @@ export class VaultRegistry {
         }
       }
       if (this.stale() || this.serverVaultId !== vaultId) return;
-      this.folderByPath = dropPrefix(this.folderByPath, path);
+      this.folderByPath = new VersionedMap(dropPrefix(this.folderByPath, path));
       this.byPath = dropPrefix(this.byPath, path);
       this.rebuildByDocId();
       this.prunePushed();

@@ -668,8 +668,7 @@ export function createShareRoutes(deps: ShareDeps): Hono {
           )
           -- Per row, not per vault: a handful of share rows each probe their
           -- item by id, instead of the whole vault's folders, notes and files
-          -- being read to test membership (2026-12 load test: 3.5 s per call
-          -- on a 717k-note vault).
+          -- being read to test membership.
           AND (
             (s.resource_type = 'folder' AND EXISTS
                (SELECT 1 FROM folders f WHERE f.id = s.resource_id AND f.vault_id = $1))
@@ -769,12 +768,14 @@ export function createShareRoutes(deps: ShareDeps): Hono {
             -- person's own Can view / No access is never lifted by a group.
             OR ($4::boolean AND s.principal_type = 'group' AND s.principal_id = ANY($5::text[]))
           )
+          -- Per row, like the first query above: each row probes its item by
+          -- id instead of the whole vault's ids being read.
           AND (
-            (s.resource_type = 'folder' AND s.resource_id IN
-               (SELECT id FROM folders WHERE vault_id = $1))
-            OR (s.resource_type = 'file' AND s.resource_id IN
-               (SELECT id FROM notes WHERE vault_id = $1 AND deleted_at IS NULL
-                UNION SELECT id FROM files WHERE vault_id = $1))
+            (s.resource_type = 'folder' AND EXISTS
+               (SELECT 1 FROM folders f WHERE f.id = s.resource_id AND f.vault_id = $1))
+            OR (s.resource_type = 'file' AND (
+               EXISTS (SELECT 1 FROM notes n WHERE n.id = s.resource_id AND n.vault_id = $1 AND n.deleted_at IS NULL)
+               OR EXISTS (SELECT 1 FROM files fi WHERE fi.id = s.resource_id AND fi.vault_id = $1)))
             -- The caller's own vault-level edit lifts the WHOLE vault out of
             -- a Read-only posture (never another member's row).
             OR ($4::boolean AND s.resource_type = 'vault' AND s.resource_id = $2
@@ -1036,10 +1037,11 @@ async function groupViewLocks(
     `SELECT s.resource_type, s.resource_id FROM shares s
       WHERE s.principal_type = 'group' AND s.principal_id = ANY($3::text[]) AND s.permission = 'view'
         AND ((s.resource_type = 'vault' AND s.resource_id = $2)
-          OR (s.resource_type = 'folder' AND s.resource_id IN (SELECT id FROM folders WHERE vault_id = $1))
-          OR (s.resource_type = 'file' AND s.resource_id IN
-               (SELECT id FROM notes WHERE vault_id = $1 AND deleted_at IS NULL
-                UNION SELECT id FROM files WHERE vault_id = $1)))`,
+          OR (s.resource_type = 'folder' AND EXISTS
+               (SELECT 1 FROM folders f WHERE f.id = s.resource_id AND f.vault_id = $1))
+          OR (s.resource_type = 'file' AND (
+               EXISTS (SELECT 1 FROM notes n WHERE n.id = s.resource_id AND n.vault_id = $1 AND n.deleted_at IS NULL)
+               OR EXISTS (SELECT 1 FROM files fi WHERE fi.id = s.resource_id AND fi.vault_id = $1))))`,
     [vaultId, org, groupIds],
   );
   if (viewRows.length === 0) return [];

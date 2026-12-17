@@ -85,6 +85,7 @@ vi.mock("../registry", () => ({
 
 import type { SessionInfo } from "../../api";
 import { SyncManager, aclSignalIsFresh, shouldReportOpenDocState } from "../docSession";
+import { api } from "../../auth/authManager";
 import type { SyncProgressSink } from "../progress";
 import { vaultScopes, type DocSyncState, type SyncProgress, type VaultScope } from "../vaultScope";
 
@@ -109,6 +110,9 @@ function session(orgId = ORG_A): SessionInfo {
 
 beforeEach(() => {
   vi.useRealTimers();
+  // No server in tests: refreshSyncRules would otherwise send a real
+  // GET /api/orgs/:orgId/sync-rules through fetch (to localhost:3010 when one runs).
+  vi.spyOn(api, "getSyncRules").mockRejectedValue(Object.assign(new Error("no server in tests"), { status: 404 }));
   fakeRegistry.reset.mockClear();
   fakeRegistry.setProgressSink.mockClear();
   fakeRegistry.pull.mockClear();

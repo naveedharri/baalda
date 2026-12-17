@@ -54,7 +54,7 @@ import { processAttachmentCleanup } from "../blobs/attachment-cleanup.js";
 import { sealedTokenSet } from "../index/search-tokens.js";
 import { openNoteTextBytes, sealNoteText } from "../versions/texts.js";
 import { sha256Hex } from "../versions/capture.js";
-import { indexDoc, setIndexChangedHook, setIndexDeferredHook } from "../index/indexer.js";
+import { indexDoc, PENDING_DUE, setIndexChangedHook, setIndexDeferredHook } from "../index/indexer.js";
 import { vaultKeysEnabled } from "./config.js";
 import { openDocBytes, sealDocBytes, type DocCrypto } from "./doc-crypto.js";
 import { vaultKeyCache, type VaultKeyCache } from "./key-cache.js";
@@ -123,7 +123,7 @@ export const BACKFILL_TICK_MS = 30_000;
 /**
  * A completed vault is re-counted at most this often (late plaintext rows). A
  * keyed vault refuses plaintext writes, so this is a safety net; hourly it was
- * 10% of all production database time (a full count of six tables per vault).
+ * a needless full count of six tables per vault.
  */
 export const BACKFILL_RECHECK_MS = 24 * 60 * 60_000;
 /**
@@ -912,6 +912,29 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 /** Notes re-indexed per catch-up run (the rest wait for the next run). */
 export const INDEX_CATCHUP_LIMIT = 500;
 
+/** Statement limit of the daily staleness read (the pool's is shorter). */
+export const INDEX_RECONCILE_TIMEOUT_MS = 120_000;
+
+/**
+ * Run whole-vault reads on their own connection, with a longer statement limit
+ * and without parallel workers (a parallel plan needs shared memory the
+ * database cannot always give, and the query then fails outright). A db that
+ * cannot hand out a connection (a test's client) runs `fn` as it is.
+ */
+export async function withLongRead<T>(db: Queryable, timeoutMs: number, fn: (q: Queryable) => Promise<T>): Promise<T> {
+  const client = "connect" in db ? await (db as unknown as pg.Pool).connect() : null;
+  if (!client) return fn(db);
+  try {
+    await client.query("BEGIN READ ONLY");
+    await client.query(`SET LOCAL statement_timeout = ${Math.floor(timeoutMs)}`);
+    await client.query("SET LOCAL max_parallel_workers_per_gather = 0");
+    return await fn(client);
+  } finally {
+    await client.query("ROLLBACK").catch(() => {});
+    client.release();
+  }
+}
+
 /** The full staleness reconciliation (a safety net) runs at most this often per vault. */
 export const INDEX_RECONCILE_EVERY_MS = 24 * 60 * 60_000;
 
@@ -923,9 +946,12 @@ export const INDEX_RECONCILE_EVERY_MS = 24 * 60 * 60_000;
  * debounce window). Deferred indexing itself is queued in `index_pending`.
  */
 export async function staleIndexDocs(vaultId: string, db: Queryable, limit = INDEX_CATCHUP_LIMIT): Promise<string[]> {
+  // `ni.vault_id = n.vault_id`: the search rows are read from this vault's
+  // part of the index alone. Joined on the note id only, the whole index of
+  // every vault was read for one vault's notes.
   const { rows } = await db.query<{ id: string }>(
     `SELECT n.id FROM notes n
-       LEFT JOIN note_index ni ON ni.doc_id = n.id
+       LEFT JOIN note_index ni ON ni.doc_id = n.id AND ni.vault_id = n.vault_id
       WHERE n.vault_id = $1 AND n.deleted_at IS NULL
         AND (ni.doc_id IS NULL
              OR ni.updated_at < n.updated_at
@@ -939,12 +965,15 @@ export async function staleIndexDocs(vaultId: string, db: Queryable, limit = IND
 
 /** Queue every stale note of the vault (the daily safety net); returns how many. */
 export async function reconcileIndexQueue(vaultId: string, db: Queryable = defaultPool): Promise<number> {
-  const ids = await staleIndexDocs(vaultId, db, 100_000);
+  // A whole-vault read: on a vault of tens of thousands of notes it can pass
+  // the pool's statement limit, so it runs on its own connection with the
+  // longer limit the encryption counts use.
+  const ids = await withLongRead(db, INDEX_RECONCILE_TIMEOUT_MS, (q) => staleIndexDocs(vaultId, q, 100_000));
   if (ids.length === 0) return 0;
   await db.query(
-    `INSERT INTO index_pending (doc_id, vault_id)
-     SELECT unnest($2::text[]), $1
-     ON CONFLICT (doc_id) DO NOTHING`,
+    `INSERT INTO index_pending (doc_id, vault_id, reason)
+     SELECT unnest($2::text[]), $1, 'queued'
+     ON CONFLICT (doc_id) DO UPDATE SET reason = 'queued' WHERE index_pending.reason = 'edit'`,
     [vaultId, ids],
   );
   return ids.length;
@@ -953,7 +982,7 @@ export async function reconcileIndexQueue(vaultId: string, db: Queryable = defau
 /** Cheap check: does this vault have deferred notes waiting for a key? */
 export async function hasPendingIndex(vaultId: string, db: Queryable = defaultPool): Promise<boolean> {
   const { rows } = await db.query<{ pending: boolean }>(
-    "SELECT EXISTS (SELECT 1 FROM index_pending WHERE vault_id = $1) AS pending",
+    `SELECT EXISTS (SELECT 1 FROM index_pending WHERE vault_id = $1 AND ${PENDING_DUE}) AS pending`,
     [vaultId],
   );
   return rows[0]?.pending === true;
@@ -1003,7 +1032,7 @@ export async function catchUpIndex(
       // queued_at as TEXT: a JS Date would drop the microseconds the delete matches on.
       const { rows }: { rows: { doc_id: string; queued_at: string }[] } = await db.query<{ doc_id: string; queued_at: string }>(
         `SELECT doc_id, queued_at::text AS queued_at FROM index_pending
-          WHERE vault_id = $1
+          WHERE vault_id = $1 AND ${PENDING_DUE}
             AND ($2::timestamptz IS NULL OR (queued_at, doc_id) > ($2::timestamptz, $3))
           ORDER BY queued_at, doc_id LIMIT $4`,
         [vaultId, afterTs, afterId, limit],
@@ -1210,12 +1239,15 @@ let running = false;
  * batch budget ran out, another instance holds the vault), so the caller runs
  * it again soon rather than at the idle interval.
  */
-export async function maintainVault(vaultId: string, opts: BackfillOptions = {}): Promise<boolean> {
+export async function maintainVault(vaultId: string, opts: BackfillOptions = {}): Promise<boolean | "stalled"> {
   const db = opts.db ?? defaultPool;
   const cache = opts.cache ?? vaultKeyCache;
   if (!cache.has(vaultId)) return false;
   const outcome = await backfillVault(vaultId, { maxBatches: BACKFILL_BATCHES_PER_TICK, ...opts });
-  if (outcome !== "complete") return outcome === "budget" || outcome === "stalled" || outcome === "locked";
+  // "stalled": sealing made no progress (rows that keep failing, a recount
+  // not due yet). Work is left, but trying again in 30 s changes nothing.
+  if (outcome === "stalled") return "stalled";
+  if (outcome !== "complete") return outcome === "budget" || outcome === "locked";
   // The delayed, compared plaintext removal; gated on its own (retention,
   // fresh recount, key held). Cheap once the vault is sealed.
   const cleared = await nullOutVault(vaultId, { maxBatches: BACKFILL_BATCHES_PER_TICK, db: opts.db, cache: opts.cache });
@@ -1304,6 +1336,43 @@ export function firstUpkeepDelayMs(vaultId: string, now = Date.now()): number {
 }
 const upkeepQueue: string[] = [];
 let upkeepRunning = false;
+
+/**
+ * The idle time is kept in `vault_crypto_state.upkeep_idle_at` too: a restart
+ * used to forget every vault's, so every vault whose members reconnected was
+ * looked over a minute after start, all of them while the database was cold
+ * and busy with the reconnects.
+ */
+const upkeepIdleLoaded = new Set<string>();
+
+function persistUpkeepIdle(vaultId: string, idle: boolean): void {
+  defaultPool
+    .query(
+      idle
+        ? "UPDATE vault_crypto_state SET upkeep_idle_at = now() WHERE vault_id = $1"
+        : "UPDATE vault_crypto_state SET upkeep_idle_at = NULL WHERE vault_id = $1 AND upkeep_idle_at IS NOT NULL",
+      [vaultId],
+    )
+    .catch((err) => console.error(`[backfill] could not record upkeep for ${vaultId}:`, (err as Error).message));
+}
+
+/** Book the upkeep a key arrival asks for, knowing the vault's last idle run (exported for tests). */
+export async function bookFirstUpkeep(vaultId: string, db: Queryable = defaultPool): Promise<void> {
+  if (!upkeepIdleLoaded.has(vaultId)) {
+    upkeepIdleLoaded.add(vaultId);
+    try {
+      const { rows } = await db.query<{ at: Date | null }>(
+        "SELECT upkeep_idle_at AS at FROM vault_crypto_state WHERE vault_id = $1",
+        [vaultId],
+      );
+      const at = rows[0]?.at;
+      if (at && !upkeepIdleAt.has(vaultId)) upkeepIdleAt.set(vaultId, at.getTime());
+    } catch {
+      upkeepIdleLoaded.delete(vaultId);
+    }
+  }
+  scheduleVaultUpkeep(vaultId, firstUpkeepDelayMs(vaultId));
+}
 const searchChanges = new Map<string, number>();
 
 /** Milliseconds until `vaultId`'s booked upkeep, or null when none is booked (tests). */
@@ -1342,22 +1411,31 @@ async function drainUpkeep(): Promise<void> {
       if (stopping) return;
       if (!vaultKeyCache.has(vaultId)) continue; // the next key arrival schedules it again
       searchChanges.delete(vaultId);
-      let more = false;
+      let result: boolean | "stalled" = false;
       let failed = false;
       try {
-        more = await maintainVault(vaultId);
-        upkeepFailures.delete(vaultId);
+        result = await maintainVault(vaultId);
+        if (result !== "stalled") upkeepFailures.delete(vaultId);
       } catch (err) {
         console.error(`[backfill] vault ${vaultId} failed:`, err);
-        more = true;
+        result = true;
         failed = true;
       }
+      const more = result !== false;
       // "Nothing left" counts only while the key is still held: a run that
       // stopped because the key went away has work it could not look at.
-      if (more || !vaultKeyCache.has(vaultId)) upkeepIdleAt.delete(vaultId);
-      else upkeepIdleAt.set(vaultId, Date.now());
+      const idle = !more && vaultKeyCache.has(vaultId);
+      if (idle) upkeepIdleAt.set(vaultId, Date.now());
+      else upkeepIdleAt.delete(vaultId);
+      persistUpkeepIdle(vaultId, idle);
       if (vaultKeyCache.has(vaultId)) {
-        scheduleVaultUpkeep(vaultId, failed ? upkeepFailureDelayMs(vaultId) : more ? MAINTAIN_BUSY_MS : MAINTAIN_IDLE_MS);
+        // A failed or stalled run backs off (30 s doubling to the hourly look):
+        // a stalled vault used to be looked at every 30 s, and recounted every
+        // ten minutes, for as long as a member had it open.
+        scheduleVaultUpkeep(
+          vaultId,
+          failed || result === "stalled" ? upkeepFailureDelayMs(vaultId) : more ? MAINTAIN_BUSY_MS : MAINTAIN_IDLE_MS,
+        );
       }
     }
   } finally {
@@ -1391,7 +1469,7 @@ let unsubscribeAcquire: (() => void) | null = null;
  */
 async function kickNeeded(vaultId: string, db: Queryable): Promise<boolean> {
   const { rows } = await db.query<{ pending: boolean; sealing: boolean | null }>(
-    `SELECT EXISTS (SELECT 1 FROM index_pending WHERE vault_id = $1) AS pending,
+    `SELECT EXISTS (SELECT 1 FROM index_pending WHERE vault_id = $1 AND ${PENDING_DUE}) AS pending,
             (SELECT (s.cursors->>'completedAt') IS NULL FROM vault_crypto_state s WHERE s.vault_id = $1) AS sealing`,
     [vaultId],
   );
@@ -1436,7 +1514,7 @@ export function startCryptoBackfill(): void {
   // vault's upkeep.
   unsubscribeAcquire = vaultKeyCache.onAcquire((vaultId) => {
     void kickVaultBackfill(vaultId);
-    scheduleVaultUpkeep(vaultId, firstUpkeepDelayMs(vaultId));
+    void bookFirstUpkeep(vaultId);
   });
   timer = true;
 }
@@ -1447,6 +1525,7 @@ export function stopCryptoBackfill(): void {
   for (const { timer: t } of upkeep.values()) clearTimeout(t);
   upkeep.clear();
   upkeepIdleAt.clear();
+  upkeepIdleLoaded.clear();
   upkeepFailures.clear();
   upkeepQueue.length = 0;
   searchChanges.clear();

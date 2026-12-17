@@ -16,9 +16,9 @@
 // theme.ts). Only the `%%` delimiters hide, TOKEN-scoped like any other inline
 // marker. A comment you cannot see is a comment you publish by mistake.
 //
-// Known gap, deliberate: the server's `render/note-html.ts` (public links) and
-// its indexer do not strip `%%…%%` yet, so a comment does reach a public page.
-// That is a server change, tracked as a follow-up rather than smuggled in here.
+// The public page leaves comments out (server `render/note-html.ts
+// stripComments`); `%%Name: text%%` is how people and AI tools sign them
+// (#391, ../comments.ts).
 
 import { tags } from "@lezer/highlight";
 import type { MarkdownConfig } from "@lezer/markdown";

@@ -22,12 +22,18 @@ export type UserEvent =
       role: string;
     }
   | { t: "invitation-gone"; invitationId: string }
+  /** A vault is being offered to this user (#452), or that offer ended. */
+  | { t: "vault-transfer"; orgId: string; orgName: string; fromName: string }
+  | { t: "vault-transfer-gone"; orgId: string }
   /** This user's in-app messages changed (`messages/events.ts` scope "user").
    *  Forwarded only to connections that also advertise {@link MESSAGES_CAP}. */
   | { t: "messages-changed" };
 
 /** The hello cap that opts a connection into user-addressed events. */
 export const USER_EVENTS_CAP = "invitations";
+
+/** The hello cap for `vault-transfer` frames (#452); also subscribes the user topic. */
+export const TRANSFERS_CAP = "vault-transfers";
 
 /** The hello cap that opts a connection into `messages-changed` hints. */
 export const MESSAGES_CAP = "messages";
@@ -44,6 +50,15 @@ export function decodeUserEvent(payload: Uint8Array): UserEvent | null {
   try {
     const v = JSON.parse(new TextDecoder().decode(payload)) as Partial<UserEvent>;
     if (v.t === "messages-changed") return { t: "messages-changed" };
+    if (v.t === "vault-transfer-gone" && typeof v.orgId === "string") return { t: "vault-transfer-gone", orgId: v.orgId };
+    if (v.t === "vault-transfer" && typeof v.orgId === "string") {
+      return {
+        t: "vault-transfer",
+        orgId: v.orgId,
+        orgName: typeof v.orgName === "string" ? v.orgName : "",
+        fromName: typeof v.fromName === "string" ? v.fromName : "",
+      };
+    }
     if (v.t === "invitation-gone" && typeof v.invitationId === "string") {
       return { t: "invitation-gone", invitationId: v.invitationId };
     }
@@ -128,5 +143,15 @@ export async function announceInvitationGone(
     publisher(userId, { t: "invitation-gone", invitationId });
   } catch (err) {
     console.error("[invitations] live gone announce failed:", err);
+  }
+}
+
+/** Best-effort live notice to one user's open apps. Never throws. */
+export function announceToUser(userId: string, event: UserEvent): void {
+  if (!publisher) return;
+  try {
+    publisher(userId, event);
+  } catch (err) {
+    console.error("[user-events] announce failed:", err);
   }
 }

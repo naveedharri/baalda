@@ -168,6 +168,28 @@ export function invitationReminderEmail(input: {
 }
 
 /**
+ * A new sign-in while the account was signed in elsewhere. Says what to do
+ * when it wasn't them; never a location or an address.
+ */
+export function newSignInEmail(input: { to: string; computer: string; when: Date }): MailMessage {
+  const when = input.when.toUTCString();
+  const subject = `New sign-in to ${BRAND_NAME}`;
+  const text = [
+    `Someone signed in to your ${BRAND_NAME} account on ${input.computer} (${when}).`,
+    ``,
+    `If this was you, there is nothing to do.`,
+    ``,
+    `If it wasn't you: open ${BRAND_NAME} on one of your computers and choose "Sign it out" (or Account Settings > Profile > Your computers), then change your password.`,
+  ].join("\n");
+  const html = layout({
+    title: `New sign-in to ${esc(BRAND_NAME)}`,
+    intro: `Someone signed in to your ${esc(BRAND_NAME)} account on <b>${esc(input.computer)}</b> (${esc(when)}). If this was you, there is nothing to do.`,
+    outro: `If it wasn't you: open ${esc(BRAND_NAME)} on one of your computers and choose "Sign it out" (or Account Settings &gt; Profile &gt; Your computers), then change your password.`,
+  });
+  return { to: input.to, subject, text, html };
+}
+
+/**
  * To a vault's owner when a member leaves on their own (#121). Purely
  * informational — there is nothing for the owner to do — so no button. Names
  * the shares that were dropped, because that is the one side effect the owner
@@ -214,6 +236,60 @@ export function youLeftVaultEmail(input: { to: string; organizationName: string 
     title: `You left ${esc(input.organizationName)}`,
     intro: `You left the vault <b>${esc(input.organizationName)}</b> on ${esc(BRAND_NAME)}. It has been removed from your devices and you no longer have access to its notes. To rejoin, ask the vault's owner for a new invitation or join code.`,
     outro: `If you didn't do this, change your password right away. Someone else may have access to your account.`,
+  });
+  return { to: input.to, subject, text, html };
+}
+
+/** To a member a vault is being offered to (#452). They answer in the app. */
+export function vaultOfferedEmail(input: { to: string; organizationName: string; fromName: string; days: number }): MailMessage {
+  const subject = `${input.fromName} wants to give you ${input.organizationName}`;
+  const text = [
+    `${input.fromName} wants to make you the owner of the vault "${input.organizationName}" on ${BRAND_NAME}.`,
+    ``,
+    `Open ${BRAND_NAME} to accept or decline. Nothing changes until you accept. The offer ends in ${input.days} days.`,
+    ``,
+    `As the owner you manage the vault and its people, and on a paid plan your account pays for it.`,
+  ].join("\n");
+  const html = layout({
+    title: `${esc(input.fromName)} wants to give you ${esc(input.organizationName)}`,
+    intro: `<b>${esc(input.fromName)}</b> wants to make you the owner of the vault <b>${esc(input.organizationName)}</b> on ${esc(BRAND_NAME)}. Open ${esc(BRAND_NAME)} to accept or decline. Nothing changes until you accept.`,
+    outro: `As the owner you manage the vault and its people, and on a paid plan your account pays for it. The offer ends in ${input.days} days.`,
+  });
+  return { to: input.to, subject, text, html };
+}
+
+/** To the previous owner once the vault was accepted (#452). */
+export function vaultTransferredEmail(input: { to: string; organizationName: string; newOwnerName: string }): MailMessage {
+  const subject = `${input.newOwnerName} now owns ${input.organizationName}`;
+  const text = [
+    `${input.newOwnerName} accepted the vault "${input.organizationName}" on ${BRAND_NAME} and is now its owner.`,
+    ``,
+    `You are an admin of the vault now and can still edit everything in it.`,
+    ``,
+    `If you didn't offer this vault, change your password right away and contact the new owner.`,
+  ].join("\n");
+  const html = layout({
+    title: `${esc(input.newOwnerName)} now owns ${esc(input.organizationName)}`,
+    intro: `<b>${esc(input.newOwnerName)}</b> accepted the vault <b>${esc(input.organizationName)}</b> and is now its owner. You are an admin of the vault now and can still edit everything in it.`,
+    outro: `If you didn't offer this vault, change your password right away and contact the new owner.`,
+  });
+  return { to: input.to, subject, text, html };
+}
+
+/** The receipt after someone deleted their own account (#453). */
+export function accountDeletedEmail(input: { to: string }): MailMessage {
+  const subject = `Your ${BRAND_NAME} account was deleted`;
+  const text = [
+    `Your ${BRAND_NAME} account (${input.to}) was deleted, and every computer it was signed in on was signed out.`,
+    ``,
+    `The notes on your computers stay where they are. To use ${BRAND_NAME} again, make a new account.`,
+    ``,
+    `If you didn't do this, reply to this email right away.`,
+  ].join("\n");
+  const html = layout({
+    title: `Your ${esc(BRAND_NAME)} account was deleted`,
+    intro: `Your ${esc(BRAND_NAME)} account (<b>${esc(input.to)}</b>) was deleted, and every computer it was signed in on was signed out. The notes on your computers stay where they are.`,
+    outro: `If you didn't do this, reply to this email right away.`,
   });
   return { to: input.to, subject, text, html };
 }

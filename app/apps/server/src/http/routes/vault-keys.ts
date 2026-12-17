@@ -26,6 +26,15 @@ import { vaultKeysEnabled } from "../../crypto/config.js";
 import { VK_HEADER, decodeVk, requireVaultKey } from "../../crypto/transport.js";
 import { vaultKeyCache } from "../../crypto/key-cache.js";
 import { verifyVk } from "../../crypto/vk-check.js";
+import {
+  depositServerKey,
+  keyVaultOnServer,
+  keyVaultSoon,
+  serverHoldsKeys,
+  serverKeyingAllowed,
+  serverKeysOn,
+} from "../../crypto/server-keys.js";
+import { loadVkCheck } from "../../crypto/transport.js";
 import { encryptionProgress } from "../../crypto/null-out.js";
 import { recoveryPublicKey } from "../../crypto/key-recovery.js";
 import { auth } from "../../auth/auth.js";
@@ -164,6 +173,14 @@ export function createVaultKeyRoutes(): Hono {
       return c.json({ error: "vkCheck, generation and sealedVkForSelf are required", code: "invalid_argument" }, 400);
     }
     const generation = body.generation as number;
+    if (serverKeyingAllowed()) {
+      // The server keys vaults itself now: a key made on one computer would
+      // reach nobody else (no computer seals keys any more). An older app
+      // whose feature list is a few minutes stale gets this; it then syncs
+      // the vault unkeyed and the server keys it.
+      keyVaultSoon(vaultId);
+      return c.json({ error: "The server keys this vault itself", code: "server_keys" }, 409);
+    }
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
@@ -251,6 +268,39 @@ export function createVaultKeyRoutes(): Hono {
     return c.json({ keyed: true, generation }, 201);
   });
 
+  // A desktop hands the server a vault key it still holds (server-held keys,
+  // crypto/server-keys.ts), and learns whether the server now has one. Kept
+  // only when it opens the vault's check; a member only. Without a key
+  // presented it just answers `held`.
+  routes.post("/vaults/:vaultId/keys/deposit", async (c) => {
+    const session = await getSession(c);
+    if (!session) return c.json({ error: "Authentication required" }, 401);
+    if (!serverKeysOn()) return c.json({ error: "Not found" }, 404);
+    const vaultId = c.req.param("vaultId");
+    if (!(await membership(vaultId, session.userId))) return c.json({ error: "Unknown vault" }, 404);
+    const state = await loadVkCheck(vaultId);
+    if (!state) {
+      // Unkeyed: once the server keys vaults itself, it keys this one NOW,
+      // before the app's first sync pass sends a note (no plain text before
+      // the key, decided 2026-12-01).
+      const r = await keyVaultOnServer(vaultId);
+      if (r === "keyed" || r === "already") return c.json({ keyed: true, held: await serverHoldsKeys([vaultId]) });
+      return c.json({ keyed: false, held: false });
+    }
+    const vk = (c.get("presentedVk" as never) as Buffer | undefined) ?? decodeVk(c.req.header(VK_HEADER));
+    let accepted = false;
+    if (vk) {
+      try {
+        const r = await depositServerKey(vaultId, vk, state.generation);
+        accepted = r === "stored" || r === "held";
+      } finally {
+        vk.fill(0);
+      }
+    }
+    const held = accepted || (await serverHoldsKeys([vaultId]));
+    return c.json({ keyed: true, held });
+  });
+
   routes.get("/vaults/:vaultId/keys/mine", async (c) => {
     const session = await getSession(c);
     if (!session) return c.json({ error: "Authentication required" }, 401);
@@ -289,7 +339,8 @@ export function createVaultKeyRoutes(): Hono {
       return c.json({
         keyed: false,
         ...(share[0] ? { pendingShare: share[0].sealed_vk.toString("base64") } : {}),
-        conversionAllowed: gate && encryptionRequested,
+        // Once the server keys vaults itself, no computer does.
+        conversionAllowed: gate && encryptionRequested && !serverKeyingAllowed(),
         encryptionRequested,
         otherMembersWithKeys: others[0]?.n ?? 0,
         // The launch safety net is a way back too (crypto/key-recovery.ts).

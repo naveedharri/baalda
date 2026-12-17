@@ -208,7 +208,7 @@ function renewalAtCurrentSeats(row: SubscriptionRow): { amount: number | null; d
 }
 
 /** Map a provider snapshot onto the shape `applySubscriptionState` persists. */
-function stateFromSnapshot(
+export function stateFromSnapshot(
   orgId: string | null,
   snap: SubscriptionSnapshot,
   extra: Pick<SubscriptionState, "deletedAt" | "ownerUserId" | "accountId"> = {},

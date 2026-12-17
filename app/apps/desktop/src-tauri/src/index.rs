@@ -1017,18 +1017,23 @@ impl Index {
         for abs in abs_paths {
             let outcome = rel_from_abs(vault, abs)
                 .and_then(|rel| self.id_for_path(&tx, &rel))
-                .and_then(|reuse_id| self.index_one(&tx, vault, abs, reuse_id));
+                .and_then(|reuse_id| self.index_one_ex(&tx, vault, abs, reuse_id));
             match outcome {
-                Ok(IndexedNote::Indexed(id)) => touched.push(id),
+                // Same path, title and links: its rows changed, the link graph
+                // did not (see `index_one_ex`), so it asks for no pass.
+                Ok((IndexedNote::Indexed(_), true)) => {}
+                Ok((IndexedNote::Indexed(id), false)) => touched.push(id),
                 // Nothing was rewritten, so no link answer can have changed:
                 // keeping it out of `touched` is what makes a batch of untouched
                 // files cost no link pass at all.
-                Ok(IndexedNote::Unchanged) => out.unchanged.push(abs.clone()),
+                Ok((IndexedNote::Unchanged, _)) => out.unchanged.push(abs.clone()),
                 Err(e) => out.failures.push((abs.clone(), e)),
             }
         }
         // The single pass the whole batch shares, narrowed to the notes it wrote.
-        if !touched.is_empty() {
+        // A deferred rename's owed pass is not skipped by a batch that itself
+        // needs none.
+        if !touched.is_empty() || Self::links_dirty(&tx)? {
             self.resolve_links(&tx, LinkScope::Touched(&touched))?;
         }
         tx.commit()?;
@@ -1799,6 +1804,24 @@ impl Index {
         abs: &Path,
         reuse_id: Option<String>,
     ) -> AppResult<IndexedNote> {
+        self.index_one_ex(tx, vault, abs, reuse_id).map(|(note, _)| note)
+    }
+
+    /// [`Self::index_one`], also saying whether the note's place in the link
+    /// graph is exactly what it was: same path, same title, the same links in
+    /// the same order. Then its link rows were left alone (only a moved
+    /// `position` is updated, their resolved targets stay), and no link answer
+    /// anywhere can have changed: a link's answer depends only on its raw
+    /// target and on every note's path and title. The ordinary edit (typing in
+    /// the body) is this case, and it used to pay a pass over every note's name
+    /// on every save (27 ms at 20,000 notes, with the index lock held).
+    fn index_one_ex(
+        &self,
+        tx: &Connection,
+        vault: &Path,
+        abs: &Path,
+        reuse_id: Option<String>,
+    ) -> AppResult<(IndexedNote, bool)> {
         let rel = rel_from_abs(vault, abs)?;
         let reuse_id = match reuse_id {
             Some(id) => Some(id),
@@ -1835,7 +1858,7 @@ impl Index {
             if let IndexedNote::Indexed(id) = &result {
                 Self::remember_file_identity(tx, id, &rel, abs)?;
             }
-            return Ok(result);
+            return Ok((result, false));
         }
 
         let content = std::fs::read_to_string(abs)?;
@@ -1853,12 +1876,24 @@ impl Index {
                         )?;
                     }
                     Self::remember_file_identity(tx, id, &rel, abs)?;
-                    return Ok(IndexedNote::Unchanged);
+                    return Ok((IndexedNote::Unchanged, false));
                 }
             }
         }
 
         let parsed = parse_for(abs, &content, stem);
+
+        // What the link graph knows of this note now, read before the row is
+        // rewritten: (path, title) when a row exists.
+        let before: Option<(String, Option<String>)> = match reuse_id.as_deref() {
+            Some(id) => tx
+                .query_row("SELECT path, title FROM notes WHERE id = ?1", params![id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+                })
+                .optional()?,
+            None => None,
+        };
+        let same_name = matches!(&before, Some((p, t)) if *p == rel && t.as_deref() == Some(parsed.title.as_str()));
 
         let id = reuse_id.unwrap_or_else(|| Uuid::new_v4().to_string());
 
@@ -1901,12 +1936,16 @@ impl Index {
             )?;
         }
 
-        // Links (dst resolved later in resolve_links).
-        tx.execute("DELETE FROM links WHERE src_note_id = ?1", params![id])?;
-        Self::insert_links(tx, &id, &rel, &parsed.links)?;
+        // Links (dst resolved later in resolve_links). Rows that already say
+        // exactly this are kept, resolved targets included.
+        let links_kept = same_name && Self::keep_same_links(tx, &id, &rel, &parsed.links)?;
+        if !links_kept {
+            tx.execute("DELETE FROM links WHERE src_note_id = ?1", params![id])?;
+            Self::insert_links(tx, &id, &rel, &parsed.links)?;
+        }
 
         Self::remember_file_identity(tx, &id, &rel, abs)?;
-        Ok(IndexedNote::Indexed(id))
+        Ok((IndexedNote::Indexed(id), links_kept))
     }
 
     /// The `(path, sha256, mtime)` the index currently holds for a doc_id — the
@@ -2109,6 +2148,36 @@ impl Index {
             update.execute(params![dst, link_id])?;
         }
         Ok(())
+    }
+
+    /// True when the note's stored link rows are, in order, exactly `links`
+    /// (same stored target, same raw text); then only positions that moved are
+    /// written. False (and nothing written) on any difference.
+    fn keep_same_links(tx: &Connection, id: &str, rel: &str, links: &[crate::parse::ParsedLink]) -> AppResult<bool> {
+        let rows: Vec<(i64, Option<String>, Option<String>, Option<i64>)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, dst_path_raw, link_text, position FROM links WHERE src_note_id = ?1 ORDER BY id",
+            )?;
+            let rows = stmt.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        if rows.len() != links.len() {
+            return Ok(false);
+        }
+        for ((_, raw, text, _), link) in rows.iter().zip(links) {
+            if raw.as_deref() != Some(crate::parse::stored_target(rel, link).as_str())
+                || text.as_deref() != Some(link.raw.as_str())
+            {
+                return Ok(false);
+            }
+        }
+        let mut moved = tx.prepare("UPDATE links SET position = ?1 WHERE id = ?2")?;
+        for ((row_id, _, _, position), link) in rows.iter().zip(links) {
+            if *position != Some(link.position) {
+                moved.execute(params![link.position, row_id])?;
+            }
+        }
+        Ok(true)
     }
 
     /// A note's link rows (`dst_note_id` is filled in by `resolve_links`).
@@ -3691,6 +3760,138 @@ mod tests {
     use super::*;
     use crate::notefile::write_note;
 
+    /// Every link row as (source path, stored target, raw text, position,
+    /// resolved note's path), sorted: what the link graph says, by path so two
+    /// indexes with different ids can be compared.
+    fn link_graph(idx: &Index) -> Vec<(String, String, String, i64, Option<String>)> {
+        let mut stmt = idx
+            .conn
+            .prepare(
+                "SELECT s.path, l.dst_path_raw, l.link_text, l.position,
+                        (SELECT d.path FROM notes d WHERE d.id = l.dst_note_id)
+                   FROM links l JOIN notes s ON s.id = l.src_note_id",
+            )
+            .unwrap();
+        let mut rows: Vec<_> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    /// Body-only edits skip the link pass (`index_one_ex`). Pinned against the
+    /// plain definition: after every random edit (body, title, links added,
+    /// removed, reordered, a link to a note that does not exist yet, that note
+    /// appearing, a note going), the incrementally kept index holds exactly
+    /// the link graph a fresh index of the same files builds.
+    #[test]
+    fn incremental_link_graph_equals_a_fresh_rebuild_after_random_edits() {
+        for seed in [1u64, 7, 42, 2026] {
+            let mut s = seed;
+            let mut next = move |n: usize| -> usize {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                ((s >> 33) as usize) % n
+            };
+            let tmp = tempfile::tempdir().unwrap();
+            let v = tmp.path().to_path_buf();
+            const N: usize = 30;
+            // Per note: (title, links, body revision); None = not on disk.
+            let mut notes: Vec<Option<(String, Vec<String>, usize)>> = Vec::new();
+            let render = |title: &str, links: &[String], rev: usize| {
+                let mut t = format!("# {title}\n\nwords {rev}\n");
+                for (k, l) in links.iter().enumerate() {
+                    t.push_str(&format!("{}line {k} [[{l}]]\n", "pad ".repeat(rev % 3)));
+                }
+                t
+            };
+            let path_of = |i: usize| format!("d{}/N{i}.md", i % 4);
+            for i in 0..N {
+                let present = i < N - 6; // the last six appear later
+                let links: Vec<String> = (0..next(4)).map(|_| match next(3) {
+                    0 => format!("N{}", next(N)),
+                    1 => format!("Title {}", next(N)),
+                    _ => format!("d{}/N{}|alias", next(4), next(N)),
+                }).collect();
+                let note = (format!("Title {i}"), links, 0usize);
+                if present {
+                    write_note(&v, &path_of(i), &render(&note.0, &note.1, note.2)).unwrap();
+                    notes.push(Some(note));
+                } else {
+                    notes.push(None);
+                }
+            }
+            let idx = Index::open(&v).unwrap();
+            idx.rebuild(&v).unwrap();
+            let mut skipped = 0usize;
+            for step in 0..120 {
+                let i = next(N);
+                let abs = v.join(path_of(i));
+                let before_calls = idx.resolve_call_count();
+                let mut body_only = false;
+                match (notes[i].clone(), next(7)) {
+                    (None, _) => {
+                        let note = (format!("Title {i}"), vec![format!("N{}", next(N))], 0usize);
+                        write_note(&v, &path_of(i), &render(&note.0, &note.1, note.2)).unwrap();
+                        notes[i] = Some(note);
+                        idx.index_note(&v, &abs).unwrap();
+                    }
+                    (Some(_), 0) => {
+                        std::fs::remove_file(&abs).unwrap();
+                        notes[i] = None;
+                        idx.remove_notes(&v, &[abs.clone()]).unwrap();
+                    }
+                    (Some(mut note), kind) => {
+                        match kind {
+                            1 => note.0 = format!("Title {i} v{step}"),
+                            2 => note.1.push(format!("N{}", next(N))),
+                            3 => { if !note.1.is_empty() { let k = next(note.1.len()); note.1.remove(k); } else { note.2 += 1; body_only = true; } }
+                            4 => { if note.1.len() > 1 { note.1.reverse(); if note.1.iter().eq(note.1.iter().rev()) { body_only = false; } } else { note.2 += 1; body_only = true; } }
+                            _ => { note.2 += 1; body_only = true; }
+                        }
+                        std::fs::write(&abs, render(&note.0, &note.1, note.2)).unwrap();
+                        notes[i] = Some(note);
+                        idx.index_note(&v, &abs).unwrap();
+                    }
+                }
+                if body_only {
+                    assert_eq!(idx.resolve_call_count(), before_calls, "seed {seed} step {step}: a body-only edit ran a link pass");
+                    skipped += 1;
+                }
+                // The plain definition: a fresh index of the same files.
+                let fresh_dir = tempfile::tempdir().unwrap();
+                let f = fresh_dir.path().to_path_buf();
+                for (j, n) in notes.iter().enumerate() {
+                    if let Some((t, l, r)) = n {
+                        write_note(&f, &path_of(j), &render(t, l, *r)).unwrap();
+                    }
+                }
+                let fresh = Index::open(&f).unwrap();
+                fresh.rebuild(&f).unwrap();
+                assert_eq!(link_graph(&idx), link_graph(&fresh), "seed {seed} step {step}");
+            }
+            assert!(skipped > 10, "seed {seed}: the body-only case was hardly exercised ({skipped})");
+        }
+    }
+
+    /// A rename made with its link pass deferred is still owed that pass when
+    /// the next save is a body-only edit that itself needs none.
+    #[test]
+    fn a_body_only_save_still_runs_a_deferred_link_pass() {
+        let (_tmp, v) = seed_vault();
+        let idx = Index::open(&v).unwrap();
+        idx.rebuild(&v).unwrap();
+        idx.conn.execute("INSERT OR IGNORE INTO index_flags (name) VALUES ('links_dirty')", []).unwrap();
+        let abs = v.join("Alpha.md");
+        let edited = format!("{}\n\nmore words", std::fs::read_to_string(&abs).unwrap());
+        std::fs::write(&abs, edited).unwrap();
+        let before = idx.resolve_call_count();
+        idx.index_note(&v, &abs).unwrap();
+        assert_eq!(idx.resolve_call_count(), before + 1);
+        assert!(!Index::links_dirty(&idx.conn).unwrap());
+    }
+
     /// Every `folders` row's path. There is no production listing command to
     /// reuse — the sidebar walks disk — so the tests read the table directly.
     fn folder_paths(idx: &Index) -> Vec<String> {
@@ -4453,14 +4654,23 @@ mod tests {
             "a batch of unchanged files must not run a link pass"
         );
 
-        // The old shape, for contrast: one pass per file — with real edits, so
-        // the gate lets each one through.
+        // The old shape, for contrast: one pass per file — with edits that add
+        // a link, so each one changes the link graph.
         for one in &abs {
-            let edited = format!("{}\n\nedited", std::fs::read_to_string(one).unwrap());
+            let edited = format!("{}\n\nedited [[Somewhere new]]", std::fs::read_to_string(one).unwrap());
             std::fs::write(one, edited).unwrap();
             idx.index_note(&v, one).unwrap();
         }
         assert_eq!(idx.resolve_call_count(), 1 + abs.len());
+
+        // An edit of the body alone (same title, same links) changes no link
+        // answer and costs no pass.
+        for one in &abs {
+            let edited = format!("{}\n\nmore words", std::fs::read_to_string(one).unwrap());
+            std::fs::write(one, edited).unwrap();
+            idx.index_note(&v, one).unwrap();
+        }
+        assert_eq!(idx.resolve_call_count(), 1 + abs.len(), "a body-only edit must not run a link pass");
 
         // Removals batch the same way.
         idx.remove_notes(&v, &abs).unwrap();

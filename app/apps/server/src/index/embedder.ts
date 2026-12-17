@@ -75,6 +75,15 @@ export function setEmbedder(next: Embedder): void {
 }
 
 /** Convenience wrapper used by the indexer and search route. */
+/**
+ * What is stored where a vector used to go (decided 2026-12-10). Search stopped
+ * reading the vectors on 2026-12-09 (`search-score.ts` ranks by exact words),
+ * so new and re-indexed rows no longer carry 256 numbers nobody opens. Still a
+ * list, so everything that copies or compares a row's vector works unchanged;
+ * rows written before keep theirs.
+ */
+export const NO_VECTOR: readonly number[] = Object.freeze([]);
+
 export function embed(text: string): number[] {
   return embedder.embed(text);
 }

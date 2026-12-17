@@ -89,7 +89,7 @@ export function vaultPagePlanLine(input: {
 }
 
 export interface VaultPageDetail {
-  key: "role" | "plan" | "folder" | "created";
+  key: "role" | "plan" | "folder" | "created" | "kept" | "opened";
   label: string;
   value: string;
 }
@@ -113,6 +113,22 @@ export function vaultPageDetails(input: {
   });
   if (input.createdAt && !Number.isNaN(Date.parse(input.createdAt))) {
     rows.push({ key: "created", label: "Created", value: input.formatDate(input.createdAt) });
+  }
+  return rows;
+}
+
+/** A local vault's Details rows: where it lives and when it was last opened. */
+export function localVaultPageDetails(input: {
+  path: string;
+  openedAt: number | null | undefined;
+  formatDate: (iso: string) => string;
+}): VaultPageDetail[] {
+  const rows: VaultPageDetail[] = [
+    { key: "kept", label: "Kept", value: "Only on this computer" },
+    { key: "folder", label: "Folder on this computer", value: input.path },
+  ];
+  if (typeof input.openedAt === "number" && Number.isFinite(input.openedAt) && input.openedAt > 0) {
+    rows.push({ key: "opened", label: "Last opened", value: input.formatDate(new Date(input.openedAt).toISOString()) });
   }
   return rows;
 }

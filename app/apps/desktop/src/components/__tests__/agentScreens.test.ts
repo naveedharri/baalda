@@ -182,9 +182,32 @@ describe("Add an agent (#435): two steps, like a new group", () => {
     expect(document.querySelector(".modal.is-wizard.is-compact")).toBeNull();
     expect(api.finishAgent).not.toHaveBeenCalled();
     expect(onAdded).not.toHaveBeenCalled();
+    api.createAgentKey.mockResolvedValue({ ...tokenRow, id: "t9", name: "Writer token", token: "mcp_first_token" });
     await click(button("Add agent")!);
     await settle();
     expect(api.finishAgent).toHaveBeenCalledWith("org-1", "a2");
+    // Its first token is made and shown to copy; the page opens once it's closed.
+    expect(api.createAgentKey).toHaveBeenCalledTimes(1);
+    expect(api.createAgentKey).toHaveBeenCalledWith("org-1", "a2", "Writer token", "v1");
+    expect(document.body.textContent).toContain("mcp_first_token");
+    expect(document.body.textContent).toContain("Writer is ready");
+    expect(onAdded).not.toHaveBeenCalled();
+    await click(button("Done")!);
+    await settle();
+    expect(onAdded).toHaveBeenCalledWith(expect.objectContaining({ userId: "a2" }));
+    expect(api.removeAgent).not.toHaveBeenCalled();
+  });
+
+  it("when its token can't be made, the agent stays added and its page opens", async () => {
+    const onAdded = vi.fn();
+    api.createAgent.mockResolvedValue(made);
+    api.createAgentKey.mockRejectedValue(new Error("offline"));
+    await renderDialog({ onAdded });
+    await type(nameInput(), "Writer");
+    await click(button("Next")!);
+    await settle();
+    await click(button("Add agent")!);
+    await settle();
     expect(onAdded).toHaveBeenCalledWith(expect.objectContaining({ userId: "a2" }));
     expect(api.removeAgent).not.toHaveBeenCalled();
   });

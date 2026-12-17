@@ -66,6 +66,7 @@ vi.mock("../registry", () => ({
 
 import type { SessionInfo } from "../../api";
 import { REGISTRY_FRAME_PULL_MIN_GAP_MS, SyncManager } from "../docSession";
+import { api } from "../../auth/authManager";
 import { vaultScopes } from "../vaultScope";
 
 function session(): SessionInfo {
@@ -87,6 +88,9 @@ async function enabled(): Promise<SyncManager> {
 
 beforeEach(() => {
   vi.useRealTimers();
+  // No server in tests: refreshSyncRules would otherwise send a real
+  // GET /api/orgs/:orgId/sync-rules through fetch (to localhost:3010 when one runs).
+  vi.spyOn(api, "getSyncRules").mockRejectedValue(Object.assign(new Error("no server in tests"), { status: 404 }));
   open.length = 0;
   fakeRegistry.pull.mockReset().mockImplementation(
     () => new Promise<boolean>((r) => open.push(() => r(false))),

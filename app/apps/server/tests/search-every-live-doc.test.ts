@@ -17,7 +17,7 @@ import { seedBlob, seedFile, seedNote, seedOrg, seedVault } from "./helpers/seed
 
 /**
  * A whole-vault reader's search filters rows by vault instead of sending its
- * whole readable list (2026-12 load test: 717k ids per query). The results
+ * whole readable list. The results
  * must be exactly those of the list: same hits, same order, same scores, over
  * generated vaults with deleted notes, files (one whose row is gone), drops,
  * a neighbouring vault, stale and fresh search pages, keyed and plain.

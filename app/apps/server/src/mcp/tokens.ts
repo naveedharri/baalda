@@ -1,16 +1,17 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type pg from "pg";
 import { pool as defaultPool } from "../db/pool.js";
-import { orgRole } from "../permissions/lookup.js";
 import { vaultKeysEnabled } from "../crypto/config.js";
 import { resolveTokenKeys, storeTokenWraps, type HeldKey } from "./token-keys.js";
+import { keepTokenSecret } from "./token-secret.js";
 
 /**
  * MCP access tokens (migration 006).
  *
  * A token authenticates an AI client to POST /api/mcp AS one user WITHIN one
- * vault. We persist only sha256(token) so a DB leak can't reveal live
- * tokens; the plaintext is shown to the human exactly once, at creation.
+ * vault. It is found by sha256(token); the token itself is kept only sealed
+ * with a vault key the server holds (mcp/token-secret.ts), so it can be
+ * copied again.
  */
 
 type Queryable = Pick<pg.Pool, "query">;
@@ -29,6 +30,8 @@ export interface McpTokenRow {
   useCount: number;
   /** The last client's User-Agent, so the UI can name the connection. */
   lastClient: string | null;
+  /** The token can be copied again (kept when it was made). */
+  copyable: boolean;
 }
 
 export interface McpAuth {
@@ -80,6 +83,7 @@ export async function createMcpToken(
     [id, auth.userId, auth.organizationId, name, hashToken(token), tokenPrefix],
   );
   if (vaultKeys.length > 0) await storeTokenWraps(token, id, vaultKeys, db);
+  const copyable = await keepTokenSecret(id, auth.organizationId, token, db, vaultKeys);
   return {
     token,
     row: {
@@ -90,14 +94,14 @@ export async function createMcpToken(
       lastUsedAt: null,
       useCount: 0,
       lastClient: null,
+      copyable,
     },
   };
 }
 
 // ── usage stamps, written in batches ───────────────────────────────────────
 // Every MCP request stamped `last_used_at` and every tool call bumped
-// `use_count`: two row updates per call (over 6M in production, each a dead
-// row to vacuum). They are gathered here and written together every
+// `use_count`: two row updates per call (each a dead row to vacuum). They are gathered here and written together every
 // {@link MCP_USAGE_FLUSH_MS}; every reader of these columns in this process
 // flushes first, so what it shows is exact.
 
@@ -187,8 +191,10 @@ export async function listMcpTokens(
     last_used_at: string | null;
     use_count: number;
     last_client: string | null;
+    copyable: boolean;
   }>(
-    `SELECT id, name, token_prefix, created_at, last_used_at, use_count, last_client
+    `SELECT id, name, token_prefix, created_at, last_used_at, use_count, last_client,
+            secret_enc IS NOT NULL AS copyable
        FROM mcp_tokens
       WHERE user_id = $1 AND organization_id = $2
       ORDER BY created_at DESC`,
@@ -203,6 +209,7 @@ export async function listMcpTokens(
     // pg returns INTEGER as a JS number, but coerce defensively.
     useCount: Number(r.use_count ?? 0),
     lastClient: r.last_client,
+    copyable: !!r.copyable,
   }));
 }
 
@@ -240,20 +247,28 @@ export async function verifyMcpToken(
   meta?: { client?: string | null },
 ): Promise<McpAuth | null> {
   if (!token || !token.startsWith(PREFIX)) return null;
+  // Membership can be revoked after the token was minted, so it is re-checked
+  // every time, in the same statement as the token: token_hash is UNIQUE and
+  // (organizationId, userId) is UNIQUE on member (migration 011), so this is
+  // at most one row, and role is NULL exactly when orgRole() would say none.
   const { rows } = await db.query<{
     id: string;
     user_id: string;
     organization_id: string;
+    role: string | null;
   }>(
-    "SELECT id, user_id, organization_id FROM mcp_tokens WHERE token_hash = $1",
+    `SELECT t.id, t.user_id, t.organization_id, m.role
+       FROM mcp_tokens t
+       LEFT JOIN LATERAL (
+         SELECT role FROM member
+          WHERE "organizationId" = t.organization_id AND "userId" = t.user_id LIMIT 1
+       ) m ON true
+      WHERE t.token_hash = $1`,
     [hashToken(token)],
   );
   const row = rows[0];
   if (!row) return null;
-
-  // Membership can be revoked after the token was minted — re-check every time.
-  const role = await orgRole(row.organization_id, row.user_id, db);
-  if (!role) return null;
+  if (!row.role) return null;
 
   // Best-effort activity stamp; never block the request on it. use_count is NOT
   // bumped here — that happens per tools/call via bumpMcpTokenUsage so the count

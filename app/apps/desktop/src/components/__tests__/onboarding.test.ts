@@ -6,12 +6,15 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const disk = vi.hoisted(() => ({ files: [] as string[] }));
+const syncAsked = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/ipc", async (orig) => ({
   ...((await orig()) as Record<string, unknown>),
   writeNote: async (path: string) => void disk.files.push(path),
   listChildren: async () => disk.files.map((p) => ({ name: p, path: p, kind: "file" })),
   getRecentVaults: async () => [],
 }));
+
+vi.mock("../../store", async (orig) => ({ ...((await orig()) as Record<string, unknown>), requestTurnOnSyncAfterAuth: syncAsked }));
 
 import { EditorEmpty } from "../EditorPlaceholders";
 import { GettingStarted, startGettingStarted } from "../onboarding/GettingStarted";
@@ -82,6 +85,16 @@ it("teammates count only in a synced vault", async () => {
   expect(done("/a")?.invite).toBeUndefined();
   await change({ syncEnabled: true });
   expect(done("/a")).toMatchObject({ sync: true, invite: true });
+});
+
+it("Turn on sync while signed out asks for this folder, or it would never run", async () => {
+  startGettingStarted();
+  const setAuthPrompt = vi.fn();
+  set({ setAuthPrompt });
+  await render(GettingStarted);
+  await click(all(".gsp-go").find((b) => b.textContent === "Sign in to sync"));
+  expect(syncAsked).toHaveBeenCalledWith(true, "/a");
+  expect(setAuthPrompt).toHaveBeenCalledWith("sign-in");
 });
 
 it("Write a note ticks only when a note was made, and keeps what else was ticked", async () => {

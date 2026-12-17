@@ -20,6 +20,7 @@ import { aadFor, open, seal } from "./envelope.js";
 import { vaultKeyCache } from "./key-cache.js";
 import { unwrapVk, verifyAllowMac, wrapVk } from "./token-wrap.js";
 import { verifyVk } from "./vk-check.js";
+import { serverVaultKey } from "./server-keys.js";
 
 type Queryable = Pick<pg.Pool, "query">;
 
@@ -97,5 +98,8 @@ export async function linkCrypto(
     vk?.fill(0);
     return {};
   }
+  // A link with no key of its own: the server's copy (a read-only view never
+  // keeps the vault keyed for background work).
+  if (!vk) vk = (await serverVaultKey(row.vault_id, db, { hold: false }))?.key ?? null;
   return vk ? { crypto: { vaultId: row.vault_id, key: vk, generation: state.generation } } : "unavailable";
 }

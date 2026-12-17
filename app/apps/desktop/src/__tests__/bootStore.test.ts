@@ -130,7 +130,8 @@ vi.mock("../lib/ipc", () => ({
 
 import type { VaultInfo } from "../lib/ipc";
 import { ApiError } from "../lib/api";
-import { requestJoinWithCode, useStore } from "../store";
+import { knownMemberships } from "../lib/vault/membershipLost";
+import { REGISTRY_REFRESH_GAP_MS, REGISTRY_SERVER_QUIET_MS, REGISTRY_SERVER_MAX_WAIT_MS, requestJoinWithCode, useStore } from "../store";
 
 const ORG = "org-a";
 
@@ -181,6 +182,27 @@ beforeEach(() => {
     openingNotePath: null,
     openFolderIsSynced: null,
     tree: null,
+  });
+});
+
+describe("remembering memberships", () => {
+  it("records the vault list as this account's memberships when it loads", async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    });
+    try {
+      useStore.setState({ session: session(), serverUrl: "http://localhost:3010" } as never);
+      api.listOrganizations.mockResolvedValueOnce([{ id: ORG, name: "A" }, { id: "org-b", name: "B" }]);
+      await useStore.getState().refreshVault();
+      // The launch check asks only about vaults remembered here, so a vault
+      // deleted or left while the app was closed is caught next time it opens.
+      expect(knownMemberships("http://localhost:3010", "u1").sort()).toEqual([ORG, "org-b"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
@@ -238,6 +260,59 @@ describe("initAuth — detached, so it must never land late", () => {
     expect(useStore.getState().session).toBeNull();
     expect(useStore.getState().authStatus).toBe("signed-out");
     expect(useStore.getState().organizations).toEqual([]);
+  });
+});
+
+describe("signed out by another computer (the server refuses the session)", () => {
+  it("lands like a sign-out: synced vaults leave the list and the open synced vault closes", async () => {
+    useStore.setState({
+      session: session(),
+      authStatus: "signed-in",
+      organizations: [{ id: ORG, name: "H5" }] as never,
+      vault: vault(),
+      openFolderIsSynced: true,
+    });
+    useStore.getState().handleSessionExpired();
+    expect(useStore.getState().authStatus).toBe("signed-out");
+    await flush();
+    const s = useStore.getState();
+    expect(s.session).toBeNull();
+    expect(s.organizations).toEqual([]);
+    expect(s.vault).toBeNull();
+    expect(s.syncEnabled).toBe(false);
+  });
+
+  it("keeps an open local vault open, with no synced vaults listed", async () => {
+    useStore.setState({
+      session: session(),
+      authStatus: "signed-in",
+      organizations: [{ id: ORG, name: "H5" }] as never,
+      vault: vault(),
+      openFolderIsSynced: false,
+    });
+    useStore.getState().handleSessionExpired();
+    await flush();
+    const s = useStore.getState();
+    expect(s.organizations).toEqual([]);
+    expect(s.vault?.path).toBe("/vaults/a");
+  });
+
+  it("a sign-in that starts before the landing keeps its own state", async () => {
+    useStore.setState({
+      session: session(),
+      authStatus: "signed-in",
+      organizations: [{ id: ORG, name: "H5" }] as never,
+      vault: vault(),
+      openFolderIsSynced: true,
+    });
+    authManager.init.mockResolvedValue(session());
+    api.listOrganizations.mockResolvedValue([{ id: ORG, name: "H5" }]);
+    useStore.getState().handleSessionExpired();
+    const restoring = useStore.getState().initAuth();
+    await restoring;
+    await flush();
+    expect(useStore.getState().authStatus).toBe("signed-in");
+    expect(useStore.getState().organizations).toEqual([{ id: ORG, name: "H5" }]);
   });
 });
 
@@ -441,6 +516,101 @@ describe("enableSyncForVault — a first sync that fails for a passing reason ru
       useStore.setState({ vault: { ...vault(), path: "/vaults/b", epoch: 2 } as VaultInfo });
       await vi.advanceTimersByTimeAsync(600_000);
       expect(calls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("the vault's look is fetched once per connect", () => {
+  it("asks once when the channel becomes synced, and again only after a reconnect", async () => {
+    await useStore.getState().initAuth({} as never);
+    const onStatus = sync.setVaultStatusListener.mock.calls.slice(-1)[0]?.[0] as (s: string) => void;
+    expect(onStatus).toBeTypeOf("function");
+    const load = vi.fn(async () => {});
+    useStore.setState({ vault: vault(), session: session(), syncEnabled: true, vaultSyncStatus: "connecting", loadVaultAppearance: load } as never);
+    load.mockClear();
+    onStatus("synced");
+    await flush();
+    expect(load).toHaveBeenCalledTimes(1); // it was two
+    expect(load).toHaveBeenCalledWith(ORG);
+    onStatus("error");
+    onStatus("synced");
+    await flush();
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("a burst of registry changes refreshes the sidebar twice, not once per note", () => {
+  it("runs the first at once, then one more for everything in the gap, and again for a later one", async () => {
+    vi.useFakeTimers();
+    try {
+      await useStore.getState().initAuth({} as never);
+      const onChanged = sync.setRegistryListener.mock.calls.slice(-1)[0]?.[0] as () => void;
+      const tree = vi.fn(async () => {});
+      const titles = vi.fn(async () => {});
+      const settings = vi.fn(async () => {});
+      const look = vi.fn(async () => {});
+      useStore.setState({ vault: vault(), session: session(), syncEnabled: true, refreshTree: tree, refreshTitles: titles, refreshVaultSettings: settings, loadVaultAppearance: look } as never);
+      look.mockClear();
+      onChanged();
+      expect(tree).toHaveBeenCalledTimes(1); // at once
+      for (let i = 0; i < 19; i++) onChanged();
+      expect(tree).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(REGISTRY_REFRESH_GAP_MS);
+      expect([tree, titles].map((f) => f.mock.calls.length)).toEqual([2, 2]); // it was 20 each
+      // The server reads: the first at once, the next once the changes go quiet.
+      expect([settings, look].map((f) => f.mock.calls.length)).toEqual([1, 1]);
+      await vi.advanceTimersByTimeAsync(REGISTRY_SERVER_QUIET_MS);
+      expect([settings, look].map((f) => f.mock.calls.length)).toEqual([2, 2]);
+      // Nothing more is owed: the gap passes quietly.
+      await vi.advanceTimersByTimeAsync(REGISTRY_REFRESH_GAP_MS * 3);
+      expect(tree).toHaveBeenCalledTimes(2);
+      // A later change is again at once (the server reads too, once they are quiet).
+      await vi.advanceTimersByTimeAsync(REGISTRY_SERVER_QUIET_MS);
+      onChanged();
+      expect(tree).toHaveBeenCalledTimes(3);
+      expect(settings).toHaveBeenCalledTimes(3);
+      // One arriving during a trailing run's own gap is not lost.
+      onChanged();
+      await vi.advanceTimersByTimeAsync(REGISTRY_REFRESH_GAP_MS);
+      onChanged();
+      await vi.advanceTimersByTimeAsync(REGISTRY_REFRESH_GAP_MS);
+      expect(tree).toHaveBeenCalledTimes(5);
+      await vi.advanceTimersByTimeAsync(REGISTRY_REFRESH_GAP_MS * 3);
+      expect(tree).toHaveBeenCalledTimes(5);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("a teammate's burst spread over seconds asks the server twice, not once per refresh", () => {
+  it("keeps the sidebar live but sends the vault's settings and look only at the start, after the quiet, and every 5 s at most", async () => {
+    vi.useFakeTimers();
+    try {
+      await useStore.getState().initAuth({} as never);
+      const onChanged = sync.setRegistryListener.mock.calls.slice(-1)[0]?.[0] as () => void;
+      const tree = vi.fn(async () => {});
+      const titles = vi.fn(async () => {});
+      const settings = vi.fn(async () => {});
+      const look = vi.fn(async () => {});
+      useStore.setState({ vault: vault(), session: session(), syncEnabled: true, refreshTree: tree, refreshTitles: titles, refreshVaultSettings: settings, loadVaultAppearance: look } as never);
+      look.mockClear();
+      // 20 notes landing one every 300 ms (6 s).
+      for (let i = 0; i < 20; i++) {
+        onChanged();
+        await vi.advanceTimersByTimeAsync(300);
+      }
+      expect(tree.mock.calls.length).toBeGreaterThanOrEqual(15); // the sidebar followed every note
+      // At once, then once at the 5 s cap.
+      expect(settings).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(REGISTRY_SERVER_QUIET_MS + REGISTRY_REFRESH_GAP_MS);
+      // And once after the quiet: never more than three for the whole burst.
+      expect(settings).toHaveBeenCalledTimes(3);
+      expect(look).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(REGISTRY_SERVER_MAX_WAIT_MS * 2);
+      expect(settings).toHaveBeenCalledTimes(3);
     } finally {
       vi.useRealTimers();
     }

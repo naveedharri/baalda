@@ -198,6 +198,36 @@ export interface InvitationPreview {
   expiresAt?: string;
 }
 
+/** What deleting the signed-in account would do (#453). */
+export interface AccountDeletionPreview {
+  email: string;
+  hasPassword: boolean;
+  /** Vaults they own that other people use: they block the delete. */
+  ownedShared: Array<{ orgId: string; name: string; people: number }>;
+  /** Vaults they own and use alone: deleted with the account. */
+  ownedAlone: Array<{ orgId: string; name: string; people: number }>;
+  memberOf: Array<{ orgId: string; name: string }>;
+  plan: { periodEnd: string | null } | null;
+}
+
+/** A vault offered to the signed-in user (#452). */
+export interface VaultTransferOffer {
+  orgId: string;
+  orgName: string;
+  fromName: string;
+  fromEmail: string;
+  expiresAt: string;
+}
+
+/** The open offer on a vault, as its owner sees it (#452). */
+export interface OpenVaultTransfer {
+  toUserId: string;
+  toName: string;
+  toEmail: string;
+  fromUserId: string;
+  expiresAt: string;
+}
+
 /**
  * Which sign-in routes the server actually offers. Every field is a capability,
  * so every field fails CLOSED — see {@link ApiClient.getAuthMethods}.
@@ -207,6 +237,9 @@ export interface AuthMethods {
   /** New email+password accounts may be created. Off under the server's
    *  DISABLE_PASSWORD_SIGNUP; an older server never says, and allows them. */
   passwordSignUp: boolean;
+  /** The domains a new account's address must be at (the server's
+   *  SIGNUP_EMAIL_DOMAINS, #447); null = any address, or an older server. */
+  signUpDomains: string[] | null;
   google: boolean;
   microsoft: boolean;
   /** Server can send a "choose a new password" email. */
@@ -713,6 +746,8 @@ export interface McpTokenRow {
   useCount: number;
   /** The client on the other end (its User-Agent), if it has ever connected. */
   lastClient: string | null;
+  /** It can be copied again (absent: a server that keeps no tokens). */
+  copyable?: boolean;
 }
 
 /** One MCP tool a connection can reach, classified for a compact access badge. */
@@ -1586,6 +1621,19 @@ function newClientId(): string {
 
 /** Carries the base64 vault key on every content request for a keyed vault. */
 export const VAULT_KEY_HEADER = "X-Baalda-VK";
+
+/** One live sign-in of this account (`GET /api/me/computers`). */
+export interface SignInRow {
+  id: string;
+  /** "a Mac", "a Windows computer", "a computer or app", or a name. */
+  name: string;
+  platform: string | null;
+  signedInAt: string;
+  lastUsedAt: string;
+  thisComputer: boolean;
+  /** A new sign-in this computer (signed in earlier) is asked about. */
+  needsAnswer: boolean;
+}
 /** 409 code for a content request to a keyed vault without a valid key. */
 export const KEY_REQUIRED_CODE = "key_required";
 
@@ -1976,6 +2024,97 @@ export class ApiClient {
     );
     const list = Array.isArray(data) ? data : data?.requests;
     return Array.isArray(list) ? list : [];
+  }
+
+  // ---- Sign-ins ("Your computers", the new sign-in notice) ---------------
+
+  // ---- Deleting my account (#453) -------------------------------------------
+
+  /** What deleting this account would do. */
+  async getAccountDeletionPreview(): Promise<AccountDeletionPreview> {
+    const { data } = await this.request<AccountDeletionPreview>("GET", "/api/me/delete-account");
+    return data;
+  }
+
+  async deleteAccount(email: string, password?: string): Promise<void> {
+    await this.request("POST", "/api/me/delete-account", { body: password ? { email, password } : { email } });
+  }
+
+  // ---- Giving a vault to another member (#452) -----------------------------
+
+  /** Vaults offered to me (#452); [] when the server has no such list. */
+  async listVaultTransfers(): Promise<VaultTransferOffer[]> {
+    try {
+      const { data } = await this.request<{ offers?: unknown }>("GET", "/api/me/vault-transfers");
+      return Array.isArray(data?.offers) ? (data.offers as VaultTransferOffer[]) : [];
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return [];
+      throw e;
+    }
+  }
+
+  /** The open offer for a vault I own (#452), or null. */
+  async getVaultTransfer(orgId: string): Promise<OpenVaultTransfer | null> {
+    try {
+      const { data } = await this.request<{ offer?: OpenVaultTransfer | null }>("GET", `/api/orgs/${encodeURIComponent(orgId)}/transfer`);
+      return data?.offer ?? null;
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return null;
+      throw e;
+    }
+  }
+
+  async offerVaultTransfer(orgId: string, toUserId: string): Promise<OpenVaultTransfer> {
+    const { data } = await this.request<{ offer: OpenVaultTransfer }>("POST", `/api/orgs/${encodeURIComponent(orgId)}/transfer`, { body: { toUserId } });
+    return data.offer;
+  }
+
+  /** The owner cancels, or the person it is for declines. */
+  async endVaultTransfer(orgId: string): Promise<void> {
+    await this.request("DELETE", `/api/orgs/${encodeURIComponent(orgId)}/transfer`);
+  }
+
+  async acceptVaultTransfer(orgId: string): Promise<void> {
+    await this.request("POST", `/api/orgs/${encodeURIComponent(orgId)}/transfer/accept`);
+  }
+
+  /** Name this app's own sign-in (platform only). Best-effort. */
+  async reportComputer(platform: string): Promise<void> {
+    await this.request("POST", "/api/me/computers/seen", { body: { platform } });
+  }
+
+  /** Live sign-ins of this account; null when the server has no such list. */
+  async listComputers(): Promise<SignInRow[] | null> {
+    try {
+      const { data } = await this.request<{ computers?: unknown }>("GET", "/api/me/computers");
+      return Array.isArray(data?.computers) ? (data.computers as SignInRow[]) : null;
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return null;
+      throw e;
+    }
+  }
+
+  /** Answer the new sign-in notice: `mine: false` signs that one out. */
+  async answerComputer(id: string, mine: boolean): Promise<void> {
+    await this.request("POST", `/api/me/computers/${encodeURIComponent(id)}/answer`, { body: { mine } });
+  }
+
+  async signOutComputer(id: string): Promise<void> {
+    await this.request("DELETE", `/api/me/computers/${encodeURIComponent(id)}`);
+  }
+
+  /**
+   * Server-held keys (`server-keys`): hand the server a vault key this device
+   * still holds (kept only when it opens the vault's check). Answers whether
+   * the server now holds that vault's key. Sent only as `X-Baalda-VK`.
+   */
+  async depositVaultKey(vaultId: string, vkBase64: string | null): Promise<{ keyed: boolean; held: boolean }> {
+    const { data } = await this.request<{ keyed?: unknown; held?: unknown }>(
+      "POST",
+      `/api/vaults/${encodeURIComponent(vaultId)}/keys/deposit`,
+      { body: {}, ...(vkBase64 ? { headers: { [VAULT_KEY_HEADER]: vkBase64 } } : {}) },
+    );
+    return { keyed: data?.keyed === true, held: data?.held === true };
   }
 
   /** `vkBase64` proves we hold the key; sent only as `X-Baalda-VK`. */
@@ -2448,6 +2587,10 @@ export class ApiClient {
       return {
         emailPassword: data.emailPassword !== false,
         passwordSignUp: data.passwordSignUp !== false,
+        signUpDomains:
+          Array.isArray(data.signUpDomains) && data.signUpDomains.every((d) => typeof d === "string")
+            ? data.signUpDomains
+            : null,
         google: !!data.google,
         microsoft: !!data.microsoft,
         passwordReset: !!data.passwordReset,
@@ -2464,6 +2607,7 @@ export class ApiClient {
       return {
         emailPassword: true,
         passwordSignUp: true,
+        signUpDomains: null,
         google: false,
         microsoft: false,
         passwordReset: false,
@@ -2966,8 +3110,15 @@ export class ApiClient {
   async completeOAuthConsent(id: string, vkHeader: string): Promise<void> {
     await this.request("POST", `/api/oauth/consents/${encodeURIComponent(id)}/complete`, {
       body: {},
-      headers: { [VAULT_KEY_HEADER]: vkHeader },
+      // Empty when the server holds every collection's key itself.
+      ...(vkHeader ? { headers: { [VAULT_KEY_HEADER]: vkHeader } } : {}),
     });
+  }
+
+  /** One of my tokens again, to copy (server feature `token-copy`). */
+  async getMcpTokenSecret(id: string): Promise<string> {
+    const { data } = await this.request<{ token: string }>("GET", `/api/mcp/tokens/${encodeURIComponent(id)}/secret`);
+    return data.token;
   }
 
   async revokeMcpToken(id: string): Promise<void> {
@@ -3027,6 +3178,15 @@ export class ApiClient {
       { body: { name }, vaultScope: vaultId },
     );
     return data;
+  }
+
+  /** An agent's token again, to copy (owners and admins). */
+  async getAgentKeySecret(orgId: string, agentId: string, keyId: string): Promise<string> {
+    const { data } = await this.request<{ token: string }>(
+      "GET",
+      `/api/orgs/${encodeURIComponent(orgId)}/agents/${encodeURIComponent(agentId)}/keys/${encodeURIComponent(keyId)}/secret`,
+    );
+    return data.token;
   }
 
   async revokeAgentKey(orgId: string, agentId: string, keyId: string): Promise<void> {

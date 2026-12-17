@@ -162,8 +162,8 @@ export interface DetachedOptions {
    *
    * The bulk push path sets this. Awaiting `indexDoc` inline costs a SECOND
    * full `loadDocState` (another pool checkout, another REPEATABLE READ
-   * transaction, another `Y.mergeUpdates`, another `Y.Doc`) plus a synchronous
-   * `embed()` and one INSERT per wikilink — per doc, on the request's event
+   * transaction, another `Y.mergeUpdates`, another `Y.Doc`) plus the word
+   * set and one INSERT per wikilink — per doc, on the request's event
    * loop, which is why other clients' sync stalled during an import. The LIVE
    * Hocuspocus write path has always used `scheduleIndex` (`hocuspocus.ts`
    * onChange); this makes the two write paths consistent rather than divergent.

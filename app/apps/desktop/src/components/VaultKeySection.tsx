@@ -16,7 +16,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { toast } from "../lib/toast";
 import { syncManager } from "../lib/sync/docSession";
 import { api } from "../lib/auth/authManager";
-import {
+import { isServerHeldVault,
   currentVaultKeySession,
   onVaultKeyEvent,
   vaultKeyStateFor,
@@ -78,7 +78,7 @@ export function VaultKeySection({
   const view = vaultKeySectionView({ hasWords: !!words, state, isOwner, canManage });
   const converting = conversionLine({ state, isOwner, canManage, fullyEncrypted });
 
-  if (view === "hidden") {
+  if (view === "hidden" || isServerHeldVault(vaultId)) {
     // An admin (not the owner) of an encrypted vault still sees its status.
     return state?.state === "ready" ? <EncryptionCard converting={converting} /> : null;
   }

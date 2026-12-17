@@ -178,7 +178,7 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
     if (id === "sync") {
       if (signedIn) void st.turnOnSyncNow();
       else {
-        requestTurnOnSyncAfterAuth(true);
+        requestTurnOnSyncAfterAuth(true, useStore.getState().vault?.path);
         st.setAuthPrompt("sign-in");
       }
     }

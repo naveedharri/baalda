@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // A keyed vault's user-driven writes index with the REQUEST's verified key
-// (load test: 20k notes registered with content stayed unsearchable while no
-// member's vault channel was connected).
+// (notes registered with content stayed unsearchable while no member's vault
+// channel was connected).
 import { randomBytes } from "node:crypto";
 import * as Y from "yjs";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";

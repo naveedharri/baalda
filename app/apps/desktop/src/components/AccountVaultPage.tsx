@@ -140,7 +140,119 @@ export function AccountVaultPage({
               disabled={busy}
               onClick={async () => { await a.onSelect(); }}
             >
-              {a.label}
+              {pageButtonLabel(a)}
+            </AsyncButton>
+          </ActionRow>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/**
+ * The same page for a local vault (a folder on this computer that doesn't
+ * sync): what it is, where it lives, and what can be done with it. Turning
+ * sync on comes first; the card's ⋯ actions follow, destructive ones last.
+ */
+export function LocalVaultPage({
+  name,
+  letter,
+  path,
+  shortPath,
+  isCurrent,
+  busy,
+  signedIn,
+  turningOnSync,
+  details,
+  actions,
+  folderMissing,
+  openFolderLabel,
+  onSwitch,
+  onTurnOnSync,
+  onOpenFolder,
+  onBack,
+}: {
+  name: string;
+  letter: string;
+  path: string;
+  shortPath: string;
+  isCurrent: boolean;
+  busy: boolean;
+  signedIn: boolean;
+  turningOnSync: boolean;
+  details: VaultPageDetail[];
+  actions: RowAction[];
+  folderMissing: ReactNode | null;
+  openFolderLabel: string;
+  onSwitch: () => Promise<void>;
+  onTurnOnSync: () => Promise<void>;
+  onOpenFolder: () => Promise<void>;
+  onBack: () => void;
+}) {
+  const ordered = orderPageActions(actions);
+  return (
+    <section className="member-profile account-vault-page" aria-label={name}>
+      <button type="button" className="link-btn member-profile-back" onClick={onBack}>
+        ← Vaults
+      </button>
+      <header className="member-profile-head">
+        <span className="menu-swatch vault-grid-letter" aria-hidden="true">
+          {letter}
+        </span>
+        <span className="member-profile-names">
+          <span className="member-profile-name">{name}</span>
+          <span className="muted" title={path}>{shortPath}</span>
+        </span>
+        <span className="account-vault-page-pills">
+          {isCurrent ? (
+            folderMissing ? null : <span className="member-role">Current</span>
+          ) : (
+            <AsyncButton className="vault-switch-chip" disabled={busy} onClick={onSwitch}>
+              Switch here
+            </AsyncButton>
+          )}
+        </span>
+      </header>
+
+      <div className="subhead">Details</div>
+      <dl className="member-profile-about">
+        {details.map((d) => (
+          <DetailRow key={d.key} label={d.label} value={d.value} />
+        ))}
+      </dl>
+
+      <div className="subhead">Actions</div>
+      <ul className="account-vault-actions">
+        {folderMissing && (
+          <ActionRow title="Folder missing" description="This vault's folder is gone from this computer.">
+            {folderMissing}
+          </ActionRow>
+        )}
+        <ActionRow
+          title="Turn on sync"
+          description={
+            signedIn
+              ? "Keep this vault on your account, use it on your other computers and share it with your team. Your notes stay in this folder."
+              : "Sign in first, then this vault goes on your account. Your notes stay in this folder."
+          }
+        >
+          <AsyncButton className="vault-switch-chip" disabled={busy || turningOnSync || !!folderMissing} onClick={onTurnOnSync}>
+            {turningOnSync ? "Turning on…" : signedIn ? "Turn on" : "Sign in"}
+          </AsyncButton>
+        </ActionRow>
+        <ActionRow title={openFolderLabel} description="See this vault's notes and files in their folder.">
+          <AsyncButton className="ghost-pill sm" disabled={busy || !!folderMissing} onClick={onOpenFolder}>
+            Open
+          </AsyncButton>
+        </ActionRow>
+        {ordered.map((a) => (
+          <ActionRow key={a.key} title={a.label} description={a.title ?? ""} danger={a.danger}>
+            <AsyncButton
+              className={a.danger ? "link-btn danger" : "ghost-pill sm"}
+              disabled={busy}
+              onClick={async () => { await a.onSelect(); }}
+            >
+              {pageButtonLabel(a)}
             </AsyncButton>
           </ActionRow>
         ))}
@@ -156,6 +268,19 @@ function DetailRow({ label, value }: { label: string; value: string }) {
       <dd title={value}>{value}</dd>
     </>
   );
+}
+
+/** The row already names the action; its button says it in one word. */
+const PAGE_BUTTON: Record<string, string> = {
+  remove: "Remove",
+  reset: "Reset",
+  leave: "Leave",
+  transfer: "Transfer",
+  unsync: "Stop syncing",
+  delete: "Delete",
+};
+export function pageButtonLabel(a: { key: string; label: string }): string {
+  return PAGE_BUTTON[a.key] ?? a.label;
 }
 
 function ActionRow({

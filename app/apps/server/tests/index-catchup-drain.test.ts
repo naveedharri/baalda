@@ -9,7 +9,6 @@ import { pool } from "../src/db/pool.js";
 import { makeVkCheck } from "../src/crypto/vk-check.js";
 import { VaultKeyCache, vaultKeyCache } from "../src/crypto/key-cache.js";
 import { backfillVault, catchUpIndex } from "../src/crypto/backfill.js";
-import { backfillIndex } from "../src/index/indexer.js";
 import { resetDb } from "./helpers/db.js";
 import { seedNote, seedOrg, seedVault } from "./helpers/seed.js";
 
@@ -112,7 +111,22 @@ describe("keyed index catch-up drain", () => {
         seen.push(sql);
         return pool.query(sql, params as unknown[]);
       },
-      connect: () => pool.connect(),
+      // Reads on a connection of their own are counted too (the daily read runs on one).
+      connect: async () => {
+        const c = await pool.connect();
+        return new Proxy(c, {
+          get(t, p) {
+            if (p === "query") {
+              return (sql: string | { text: string }, params?: unknown[]) => {
+                seen.push(typeof sql === "string" ? sql : sql.text);
+                return t.query(sql as string, params as unknown[]);
+              };
+            }
+            const v = (t as unknown as Record<string | symbol, unknown>)[p];
+            return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+          },
+        });
+      },
     } as unknown as typeof pool;
     // The ORIGINAL cache instance: a fresh module would start with an empty one
     // and answer no_key before ever reaching the reconciliation.
@@ -127,12 +141,4 @@ describe("keyed index catch-up drain", () => {
     expect(seen.filter((s) => /max\(u\.created_at\)/.test(s)).length).toBe(0);
   });
 
-  it("the boot backfill does not re-defer notes already queued (was 20k upserts per restart)", async () => {
-    const { vaultId } = await keyedVaultWithQueue(5);
-    const snap = () => pool.query("SELECT doc_id, queued_at::text AS q FROM index_pending ORDER BY doc_id");
-    const before = await snap();
-    expect(await backfillIndex(pool)).toBe(0);
-    expect((await snap()).rows).toEqual(before.rows);
-    expect(await pendingCount(vaultId)).toBe(5);
-  });
 });

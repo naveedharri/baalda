@@ -71,10 +71,12 @@ vault holds the search index and sync state; you can delete it and Baalda rebuil
 ## What does the server store? Can Baalda read my notes?
 The server stores the sync history as binary change records, not `.md` files, and each device
 rebuilds its own files from that. Be honest here: note text, search and history are encrypted at
-rest (AES-256, one key per vault, held only on members' devices), but the running server uses the
-key in memory, which is how server-side search, public links and the MCP endpoint work. So it is
-not end-to-end encrypted. File and attachment contents and file and folder names are not
-encrypted. Baalda keeps no recovery copy of a vault key. If you want full control, self-host.
+rest (AES-256, one key per vault). The server keeps each vault's key, locked under a master key
+that is kept apart from the database, so a copy of the database or a backup alone shows no note
+text, and nobody gets locked out of their own notes. The running server uses the key, which is how
+server-side search, public links and the MCP endpoint work. So it is not end-to-end encrypted, and
+someone holding both the database and the server's settings could read notes. File and attachment
+contents and file and folder names are not encrypted. If you want full control, self-host.
 
 ## Can I use it with my Obsidian vault?
 Yes. Open the folder. Markdown, folders, `[[wikilinks]]` and `#tags` carry over. Obsidian
@@ -187,6 +189,9 @@ service, or your own?" — and you enter your URL there; it is checked before it
 Later you can change it in Account settings → Connection. To save your team the typing,
 send them `https://<your-server>/open/connect`: clicking it opens Baalda and asks them to
 confirm connecting to your server. Self-hosted servers have no plan limits.
+Secrets (the signing secret, database address, mail and storage keys) can come from files, as
+Docker, Compose and Kubernetes secrets do (`JWT_SECRET_FILE` and so on), and sign-up can be limited
+to your own email domains (`SIGNUP_EMAIL_DOMAINS`).
 Keep the server updated: the app updates itself, and when it needs something your server does not
 offer yet it shows a notice at the bottom of the sidebar until you update the server (redeploy the
 Railway project, or pull the latest code and rebuild the Docker image).

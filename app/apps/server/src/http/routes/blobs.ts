@@ -21,7 +21,7 @@ import { getSession } from "../session.js";
 import { relAssetPath } from "../../render/note-html.js";
 import { config } from "../../config.js";
 import { pgText } from "../../db/text.js";
-import { embed } from "../../index/embedder.js";
+import { NO_VECTOR } from "../../index/embedder.js";
 import { searchTokenSet, sealedTokenSet } from "../../index/search-tokens.js";
 import { ByteBudget } from "../../blobs/admission.js";
 import {
@@ -1997,7 +1997,7 @@ blobRoutes.put("/vaults/:vaultId/blobs/:blobId/text", async (c) => {
   if (!vkr.ok) return vkr.response;
   const textCrypto = docCryptoOf(vaultId, vkr);
   if (textCrypto) {
-    const vector = embed(stored);
+    const vector = NO_VECTOR as number[];
     const tokens = sealedTokenSet(stored) ?? null;
     await pool.query(
       `INSERT INTO blob_text (blob_id, vault_id, doc_id, chars, content, source, updated_at, search_enc, search_score_enc)
@@ -2036,7 +2036,7 @@ blobRoutes.put("/vaults/:vaultId/blobs/:blobId/text", async (c) => {
            source = EXCLUDED.source,
            updated_at = now(),
            search_tokens = EXCLUDED.search_tokens`,
-    [row.id, vaultId, row.doc_id, chars, stored, JSON.stringify(embed(stored)), source, searchTokenSet(stored)],
+    [row.id, vaultId, row.doc_id, chars, stored, JSON.stringify(NO_VECTOR), source, searchTokenSet(stored)],
   );
 
   return c.body(null, 204);

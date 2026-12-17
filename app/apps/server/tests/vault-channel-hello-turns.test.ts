@@ -6,7 +6,7 @@ import { InMemoryPubSub } from "../src/sync/pubsub.js";
 import { Admission } from "../src/http/admission.js";
 
 /**
- * Only so many hellos are answered at once (2026-12 load test): the rest wait
+ * Only so many hellos are answered at once: the rest wait
  * with their socket paused, and their 30 s hello clock starts only once it is
  * their turn.
  */

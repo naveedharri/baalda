@@ -180,9 +180,18 @@ pub fn write_note_cas(
         .ok_or_else(|| AppError::new("invalid file name"))?;
     let tmp = temp_sibling(parent, file_name);
 
-    std::fs::write(&tmp, content.as_bytes()).map_err(io_ctx("write the note", &abs))?;
+    // A failed write or rename takes its temp file with it: the vault folder is
+    // the user's, and on Windows a note another program holds open refuses the
+    // rename, which left one hidden temp file beside it per attempt.
+    if let Err(e) = std::fs::write(&tmp, content.as_bytes()) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(io_ctx("write the note", &abs)(e));
+    }
     // rename is atomic on the same filesystem.
-    std::fs::rename(&tmp, &abs).map_err(io_ctx("save the note", &abs))?;
+    if let Err(e) = std::fs::rename(&tmp, &abs) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(io_ctx("save the note", &abs)(e));
+    }
     Ok(WriteNoteOutcome::Written)
 }
 
@@ -1068,6 +1077,29 @@ mod tests {
             .filter(|n| n.ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
+    }
+
+    /// A save the OS refuses (on Windows, another program holding the note
+    /// open) leaves no temp file behind in the user's folder.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_refused_save_leaves_no_temp_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_note(tmp.path(), "a/n.md", "before").unwrap();
+        let file = tmp.path().join("a/n.md");
+        let lock = |flag: &str| {
+            assert!(std::process::Command::new("chflags").arg(flag).arg(&file).status().unwrap().success());
+        };
+        lock("uchg");
+        let res = write_note(tmp.path(), "a/n.md", "after");
+        lock("nouchg");
+        assert!(res.is_err());
+        let names: Vec<String> = std::fs::read_dir(tmp.path().join("a"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["n.md".to_string()]);
+        assert_eq!(read_note(tmp.path(), "a/n.md").unwrap(), "before");
     }
 
     #[test]

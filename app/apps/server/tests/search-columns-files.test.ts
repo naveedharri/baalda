@@ -7,7 +7,7 @@ import { embed } from "../src/index/embedder.js";
 import { searchTokenSet } from "../src/index/search-tokens.js";
 import { fileWords, noteWords, queryWords, ruleScore, tokenWords } from "./helpers/search-rule.js";
 import { openBlobScoreRow, openBlobTextRow, sealBlobScoreRow, sealBlobTextRow } from "../src/index/sealed-index.js";
-import { buildSearchColumns, refreshSearchColumns, setColumnSegDocsForTests } from "../src/index/search-columns.js";
+import { buildSearchColumns, refreshSearchColumns, setColumnSegDocsForTests, setColumnSegTermsForTests } from "../src/index/search-columns.js";
 import { makeVkCheck } from "../src/crypto/vk-check.js";
 import { vaultKeyCache } from "../src/crypto/key-cache.js";
 import type { DocCrypto } from "../src/crypto/doc-crypto.js";
@@ -55,6 +55,7 @@ describe("file search through the column index", () => {
     vi.unstubAllEnvs();
     vaultKeyCache.clear();
     setColumnSegDocsForTests(null);
+    setColumnSegTermsForTests(null);
   });
   afterAll(async () => {
     await pool.end();
@@ -176,6 +177,42 @@ describe("file search through the column index", () => {
     expect(await left()).toBe(300 - gone.length);
     await check(made.flatMap((m) => (m.fileId ? [m.fileId] : [])), "after delete");
   }, 120_000);
+
+  it("closes a segment on its word budget, keeps results equal, and does not rebuild for the build's own segments", async () => {
+    // Entries per segment are not the limit here: words are.
+    setColumnSegDocsForTests(null);
+    setColumnSegTermsForTests(60);
+    const r = rng(77);
+    const made: Array<{ blobId: string; fileId: string | null }> = [];
+    for (let i = 0; i < 320; i++) {
+      // Long texts: shared words plus words of their own, as a long PDF has.
+      const own = Array.from({ length: 6 + Math.floor(r() * 20) }, (_, j) => `w${i}x${j}`);
+      const shared = Array.from({ length: 4 + Math.floor(r() * 8) }, () => WORDS[Math.floor(r() * WORDS.length)]);
+      made.push(await addFile(r, i, [...shared, ...own].join(" ")));
+    }
+    const fileIds = made.flatMap((m) => (m.fileId ? [m.fileId] : []));
+    const segs = await buildSearchColumns(crypto, pool, "file");
+    expect(segs).toBeGreaterThanOrEqual(96);
+    await check(fileIds, "word budget");
+
+    // Nothing changed: the build's own segments are no reason to rebuild.
+    expect(await refreshSearchColumns(crypto, pool, { kind: "file" })).toBe("fresh");
+
+    // An add-on of long texts splits on the same budget and stays equal.
+    for (let i = 0; i < 12; i++) {
+      const own = Array.from({ length: 30 }, (_, j) => `n${i}y${j}`);
+      const m = await addFile(r, 3000 + i, ["plan", ...own].join(" "));
+      made.push(m);
+      if (m.fileId) fileIds.push(m.fileId);
+    }
+    expect(await refreshSearchColumns(crypto, pool, { kind: "file", force: true })).toBe("delta");
+    const { rows } = await pool.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM search_col_segments WHERE vault_id = $1 AND kind = 'file' AND seg_no >= $2",
+      [vaultId, segs],
+    );
+    expect(rows[0].n).toBeGreaterThan(1);
+    await check(fileIds, "word budget add-on");
+  }, 300_000);
 
   it("finds files past the old 2,000-file window", async () => {
     setColumnSegDocsForTests(null);

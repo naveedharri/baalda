@@ -1,15 +1,45 @@
 # Vault keys
 
-Vault keys are encryption at rest with keys held by the client. Each vault has a random 32-byte key that
-only its members' devices keep (in the OS keychain). The server stores ciphertext for vault content and
-never writes the key to disk. Devices send the key with each request or connection. The server uses it in
-memory to run sync, search, version history, MCP and public links, then discards it.
+Vault keys are encryption at rest. Each vault has a random 32-byte key; vault content is stored sealed under
+it. Since 2026-12-12 the **server holds the vault keys itself** (see [Server-held keys](#server-held-keys)):
+each vault key is protected by one master key kept in the server's settings, never in the database.
+Nobody waits for a teammate's computer to share a key,
+approves a computer or saves a 24-word key, and AI tools connect without the desktop app.
 
-**This is not end-to-end encryption.** A running server process sees plaintext and keys while it works, so
-a deliberately modified server build could capture them. What vault keys protect against is access to the
-database, its backups and admin tools alone: those contain only ciphertext for the columns listed below.
+**This is not end-to-end encryption.** A running server process sees plaintext and keys while it works.
+What vault keys protect against is access to the database and its backups alone: note content there is
+encrypted, and the keys cannot be opened without the master key, which is not in the database. Someone who holds both the database and the server's settings can read
+everything.
 
 The feature is **off by default**. With it off, the server behaves exactly as it did before.
+
+## Server-held keys
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `VAULT_MASTER_KEY` | generated | Base64 of 32 random bytes (`openssl rand -base64 32`). Protects every vault key. **Set it yourself and keep a copy offline**: without it every encrypted note, backups included, is unreadable. Unset, a server with no encrypted vaults yet generates one into its database, which is weaker; a server that already has encrypted vaults refuses to start without it. |
+| `VAULT_MASTER_KEY_FILE` | unset | A file holding the key instead (a mounted secret). |
+| `VAULT_MASTER_KEY_PREVIOUS` | unset | To change the key: set the new one and name the old one(s) here (comma-separated); remove them only after a start that logged nothing left to move. The server refuses to start with a key it does not recognise. |
+| `CLIENT_HELD_VAULT_KEYS` | on | Leave unset. `off` ends the older apps' key steps at once and cannot be undone. |
+
+**Order for an existing server.** (1) Set `VAULT_MASTER_KEY` and save a copy offline BEFORE the first start
+of this version. (2) Start it: the server picks up each vault's key as apps, tokens and links use it.
+(3) If `KEY_RECOVERY_PUBLIC_KEY` is set, run `tsx scripts/key-recovery.ts import-all <server-url>
+<private-key-file> --dry-run`, then without `--dry-run`, for vaults nobody opens. (4) The server logs once
+when it holds every key; from then on older apps simply sync.
+
+**Older apps** keep working throughout: until the server holds every key they keep their old key steps,
+and after that they simply sync. New vaults, and vaults never encrypted, are encrypted by the server.
+
+**MCP, agents and public links** work with no app open.
+
+**New sign-ins.** A sign-in made while the account is already signed in elsewhere asks the person's other
+computers in a short notice and sends one email. "Sign it out" ends that sign-in at once; Account Settings →
+Profile → Your computers lists every sign-in. It never blocks or slows a sign-in. A sign-in nobody has
+confirmed yet cannot sign out the older ones; "Forgot password" still signs everyone out.
+
+The sections below describe the client-held design that came before; it stays in place for vaults the
+server holds no copy of yet, and is removed in a later release.
 
 ## Enabling it on a self-hosted server
 

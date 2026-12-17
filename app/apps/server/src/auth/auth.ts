@@ -23,6 +23,7 @@ import { isAgent } from "../agents/identity.js";
 import { isValidVaultIcon } from "./vault-icon.js";
 import { isValidProfileImage } from "./profile-image.js";
 import { cleanName, isValidName } from "./names.js";
+import { EMAIL_DOMAIN_NOT_ALLOWED, emailDomainAllowed } from "./signup-domains.js";
 import { microsoftUserFields, type MicrosoftClaims } from "./microsoft-profile.js";
 import { hasExpiryNotice } from "../invitations/expiries.js";
 import { invitationActivityChanged } from "../invitations/sweep.js";
@@ -30,6 +31,7 @@ import { applyAdminStart, applyInvitationAccess, applyNewMemberDefault, invitati
 import { applyInvitationGroups } from "../groups/service.js";
 import { applyInvitationKeys } from "../members/invitation-keys.js";
 import { announceInvitation, announceInvitationGone } from "../sync/user-events.js";
+import { noteSessionCreated } from "../http/routes/computers.js";
 
 /**
  * Better Auth (spec 04 §1/§2).
@@ -325,6 +327,13 @@ export const auth = betterAuth({
             throw new APIError("FORBIDDEN", { message: "agent_account", error: "agent_account" });
           }
         },
+        // Every sign-in is noted; one made while another is live asks the
+        // person's other computers in a notice (http/routes/computers.ts).
+        // Never throws, and the sign-in never waits for it.
+        // Not awaited: a slow database must not slow anyone's sign-in.
+        after: async (session) => {
+          void noteSessionCreated(session as { id: string; userId: string; userAgent?: string | null });
+        },
       },
     },
     // A provider joined to an account whose address was never confirmed: the
@@ -342,6 +351,10 @@ export const auth = betterAuth({
       // must never stop someone signing in.
       create: {
         before: async (user) => {
+          // SIGNUP_EMAIL_DOMAINS (#447): every way an account is made passes here.
+          if (!emailDomainAllowed(user.email, config.signupEmailDomains)) {
+            throw new APIError("FORBIDDEN", { message: EMAIL_DOMAIN_NOT_ALLOWED, error: EMAIL_DOMAIN_NOT_ALLOWED });
+          }
           const image = isValidProfileImage(user.image) ? user.image : null;
           const name = isValidName(user.name) ? user.name : cleanName(user.name);
           if (image === user.image && name === user.name) return;
@@ -350,6 +363,10 @@ export const auth = betterAuth({
       },
       update: {
         before: async (user) => {
+          // An address may not move outside the allowed domains either.
+          if ("email" in user && user.email != null && !emailDomainAllowed(user.email, config.signupEmailDomains)) {
+            throw new APIError("FORBIDDEN", { message: EMAIL_DOMAIN_NOT_ALLOWED, error: EMAIL_DOMAIN_NOT_ALLOWED });
+          }
           if ("image" in user && !isValidProfileImage(user.image)) {
             throw new APIError("BAD_REQUEST", {
               message: "invalid_profile_image",

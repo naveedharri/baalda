@@ -152,7 +152,7 @@ export function VaultIconSettings({
           {/* Not an AsyncButton: its click only opens the file picker, and the
               slow part starts later, in the input's onChange. */}
           <button
-            className={`secondary sm${pending === "upload" ? " is-busy" : ""}`}
+            className={`secondary sm vault-icon-upload${pending === "upload" ? " is-busy" : ""}`}
             disabled={!canEdit || busy}
             aria-busy={pending === "upload" || undefined}
             onClick={() => fileRef.current?.click()}

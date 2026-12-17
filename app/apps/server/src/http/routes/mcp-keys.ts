@@ -21,6 +21,7 @@
 // "(VK)" = the request must carry `X-Baalda-VK`, verified against the vault's
 // check (keyed, or pending). Never logged.
 import { bareHashHex } from "../../mcp/oauth-token-hash.js";
+import { keyVaultSoon, serverKeyingAllowed } from "../../crypto/server-keys.js";
 import { grantPairsSql } from "../../mcp/grant-pairs.js";
 import { Hono, type Context } from "hono";
 import { pool } from "../../db/pool.js";
@@ -276,6 +277,11 @@ export function createMcpKeyRoutes(): Hono {
     const generation = body?.generation;
     if (!vkCheck || typeof generation !== "number" || !Number.isInteger(generation) || generation < 1 || generation > 0xffff) {
       return c.json({ error: "vkCheck and generation are required", code: "invalid_argument" }, 400);
+    }
+    if (serverKeyingAllowed()) {
+      // The server keys vaults itself now (see keys/init).
+      keyVaultSoon(m.vaultId);
+      return c.json({ error: "The server keys this vault itself", code: "server_keys" }, 409);
     }
     // Prove the caller holds the key this check is for.
     const vk = presented(c);

@@ -11,6 +11,7 @@ import type {
 } from "@codemirror/autocomplete";
 import { EditorSelection } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
+import { commentAuthor, commentInsert } from "./comments";
 
 /** Build an `apply` that replaces the trigger with `insert`, caret at `caret`
  *  (offset from the insert start) or selecting [selFrom, selTo). */
@@ -80,6 +81,18 @@ const COMPLETIONS: Completion[] = BLOCKS.map((b) => ({
   type: "keyword",
   apply: applyBlock(b.insert, b.caret, b.selTo),
 }));
+
+// A comment carries the name of whoever adds it, so it is built when chosen.
+BLOCKS.push({ label: "Comment", detail: "%%", keywords: "note remark ask reply", insert: "", caret: 0 });
+COMPLETIONS.push({
+  label: "/Comment",
+  detail: "%%",
+  type: "keyword",
+  apply: (view, c, from, to) => {
+    const { insert, caret } = commentInsert("", commentAuthor());
+    applyBlock(insert, caret)(view, c, from, to);
+  },
+});
 
 /** Completion source: only fires for a `/…` that begins a line. */
 export function slashCompletions(context: CompletionContext): CompletionResult | null {

@@ -201,7 +201,7 @@ function McpSyncCard({ onRequestSignIn }: { onRequestSignIn?: () => void }) {
   const turnOn = () => {
     if (authStatus === "signed-in") void useStore.getState().turnOnSyncNow();
     else if (onRequestSignIn) {
-      requestTurnOnSyncAfterAuth(true);
+      requestTurnOnSyncAfterAuth(true, useStore.getState().vault?.path);
       onRequestSignIn();
     }
   };

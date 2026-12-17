@@ -84,6 +84,8 @@ const TABLES = [
   "oauth_grant_consumed",
   "oauth_grant_carry",
   "server_secret_fingerprints",
+  "vault_server_keys",
+  "sign_ins",
   '"user"',
 ];
 

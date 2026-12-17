@@ -61,6 +61,7 @@ vi.mock("../sync/registry", () => ({
 
 import type { NoteLastEdited, SessionInfo } from "../api";
 import { SyncManager } from "../sync/docSession";
+import { api } from "../auth/authManager";
 import { vaultScopes } from "../sync/vaultScope";
 
 const AT = "2026-08-11T10:00:00.000Z";
@@ -81,6 +82,9 @@ async function enabled(orgId = "org-a"): Promise<SyncManager> {
 
 beforeEach(() => {
   vi.useRealTimers();
+  // No server in tests: refreshSyncRules would otherwise send a real
+  // GET /api/orgs/:orgId/sync-rules through fetch (to localhost:3010 when one runs).
+  vi.spyOn(api, "getSyncRules").mockRejectedValue(Object.assign(new Error("no server in tests"), { status: 404 }));
   fakeRegistry.reconcile.mockClear().mockImplementation(async () => ({ seeded: false }));
   fakeRegistry.mappedNotes.mockReturnValue([]);
   vaultScopes.end();

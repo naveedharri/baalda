@@ -4,10 +4,8 @@ import { inc } from "../metrics/sync-metrics.js";
 
 /**
  * A bound on the requests that can each hold a lot of memory and database
- * time at once: vault listings, access checks and MCP calls (2026-12 load test
- * at ten times production). Before it, a slow database let them pile up
- * without limit, each holding its own rows and id sets, until the server ran
- * out of memory and restarted for everyone.
+ * time at once: vault listings, access checks and MCP calls, so they cannot
+ * pile up without limit, each holding its own rows and id sets.
  *
  * Up to {@link HEAVY_SLOTS} run at once. Others wait their turn, in order, for
  * up to {@link HEAVY_WAIT_MS} (a vault listing) or {@link HEAVY_SHORT_WAIT_MS}
@@ -19,14 +17,10 @@ import { inc } from "../metrics/sync-metrics.js";
  * listing failing changes nothing on disk, and its next pull asks again.
  * Light requests (sign-in, keys, sync tokens, health) never wait here.
  *
- * The line is long on purpose (2026-12-10, every member of every vault of a
- * production copy syncing 512 at a time): with 400 places and 20 s, about 40%
- * of the listings were turned away where production's code only slowed down,
- * and a desktop whose FIRST sync is refused (0.1.120 and older) stays off until
- * it is restarted. With 5,000 places and 90 s (under the desktop's 120 s
- * listing limit) nothing was refused, the run took 73 s instead of 126 s, and
- * peak memory stayed below production's: only the 24 running requests hold
- * rows and id sets.
+ * The line is long on purpose: a desktop whose FIRST sync is refused (0.1.120
+ * and older) stays off until it is restarted, so a busy moment should slow a
+ * listing down, not turn it away. The wait stays under the desktop's 120 s
+ * listing limit. Only the running requests hold rows and id sets.
  */
 export const HEAVY_SLOTS = 24;
 export const HEAVY_QUEUE_MAX = 5_000;
@@ -72,8 +66,7 @@ export class Admission {
   /**
    * Requests that asked for a shorter wait than the line's own (access checks,
    * MCP calls). They are served ahead of the listings: behind a line longer
-   * than their wait every one of them waited it out and was refused, while
-   * production's code, with no line at all, answered them (slowly). They are
+   * than their wait every one of them waited it out and was refused. They are
    * few, and each still takes one of the same slots, so memory is unchanged.
    */
   private readonly waitingShort: Waiter[] = [];

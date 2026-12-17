@@ -35,6 +35,32 @@ import { ackSvFromServerUpdate } from "./ackedSv";
 
 /** Default resident-doc cap (spec 05 §10; override via opts). */
 export const HOT_DOC_CAP = 100;
+/**
+ * A doc whose next server update arrives this soon after its last cold apply
+ * is being typed in by a teammate: its cold bridge is kept resident instead of
+ * being torn down. Every cold apply opens a bridge (reads the CRDT store and the
+ * file), writes, persists and destroys it, and a teammate typing in a note this
+ * device has closed sent one such cycle per frame, about three a second, on
+ * every other member's computer.
+ */
+export const STREAM_WINDOW_MS = 2_000;
+/** A doc kept resident that way is let go this long after its last update. */
+export const STREAM_IDLE_MS = 5_000;
+/**
+ * While the updates keep coming, its file is written at least this often: a
+ * resident's write waits for a pause (the egest debounce restarts on every
+ * update), and the cold path it replaces wrote every update at once.
+ */
+export const STREAM_MAX_LAG_MS = 1_000;
+/**
+ * A teammate's change this computer could not write into the note's file (on
+ * Windows, another program holding the file open): written again after these
+ * waits, doubling up to the max, at most `LAG_RETRY_TRIES` times. The next
+ * change to the note, or opening it, writes it too.
+ */
+export const LAG_RETRY_BASE_MS = 2_000;
+export const LAG_RETRY_MAX_MS = 5 * 60_000;
+export const LAG_RETRY_TRIES = 12;
 const RECENT_CAP = 64;
 /** How long state-vector writes are coalesced before hitting SQLite. */
 const SV_FLUSH_MS = 1_000;
@@ -201,6 +227,20 @@ export class VaultDocStore implements DocUpdateSink {
   /** In-flight {@link promote} calls, keyed by doc_id — one writer per doc.
    *  Self-clearing like `coldChains`, and read only by `promote` itself. */
   private readonly promoting = new Map<string, Promise<NoteBridge>>();
+  /** When each doc's last cold apply ended (only recent ones are kept). */
+  private readonly lastColdAt = new Map<string, number>();
+  /** Docs kept resident because updates kept coming: their idle timers. */
+  private readonly streamIdle = new Map<string, ReturnType<typeof setTimeout>>();
+  /** When each kept doc's file was last written on purpose (see STREAM_MAX_LAG_MS). */
+  private readonly streamFlushedAt = new Map<string, number>();
+  /**
+   * Docs whose last background write the OS refused: the paths a save warning
+   * was shown for, tries so far and the next try (see `LAG_RETRY_BASE_MS`).
+   */
+  private readonly lagging = new Map<
+    string,
+    { paths: Set<string>; tries: number; timer: ReturnType<typeof setTimeout> | null }
+  >();
 
   /** Updates for docs the registry could not resolve yet, oldest first. Never
    *  written anywhere until the doc_id maps to a path — see `settleParked`. */
@@ -366,9 +406,55 @@ export class VaultDocStore implements DocUpdateSink {
       entry.bridge.applyRemote(update);
       entry.touch = ++this.touchSeq;
       this.rememberSv(docId, Y.encodeStateVector(entry.bridge.doc));
+      if (this.streamIdle.has(docId)) {
+        this.armStreamIdle(docId, entry.bridge);
+        const now = this.now();
+        if (now - (this.streamFlushedAt.get(docId) ?? 0) >= STREAM_MAX_LAG_MS) {
+          this.streamFlushedAt.set(docId, now);
+          void entry.bridge.flushEgest().catch(() => {});
+        }
+      }
       return;
     }
     await this.enqueueCold(docId, update);
+  }
+
+  /** (Re)start the idle timer of a doc kept resident for a stream of updates. */
+  private armStreamIdle(docId: string, bridge: NoteBridge): void {
+    const prev = this.streamIdle.get(docId);
+    if (prev !== undefined) this.clearT(prev);
+    const timer = this.setT(() => {
+      if (this.streamIdle.get(docId) !== timer) return;
+      this.streamIdle.delete(docId);
+      const entry = this.hot.get(docId);
+      // Gone already (released, dropped, evicted, swapped), or taken over by a
+      // promote that pinned it: nothing to let go here.
+      if (!entry || entry.bridge !== bridge || entry.pinned || this.destroyed) return;
+      void this.demote(docId);
+    }, STREAM_IDLE_MS);
+    this.streamIdle.set(docId, timer);
+  }
+
+  /**
+   * The doc is no longer (or not only) a kept stream: something took it over
+   * (a promote: an upload, a local change) or it left the hot tier. Its idle
+   * timer must never let go of a bridge someone else now holds.
+   */
+  private forgetStream(docId: string): void {
+    const t = this.streamIdle.get(docId);
+    if (t !== undefined) this.clearT(t);
+    this.streamIdle.delete(docId);
+    this.streamFlushedAt.delete(docId);
+  }
+
+  /** True while a cold apply for this doc ended within {@link STREAM_WINDOW_MS}. */
+  private streaming(docId: string): boolean {
+    const at = this.lastColdAt.get(docId);
+    const now = this.now();
+    if (this.lastColdAt.size > 256) {
+      for (const [id, t] of this.lastColdAt) if (now - t > STREAM_WINDOW_MS) this.lastColdAt.delete(id);
+    }
+    return at !== undefined && now - at <= STREAM_WINDOW_MS;
   }
 
   /**
@@ -390,6 +476,7 @@ export class VaultDocStore implements DocUpdateSink {
     await this.coldChains.get(docId)?.catch(() => {});
     const entry = this.hot.get(docId);
     if (entry) {
+      this.forgetStream(docId);
       this.hot.delete(docId);
       const i = this.recent.indexOf(docId);
       if (i !== -1) this.recent.splice(i, 1);
@@ -414,6 +501,7 @@ export class VaultDocStore implements DocUpdateSink {
     const entry = this.hot.get(docId);
     // A pinned bridge carries an upload's provider: never pulled from under it.
     if (!entry || entry.pinned) return false;
+    this.forgetStream(docId);
     this.hot.delete(docId);
     const i = this.recent.indexOf(docId);
     if (i !== -1) this.recent.splice(i, 1);
@@ -469,15 +557,138 @@ export class VaultDocStore implements DocUpdateSink {
     }
   }
 
+  /**
+   * A doc whose file was held up (a teammate's move this computer could not
+   * carry out at once, the file being held open elsewhere): updates that came
+   * meanwhile may have failed to reach the file. On the doc's cold chain, write
+   * its text at the path the registry gives now, but only into a file that still
+   * holds exactly what this computer last wrote there (its disk base: merely
+   * behind, nobody edited it). Anything else is left for the watcher.
+   */
+  catchUp(docId: string): Promise<void> {
+    const prev = this.coldChains.get(docId) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(() => this.coldCatchUp(docId));
+    const chain: Promise<void> = run.finally(() => {
+      if (this.coldChains.get(docId) === chain) this.coldChains.delete(docId);
+    });
+    this.coldChains.set(docId, chain);
+    return chain;
+  }
+
+  private async coldCatchUp(docId: string): Promise<void> {
+    // A resident being opened for it owns the file once it lands.
+    const opening = this.promoting.get(docId);
+    if (opening) await opening.catch(() => {});
+    // Resident: that bridge owns the file and retries its own failed writes.
+    if (this.destroyed || docId === this.suppressed || this.hot.has(docId) || this.dropped.has(docId)) {
+      this.forgetLag(docId);
+      return;
+    }
+    const path = this.resolvePath(docId);
+    if (!path) {
+      this.forgetLag(docId);
+      return;
+    }
+    // Its updates are held (a folder swap being checked, its removal, its
+    // delete being judged): the path may stop being this note's. Nothing is
+    // written now; asked again later, like a refused write.
+    if (this.holdUpdates?.(docId)) {
+      this.afterColdWrite(docId, path, true);
+      return;
+    }
+    const bridge = await NoteBridge.open(this.io, { docId, path, seedFromFile: false });
+    let failed = false;
+    try {
+      const seen = bridge.diskSeenHash;
+      if (!seen) {
+        this.forgetLag(docId);
+        return;
+      }
+      // The same checks again after the open's wait: a hold or a move that
+      // came meanwhile means later; a resident that appeared owns the file.
+      if (this.hot.has(docId) || docId === this.suppressed || this.dropped.has(docId)) {
+        this.forgetLag(docId);
+        return;
+      }
+      if (this.holdUpdates?.(docId) || this.resolvePath(docId) !== path) failed = true;
+      // Unreadable is still held (another program has it open): asked again.
+      else if ((await this.io.readFile(path).then(() => true, () => false)) === false) failed = true;
+      else {
+        await bridge.writeIfFileIs(seen);
+        failed = bridge.pendingWriteFailures > 0;
+      }
+    } finally {
+      await bridge.whenPersisted();
+      bridge.destroy();
+    }
+    this.afterColdWrite(docId, path, failed);
+  }
+
+  /**
+   * After a background write of `docId` at `path`: one the OS refused is
+   * tried again later (`catchUp`, bounded); one that landed, or that is no
+   * longer needed, clears the save warning it raised.
+   */
+  private afterColdWrite(docId: string, path: string, failed: boolean): void {
+    const lag = this.lagging.get(docId);
+    if (lag?.timer) this.clearT(lag.timer);
+    if (!failed) {
+      if (!lag) return;
+      this.lagging.delete(docId);
+      for (const p of lag.paths) {
+        try {
+          this.io.onWriteRecovered?.(p);
+        } catch (e) {
+          console.warn("[vaultDocStore] onWriteRecovered failed", e);
+        }
+      }
+      return;
+    }
+    const tries = (lag?.tries ?? 0) + 1;
+    if (this.destroyed || tries > LAG_RETRY_TRIES) {
+      this.lagging.delete(docId);
+      return;
+    }
+    const paths = lag?.paths ?? new Set<string>();
+    paths.add(path);
+    const entry = { paths, tries, timer: null as ReturnType<typeof setTimeout> | null };
+    entry.timer = this.setT(
+      () => {
+        entry.timer = null;
+        void this.catchUp(docId).catch((e) => console.warn("[vaultDocStore] write retry failed", e));
+      },
+      Math.min(LAG_RETRY_MAX_MS, LAG_RETRY_BASE_MS * 2 ** (tries - 1)),
+    );
+    this.lagging.set(docId, entry);
+  }
+
+  /**
+   * A bridge outside this store (the editor's, on close) let go of `docId` with
+   * its last write at `path` refused: ask again from here.
+   */
+  writeRefused(docId: string, path: string): void {
+    this.afterColdWrite(docId, path, true);
+  }
+
+  /** Stop retrying a refused background write: something else owns the file now. */
+  private forgetLag(docId: string): void {
+    const lag = this.lagging.get(docId);
+    if (!lag) return;
+    if (lag.timer) this.clearT(lag.timer);
+    this.lagging.delete(docId);
+  }
+
   drop(docId: string): void {
     const entry = this.hot.get(docId);
     if (entry) {
+      this.forgetStream(docId);
       this.hot.delete(docId);
       // Flush any pending write, then tear down — access is gone, so stop syncing.
       void this.retireHeld(docId, entry.bridge);
     }
     this.svCache.delete(docId);
     this.dropped.add(docId);
+    this.forgetLag(docId);
     this.dirtySv.delete(docId);
     this.unpark(docId);
     this.overflowed.delete(docId);
@@ -511,6 +722,7 @@ export class VaultDocStore implements DocUpdateSink {
     const markRecent = opts.markRecent ?? true;
     const existing = this.hot.get(docId);
     if (existing) {
+      this.forgetStream(docId);
       existing.touch = ++this.touchSeq;
       if (opts.pin) existing.pinned = true;
       if (markRecent) this.markRecent(docId);
@@ -555,6 +767,7 @@ export class VaultDocStore implements DocUpdateSink {
     // but the await above is a real window and this is cheap).
     const already = this.hot.get(docId);
     if (already) {
+      this.forgetStream(docId);
       already.touch = ++this.touchSeq;
       if (opts.pin) already.pinned = true;
       if (opts.markRecent ?? true) this.markRecent(docId);
@@ -588,6 +801,7 @@ export class VaultDocStore implements DocUpdateSink {
   async demote(docId: string): Promise<void> {
     const entry = this.hot.get(docId);
     if (!entry) return;
+    this.forgetStream(docId);
     this.hot.delete(docId);
     this.rememberSv(docId, Y.encodeStateVector(entry.bridge.doc));
     await this.retireHeld(docId, entry.bridge);
@@ -627,6 +841,12 @@ export class VaultDocStore implements DocUpdateSink {
     this.parked.clear();
     this.parkedBytes = 0;
     this.overflowed.clear();
+    for (const t of this.streamIdle.values()) this.clearT(t);
+    this.streamIdle.clear();
+    for (const l of this.lagging.values()) if (l.timer) this.clearT(l.timer);
+    this.lagging.clear();
+    this.streamFlushedAt.clear();
+    this.lastColdAt.clear();
     await Promise.all([
       ...entries.map((e) => this.retire(e.bridge)),
       ...cold.map((c) => c.catch(() => {})),
@@ -847,7 +1067,11 @@ export class VaultDocStore implements DocUpdateSink {
     this.dropped.delete(docId);
     // Transient bridge: hydrate from local CRDT, apply the delta, write, persist,
     // evict. seedFromFile:false — the server feed is the source for background docs.
+    // A doc whose updates keep coming keeps it resident instead (`STREAM_WINDOW_MS`).
+    const keepResident = this.streaming(docId);
     const bridge = await NoteBridge.open(this.io, { docId, path, seedFromFile: false });
+    let kept = false;
+    let writeFailed = false;
     try {
       // Whether this doc held ANY local CRDT ops before the remote state landed.
       // Only a doc that had none — the empty placeholder a fresh join
@@ -896,14 +1120,46 @@ export class VaultDocStore implements DocUpdateSink {
       // signal exists for, and the only one where "the server's state is all
       // there is" holds by construction.
       if (!merged && !hadLocalState) this.onConverged?.(docId);
-    } finally {
-      // The ops this bridge just applied must reach the local CRDT store before
-      // it goes away: the file already holds their text (`flushEgest` above), so
-      // dropping them here would leave the store behind its own file — the exact
-      // gap the next cold apply re-inserts from, and doubles.
       await bridge.whenPersisted();
-      bridge.destroy();
+      // Kept only as an ordinary resident would be: settled and persisted, and
+      // only while nothing else owns the doc (the open note, a resident or a
+      // promote that appeared meanwhile, a swap hold, teardown). From here the
+      // hot branch of `applyUpdate` takes its updates, `release`/`drop`/
+      // `releaseWithoutWrite` and the LRU cap treat it like any resident, and
+      // `armStreamIdle` lets it go once the updates stop.
+      if (
+        keepResident &&
+        !this.destroyed &&
+        docId !== this.suppressed &&
+        !this.hot.has(docId) &&
+        !this.promoting.has(docId) &&
+        !this.holdUpdates?.(docId) &&
+        this.resolvePath(docId) === path
+      ) {
+        this.hot.set(docId, { path, bridge, touch: ++this.touchSeq, pinned: false });
+        kept = true;
+        this.streamFlushedAt.set(docId, this.now());
+        this.armStreamIdle(docId, bridge);
+        this.evictIfNeeded();
+      }
+    } finally {
+      this.lastColdAt.set(docId, this.now());
+      if (!kept) {
+        // The ops this bridge just applied must reach the local CRDT store before
+        // it goes away: the file already holds their text (`flushEgest` above), so
+        // dropping them here would leave the store behind its own file — the exact
+        // gap the next cold apply re-inserts from, and doubles.
+        await bridge.whenPersisted();
+        writeFailed = bridge.pendingWriteFailures > 0;
+        bridge.destroy();
+      }
     }
+    // A write the OS refused (on Windows, the file held open elsewhere) went
+    // with this bridge's own retry: asked again from here. A resident retries
+    // its own. A doc still behind from an earlier refusal is checked once more.
+    if (kept) this.forgetLag(docId);
+    else if (writeFailed) this.afterColdWrite(docId, path, true);
+    else if (this.lagging.has(docId)) void this.catchUp(docId).catch(() => {});
   }
 
   private evictIfNeeded(): void {
@@ -919,6 +1175,7 @@ export class VaultDocStore implements DocUpdateSink {
       }
       if (lruId == null) break;
       const e = this.hot.get(lruId)!;
+      this.forgetStream(lruId);
       this.hot.delete(lruId);
       // Keep the svCache entry so the manifest stays cheap after eviction.
       void this.retireHeld(lruId, e.bridge);
@@ -951,6 +1208,9 @@ export class VaultDocStore implements DocUpdateSink {
       console.error("[vaultDocStore] flush on retire failed", e);
     }
     await bridge.whenPersisted();
+    // Its own retry goes with it: a refused final write is asked again from here.
+    const failed = bridge.pendingWriteFailures > 0;
     bridge.destroy();
+    if (failed) this.afterColdWrite(bridge.docId, bridge.path, true);
   }
 }
