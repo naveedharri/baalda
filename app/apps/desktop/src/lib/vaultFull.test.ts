@@ -152,6 +152,16 @@ describe("held-back notes go again when there is room", () => {
     expect(heldNotesRetryKey("p", 990, 1000, 500, k)).not.toBeNull();
   });
 
+  it("a paid upgrade sends them too: the Upgrade window's success and the checkout hand-back", async () => {
+    const fs = await import("node:fs");
+    const dialog = fs.readFileSync(new URL("../components/UpgradeDialog.tsx", import.meta.url), "utf8");
+    expect(dialog).toMatch(/if \(phase === "success"\) syncManager\.retryNoteLimitHolds\(\)/);
+    const store = fs.readFileSync(new URL("../store.ts", import.meta.url), "utf8");
+    const link = store.indexOf("handleBillingLink: async");
+    expect(link).toBeGreaterThan(0);
+    expect(store.slice(link, link + 1500)).toContain("syncManager.retryNoteLimitHolds()");
+  });
+
   it("the card asks through that guard, never straight away", async () => {
     const fs = await import("node:fs");
     const src = fs.readFileSync(new URL("../components/VaultFullCard.tsx", import.meta.url), "utf8");

@@ -175,6 +175,25 @@ it("another vault opening closes the pop-up with nothing written there", async (
   expect(disk.files).toEqual([]);
 });
 
+for (const before of [null, "/old"]) {
+  it(`in the real order (${before ?? "no vault"}, then a new vault, then the pop-up) it stays and its way writes there`, async () => {
+    set({ vault: before ? vault(before) : null });
+    await render(StartScreen);
+    await change({ vault: vault("/new"), tree: empty });
+    await change({ startChoice: true });
+    await settle();
+    expect(useStore.getState().startChoice).toBe(true);
+    expect($(".st-card")).not.toBeNull();
+    await click(all(".st-way")[1]);
+    await settle();
+    await click(all(".st-tpl")[1]);
+    await click($(".st-next"));
+    await settle();
+    expect(disk.files.length).toBeGreaterThan(0);
+    expect(useStore.getState().startChoice).toBe(false);
+  });
+}
+
 it("the same vault signalled again (its open event) keeps the pop-up", async () => {
   await render(StartScreen);
   await change({ startChoice: true });
