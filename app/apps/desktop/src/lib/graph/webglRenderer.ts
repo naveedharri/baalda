@@ -30,7 +30,9 @@ export interface RenderNode {
 
 // Halo extent, in multiples of the node's own radius. The glow pass expands the
 // instanced quad by this much; the core pass draws at 1.0.
-const HALO = 3.2;
+const HALO = 5;
+// The hubs' shine reaches this many radii: a soft light close to the dot.
+const SHINE_HALO = 3.4;
 
 // ---------------------------------------------------------------------------
 // Backdrop: a radial gradient matching `.graph-canvas-wrap` in graph.css, drawn
@@ -77,10 +79,10 @@ void main() {
       vec3 nrm = vec3(q.x, -q.y, sqrt(max(0.0, 1.0 - r * r)));
       float lambert = max(0.0, dot(nrm, normalize(vec3(-0.45, 0.5, 0.75))));
       vec3 warm = vec3(1.0, 0.973, 0.925);
-      vec3 body = C_CORE + warm * (0.035 + 0.075 * lambert);
+      vec3 body = C_CORE + warm * (0.004 + 0.016 * lambert);
       // Hairline rim, so the edge of the globe stays crisp against the void.
       float rim = smoothstep(1.0 - 3.0 * px, 1.0 - px, r) * (1.0 - smoothstep(1.0 - px, 1.0, r));
-      body += warm * 0.09 * rim;
+      body += warm * 0.06 * rim;
       c = mix(c, body, inside * uSphere.w);
     }
   }
@@ -172,40 +174,9 @@ void main() {
   float d2 = dot(vLocal, vLocal);
   if (d2 > 1.0) discard;
 
-  // Hemisphere normal at this pixel.
-  float z = sqrt(max(0.0, 1.0 - d2));
-  vec3 n = vec3(vLocal, z);
-
-  // Deliberately NO surface pattern. Banding and mottling were tried — they made
-  // the nodes read as little planets, and that is a different product: the eye
-  // starts inspecting individual nodes instead of reading the shape of the
-  // graph. The volume comes from lighting alone.
-
-  // Lambert, lifted by an ambient floor so the unlit limb stays coloured rather
-  // than going black — a fully dark terminator reads as a hole, not a shadow.
-  float diff = max(0.0, dot(n, LIGHT));
-  // Redesign: matte and calm. A hint of volume, no gloss, no breathing.
-  float shade = 0.9 + 0.12 * diff;
-
-  // Narrow soft highlight where the light hits square on: the cue that says
-  // "sphere" rather than "gradient". It breathes very slightly with the node's
-  // own phase, which is what keeps a settled graph from looking like a print.
-  float spec = 0.0 * vPulse;
-
-  // Rim light on the far limb, which is what separates one node from another
-  // when they overlap in a dense cluster.
-  float rim = 0.0;
-
-  // Hover-dimming is applied by the caller as a multiplier on the fill colour,
-  // and a white specular would ignore it — dimmed nodes would keep a full-bright
-  // glint and stay just as eye-catching as the ones being highlighted, which
-  // defeats the dimming. Tying both additive terms to the fill's own brightness
-  // keeps a dark node's highlight dark. Not physically correct (real specular is
-  // light-coloured, not surface-coloured) but it is the behaviour we want, and it
-  // costs nothing versus threading a per-instance dim attribute through a buffer
-  // that can hold 50k nodes.
-  float intensity = max(vColor.r, max(vColor.g, vColor.b));
-  vec3 lit = vColor * shade + vec3(spec + rim) * intensity;
+  // Minimal: one flat colour per note, no shading, highlight or glow. The
+  // shaded, hot-centred beads read as cheap; a clean disc reads as considered.
+  vec3 lit = vColor;
 
   // Feather the outermost pixels. The width of the feather is one device pixel
   // expressed in local units, so a 2px dot at overview zoom is antialiased just
@@ -214,11 +185,6 @@ void main() {
   float d = sqrt(d2);
   float aa = clamp(1.0 / max(vPx, 1.0), 0.02, 0.5);
   float alpha = 1.0 - smoothstep(1.0 - aa, 1.0, d);
-  // Redesign: hubs (big on screen) read as a ringed disc: solid core, a thin
-  // clear gap, then an outer ring. Leaves stay solid dots.
-  float ringOn = smoothstep(8.0, 11.0, vPx);
-  float gap = smoothstep(0.66 - aa, 0.66, d) * (1.0 - smoothstep(0.78, 0.78 + aa, d));
-  alpha *= 1.0 - gap * ringOn;
   fragColor = vec4(lit, alpha);
 }`;
 
@@ -244,7 +210,7 @@ void main() {
     // its extent — so this needs no uniform, and the program links on drivers
     // that enforce cross-stage precision matching.
     float t = clamp(1.0 - length(vQuad), 0.0, 1.0);
-    float g = pow(t, 2.4);
+    float g = pow(t, 2.8);
     float amp = uGlow * (0.55 + 0.45 * vPulse);
     fragColor = vec4(vColor * g * amp, g * amp * 0.9);
     return;
@@ -263,12 +229,14 @@ const LINE_VERT = `#version 300 es
 precision highp float;
 layout(location=0) in vec2 aCorner;  // x: 0..1 along the segment, y: -1..1 across
 layout(location=1) in vec4 aSeg;     // per-instance x0,y0,x1,y1 in world units
+layout(location=2) in vec4 aTint;    // per-instance colour; alpha = how much of it
 uniform vec2 uViewport;
 uniform vec2 uPan;
 uniform float uScale;
 uniform float uWidthPx;              // full width of the quad, device px
 out float vAcross;
 out float vWidth;
+out vec4 vTint;
 void main() {
   vWidth = uWidthPx;
   vec2 p0 = aSeg.xy * uScale + uPan;
@@ -284,13 +252,16 @@ void main() {
   );
   gl_Position = vec4(clip, 0.0, 1.0);
   vAcross = aCorner.y;
+  vTint = aTint;
 }`;
 
 const LINE_FRAG = `#version 300 es
 precision highp float;
 in float vAcross;
 in float vWidth;
+in vec4 vTint;
 uniform vec4 uLineColor;
+uniform float uRingAlpha;            // opacity of segments marked as guides (tint alpha 1)
 out vec4 fragColor;
 void main() {
   // Redesign: a crisp thread. Solid across the core, antialiased over only the
@@ -298,7 +269,12 @@ void main() {
   float half_ = vWidth * 0.5;
   float px = abs(vAcross) * half_;
   float a = 1.0 - smoothstep(half_ - 1.0, half_, px);
-  fragColor = vec4(uLineColor.rgb, uLineColor.a * a);
+  // A full tint marks a guide line (Orbit's orbits): its own colour, its own opacity.
+  if (vTint.a > 0.995) {
+    fragColor = vec4(vTint.rgb, uRingAlpha * a);
+    return;
+  }
+  fragColor = vec4(mix(uLineColor.rgb, vTint.rgb, vTint.a), uLineColor.a * a);
 }`;
 
 const FLOATS_PER_NODE = 6; // x, y, r, cr, cg, cb
@@ -379,6 +355,8 @@ export class WebGLGraphRenderer {
   private lineProgram: WebGLProgram;
   private lineVao: WebGLVertexArrayObject;
   private lineBuf: WebGLBuffer;
+  private tintBuf: WebGLBuffer;
+  private lineWidth = 1;
   private lineCount = 0;
   private hlVao: WebGLVertexArrayObject;
   private hlBuf: WebGLBuffer;
@@ -387,6 +365,15 @@ export class WebGLGraphRenderer {
   private uLinePan: WebGLUniformLocation | null;
   private uLineScale: WebGLUniformLocation | null;
   private uLineColor: WebGLUniformLocation | null;
+  private uRingAlpha: WebGLUniformLocation | null;
+  private shineVao: WebGLVertexArrayObject;
+  private shineBuf: WebGLBuffer;
+  private shineCount = 0;
+  private topVao: WebGLVertexArrayObject;
+  private topBuf: WebGLBuffer;
+  private topCount = 0;
+  private shineAmount = 0;
+  private ringAlpha = 0;
   private uLineWidth: WebGLUniformLocation | null;
 
   constructor(private canvas: HTMLCanvasElement) {
@@ -462,12 +449,39 @@ export class WebGLGraphRenderer {
 
     gl.bindVertexArray(null);
 
+    // Small extra node sets with the same layout, each in its own buffer: the
+    // hubs' shine, and the hovered note with its neighbours drawn over the rays.
+    const makeSet = (): [WebGLVertexArrayObject, WebGLBuffer] => {
+      const v = gl.createVertexArray();
+      const b = gl.createBuffer();
+      if (!v || !b) throw new Error("createBuffer (node set) failed");
+      gl.bindVertexArray(v);
+      gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, b);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 2, gl.FLOAT, false, stride, 0);
+      gl.vertexAttribDivisor(1, 1);
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, 1, gl.FLOAT, false, stride, 8);
+      gl.vertexAttribDivisor(2, 1);
+      gl.enableVertexAttribArray(3);
+      gl.vertexAttribPointer(3, 3, gl.FLOAT, false, stride, 12);
+      gl.vertexAttribDivisor(3, 1);
+      gl.bindVertexArray(null);
+      return [v, b];
+    };
+    [this.shineVao, this.shineBuf] = makeSet();
+    [this.topVao, this.topBuf] = makeSet();
+
     // ---- Edge quads ----
     this.lineProgram = link(gl, LINE_VERT, LINE_FRAG, "line");
     this.uLineViewport = gl.getUniformLocation(this.lineProgram, "uViewport");
     this.uLinePan = gl.getUniformLocation(this.lineProgram, "uPan");
     this.uLineScale = gl.getUniformLocation(this.lineProgram, "uScale");
     this.uLineColor = gl.getUniformLocation(this.lineProgram, "uLineColor");
+    this.uRingAlpha = gl.getUniformLocation(this.lineProgram, "uRingAlpha");
     this.uLineWidth = gl.getUniformLocation(this.lineProgram, "uWidthPx");
 
     // Quad corners for a segment: x runs 0→1 along it, y ±1 across it.
@@ -493,6 +507,17 @@ export class WebGLGraphRenderer {
     };
     [this.lineVao, this.lineBuf] = makeSegVao();
     [this.hlVao, this.hlBuf] = makeSegVao();
+    // Resting links carry a colour each. The hover rays leave the attribute off
+    // and read its constant value, set to "no tint" before they are drawn.
+    const tintBuf = gl.createBuffer();
+    if (!tintBuf) throw new Error("createBuffer (tint) failed");
+    this.tintBuf = tintBuf;
+    gl.bindVertexArray(this.lineVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, tintBuf);
+    gl.enableVertexAttribArray(2); // aTint
+    gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 4, 0);
+    gl.vertexAttribDivisor(2, 1);
+    gl.bindVertexArray(null);
 
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -531,13 +556,51 @@ export class WebGLGraphRenderer {
     gl.bufferData(gl.ARRAY_BUFFER, d.subarray(0, nodes.length * FLOATS_PER_NODE), gl.DYNAMIC_DRAW);
   }
 
+  /** Upload the notes that shine (hubs): same fields as setNodes, a soft halo each. */
+  setShineNodes(nodes: RenderNode[], amount: number): void {
+    this.shineCount = nodes.length;
+    this.shineAmount = amount;
+    this.uploadSet(this.shineBuf, nodes);
+  }
+
+  /** Notes drawn over the hover rays (the hovered one and its neighbours). */
+  setTopNodes(nodes: RenderNode[]): void {
+    this.topCount = nodes.length;
+    if (nodes.length) this.uploadSet(this.topBuf, nodes);
+  }
+
+  private uploadSet(buf: WebGLBuffer, nodes: RenderNode[]): void {
+    const d = new Float32Array(nodes.length * FLOATS_PER_NODE);
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      const o = i * FLOATS_PER_NODE;
+      d[o] = n.x;
+      d[o + 1] = n.y;
+      d[o + 2] = n.r;
+      d[o + 3] = n.color[0];
+      d[o + 4] = n.color[1];
+      d[o + 5] = n.color[2];
+    }
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, d, gl.DYNAMIC_DRAW);
+  }
+
   /** Upload edge segments as flat world coords [x0,y0,x1,y1,…] — four floats
-   *  per link, consumed as one quad instance each. */
-  setEdges(positions: Float32Array): void {
+   *  per link, consumed as one quad instance each. `tints` holds r,g,b and how
+   *  much of it to use (0–255) for each of those segments. */
+  setEdges(positions: Float32Array, tints: Uint8Array): void {
     this.lineCount = Math.floor(positions.length / 4);
     const gl = this.gl;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.lineBuf);
     gl.bufferData(gl.ARRAY_BUFFER, positions, gl.DYNAMIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.tintBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, tints, gl.DYNAMIC_DRAW);
+  }
+
+  /** Width of a resting link, in CSS px. */
+  setLineWidth(px: number): void {
+    this.lineWidth = px;
   }
 
   /** Upload the hover-highlight edges (bright lines from the hovered node),
@@ -618,6 +681,7 @@ export class WebGLGraphRenderer {
       gl.uniform1f(this.uLineScale, scale);
       gl.uniform2f(this.uLinePan, panX, panY);
       gl.uniform4f(this.uLineColor, r, g, b, a);
+      gl.uniform1f(this.uRingAlpha, this.ringAlpha);
       gl.uniform1f(this.uLineWidth, widthPx);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, instances);
       gl.bindVertexArray(null);
@@ -630,7 +694,7 @@ export class WebGLGraphRenderer {
     // they nearly disappeared. The softness carries the density now.
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     const L = this.theme.line;
-    drawSegments(this.lineVao, this.lineCount, Math.max(1, dpr) + 1, L[0], L[1], L[2], L[3]);
+    drawSegments(this.lineVao, this.lineCount, this.lineWidth * Math.max(1, dpr) + 1, L[0], L[1], L[2], L[3]);
 
     // Hover rays go UNDER the nodes, not over them. Drawn last, they crossed the
     // hovered node itself — dozens of bright lines converging on top of the very
@@ -638,19 +702,26 @@ export class WebGLGraphRenderer {
     // node layer they emerge from behind it instead, which is also what the
     // geometry actually is: a link starts at the node, not on it.
     const H = this.theme.hl;
-    drawSegments(this.hlVao, this.hlCount, 1.5 * Math.max(1, dpr) + 1, H[0], H[1], H[2], H[3]);
+    const drawRays = () => {
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.vertexAttrib4f(2, 0, 0, 0, 0);
+      drawSegments(this.hlVao, this.hlCount, 1.5 * Math.max(1, dpr) + 1, H[0], H[1], H[2], H[3]);
+    };
 
-    if (this.count === 0) return;
+    if (this.count === 0) {
+      drawRays();
+      return;
+    }
 
-    const bindNodes = (u: NodeUniforms, halo: number) => {
-      gl.bindVertexArray(this.vao);
+    const bindNodes = (u: NodeUniforms, halo: number, vao = this.vao, count = this.count) => {
+      gl.bindVertexArray(vao);
       gl.uniform2f(u.viewport, vw, vh);
       gl.uniform1f(u.scale, scale);
       gl.uniform2f(u.pan, panX, panY);
       gl.uniform1f(u.minPx, minPx);
       gl.uniform1f(u.halo, halo);
       gl.uniform1f(u.time, time);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.count);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
       gl.bindVertexArray(null);
     };
 
@@ -663,12 +734,38 @@ export class WebGLGraphRenderer {
       bindNodes(this.glowU, HALO);
     }
 
+    // ---- 3b. Hubs' shine: a soft halo of their own colour, under the dot ----
+    if (this.shineCount > 0 && this.shineAmount > 0.01) {
+      // Light added as it is (the glow already scales its colour by the falloff).
+      gl.blendFunc(gl.ONE, gl.ONE);
+      gl.useProgram(this.glowProgram);
+      gl.uniform1f(this.glowU.glow, this.shineAmount);
+      bindNodes(this.glowU, SHINE_HALO, this.shineVao, this.shineCount);
+    }
+
     // ---- 4. Cores ----
     // Last, so every edge — resting or highlighted — is occluded by the discs
     // it connects, and every halo is capped by its own sphere.
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(this.program);
     bindNodes(this.nodeU, 1.0);
+
+    // ---- 5. Hover rays, then the notes they join ----
+    // Over every other note, so faded dots no longer cut a ray into dashes; the
+    // hovered note and its neighbours are drawn again on top, so a ray still
+    // starts behind its note rather than across it.
+    if (this.hlCount > 0) {
+      drawRays();
+      if (this.topCount > 0) {
+        gl.useProgram(this.program);
+        bindNodes(this.nodeU, 1.0, this.topVao, this.topCount);
+      }
+    }
+  }
+
+  /** Opacity of guide lines: segments whose tint alpha is full (Orbit's orbits). */
+  setRingAlpha(alpha: number): void {
+    this.ringAlpha = alpha;
   }
 
   /** The most recent GL error code (0 = none). Diagnostic only. */
@@ -682,9 +779,14 @@ export class WebGLGraphRenderer {
     gl.deleteVertexArray(this.vao);
     gl.deleteProgram(this.program);
     gl.deleteProgram(this.glowProgram);
+    gl.deleteBuffer(this.shineBuf);
+    gl.deleteBuffer(this.topBuf);
+    gl.deleteVertexArray(this.topVao);
+    gl.deleteVertexArray(this.shineVao);
     gl.deleteVertexArray(this.bgVao);
     gl.deleteProgram(this.bgProgram);
     gl.deleteBuffer(this.lineBuf);
+    gl.deleteBuffer(this.tintBuf);
     gl.deleteVertexArray(this.lineVao);
     gl.deleteProgram(this.lineProgram);
     gl.deleteBuffer(this.hlBuf);

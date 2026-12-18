@@ -22,6 +22,8 @@ import type { ForceLink, Simulation } from "d3-force";
 
 interface NodeSpec {
   id: string;
+  /** Says which folder it is in: the layout keeps folders together. */
+  path: string;
   radius: number;
   weight: number;
 }
@@ -132,7 +134,7 @@ onmessage = (e: MessageEvent<InMsg>) => {
           ({
             id: n.id,
             title: "",
-            path: "",
+            path: n.path,
             linkCount: 0,
             radius: n.radius,
             weight: n.weight,

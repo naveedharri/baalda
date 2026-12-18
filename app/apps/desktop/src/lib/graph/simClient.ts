@@ -6,6 +6,8 @@ import type { GraphSettings } from "./graphSettings";
 
 export interface SimNodeSpec {
   id: string;
+  /** Says which folder it is in: the layout keeps folders together. */
+  path: string;
   radius: number;
   weight: number;
 }

@@ -2463,7 +2463,7 @@ html:not(.rd-off) .graph-control-row.is-stacked { grid-template-columns: 1fr; ga
 html:not(.rd-off) .graph-control-row.is-stacked .graph-seg { grid-column: 1 / -1; }
 html:not(.rd-off) .graph-seg-btn { padding: 5px 4px; }
 /* Shape templates: four picture tiles. */
-html:not(.rd-off) .graph-shape-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 4px; }
+html:not(.rd-off) .graph-shape-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; margin-bottom: 4px; }
 html:not(.rd-off) .graph-shape-btn {
   display: flex; flex-direction: column; align-items: center; gap: 4px;
   padding: 8px 0 6px; border: 0; border-radius: 10px; cursor: pointer;

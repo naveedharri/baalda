@@ -940,15 +940,16 @@ html[data-platform="windows"]:has(.right-panel) .windows-controls {
   stroke: currentColor;
   stroke-width: 1;
 }
+/* Over the graph (dark in every theme) the buttons sit on its black, no strip. */
 html[data-platform="windows"]:has(.graph-view) .windows-controls {
   color: white;
-  background: #080910;
+  background: transparent;
 }
 html[data-platform="windows"]:has(.graph-view) .windows-controls button {
   color: white;
 }
 html[data-platform="windows"]:has(.graph-view) .windows-controls button:not(.windows-close):hover {
-  background: #282b35;
+  background: rgba(255, 255, 255, 0.1);
 }
 .windows-boot-drag {
   display: none;

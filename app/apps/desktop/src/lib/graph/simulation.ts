@@ -40,26 +40,13 @@ import type { GraphNode } from "./buildGraph";
 export const MIN_RADIUS = 3.2;
 export const MAX_RADIUS = 40;
 
-/** Spoke length past the hub's own edge, in world units. */
-export const SPOKE_LENGTH = 44;
-/** Spokes are stiff so leaves ring their hub instead of trailing off. */
-export const SPOKE_STRENGTH = 0.5;
-/** Note–note ties: weak, so a cross-cluster link can't haul clusters together. */
-const NOTE_LINK_STRENGTH = 0.3;
-/** A link between notes of two different clusters (see configureForces). */
-const CROSS_CLUSTER_STRENGTH = 0.1;
 /** How far one note's repulsion reaches, in world units. */
-const CHARGE_REACH = 90;
-/** Push of a note that is not a hub (see configureForces). */
-const LEAF_CHARGE = -45;
-const SMALL_VAULT_FULL = 5000;
-/**
- * Collision radius. Capped: d3's collide visits every quadtree cell within the
- * LARGEST radius in it, so a few 40-unit hubs made each tick scan a wide area
- * around every note (~35ms at 5k). Spokes and hub separation already keep space
- * around hubs, so collision only has to stop neighbours overlapping.
- */
-const COLLIDE_MAX = 18;
+const CHARGE_REACH = 160;
+/** A link to another folder keeps this share of its pull, and is this much longer. */
+const CROSS_FOLDER_PULL = 0.15;
+const CROSS_FOLDER_LENGTH = 3;
+/** Largest collision radius: d3's collide scans cells as wide as the biggest. */
+const COLLIDE_MAX = 24;
 /**
  * Above this many notes collision is left out. A note linked from hundreds of
  * others gathers them all on short spokes in one spot, and collide then checks
@@ -69,9 +56,15 @@ const COLLIDE_MAX = 18;
  */
 export const COLLIDE_NODE_LIMIT = 8000;
 const parkedCollide = new WeakMap<object, ForceCollide<SimNode>>();
-function collideRadius(r: number): number {
-  const c = Math.min(r, COLLIDE_MAX);
-  return c + 4 + c * 0.35;
+/** Room a note keeps around its middle, in world units. */
+export function clearance(n: SimNode): number {
+  return Math.min(COLLIDE_MAX, (n.radius || MIN_RADIUS) * 0.55 + 5);
+}
+
+/** The folder a note is in; "" at the top of the vault. */
+export function folderOf(n: { path: string }): string {
+  const cut = n.path.lastIndexOf("/");
+  return cut > 0 ? n.path.slice(0, cut) : "";
 }
 
 export interface SimNode extends GraphNode {
@@ -90,10 +83,8 @@ export interface SimNode extends GraphNode {
    * edge. Set by the renderer on (re)build; consumed by the x/y forces.
    */
   weight: number;
-  /** One of the vault's busiest notes (see markHubs): a starburst centre. */
+  /** One of the vault's busiest notes (see markHubs), drawn a little bigger. */
   hub?: boolean;
-  /** The hub this note's cluster belongs to (set by the seed); moves with it. */
-  cluster?: SimNode;
 }
 
 export interface SimLink {
@@ -186,10 +177,13 @@ const FLOW_GAIN =
  * into each other. `period` is the time (seconds) for the wave to reverse, which
  * is also what bounds how far a node can travel before it is carried back.
  */
+// Folder regions leave more room between neighbours than the old clusters
+// did, so the waves are 1.75x their old length: shorter ones put two
+// neighbours in different parts of a wave and they drifted apart.
 const FLOW_WAVES = [
-  { angle: 0.35, wavelength: 1.4, period: 12, amp: 1.0 },
-  { angle: 2.31, wavelength: 0.9, period: 17, amp: 0.55 },
-  { angle: 4.19, wavelength: 0.6, period: 8, amp: 0.3 },
+  { angle: 0.35, wavelength: 2.45, period: 12, amp: 1.0 },
+  { angle: 2.31, wavelength: 1.6, period: 17, amp: 0.55 },
+  { angle: 4.19, wavelength: 1.05, period: 8, amp: 0.3 },
 ];
 /**
  * Typical magnitude of the summed waves. RMS, not the sum of the amplitudes:
@@ -395,14 +389,7 @@ function createMass() {
   return force;
 }
 
-/**
- * Hub separation. Repulsion is cut off at a short range (see configureForces),
- * which keeps a big cloud filled but lets whole clusters slide over each other,
- * and gravity pulls the heaviest hubs hardest to the centre: together that
- * stacks every starburst into one round mass. This pushes the hubs (the most
- * linked notes, few enough for an O(h²) pass) apart until each one's cluster
- * has room, sized from how many leaves it has to hold.
- */
+/** Fewest links a hub can have. */
 export const HUB_MIN_LINKS = 6;
 
 /**
@@ -417,139 +404,132 @@ export function markHubs(nodes: SimNode[]): void {
   const bar = Math.max(HUB_MIN_LINKS, degrees[Math.min(want, degrees.length) - 1] ?? Infinity);
   for (const n of nodes) n.hub = (n.linkCount ?? 0) >= bar;
 }
-const HUB_MAX = 80;
-const HUB_SEPARATION_STRENGTH = 0.5;
-const HUB_CENTER_MAX = 0.06;
-const NOTE_CENTER_MAX = 0.02;
-/** World units of cluster radius per √(links): leaves pack a disc around the hub. */
-const CLUSTER_SPREAD = 13;
-/** Clear space kept between neighbouring clusters, in world units. */
-const CLUSTER_GAP = -120;
-/** How far past SPOKE_LENGTH the longest spokes reach (see configureForces). */
-const SPOKE_REACH = 1.9;
-/** A stable 0..1 per note, so a leaf keeps its spoke length between runs. */
-function spokeJitter(id: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 16777619);
-  return ((h >>> 0) % 1000) / 1000;
-}
-/** How much room a hub's whole cluster claims, gap included. */
-function clusterReach(n: SimNode): number {
-  return n.radius + SPOKE_LENGTH + CLUSTER_SPREAD * Math.sqrt(n.linkCount) + CLUSTER_GAP / 2;
-}
-function createHubSeparation() {
-  let hubs: SimNode[] = [];
-  let members: SimNode[] = [];
-  let reach = new Float32Array(0);
-  let push = new Map<SimNode, { x: number; y: number }>();
-  const force = (alpha: number) => {
-    // Shapes the layout while it forms; at rest it would only fight the drift.
-    if (alpha <= IDLE_ALPHA * 2) return;
-    for (const p of push.values()) p.x = p.y = 0;
-    for (let i = 0; i < hubs.length; i++) {
-      for (let j = i + 1; j < hubs.length; j++) {
-        const a = hubs[i];
-        const b = hubs[j];
-        let dx = b.x + b.vx - a.x - a.vx;
-        let dy = b.y + b.vy - a.y - a.vy;
-        let d = Math.hypot(dx, dy);
-        const want = reach[i] + reach[j];
-        if (d >= want) continue;
-        if (d < 1e-3) {
-          dx = Math.random() - 0.5;
-          dy = Math.random() - 0.5;
-          d = Math.hypot(dx, dy);
-        }
-        const k = ((want - d) / d) * HUB_SEPARATION_STRENGTH * alpha * 0.5;
-        const pa = push.get(a)!;
-        const pb = push.get(b)!;
-        pa.x -= dx * k;
-        pa.y -= dy * k;
-        pb.x += dx * k;
-        pb.y += dy * k;
-      }
-    }
-    // Move each cluster as one body: a hub pushed alone left its notes trailing
-    // behind it, and every starburst read as a comet with the hub on its rim.
-    for (const [h, p] of push) {
-      h.vx += p.x;
-      h.vy += p.y;
-    }
-    for (const n of members) {
-      const p = push.get(n.cluster!);
-      if (!p) continue;
-      n.vx += p.x;
-      n.vy += p.y;
-    }
-  };
-  force.initialize = (ns: SimNode[]) => {
-    hubs = ns
-      .filter((n) => n.hub)
-      .sort((a, b) => b.linkCount - a.linkCount)
-      .slice(0, HUB_MAX);
-    push = new Map(hubs.map((h) => [h, { x: 0, y: 0 }]));
-    members = ns.filter((n) => !n.hub && n.cluster && push.has(n.cluster));
-    reach = Float32Array.from(hubs, clusterReach);
-  };
-  return force;
+
+/** Pull toward the middle of a note's own folder, and of its top-level one. */
+const FOLDER_PULL = 0.3;
+const SECTION_PULL = 0.06;
+/** How firmly two folders' regions push apart, and the room left between them. */
+const FOLDER_PUSH = 0.5;
+const FOLDER_GAP = 14;
+const SECTION_GAP = 46;
+/** Only this many regions (the biggest) are kept apart: the pass is pairwise. */
+const FOLDER_PUSH_MAX = 150;
+
+interface Region {
+  nodes: SimNode[];
+  top: string;
+  x: number;
+  y: number;
+  /** Radius the region fills, measured from where its notes are. */
+  r: number;
+  px: number;
+  py: number;
 }
 
 /**
- * Centring only while the layout forms. Left on at rest it kept drawing hubs
- * inward after hub separation had switched off, and over half a minute the
- * middle clusters slid back together into one compact ball.
+ * Folder regions. Without them a vault whose notes link across folders became
+ * one mixed web with the same colour scattered in several places. Each note is
+ * drawn toward the middle of its folder (and gently toward its top-level
+ * folder's), and regions that overlap push each other apart as whole bodies.
+ * Notes at the vault root form a region like any folder.
  */
-function formingOnly<F extends ForceX<SimNode> | ForceY<SimNode>>(f: F): F {
+/**
+ * A force that acts only while the layout forms (or a note is dragged), never
+ * at rest. Centring left on at rest kept drawing every note inward, and the
+ * folders slid back into one ball; repulsion left on at rest slowly pushed the
+ * whole web apart, since at the idle floor it outlasts the shared-out links.
+ * Its setters (strength, distanceMax, ...) still reach the wrapped force.
+ */
+function formingOnly<F extends ForceX<SimNode> | ForceY<SimNode> | ForceManyBody<SimNode>>(f: F): F {
   const gated = ((alpha: number) => {
     if (alpha > IDLE_ALPHA * 2) f(alpha);
   }) as unknown as F;
-  gated.initialize = (nodes: SimNode[], random: () => number) => f.initialize!(nodes, random);
-  (gated as { strength: unknown }).strength = (...args: unknown[]) => {
-    const r = (f.strength as (...a: unknown[]) => unknown)(...args);
-    return r === f ? gated : r;
-  };
+  const target = gated as unknown as Record<string, unknown>;
+  const source = f as unknown as Record<string, unknown>;
+  for (const key of Object.keys(source)) {
+    if (typeof source[key] !== "function") continue;
+    target[key] = (...args: unknown[]) => {
+      const r = (source[key] as (...a: unknown[]) => unknown)(...args);
+      return r === f ? gated : r;
+    };
+  }
   return gated;
 }
 
-/** Pull toward the middle of a note's own folder (see createFolderCohesion). */
-const FOLDER_PULL = 0.2;
-/**
- * Folder regions. Without it a vault whose notes link across folders became one
- * mixed web with the same colour scattered in several places. Each note is
- * drawn gently toward the centre of its folder, so the web stays one blended
- * whole but every folder holds its own region, sharing borders with the next.
- * Notes at the vault root form no region. O(n) per tick.
- */
-function createFolderCohesion() {
-  let groups: SimNode[][] = [];
+function createFolderRegions() {
+  let regions: Region[] = [];
+  let sections: Region[] = [];
+  const measure = (g: Region) => {
+    let x = 0;
+    let y = 0;
+    for (const n of g.nodes) {
+      x += n.x;
+      y += n.y;
+    }
+    g.x = x / g.nodes.length;
+    g.y = y / g.nodes.length;
+    let sum = 0;
+    for (const n of g.nodes) sum += (n.x - g.x) ** 2 + (n.y - g.y) ** 2;
+    // A filled disc's RMS is its radius over the root of 2.
+    g.r = Math.SQRT2 * Math.sqrt(sum / g.nodes.length) + 8;
+    g.px = g.py = 0;
+  };
   const force = (alpha: number) => {
-    const k = FOLDER_PULL * alpha;
-    for (const g of groups) {
-      let cx = 0;
-      let cy = 0;
-      for (const n of g) {
-        cx += n.x;
-        cy += n.y;
+    // Shapes the layout while it forms; at rest it would only fight the drift.
+    if (alpha <= IDLE_ALPHA * 2) return;
+    for (const g of regions) measure(g);
+    for (const g of sections) measure(g);
+    const count = Math.min(regions.length, FOLDER_PUSH_MAX);
+    for (let i = 0; i < count; i++) {
+      for (let j = i + 1; j < count; j++) {
+        const a = regions[i];
+        const b = regions[j];
+        const want = a.r + b.r + (a.top === b.top ? FOLDER_GAP : SECTION_GAP);
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let d = Math.hypot(dx, dy);
+        if (d >= want) continue;
+        if (d < 1e-3) {
+          // Exactly on top of each other: any direction, but always the same one.
+          dx = Math.cos(i + j);
+          dy = Math.sin(i + j);
+          d = 1;
+        }
+        // The smaller region does more of the moving.
+        const share = b.nodes.length / (a.nodes.length + b.nodes.length);
+        const k = ((want - d) / d) * FOLDER_PUSH * alpha;
+        a.px -= dx * k * share;
+        a.py -= dy * k * share;
+        b.px += dx * k * (1 - share);
+        b.py += dy * k * (1 - share);
       }
-      cx /= g.length;
-      cy /= g.length;
-      for (const n of g) {
-        n.vx += (cx - n.x) * k;
-        n.vy += (cy - n.y) * k;
+    }
+    for (const g of regions) {
+      for (const n of g.nodes) {
+        n.vx += g.px + (g.x - n.x) * FOLDER_PULL * alpha;
+        n.vy += g.py + (g.y - n.y) * FOLDER_PULL * alpha;
+      }
+    }
+    for (const g of sections) {
+      for (const n of g.nodes) {
+        n.vx += (g.x - n.x) * SECTION_PULL * alpha;
+        n.vy += (g.y - n.y) * SECTION_PULL * alpha;
       }
     }
   };
-  force.initialize = (ns: SimNode[]) => {
-    const by = new Map<string, SimNode[]>();
+  const groupBy = (ns: SimNode[], key: (n: SimNode) => string): Region[] => {
+    const by = new Map<string, Region>();
     for (const n of ns) {
-      const cut = n.path.lastIndexOf("/");
-      if (cut <= 0) continue;
-      const dir = n.path.slice(0, cut);
-      let g = by.get(dir);
-      if (!g) by.set(dir, (g = []));
-      g.push(n);
+      const k = key(n);
+      let g = by.get(k);
+      if (!g) by.set(k, (g = { nodes: [], top: k.split("/")[0], x: 0, y: 0, r: 0, px: 0, py: 0 }));
+      g.nodes.push(n);
     }
-    groups = [...by.values()].filter((g) => g.length > 1);
+    return [...by.values()].sort((a, b) => b.nodes.length - a.nodes.length);
+  };
+  force.initialize = (ns: SimNode[]) => {
+    regions = groupBy(ns, folderOf);
+    sections = groupBy(ns, (n) => folderOf(n).split("/")[0]);
   };
   return force;
 }
@@ -558,14 +538,12 @@ export function createSimulation(
   settings: GraphSettings,
 ): Simulation<SimNode, SimLink> {
   const sim = forceSimulation<SimNode, SimLink>()
-    .force("charge", forceManyBody<SimNode>())
+    .force("charge", formingOnly(forceManyBody<SimNode>()))
     .force(
       "link",
       forceLink<SimNode, SimLink>().id((d) => d.id),
     )
-    // Centering: gravity toward the ONE center point (0,0), with per-node
-    // strength scaled by mass (weight). Heavier nodes are pulled harder and
-    // settle dead-center; light ones barely feel it and stay out.
+    // Centering: an even, gentle pull toward the middle while the layout forms, set by Gravity.
     .force("x", formingOnly(forceX<SimNode>(0)))
     .force("y", formingOnly(forceY<SimNode>(0)))
     .force("collide", forceCollide<SimNode>())
@@ -575,10 +553,8 @@ export function createSimulation(
     // pushed, but the ambient drift carries every note alike.
     .force("mass", createMass())
     .force("flow", createFlow())
-    // Keeps whole starbursts apart, not just their nodes.
-    .force("hubs", createHubSeparation())
-    // Groups each folder into its own region of the one shared web.
-    .force("folders", createFolderCohesion())
+    // Gives each folder a region of its own in the one shared web.
+    .force("folders", createFolderRegions())
     // Slow, calm cooling (~650 ticks to settle). Stretched 1.5x vs the baseline
     // 0.0155 so the (now more damped) motion still reaches equilibrium.
     .alphaDecay(0.0103)
@@ -601,116 +577,51 @@ export function configureForces(
   sim: Simulation<SimNode, SimLink>,
   settings: GraphSettings,
 ): void {
-  // Repulsion scales with graph size. A fixed strength that spaces a ~20-node
-  // local graph nicely lets a 5k global graph collapse into a dense ball, so we
-  // grow it ~√n (identity for small graphs, much stronger for large ones). This
-  // keeps node spacing roughly consistent as the vault grows.
   const n = Math.max(1, sim.nodes().length);
-  const chargeScale = Math.max(1, Math.sqrt(n) / 3);
-  // Clamp the scaled repulsion so an extreme slider value on a big graph can't
-  // send nodes to infinity (with weak/zero gravity the layout would explode).
-  // The clamp grows with the vault: the default repulsion is tuned on a 5k
-  // vault, where it sits at the full -6000, and at that strength a few dozen
-  // notes buzz instead of settling. Below SMALL_VAULT_FULL notes the ceiling
-  // shrinks in proportion, so a small vault keeps the calm it always had.
-  const ceiling = 6000 * Math.min(1, n / SMALL_VAULT_FULL) ** 1.25;
-  const scaledCharge = Math.max(-ceiling, settings.charge * chargeScale);
+  // Every number here is the slider's own, scaled but never clamped flat, so
+  // each slider changes the picture over its whole range.
+  //
+  // Repulsion per note, by its size: a well-linked note holds open more room.
+  // Cut off at a short range, so it spaces neighbours without emptying the
+  // middle of a big vault, and stays cheap.
   const charge = sim.force("charge") as ForceManyBody<SimNode>;
-  // Repulsion PER NODE, scaled by its own size — the solar-system half of the
-  // model. A uniform charge made every node push equally hard, so a hub and a
-  // leaf cleared the same space and the layout had no sense of scale; giving the
-  // big ones a bigger field means they hold open a neighbourhood and the small
-  // ones settle into orbit around them. Area-proportional (r²/rMin², capped) so
-  // it tracks the visual size rather than fighting it.
-  const rMin = MIN_RADIUS;
-  // Starburst layout: only hubs carry the strong, size-scaled push. A note
-  // inside a cluster gets a small one, just enough to keep its neighbours off
-  // it; a strong push on every note made neighbouring flowers' notes shove each
-  // other harder than their spokes could hold them, and the flowers blended.
-  charge.strength((d: SimNode) => {
-    if (!d.hub) return Math.max(scaledCharge, LEAF_CHARGE);
-    const rel = Math.min(6, ((d.radius || rMin) / rMin) ** 2);
-    return scaledCharge * (0.5 + rel * 0.5);
-  });
-  // CRUCIAL for large graphs: cap the RANGE of repulsion so each node only
-  // pushes against nearby neighbors, not every node in the vault. Without a
-  // cutoff, global many-body repulsion on thousands of nodes evacuates the
-  // center and blows the layout out into a hollow shell/ring, and the O(n)
-  // far-field never lets the sim cool (it looks "stuck"). A local cutoff keeps
-  // the cloud filled and lets it settle quickly. Scaled to the natural node
-  // spacing (collide keeps nodes ~radius+5 apart) so it stays local as the
-  // graph grows; floored so tiny graphs still get a sensible neighborhood.
-  // Redesign: hub separation (createHubSeparation) now keeps whole clusters
-  // apart, so repulsion only has to space neighbours. A short reach and a
-  // coarser Barnes–Hut cut it from ~40ms to a few ms a tick on 5k notes, which
-  // is what lets the graph settle in about a second instead of tens.
-  charge.distanceMin(1).distanceMax(CHARGE_REACH).theta(1.2);
+  charge
+    .strength((d: SimNode) => settings.charge * Math.min(3, 0.6 + (d.radius || MIN_RADIUS) / (MIN_RADIUS * 4)))
+    .distanceMin(4)
+    .distanceMax(CHARGE_REACH)
+    .theta(1.2);
 
-  // Starburst layout: a link that ends at a leaf (one or two links) is a short,
-  // stiff spoke that holds the leaf close around its hub; links between two
-  // connected notes keep the long, soft spring so clusters sit well apart.
+  // Links. Strength is shared out over a note's links (d3's own rule), or a note
+  // with a hundred of them is dragged a hundred times as hard and the whole vault
+  // balls up around it. A link to another folder only leans: the folders hold
+  // their regions, and the line itself already shows the connection.
   const link = sim.force("link") as ForceLink<SimNode, SimLink>;
-  // Three kinds of link: hub–hub keeps the long soft spring (clusters apart),
-  // hub–note is a short stiff spoke (notes hug their hub), and note–note is a
-  // short weak tie so neighbours sit near each other without dragging clusters
-  // together across the map.
-  const ends = (l: SimLink) => [l.source as SimNode, l.target as SimNode] as const;
+  const degree = new Map<SimNode, number>();
+  for (const l of link.links()) {
+    for (const end of [l.source as SimNode, l.target as SimNode]) {
+      degree.set(end, (degree.get(end) ?? 0) + 1);
+    }
+  }
+  const home = new Map(sim.nodes().map((d) => [d, folderOf(d)]));
+  const sameFolder = (l: SimLink) => home.get(l.source as SimNode) === home.get(l.target as SimNode);
   link
-    .distance((l) => {
-      const [s, t] = ends(l);
-      // Never shorter than the room both clusters claim: a shorter hub link
-      // undid hub separation the moment the layout came to rest.
-      if (s.hub && t.hub) return Math.max(settings.linkDistance, clusterReach(s) + clusterReach(t));
-      if (s.hub || t.hub) {
-        const hub = s.hub ? s : t;
-        const leaf = s.hub ? t : s;
-        // Each leaf gets its own spoke length, most short and a few long, so a
-        // cluster is dense at the hub and thins out into loose rays at the
-        // edge instead of ending in a hard rim.
-        return hub.radius * 1.6 + SPOKE_LENGTH * (0.7 + SPOKE_REACH * spokeJitter(leaf.id) ** 2);
-      }
-      return SPOKE_LENGTH * 1.5;
-    })
+    .distance((l) => settings.linkDistance * (sameFolder(l) ? 1 : CROSS_FOLDER_LENGTH))
     .strength((l) => {
-      const [s, t] = ends(l);
-      if (s.hub && t.hub) return settings.linkStrength;
-      // A tie that crosses into another cluster stays a hint: at full strength
-      // hundreds of them hauled every cluster back into one compact ball once
-      // the layout came to rest.
-      const sc = s.hub ? s : s.cluster;
-      const tc = t.hub ? t : t.cluster;
-      if (sc && tc && sc !== tc) return CROSS_CLUSTER_STRENGTH;
-      if (s.hub || t.hub) return SPOKE_STRENGTH;
-      return NOTE_LINK_STRENGTH;
+      const shared = Math.min(degree.get(l.source as SimNode) ?? 1, degree.get(l.target as SimNode) ?? 1);
+      return (settings.linkStrength * 1.5 * (sameFolder(l) ? 1 : CROSS_FOLDER_PULL)) / Math.max(1, shared);
     });
 
-  // Gravity slider scales the center pull; each node's own mass (weight) makes
-  // heavier nodes pull harder toward the single center point. A small floor
-  // keeps *some* centering even at gravity 0, so strong repulsion can't fling
-  // the graph off-screen. Clamp to [0,1] so the force never overshoots.
-  const gravity = Math.max(0.04, settings.gravity);
-  // Hubs get a capped pull: weight made the busiest hubs the most strongly
-  // centred, which beat hub separation and stacked every cluster into a ball.
-  // Like the reference apps, centring is only there to stop drift off-screen.
-  // Leaves are capped too: pulled harder than their hub, they trailed inward
-  // and every starburst became a comet with its hub on the rim.
-  // A note that belongs to a cluster feels no centre pull: it moves with its
-  // hub (hub separation carries the cluster), so gravity can't drag it out of
-  // its flower toward the middle. Hubs and loose notes keep a capped pull.
-  const centerStrength = (d: SimNode) =>
-    d.cluster && !d.hub ? 0 : Math.min(d.hub ? HUB_CENTER_MAX : NOTE_CENTER_MAX, gravity * (d.weight ?? 0.12));
-  (sim.force("x") as ForceX<SimNode>).strength(centerStrength);
-  (sim.force("y") as ForceY<SimNode>).strength(centerStrength);
+  // Gravity: how tightly the folders gather around the middle. The floor only
+  // stops a loose note from drifting off.
+  const gravity = 0.004 + settings.gravity * 0.12;
+  (sim.force("x") as ForceX<SimNode>).strength(gravity);
+  (sim.force("y") as ForceY<SimNode>).strength(gravity);
 
-  // A little extra margin beyond each node's visual radius so nodes keep some
-  // breathing room instead of touching — the even, spaced look of a good graph.
-  // Clearance scales with the node too, so a sun keeps its planets at a distance
-  // instead of letting them touch its surface the way a leaf's neighbours do.
-  // Strength is deliberately short of 1: collision is the one force d3 does NOT
-  // scale by alpha, so at rest it is the loudest thing in the sim. Resolving an
-  // overlap in one hard step made settled neighbours trade tiny corrections
-  // every tick, which is felt as vibration; easing them apart over several ticks
-  // reads as weight instead.
+  // Collision keeps notes from overlapping. Strength is deliberately short of 1:
+  // it is the one force d3 does NOT scale by alpha, so at rest it is the loudest
+  // thing in the sim. Resolving an overlap in one hard step made settled
+  // neighbours trade tiny corrections every tick, which is felt as vibration;
+  // easing them apart over several ticks reads as weight instead.
   let collide = sim.force("collide") as ForceCollide<SimNode> | undefined;
   if (n > COLLIDE_NODE_LIMIT) {
     if (collide) {
@@ -723,5 +634,5 @@ export function configureForces(
     collide = parkedCollide.get(sim) ?? forceCollide<SimNode>();
     sim.force("collide", collide);
   }
-  collide.radius((d) => collideRadius(d.radius)).strength(0.7);
+  collide.radius(clearance).strength(0.7);
 }
