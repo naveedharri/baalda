@@ -2543,13 +2543,13 @@ html:not(.rd-off) .graph-controls {
   background: var(--rd-surface);
   box-shadow: 0 0 0 1px rgba(var(--rd-ink), 0.07), 0 24px 48px -20px rgba(var(--rd-ink), 0.3);
 }
-html:not(.rd-off) .graph-controls { background: #262421; box-shadow: 0 0 0 1px rgba(255, 248, 236, 0.08), 0 24px 48px -18px rgba(0, 0, 0, 0.7); }
+html:not(.rd-off) .graph-controls { background: rgba(10, 10, 12, 0.94); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 24px 48px -18px rgba(0, 0, 0, 0.9); }
 html:not(.rd-off) .graph-control-group-title {
   font: 500 10.5px var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-tertiary);
 }
 html:not(.rd-off) .graph-control-row { font-size: 13px; color: var(--text-secondary); }
 html:not(.rd-off) .graph-control-row input[type="range"] { accent-color: var(--accent); }
-/* The panel is always dark (#262421), so its fills are warm greys, never the
+/* The panel is always near black, so its fills are warm greys, never the
    theme's violet-tinted --rd-fill, which read as blue boxes here. */
 html:not(.rd-off) .graph-control-search {
   height: 32px; border-radius: 9px; border: 0; background: rgba(255, 248, 236, 0.05);
@@ -2559,7 +2559,7 @@ html:not(.rd-off) .graph-control-search:focus { outline: none; box-shadow: inset
 html:not(.rd-off) .graph-seg { background: rgba(255, 248, 236, 0.05); border: 0; padding: 3px; border-radius: 9px; }
 html:not(.rd-off) .graph-seg-btn { border-radius: 7px; font-size: 12px; color: var(--text-secondary); }
 html:not(.rd-off) .graph-seg-btn.is-active { background: var(--rd-surface); color: var(--text-primary); box-shadow: 0 1px 3px rgba(var(--rd-ink), 0.12); }
-html:not(.rd-off) .graph-seg-btn.is-active { background: #34312d; }
+html:not(.rd-off) .graph-seg-btn.is-active { background: #232326; }
 /* The panel stays clear of the window's traffic lights and scrolls instead of
    growing up under them. */
 html:not(.rd-off) .graph-controls { max-height: calc(100% - 72px); overflow-y: auto; overscroll-behavior: contain; }
