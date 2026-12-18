@@ -26,6 +26,9 @@ export const FOR_WHOM = [
 export type HeardFrom = (typeof HEARD_FROM)[number]["id"];
 export type ForWhom = (typeof FOR_WHOM)[number]["id"];
 
+/** The questions are hidden for now: nothing asks them until this is true again. */
+export const SIGNUP_QUESTIONS_ON = false;
+
 /** Longest "Other" answer kept (the server cuts it there too). */
 export const HEARD_OTHER_MAX = 200;
 

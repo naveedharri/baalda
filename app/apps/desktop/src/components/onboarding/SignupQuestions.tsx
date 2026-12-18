@@ -7,6 +7,7 @@ import {
   FOR_WHOM,
   HEARD_FROM,
   HEARD_OTHER_MAX,
+  SIGNUP_QUESTIONS_ON,
   readSignupAnswers,
   saveSignupAnswers,
   type ForWhom,
@@ -24,8 +25,8 @@ export function SignupQuestions() {
   const open = useStore((s) => s.signupQuestions);
   const userId = useStore((s) => s.session?.user.id ?? null);
   const serverUrl = useStore((s) => s.serverUrl);
-  const show = open && userId !== null && readSignupAnswers(serverUrl, userId) === null;
-  // Signed out, another account, or asked before: drop the request quietly.
+  const show = SIGNUP_QUESTIONS_ON && open && userId !== null && readSignupAnswers(serverUrl, userId) === null;
+  // Hidden for now, signed out, another account, or asked before: drop the request quietly.
   useEffect(() => {
     if (open && !show) useStore.getState().setSignupQuestions(false);
   }, [open, show]);
