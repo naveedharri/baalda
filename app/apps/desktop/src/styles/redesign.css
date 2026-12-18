@@ -4335,10 +4335,10 @@ html:not(.rd-off) .sidebar .tree-row.pinned-row.selected:not(:hover) { --rd-row-
    stands out from the lavender drop area around it and from a hovered row.
    It was the drop area's own lavender, so it could not be seen. */
 html:not(.rd-off) .sidebar .tree-row.drop-target { --rd-row-bg: var(--rd-surface, #fff) !important; color: var(--accent); }
-/* A ticked row (Select) paints the same inset layer as hover and selection,
-   never the row's own full-width box: the two drew one box inside another. */
-html:not(.rd-off) .sidebar .tree-row.checked { --rd-row-bg: var(--bg-hover) !important; }
-html:not(.rd-off) .sidebar .tree-row.checked::after { box-shadow: var(--hover-ring, none); }
+/* A ticked row (Select) gets no box of its own: the tick says it. Hover still
+   draws its usual inset layer. */
+html:not(.rd-off) .sidebar .tree-row.checked:not(:hover):not(.drop-target) { --rd-row-bg: transparent !important; }
+html:not(.rd-off) .sidebar .tree-row.checked:not(:hover)::after { box-shadow: none; }
 html:not(.rd-off) .sidebar .tree-row.drop-target::after { box-shadow: inset 0 0 0 2px var(--accent), 0 4px 14px -6px rgba(124, 92, 255, 0.45); }
 html:not(.rd-off) .sidebar .tree-row.pinned-row.selected { font-weight: inherit; }
 html:not(.rd-off) .sidebar .tree-row.pinned-row.selected:not(:hover)::after { box-shadow: none !important; }
