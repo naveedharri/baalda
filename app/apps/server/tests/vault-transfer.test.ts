@@ -182,6 +182,33 @@ describe("with billing (managed service, Team model)", () => {
     expect(theirs).not.toBe(before);
   });
 
+  it("a receiver on Plus takes the vault only when its notes fit the account's", async () => {
+    const cfg = config as unknown as Record<string, unknown>;
+    const saved = { notes: cfg.plusNotes, m: cfg.polarProductPlusMonthlyId, y: cfg.polarProductPlusYearlyId };
+    Object.assign(cfg, { plusNotes: 1, polarProductPlusMonthlyId: "prod_plus_m", polarProductPlusYearlyId: "prod_plus_y" });
+    try {
+      const theirs = await ensureAccountForUser(pool, member.userId);
+      await pool.query(
+        `INSERT INTO subscriptions (organization_id, billing_account_id, provider, provider_customer_id,
+           provider_subscription_id, plan, status, current_period_end, cancel_at_period_end,
+           interval, amount, currency, seats, list_amount)
+         VALUES (NULL, $1, 'polar', 'cus_plus', 'sub_plus_taker', 'plus', 'active', now() + interval '30 days', false,
+                 'month', 800, 'usd', NULL, 800)`,
+        [theirs],
+      );
+      await seedNote(vault, null, "b.md", owner.userId);
+      expect((await call(owner, "POST", `/orgs/${org}/transfer`, { toUserId: member.userId })).status).toBe(200);
+      const res = await call(member, "POST", `/orgs/${org}/transfer/accept`);
+      expect(res.status).toBe(402);
+      expect(res.body.code).toBe("note_limit_reached");
+      expect(await roleOf(org, owner.userId)).toBe("owner");
+      cfg.plusNotes = 10;
+      expect((await call(member, "POST", `/orgs/${org}/transfer/accept`)).status).toBe(200);
+    } finally {
+      Object.assign(cfg, { plusNotes: saved.notes, polarProductPlusMonthlyId: saved.m, polarProductPlusYearlyId: saved.y });
+    }
+  });
+
   const subscribe = async (account: string, tag: string) =>
     pool.query(
       `INSERT INTO subscriptions (organization_id, billing_account_id, provider, provider_customer_id,

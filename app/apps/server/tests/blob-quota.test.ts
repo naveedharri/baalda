@@ -197,6 +197,14 @@ describe("attachment allowance of vaults made before the Free limit", () => {
     expect((await intent(owner, newUpload())).status).toBe(402);
   });
 
+  it("a held empty file can't be swapped for a big one past the limit", async () => {
+    await occupy(LIMIT_BYTES);
+    const empty = await occupy(0);
+    const { rows } = await pool.query<{ rel_path: string }>(`SELECT rel_path FROM blobs WHERE id = $1`, [empty]);
+    const res = await intent(owner, { ...newUpload(), size: 1024 * 1024, relPath: rows[0].rel_path });
+    expect(res.status).toBe(402);
+  });
+
   it("an empty placeholder can't be filled past the limit: only what a version grows by counts", async () => {
     await occupy(LIMIT_BYTES);
     const placeholder = await occupy(PNG.byteLength);

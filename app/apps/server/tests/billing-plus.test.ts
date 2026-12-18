@@ -364,4 +364,39 @@ describe("Plus plan", () => {
     expect(err).toBeInstanceOf(TransferError);
     expect(err).toMatchObject({ code: "storage_limit_reached" });
   });
+
+  it("moving a vault onto a Plus account checks the account's notes, and says Plus, not Free", async () => {
+    Object.assign(cfg, { plusSyncedVaults: 0, plusNotes: 1 });
+    const a = await signUp("plus-mv-a@b.com");
+    const b = await signUp("plus-mv-b@b.com");
+    const org = await vault(a);
+    await pool.query(
+      `INSERT INTO member (id, "organizationId", "userId", role, "createdAt") VALUES ($1, $2, $3, 'owner', now())`,
+      [`mem_${++n}`, org, b.userId],
+    );
+    const accountB = (await ensureAccountForUser(pool, b.userId))!;
+    const mine = await vault(b);
+    await subscribe(accountB, mine, "plus", null);
+    const { rows } = await pool.query<{ id: string }>(`SELECT id FROM vaults WHERE organization_id = $1 LIMIT 1`, [org]);
+    let v = rows[0]?.id;
+    if (!v) {
+      v = `vault_${++n}`;
+      await pool.query(`INSERT INTO vaults (id, organization_id, name) VALUES ($1, $2, 'v')`, [v, org]);
+    }
+    for (let i = 0; i < 2; i++) {
+      const id = `note_${++n}`;
+      await pool.query(`INSERT INTO notes (id, doc_id, vault_id, rel_path) VALUES ($1, $1, $2, $3)`, [id, v, `n${n}.md`]);
+    }
+    const res = await req("POST", `/api/billing/orgs/${org}/move`, { token: b.token, body: { toAccountId: accountB } });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: "note_limit_reached" });
+    cfg.plusNotes = 0;
+    cfg.plusSyncedVaults = 1;
+    const full = await req("POST", `/api/billing/orgs/${org}/move`, { token: b.token, body: { toAccountId: accountB } });
+    expect(full.status).toBe(409);
+    const body = (await full.json()) as { code: string; message: string };
+    expect(body.code).toBe("vault_limit_reached");
+    expect(body.message).toMatch(/Plus/);
+    expect(body.message).not.toMatch(/Free/);
+  });
 });
