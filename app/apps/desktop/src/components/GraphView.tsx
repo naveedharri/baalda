@@ -165,8 +165,6 @@ const HUB_SHINE = 0.9;
 const ORBIT_TURN_S = 420;
 /** Above this many notes Orbit holds still: turning them all costs too much per frame. */
 const ORBIT_SPIN_MAX = 3000;
-/** Likewise for links: each is redrawn as several curve pieces every frame. */
-const ORBIT_SPIN_LINKS_MAX = 6000;
 /** Orbit's entrance: each note glides out for this long, the outer ones starting later. */
 const UNFURL_MS = 1100;
 const UNFURL_STAGGER_MS = 700;
@@ -1390,11 +1388,9 @@ export function GraphView({ onClose }: { onClose: () => void }) {
         S.hoveredId == null &&
         !S.drag &&
         S.visNodes.length <= ORBIT_SPIN_MAX &&
-        S.visEdges.length <= ORBIT_SPIN_LINKS_MAX &&
-        // Nobody is looking: the window runs unthrottled behind other apps,
-        // so a turning graph there kept the computer busy for nothing.
-        !document.hidden &&
-        document.hasFocus()
+        // Nobody is looking: the window runs unthrottled, so a turning graph
+        // in a hidden window kept the computer busy for nothing.
+        !document.hidden
       );
     }
 
