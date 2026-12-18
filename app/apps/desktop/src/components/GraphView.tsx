@@ -226,12 +226,20 @@ const CLEAR_NAMES_MAX = 800;
 const ZOOM_NAMES_MAX = 150;
 /** Zoomed in means fewer than this share of the notes are on screen. */
 const ZOOM_NAMES_SHARE = 0.6;
+/** Screen area each note name gets: a graph drawn small (zoomed out, or in a
+ *  small window) names fewer notes, so the names never bury it. */
+const NAME_AREA_PX = 18000;
+/** Names shrink with the graph, down to this share of their size. */
+const NAME_MIN_SCALE = 0.82;
 
 type NameTag = {
   node: SimNode;
   el: HTMLDivElement;
   w: number;
   h: number;
+  /** Size as measured; w and h are this times the frame's name scale. */
+  w0: number;
+  h0: number;
   /** Which side of its note it was last placed on, so a drifting name stays put. */
   side: number;
 };
@@ -270,7 +278,7 @@ function syncHubLabels(
     return el;
   });
   // Measured once when made; the per-frame pass only moves them.
-  const made = new Map(fresh.map((node, i) => [node, { node, el: els[i], w: els[i].offsetWidth, h: els[i].offsetHeight, side: 0 }]));
+  const made = new Map(fresh.map((node, i) => [node, { node, el: els[i], w: els[i].offsetWidth, h: els[i].offsetHeight, w0: els[i].offsetWidth, h0: els[i].offsetHeight, side: 0 }]));
   return named.map((node) => keep.get(node) ?? made.get(node)!);
 }
 
@@ -1836,6 +1844,14 @@ export function GraphView({ onClose }: { onClose: () => void }) {
 
     // The tags sit at screen positions, so a pan or zoom would leave them
     // behind; drop them and let the next pointer move hover afresh.
+    /** Light up `node` and its links as on hover, and name them. */
+    function holdHover(node: SimNode) {
+      if (S.hoveredId === node.id) return;
+      S.hoveredId = node.id;
+      canvas!.classList.add("is-hovering-node");
+      setHoverTips(hoverTipsFor(node));
+    }
+
     function clearHoverTips() {
       if (S.hoveredId == null) return;
       S.hoveredId = null;
@@ -2175,12 +2191,14 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       // Folder names first, then notes, busiest first; one that would cover a
       // name already placed is hidden this frame rather than drawn on top of it.
       const placed: Box[] = [];
-      const setTag = (el: HTMLDivElement, x: number, y: number, w: number, h: number, show: boolean) => {
-        el.style.transform = `translate(${x - w / 2}px, ${y - h / 2}px)`;
+      // w and h are the size on screen; s scales the tag about its middle.
+      const setTag = (el: HTMLDivElement, x: number, y: number, w: number, h: number, show: boolean, s = 1): boolean => {
+        el.style.transform = `translate(${x - w / s / 2}px, ${y - h / s / 2}px)${s === 1 ? "" : ` scale(${s})`}`;
         const box = { x0: x - w / 2, x1: x + w / 2, y0: y - h / 2, y1: y + h / 2 };
         const visible = show && !placed.some((b) => boxesOverlap(b, box));
         if (visible) placed.push(box);
         el.style.opacity = visible ? "1" : "0";
+        return visible;
       };
       const midX = width / 2 + cam.x;
       const midY = height / 2 + cam.y;
@@ -2229,15 +2247,20 @@ export function GraphView({ onClose }: { onClose: () => void }) {
           S.zoomDirty = false;
           S.zoomBuiltAt = now;
           const seen: SimNode[] = [];
+          // Round the back of the globe a note is out of view however far out
+          // you are, so only the front counts: counted against every note, the
+          // globe always read as zoomed in and named up to 150 more.
+          let front = 0;
           for (const n of S.visNodes) {
+            if (onGlobe && ((n as Placed).gz ?? 1) < 0.35) continue;
+            front++;
             const at = viewPos(n);
             const x = midX + at.x * cam.k;
             const y = midY + at.y * cam.k;
             if (x < 0 || y < 0 || x > width || y > height) continue;
-            if (onGlobe && ((n as Placed).gz ?? 1) < 0.35) continue;
             seen.push(n);
           }
-          const zoomed = seen.length < S.visNodes.length * ZOOM_NAMES_SHARE;
+          const zoomed = seen.length < front * ZOOM_NAMES_SHARE;
           const extra = zoomed
             ? seen.sort((a, b) => b.linkCount - a.linkCount).slice(0, ZOOM_NAMES_MAX)
             : [];
@@ -2251,7 +2274,20 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       const beside = view !== "ring" && S.hubLabels.length > 0;
       const named = beside ? S.hubLabels.map((tag) => boxOf(tag.node)) : [];
       const dots = beside && S.visNodes.length <= CLEAR_NAMES_MAX ? S.visNodes.map(boxOf) : named;
+      // How big the graph is drawn decides how many names it gets and their size.
+      // Zoomed in, the notes on screen are named as before.
+      const drawnW = clamp((maxX - minX) * cam.k, 0, width);
+      const drawnH = clamp((maxY - minY) * cam.k, 0, height);
+      const nameScale = clamp(Math.sqrt(drawnW * drawnH) / 700, NAME_MIN_SCALE, 1);
+      const nameBudget = S.zoomExtra.length > 0 ? Infinity : Math.max(6, Math.round((drawnW * drawnH) / NAME_AREA_PX));
+      let namesShown = 0;
       for (const tag of S.hubLabels) {
+        tag.w = tag.w0 * nameScale;
+        tag.h = tag.h0 * nameScale;
+        if (namesShown >= nameBudget) {
+          tag.el.style.opacity = "0";
+          continue;
+        }
         const at = viewPos(tag.node);
         const x = midX + at.x * cam.k;
         const y = midY + at.y * cam.k;
@@ -2264,8 +2300,8 @@ export function GraphView({ onClose }: { onClose: () => void }) {
         // the side of the globe a tag would float over nothing.
         // Names wait for the entrance, so none floats over a note still on its way.
         const show = hlSet == null && !(found && !found.has(tag.node)) && !(onGlobe && at.z < 0.35) && !unfurling();
-        if (mid) setTag(tag.el, mid.x, mid.y, tag.w, tag.h, show);
-        else tag.el.style.opacity = "0";
+        if (mid && setTag(tag.el, mid.x, mid.y, tag.w, tag.h, show, nameScale)) namesShown++;
+        else if (!mid) tag.el.style.opacity = "0";
       }
       const theme = themeForEdges(S.visEdges.length);
       const L = theme.line!;
@@ -2534,6 +2570,9 @@ export function GraphView({ onClose }: { onClose: () => void }) {
           fromDy: off?.dy ?? 0,
           moved: false,
         };
+        // The note in hand stays lit with its links, as on hover (a touch press
+        // never hovered it first).
+        holdHover(hit);
         return;
       }
       if (S.view !== "flat") {
@@ -2601,7 +2640,8 @@ export function GraphView({ onClose }: { onClose: () => void }) {
               dx: drag.fromDx + dx / S.camera.k,
               dy: drag.fromDy + dy / S.camera.k,
             });
-            clearHoverTips();
+            // Its tags follow it: the frame loop places them again while it moves.
+            holdHover(drag.node);
             requestDraw();
           }
         } else {
