@@ -306,4 +306,62 @@ describe("Plus plan", () => {
     cfg.plusNotes = 0;
     expect(await withNoteQuota(va, pool, async (_db, remaining) => remaining)).toBeNull();
   });
+
+  it("a seat update that fails after the switch says so honestly, and the account never reads as an old plan", async () => {
+    const owner = await signUp("plus-o9@b.com");
+    const org = await vault(owner);
+    const accountId = (await ensureAccountForUser(pool, owner.userId))!;
+    await subscribe(accountId, org, "plus", null);
+    // The product change answers before seats are on it; the seat call fails.
+    fakeProvider.snapshot = makeSnapshot({ seats: null });
+    fakeProvider.failSeats = new Error("polar down");
+    const res = await req("POST", "/api/billing/account/switch-to-team", { token: owner.token, body: { seats: 5 } });
+    expect(res.status).toBe(502);
+    const body = (await res.json()) as { code: string; message: string };
+    expect(body.code).toBe("seats_after_switch_failed");
+    expect(body.message).not.toContain("Nothing was charged");
+    const plan = await resolveAccountPlan(pool, { accountId });
+    expect(plan.plan).toBe("team");
+    // Seats recorded (the floor), never NULL: a NULL row reads as a legacy plan with no limit on people.
+    const { rows } = await pool.query<{ seats: number | null }>(`SELECT seats FROM subscriptions WHERE billing_account_id = $1`, [accountId]);
+    expect(rows[0].seats).toBe(config.teamMinSeats);
+    expect(plan.limits.people).toBe(config.teamMinSeats);
+  });
+
+  it("a vault taken into a Plus account must fit its account-wide notes and attachments", async () => {
+    const { checkAccountTotals, TransferError } = await import("../src/members/vault-transfer.js");
+    cfg.plusNotes = 3;
+    Object.assign(cfg, { plusSyncedVaults: 0, plusStorageMb: 1 });
+    const owner = await signUp("plus-o10@b.com");
+    const mine = await vault(owner);
+    const accountId = (await ensureAccountForUser(pool, owner.userId))!;
+    await subscribe(accountId, mine, "plus", null);
+    const giver = await signUp("plus-g10@b.com");
+    const theirs = await vault(giver);
+    const vaultOf = async (org: string) => {
+      const { rows } = await pool.query<{ id: string }>(`SELECT id FROM vaults WHERE organization_id = $1 LIMIT 1`, [org]);
+      if (rows[0]) return rows[0].id;
+      const id = `vault_${++n}`;
+      await pool.query(`INSERT INTO vaults (id, organization_id, name) VALUES ($1, $2, 'v')`, [id, org]);
+      return id;
+    };
+    const addNotes = async (org: string, k: number) => {
+      const v = await vaultOf(org);
+      for (let i = 0; i < k; i++) {
+        const id = `note_${++n}`;
+        await pool.query(`INSERT INTO notes (id, doc_id, vault_id, rel_path) VALUES ($1, $1, $2, $3)`, [id, v, `n${n}.md`]);
+      }
+    };
+    await addNotes(mine, 2);
+    await addNotes(theirs, 1);
+    const plan = await resolveAccountPlan(pool, { accountId });
+    await expect(checkAccountTotals(pool, plan, accountId, theirs)).resolves.toBeUndefined();
+    await addNotes(theirs, 1);
+    await expect(checkAccountTotals(pool, plan, accountId, theirs)).rejects.toMatchObject({ code: "note_limit_reached" });
+    cfg.plusNotes = 0;
+    await blob(theirs, 2 * 1024 * 1024);
+    const err = await checkAccountTotals(pool, await resolveAccountPlan(pool, { accountId }), accountId, theirs).catch((e) => e);
+    expect(err).toBeInstanceOf(TransferError);
+    expect(err).toMatchObject({ code: "storage_limit_reached" });
+  });
 });

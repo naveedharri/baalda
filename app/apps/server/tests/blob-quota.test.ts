@@ -197,6 +197,26 @@ describe("attachment allowance of vaults made before the Free limit", () => {
     expect((await intent(owner, newUpload())).status).toBe(402);
   });
 
+  it("an empty placeholder can't be filled past the limit: only what a version grows by counts", async () => {
+    await occupy(LIMIT_BYTES);
+    const placeholder = await occupy(PNG.byteLength);
+    const { rows } = await pool.query<{ rel_path: string }>(`SELECT rel_path FROM blobs WHERE id = $1`, [placeholder]);
+    // Same size as held: fine.
+    expect((await intent(owner, { ...newUpload(), relPath: rows[0].rel_path })).status).toBe(200);
+    // Growing it past the limit: refused like a new file.
+    const res = await intent(owner, { ...newUpload(), size: 1024 * 1024, relPath: rows[0].rel_path });
+    expect(res.status).toBe(402);
+    expect(await res.json()).toMatchObject({ code: "storage_limit_reached" });
+  });
+
+  it("the storage figure shows an older vault's own allowance", async () => {
+    const had = LIMIT_BYTES * 2;
+    await occupy(had);
+    await setBaseline(had);
+    const body = (await (await storage(owner)).json()) as { limitBytes: number };
+    expect(body.limitBytes).toBe(had + extra);
+  });
+
   it("a new version of an attachment the server holds is never held back", async () => {
     const id = await occupy(LIMIT_BYTES * 3);
     const { rows } = await pool.query<{ rel_path: string }>(`SELECT rel_path FROM blobs WHERE id = $1`, [id]);

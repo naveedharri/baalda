@@ -1017,16 +1017,22 @@ async function checkStorageQuota(
   if (docId || relPath) {
     // A new version of a file the server already holds: by its file id, or for
     // an embedded attachment (no file id) by its path.
-    const { rows: held } = await pool.query(
-      `SELECT 1 FROM blobs
+    // Only what it GROWS by counts: a version no bigger than the one held
+    // always goes through, but an empty placeholder can't be filled later for
+    // free (that let any number of full-size files past the limit).
+    const { rows: held } = await pool.query<{ size: string | null }>(
+      `SELECT max(size) AS size FROM blobs
         WHERE vault_id = $1 AND status = 'ready'
           AND ($3::text IS NULL OR id <> $3)
           AND (($2::text IS NOT NULL AND doc_id = $2)
-               OR ($2::text IS NULL AND $4::text IS NOT NULL AND lower(rel_path) = lower($4)))
-        LIMIT 1`,
+               OR ($2::text IS NULL AND $4::text IS NOT NULL AND lower(rel_path) = lower($4)))`,
       [vaultId, docId, excludeBlobId, relPath],
     );
-    if (held.length > 0) return null;
+    if (held[0]?.size != null) {
+      const growth = addedBytes - Number(held[0].size);
+      if (growth <= 0) return null;
+      addedBytes = growth;
+    }
   }
   if (planLimit === null && accountLimit !== null) {
     const usedBytes = await accountStorageUsed(orgId, excludeBlobId);
@@ -2585,7 +2591,15 @@ blobRoutes.get("/vaults/:vaultId/storage", async (c) => {
   }
 
   const usage = await storageUsage(vaultId);
-  const limitBytes = await storageLimitBytes(org);
+  const planLimit = await storageLimitBytes(org);
+  // A vault older than the Free limit has its own, larger one (migration 127),
+  // the same limit uploads meet in checkStorageQuota.
+  const { rows: base } = planLimit === null
+    ? { rows: [] as { b: string | null }[] }
+    : await pool.query<{ b: string | null }>("SELECT free_storage_baseline_bytes AS b FROM vaults WHERE id = $1", [vaultId]);
+  const limitBytes = planLimit === null
+    ? null
+    : effectiveStorageLimit(planLimit, base[0]?.b == null ? null : Number(base[0].b)) ?? planLimit;
   // Plus counts across the account: say so, with the account's figures.
   const accountLimitBytes = limitBytes === null ? await accountStorageLimitBytes(org) : null;
   return c.json({

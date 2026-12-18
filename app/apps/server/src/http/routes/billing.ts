@@ -63,6 +63,7 @@ import {
 } from "../../billing/store.js";
 import { successPageHtml } from "./billing-success.js";
 import { recheckAccount } from "../../billing/lapse.js";
+import { checkAccountTotals, TransferError } from "../../members/vault-transfer.js";
 
 /** What the success page learns from confirming a checkout. */
 interface ConfirmedCheckout {
@@ -1485,6 +1486,18 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
   billing.post("/billing/account/switch-to-team", async (c) => {
     const ctx = await sessionAccount(c);
     if (ctx instanceof Response) return ctx;
+    // One move at a time per account, claimed before the row is read: a second
+    // click landing as the first one ends must read the row it left (Team).
+    if (switching.has(ctx.accountId)) return c.json({ error: "switch_in_progress", code: "switch_in_progress" }, 409);
+    switching.add(ctx.accountId);
+    try {
+      return await switchToTeam(c, ctx);
+    } finally {
+      switching.delete(ctx.accountId);
+    }
+  });
+
+  async function switchToTeam(c: Context, ctx: Exclude<Awaited<ReturnType<typeof sessionAccount>>, Response>): Promise<Response> {
     const row = await accountSubscription(ctx.accountId);
     if (!row || !isActiveStatus(row.status) || !row.provider_subscription_id) {
       return c.json({ error: "no_subscription", code: "no_subscription" }, 409);
@@ -1500,42 +1513,41 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
     const floor = Math.max(teamMinSeats(), plan.seatsUsed + plan.seatsReserved);
     const asked = Number(body.seats);
     const seats = Number.isInteger(asked) ? Math.max(floor, asked) : floor;
-    // One move at a time per account: a second click must not run it twice.
-    if (switching.has(ctx.accountId)) return c.json({ error: "switch_in_progress", code: "switch_in_progress" }, 409);
-    switching.add(ctx.accountId);
+    const subId = row.provider_subscription_id;
+    let snap: SubscriptionSnapshot;
     try {
-      const subId = row.provider_subscription_id;
-      let snap: SubscriptionSnapshot;
-      try {
-        snap = await deps.provider.changeProduct(subId, productId, "invoice");
-      } catch (err) {
-        if (err instanceof SubscriptionCancelingError) return c.json(SUBSCRIPTION_CANCELING_BODY, 409);
-        return c.json({ error: "switch_failed", code: "switch_failed", message: providerFailureText("provider product change failed", err) }, 502);
-      }
-      await applySubscriptionState(pool, stateFromSnapshot(row.organization_id, snap, { accountId: ctx.accountId }));
-      if (snap.seats !== seats) {
-        try {
-          snap = await deps.provider.updateSeats(subId, seats, "invoice");
-          await applySubscriptionState(pool, stateFromSnapshot(row.organization_id, snap, { accountId: ctx.accountId }));
-        } catch (err) {
-          // On Team already; only the seat count is short. Say so plainly: the
-          // seat picker in the app sets it.
-          return c.json(
-            {
-              error: "seats_after_switch_failed",
-              code: "seats_after_switch_failed",
-              message: `You're on Team now, but the seats weren't set. ${providerFailureText("provider seat update after switch failed", err)}`,
-              account: await readAccountBody(ctx.accountId, true),
-            },
-            502,
-          );
-        }
-      }
-      return c.json(await readAccountBody(ctx.accountId, true));
-    } finally {
-      switching.delete(ctx.accountId);
+      snap = await deps.provider.changeProduct(subId, productId, "invoice");
+    } catch (err) {
+      if (err instanceof SubscriptionCancelingError) return c.json(SUBSCRIPTION_CANCELING_BODY, 409);
+      return c.json({ error: "switch_failed", code: "switch_failed", message: providerFailureText("provider product change failed", err) }, 502);
     }
-  });
+    // The product change can come back before the provider has put seats on
+    // it. Stored with no seats the row would read as an old per-vault plan
+    // (no seat picker, no limit on people), so it records the floor until the
+    // seat update below (or the provider's next event) says otherwise.
+    const switched = snap.seats == null ? { ...snap, seats: floor } : snap;
+    await applySubscriptionState(pool, stateFromSnapshot(row.organization_id, switched, { accountId: ctx.accountId }));
+    if (snap.seats !== seats) {
+      try {
+        snap = await deps.provider.updateSeats(subId, seats, "invoice");
+        await applySubscriptionState(pool, stateFromSnapshot(row.organization_id, snap, { accountId: ctx.accountId }));
+      } catch (err) {
+        // On Team already (and its first charge made); only the seat count is
+        // short. Never the generic "Nothing was charged" text here.
+        console.warn("billing: provider seat update after switch failed:", (err as Error)?.message ?? err);
+        return c.json(
+          {
+            error: "seats_after_switch_failed",
+            code: "seats_after_switch_failed",
+            message: "You're on Team now, but the number of seats wasn't changed. Set it under Plan, or try again in a few minutes.",
+            account: await readAccountBody(ctx.accountId, true),
+          },
+          502,
+        );
+      }
+    }
+    return c.json(await readAccountBody(ctx.accountId, true));
+  }
 
   // The desktop's "Waiting for payment…" screen polls this with the checkout
   // id it got from the checkout route. It reads the checkout back from the
@@ -1632,10 +1644,18 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
           error: "vault_limit_reached",
           code: "vault_limit_reached",
           limit: dest.limits.vaults,
-          message: "That account is on Free and already has its synced vault. Upgrade it to Team first.",
+          message: dest.plan === "plus"
+            ? "That account's Plus plan has all its synced vaults in use. Upgrade it to Team first."
+            : "That account is on Free and already has its synced vault. Upgrade it to Team first.",
         },
         409,
       );
+    }
+    try {
+      await checkAccountTotals(pool, dest, toAccountId, orgId);
+    } catch (err) {
+      if (err instanceof TransferError) return c.json({ error: err.code, code: err.code, message: err.message, ...err.extra }, 409);
+      throw err;
     }
 
     const client = await pool.connect();

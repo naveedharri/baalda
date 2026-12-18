@@ -250,7 +250,43 @@ async function checkReceiverPlan(client: pg.PoolClient, orgId: string, toUserId:
   if (plan.limits.agents !== null && agents > plan.limits.agents) {
     throw new TransferError(402, "agent_limit_reached", "This vault has more agent accounts than your plan includes. Upgrade to Team, then accept.", { limit: plan.limits.agents });
   }
+  await checkAccountTotals(client, plan, toAccount, orgId);
   return toAccount;
+}
+
+/**
+ * Plus counts notes and attachments across the whole account: a vault taken
+ * in must fit with what the account already holds, as checkout checks before
+ * Plus is bought. Without this, one accepted vault could put the account over
+ * and stop new notes in every vault of it.
+ */
+export async function checkAccountTotals(
+  client: pg.PoolClient | pg.Pool,
+  plan: { limits: { accountNotes: number | null; accountStorageBytes: number | null } },
+  toAccount: string,
+  orgId: string,
+): Promise<void> {
+  const noteCap = plan.limits.accountNotes;
+  const byteCap = plan.limits.accountStorageBytes;
+  if (noteCap === null && byteCap === null) return;
+  const { rows } = await client.query<{ notes: number; bytes: string }>(
+    `WITH orgs AS (
+       SELECT organization_id FROM billing_account_orgs WHERE billing_account_id = $1
+       UNION SELECT $2::text)
+     SELECT (SELECT count(*)::int FROM notes n JOIN vaults v ON v.id = n.vault_id
+              WHERE v.organization_id IN (SELECT organization_id FROM orgs) AND n.deleted_at IS NULL) AS notes,
+            (SELECT coalesce(sum(b.size), 0)::bigint FROM blobs b JOIN vaults v ON v.id = b.vault_id
+              WHERE v.organization_id IN (SELECT organization_id FROM orgs) AND b.status IN ('pending', 'ready')) AS bytes`,
+    [toAccount, orgId],
+  );
+  const notes = rows[0]?.notes ?? 0;
+  const bytes = Number(rows[0]?.bytes ?? 0);
+  if (noteCap !== null && notes > noteCap) {
+    throw new TransferError(402, "note_limit_reached", "This vault would take you past the notes your plan includes. Upgrade to Team, then accept.", { limit: noteCap });
+  }
+  if (byteCap !== null && bytes > byteCap) {
+    throw new TransferError(402, "storage_limit_reached", "This vault would take you past the attachment storage your plan includes. Upgrade to Team, then accept.", { limitBytes: byteCap });
+  }
 }
 
 /** Move the vault onto `toAccount`, leaving the giver's subscription with their account. */
