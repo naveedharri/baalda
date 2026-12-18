@@ -32,7 +32,8 @@ export function vaultFullView(
 /** The open refused note's strip: why your team can't see it. No count: a
  *  vault may already be far past the limit. */
 export function noteLimitChipText(isOwner: boolean, ownerName: string | null): string {
-  const why = "This vault has reached the Free plan's note limit, so your team can't see this note.";
+  // No plan name: Free counts per vault, Plus across the account.
+  const why = "This vault's plan has reached its note limit, so your team can't see this note.";
   return isOwner ? why : `${why} ${ownerName ? `Ask ${ownerName}` : "Ask the vault owner"} to upgrade.`;
 }
 
@@ -46,20 +47,25 @@ export interface VaultFullCopy {
 
 /** The card's words. A full vault names no counts: it may hold far more notes
  *  than the limit already (accounts from before the limit). */
-export function vaultFullCopy(v: VaultFullView, canUpgrade: boolean, ownerName: string | null): VaultFullCopy {
+export function vaultFullCopy(
+  v: VaultFullView,
+  canUpgrade: boolean,
+  ownerName: string | null,
+  planName: "Free" | "Plus" = "Free",
+): VaultFullCopy {
   const ask = `${ownerName ? `Ask ${ownerName}` : "Ask the vault owner"} to upgrade`;
   if (v.full) {
     return {
-      title: "This vault is full",
-      subtitle: "Free plan note limit reached",
+      title: planName === "Plus" ? "Your notes are at the limit" : "This vault is full",
+      subtitle: `${planName} plan note limit reached`,
       body: canUpgrade ? "New notes stay on this computer until you upgrade." : `New notes stay on this computer. ${ask}.`,
       meter: "Limit reached",
     };
   }
   const left = v.limit - v.notes;
   return {
-    title: "This vault is almost full",
-    subtitle: "Free plan note limit",
+    title: planName === "Plus" ? "Your notes are almost at the limit" : "This vault is almost full",
+    subtitle: `${planName} plan note limit`,
     body: canUpgrade ? "Upgrade for unlimited notes." : `${ask} for unlimited notes.`,
     meter: `${left.toLocaleString("en-US")} ${left === 1 ? "note" : "notes"} left`,
   };

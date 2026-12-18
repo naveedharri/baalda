@@ -119,6 +119,16 @@ async function setup(paths: string[], oddCode: string | null = null) {
   return { api, reg };
 }
 
+describe("VaultRegistry — notes held back for the note limit", () => {
+  it("are counted for the vault-full card, though not listed as access refusals", async () => {
+    const { reg } = await setup(["Odd/a.md", "Odd/b.md", "ok.md"], "note_limit_reached");
+    // The card used to count these through heldRefusals(), which never lists them.
+    expect(reg.heldRefusals().filter((f) => f.code === "note_limit_reached")).toHaveLength(0);
+    expect(reg.noteLimitRefusalCount()).toBe(2);
+    expect(reg.isNoteLimitRefused("Odd/a.md")).toBe(true);
+  });
+});
+
 describe("VaultRegistry — creates refused for access", () => {
   it("classifies each refusal by code and keeps it across passes", async () => {
     const { reg } = await setup(["Reports/a.md", "Reports/b.md", "ok.md"]);

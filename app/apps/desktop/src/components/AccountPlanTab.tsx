@@ -598,9 +598,7 @@ export function AccountPlanTab() {
           <p>
             {isPlus
               ? `Plus stays on until ${account.currentPeriodEnd ? formatDate(account.currentPeriodEnd) : "the end of the current period"}. After that, if your account has more people, agents or synced vaults than Free includes, sync becomes read-only for your vaults until you resume.`
-              : account.currentPeriodEnd
-              ? `Team stays on until ${formatDate(account.currentPeriodEnd)}. After that, sync becomes read-only for vaults with more than ${config.free?.people ?? 2} people until you resume.`
-              : `Team stays on until the end of the current period. After that, sync becomes read-only for vaults with more than ${config.free?.people ?? 2} people until you resume.`}
+              : `Team stays on until ${account.currentPeriodEnd ? formatDate(account.currentPeriodEnd) : "the end of the current period"}. After that, if your account has more people, agents or synced vaults than Free includes, sync becomes read-only for your vaults until you resume.`}
           </p>
           {actionError && <div className="auth-error">{actionError}</div>}
         </ConfirmDialog>

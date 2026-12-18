@@ -2648,6 +2648,15 @@ export class VaultRegistry {
       .map((e) => e.failure);
   }
 
+  /** How many notes are held back right now for the plan's note limit. */
+  noteLimitRefusalCount(): number {
+    let n = 0;
+    for (const e of this.heldRefused.values()) {
+      if (e.failure.kind === "note" && e.failure.code === "note_limit_reached") n++;
+    }
+    return n;
+  }
+
   /** The note at `path` was refused because the vault is at the Free plan's
    *  note limit: it stays on this computer only (the open note says so). */
   isNoteLimitRefused(path: string): boolean {

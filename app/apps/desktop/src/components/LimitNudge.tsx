@@ -31,7 +31,7 @@ export function LimitNudge({
   const teamVault = teamMode && kind === "vault_limit";
   const message = teamVault
     ? teamVaultLimitCopy(n)
-    : kind === "note_limit" ? (teamMode ? "This vault has reached the Free plan's note limit. Upgrade to add more notes." : `This Free vault has reached ${n.toLocaleString()} synced notes. Upgrade to Team to sync more; additional notes stay on this device.`) : kind === "member_limit"
+    : kind === "note_limit" ? (teamMode ? "This vault's plan has reached its note limit. Upgrade to add more notes." : `This Free vault has reached ${n.toLocaleString()} synced notes. Upgrade to Team to sync more; additional notes stay on this device.`) : kind === "member_limit"
       ? `Free plan limit reached: this vault allows ${n} member${n === 1 ? "" : "s"}.`
       : // The cap counts FREE vaults only: a Team vault leaves the count, so
         // upgrading one of them opens a slot for another free vault.

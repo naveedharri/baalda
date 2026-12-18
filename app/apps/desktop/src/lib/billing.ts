@@ -896,7 +896,7 @@ export function invitePrewarning(
   }
   const cap = freeLimitOf(account);
   if ((account.plan === "free" || account.plan === "plus") && account.seats.used + account.seats.reserved >= cap) {
-    const title = freePeopleIncluded(cap).replace(/\.$/, "");
+    const title = freePeopleIncluded(cap).replace(/\.$/, "").replace(/^Free/, account.plan === "plus" ? "Plus" : "Free");
     return viewerIsOwner
       ? { title, text: "Upgrade to Team to invite more people.", action: "upgrade" }
       : { title, text: askOwnerTo(ownerName, "upgrade to Team"), action: null };
@@ -1032,6 +1032,8 @@ export function billingErrorText(e: unknown, step: "checkout" | "browser" | "man
   if ((code === "plus_too_small" || code === "seats_after_switch_failed") && message) return message;
   if (code === "plus_unavailable") return "Plus isn't available right now. Choose Team, or try again later.";
   if (code === "subscription_canceling") return "Your plan is set to end. Resume it first, then try again.";
+  if (code === "not_on_plus") return "You're already on Team. Close this window to see your plan.";
+  if (code === "switch_in_progress") return "Your move to Team is already under way. Wait a moment, then look at your plan.";
   if (status === 401) return "You've been signed out. Sign in again, then try once more.";
   if (status === 403) return "Only the person who pays for this account can do this.";
   if (status === 429) return "Too many tries in a row. Wait a minute, then try again.";

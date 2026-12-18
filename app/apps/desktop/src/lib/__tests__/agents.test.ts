@@ -32,7 +32,7 @@ describe("agent accounts (#435)", () => {
     const err = (status: number, code: string) => new ApiError(status, code, { error: code, code });
     expect(agentErrorMessage(err(409, "too_many_drafts"), true)).toBe("Too many agents are being added right now. Finish or close the others, then try again.");
     expect(agentErrorMessage(err(409, "agent_not_finished"), true)).toBe("Finish adding this agent first.");
-    expect(agentErrorMessage(err(402, "agent_limit_reached"), true)).toBe("Free includes one agent. Upgrade to Team to add more.");
+    expect(agentErrorMessage(err(402, "agent_limit_reached"), true)).toBe("Your plan's agents are all in use. Upgrade to Team to add more.");
     expect(agentErrorMessage(err(402, "agent_limit_reached"), false)).toMatch(/Ask the vault owner/);
     expect(agentErrorMessage(err(402, "seat_limit_reached"), true)).toBe("Every seat is in use. Add a seat in Billing first.");
     expect(agentErrorMessage(err(402, "seat_limit_reached"), false)).toBe("Every seat is in use. Ask the vault owner to add one.");

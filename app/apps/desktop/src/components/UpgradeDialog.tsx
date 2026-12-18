@@ -258,9 +258,15 @@ export function UpgradeDialog({
       const { url } = res;
       checkoutIdRef.current = res.checkoutId ?? null;
       setCheckoutUrl(url);
-      await ipc.openExternal(url);
+      // The checkout exists now: a browser that won't open still goes to the
+      // waiting screen, which offers the link again.
       setPhase("waiting");
       startPolling();
+      try {
+        await ipc.openExternal(url);
+      } catch (e) {
+        setError(billingErrorText(e, "browser"));
+      }
     } catch (e) {
       setError(billingErrorText(e, "checkout"));
     } finally {

@@ -6,9 +6,9 @@ import { ALMOST_FULL_LEFT, noteLimitChipText, vaultFullCopy, vaultFullView,
 
 describe("noteLimitChipText", () => {
   it("says why the team can't see the note, with no count", () => {
-    expect(noteLimitChipText(true, null)).toBe("This vault has reached the Free plan's note limit, so your team can't see this note.");
+    expect(noteLimitChipText(true, null)).toBe("This vault's plan has reached its note limit, so your team can't see this note.");
     expect(noteLimitChipText(false, "Olivia")).toBe(
-      "This vault has reached the Free plan's note limit, so your team can't see this note. Ask Olivia to upgrade.",
+      "This vault's plan has reached its note limit, so your team can't see this note. Ask Olivia to upgrade.",
     );
     expect(noteLimitChipText(true, null)).not.toMatch(/\d/);
   });
@@ -123,5 +123,16 @@ describe("vaultFullSnoozed (Not now)", () => {
     expect(vaultFullSnoozed({ at, held: 0 }, at + 2 * H, 0, 1)).toBe(false);
     expect(vaultFullSnoozed({ at, held: 0 }, at + 1, 0, 0)).toBe(false);
     expect(vaultFullSnoozed(null, at, 0, 168)).toBe(false);
+  });
+});
+
+describe("vaultFullCopy on Plus", () => {
+  it("names Plus and the account's notes, never the vault", () => {
+    const full = vaultFullCopy({ full: true, notes: 100, limit: 100, percent: 100 }, true, null, "Plus");
+    expect(full.title).toBe("Your notes are at the limit");
+    expect(full.subtitle).toBe("Plus plan note limit reached");
+    const almost = vaultFullCopy({ full: false, notes: 90, limit: 100, percent: 90 }, true, null, "Plus");
+    expect(almost.title).toBe("Your notes are almost at the limit");
+    expect(almost.subtitle).toBe("Plus plan note limit");
   });
 });

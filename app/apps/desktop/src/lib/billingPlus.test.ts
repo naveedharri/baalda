@@ -169,6 +169,10 @@ describe("moving from Plus to Team", () => {
     ).toMatch(/Choose Team instead/);
     expect(billingErrorText(err(400, { code: "plus_unavailable" }))).toMatch(/Plus isn't available/);
     expect(billingErrorText(err(409, { code: "subscription_canceling" }), "switch")).toMatch(/Resume it first/);
+    // After a switch whose seats failed, a second click must not say "Nothing was charged".
+    expect(billingErrorText(err(409, { code: "not_on_plus" }), "switch")).toBe("You're already on Team. Close this window to see your plan.");
+    expect(billingErrorText(err(409, { code: "switch_in_progress" }), "switch")).toMatch(/already under way/);
+    expect(invitePrewarning({ plan: "plus", seats: { purchased: null, used: 2, reserved: 0 }, limits: { people: 2 } } as never, null, true)?.title).toBe("Plus includes 2 people");
     expect(billingErrorText(err(502, { code: "switch_failed", message: "raw provider text" }), "switch")).toMatch(
       /couldn't move you to Team.*Nothing was charged/,
     );

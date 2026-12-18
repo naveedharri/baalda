@@ -363,7 +363,7 @@ function ViewOnlyChip({ reason }: { reason: "view" | "removed" | "lapsed" }) {
         {reason === "removed"
           ? "This local copy is not syncing. Editing is disabled."
           : reason === "lapsed"
-            ? "The Team subscription for this vault ended."
+            ? "The subscription for this vault ended."
             : "You can read this note, but you can’t edit it."}
       </span>
     </div>
@@ -399,6 +399,8 @@ function NoteLimitChip() {
   const myUserId = useStore((s) => s.session?.user.id ?? null);
   const members = useStore((s) => s.members);
   const limit = useStore((s) => s.billingConfig?.free?.notesPerVault ?? s.billingConfig?.freeLimits?.notesPerVault ?? null);
+  const plusPlan = useStore((s) =>
+    (s.orgBilling?.accountPlan ?? s.myBilling?.vaults.find((v) => v.orgId === orgId)?.accountPlan) === "plus");
   const mine = members.filter((m) => m.organizationId === orgId);
   const isOwner = mine.find((m) => m.userId === myUserId)?.role === "owner";
   const owner = mine.find((m) => m.role === "owner");
@@ -418,7 +420,10 @@ function NoteLimitChip() {
           type="button"
           className="vault-full-card-cta rd-notelimit-cta"
           onClick={() => useStore.getState().requestUpgradeDialog({
-            reason: limit != null ? `Free includes ${limit.toLocaleString("en-US")} notes per vault. Team has no limit.` : "Team has no note limit.",
+            // The vault may be on Free (per vault) or Plus (across the account).
+            reason: plusPlan
+              ? "Your Plus plan's notes are used up. Team has no note limit."
+              : limit != null ? `Free includes ${limit.toLocaleString("en-US")} notes per vault. Team has no limit.` : "Team has no note limit.",
           })}
         >
           <span>Get unlimited notes</span>

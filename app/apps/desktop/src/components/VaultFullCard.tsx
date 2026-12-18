@@ -34,7 +34,7 @@ export function VaultFullCard() {
   const reminderHours = useStore((s) => s.billingConfig?.free?.reminderHours ?? null);
   // Notes held back for the limit right now: a new one ends a "Not now".
   const held = useStore((s) =>
-    s.syncEnabled ? syncManager.registry.heldRefusals().filter((f) => f.code === "note_limit_reached").length : 0,
+    s.syncEnabled ? syncManager.registry.noteLimitRefusalCount() : 0,
   );
   const [snooze, setSnooze] = useState<VaultFullSnooze | null>(null);
   useEffect(() => setSnooze(orgId ? readVaultFullSnooze(orgId) : null), [orgId]);
@@ -44,7 +44,16 @@ export function VaultFullCard() {
     const t = setInterval(() => setTick((n) => n + 1), 10 * 60_000);
     return () => clearInterval(t);
   }, []);
-  const [usage, setUsage] = useState<{ orgId: string; notes: number; limit: number | null; planLimit: number | null } | null>(null);
+  const [usage, setUsage] = useState<{
+    orgId: string;
+    notes: number;
+    limit: number | null;
+    planLimit: number | null;
+    plan: "Free" | "Plus";
+  } | null>(null);
+  // No limit on the last answer (Team, self-hosted): stop asking after every
+  // sync run; the vault changing or a refused note asks again.
+  const unlimited = usage?.orgId === orgId && usage.limit === null;
 
   useEffect(() => {
     if (!orgId || !teamModel || !syncEnabled) {
@@ -58,17 +67,25 @@ export function VaultFullCard() {
         .then((u) => {
           if (!live) return;
           const row = u.vaults.find((v) => v.orgId === orgId);
+          if (!row) { setUsage(null); return; }
+          // Plus counts notes across every vault of the account.
+          const accountNotes = (u.limits as { accountNotes?: number | null } | undefined)?.accountNotes ?? null;
+          if (accountNotes !== null) {
+            setUsage({ orgId, notes: u.totals.notes, limit: accountNotes, planLimit: accountNotes, plan: "Plus" });
+            return;
+          }
           // The vault's own limit (a vault from before the Free limit has more
           // room); an older server only sends the account's.
-          const limit = row?.noteLimit !== undefined ? row.noteLimit : (u.limits?.notesPerVault ?? null);
-          setUsage(row ? { orgId, notes: row.notes, limit, planLimit: u.limits?.notesPerVault ?? null } : null);
+          const limit = row.noteLimit !== undefined ? row.noteLimit : (u.limits?.notesPerVault ?? null);
+          setUsage({ orgId, notes: row.notes, limit, planLimit: u.limits?.notesPerVault ?? null, plan: "Free" });
         })
         .catch(() => { /* unknown: keep what we had */ });
     void ask();
-    const timer = setInterval(() => void ask(), USAGE_REFRESH_MS);
-    return () => { live = false; clearInterval(timer); };
-    // runPhase: a finished run may have added or refused notes.
-  }, [orgId, teamModel, syncEnabled, runPhase === "idle" || runPhase === "error"]);
+    const timer = unlimited ? null : setInterval(() => void ask(), USAGE_REFRESH_MS);
+    return () => { live = false; if (timer !== null) clearInterval(timer); };
+    // runPhase: a finished run may have added or refused notes (not asked
+    // while unlimited); held: a note just refused for the limit.
+  }, [orgId, teamModel, syncEnabled, unlimited ? false : runPhase === "idle" || runPhase === "error", held]);
 
   if (!usage || usage.orgId !== orgId) return null;
   const view = vaultFullView(usage.notes, usage.limit, usage.planLimit);
@@ -77,7 +94,12 @@ export function VaultFullCard() {
   const mine = members.filter((m) => m.organizationId === orgId);
   const canUpgrade = mine.find((m) => m.userId === myUserId)?.role === "owner";
   const owner = mine.find((m) => m.role === "owner");
-  const copy = vaultFullCopy(view, canUpgrade, owner?.user?.name || owner?.user?.email || null);
+  const copy = vaultFullCopy(view, canUpgrade, owner?.user?.name || owner?.user?.email || null, usage.plan);
+  // The plan's own number, never this vault's larger allowance.
+  const shown = usage.planLimit ?? view.limit;
+  const reason = usage.plan === "Plus"
+    ? `Plus includes ${shown.toLocaleString("en-US")} notes across your vaults. Team has no limit.`
+    : `Free includes ${shown.toLocaleString("en-US")} notes per vault. Team has no limit.`;
 
   return (
     <div className={`vault-full-card${view.full ? " is-full" : ""}`} role="status">
@@ -100,7 +122,7 @@ export function VaultFullCard() {
         <button
           type="button"
           className="vault-full-card-cta"
-          onClick={() => useStore.getState().requestUpgradeDialog({ reason: `Free includes ${view.limit.toLocaleString("en-US")} notes per vault. Team has no limit.` })}
+          onClick={() => useStore.getState().requestUpgradeDialog({ reason })}
         >
           <span>Get unlimited notes</span>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
