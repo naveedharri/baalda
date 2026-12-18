@@ -3,6 +3,8 @@ import { EditorView } from "@codemirror/view";
 import "./App.css";
 import "./styles/redesign.css";
 import "./styles/narrow.css";
+import "./styles/onboarding.css";
+import "./styles/start.css";
 import { AccountMenu } from "./components/AccountMenu";
 import { BackendBehindNotice } from "./components/BackendBehindNotice";
 import { AsyncButton } from "./components/AsyncButton";
@@ -31,6 +33,9 @@ import { ActivityBadge, ActivityHost } from "./components/activitySource";
 import { SilentBoundary } from "./components/SilentBoundary";
 import { BacklinksPanel } from "./components/BacklinksPanel";
 import { EditorEmpty, EditorSkeleton } from "./components/EditorPlaceholders";
+import { StartScreen } from "./components/onboarding/StartScreen";
+import { SignupQuestions } from "./components/onboarding/SignupQuestions";
+import { GettingStarted } from "./components/onboarding/GettingStarted";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { HomeDashboardDialog } from "./components/HomeDashboardDialog";
 import { DashboardHeaderActionsContext } from "./components/DashboardHeaderActions";
@@ -113,7 +118,7 @@ import { AccountLapsedNotice } from "./components/AccountLapsedNotice";
 import { listenForNoteLinks } from "./lib/deepLink";
 import { useSidebarWidth } from "./lib/useSidebarWidth";
 import { readSidebarHidden, writeSidebarHidden } from "./lib/prefs";
-import { requestOpenVault, useStore } from "./store";
+import { requestOpenVault, requestTurnOnSyncAfterAuth, useStore } from "./store";
 import { clearPendingNoteLink } from "./lib/noteLinkFlow";
 import { prefetchAfterPaint } from "./lib/prefetch";
 import { revealWindowOnce } from "./lib/windowReveal";
@@ -1054,6 +1059,7 @@ function PromptedAuthDialog() {
         onClose={() => {
           clearPendingNoteLink();
           requestOpenVault(null);
+          requestTurnOnSyncAfterAuth(false);
           useStore.getState().clearServerLink();
           // Dismissing the card declines for now: drop the queued invitation too,
           // or the next unrelated sign-in would surprise-join a vault.
@@ -1741,6 +1747,7 @@ export default function App() {
         </Suspense>
         <VaultFolderPrompt />
         <PromptedAuthDialog />
+        <SignupQuestions />
       </div>
     );
   }
@@ -1751,9 +1758,11 @@ export default function App() {
           visible the moment the poll finds it, whatever is on screen. */}
       <UpdateGate launchVersion={launchUpdating} />
       <VaultSwitchOverlay />
+      <StartScreen />
       <HomePicker />
       <HomeDashboardDialog />
       <PromptedAuthDialog />
+      <SignupQuestions />
       <div
         className={`app${effectiveSidebarHidden ? " sidebar-hidden" : ""}`}
         style={{ "--sidebar-w": `${sidebarWidth}px` } as React.CSSProperties}
@@ -1843,6 +1852,7 @@ export default function App() {
             <div ref={setDashboardHeaderActionsHost} id="dashboard-header-actions" className="dashboard-header-actions" />
             {/* The right-hand controls float as one pill over the white row. */}
             <div className="header-actions">
+              <GettingStarted />
               <SyncIndicator
                 noteOpen={openNote != null && !isPreview}
                 attachmentLocalOnly={attachmentLocalOnly}

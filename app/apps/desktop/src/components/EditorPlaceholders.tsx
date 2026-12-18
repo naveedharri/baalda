@@ -4,6 +4,9 @@
    CodeMirror into the startup bundle. Their styles are in `editor.css`, which
    `cssCodeSplit: false` keeps in the one eager stylesheet. */
 
+import { useEffect, useState } from "react";
+import { isExtraVault, useStore } from "../store";
+import { EmptyVaultStart } from "./onboarding/EmptyVaultStart";
 import {
   NOTHING_SHARED_TITLE,
   editorEmptyPrompt,
@@ -70,6 +73,30 @@ const SKELETON_PARAGRAPHS: readonly (readonly number[])[] = [
 /** No note open: the editor column's resting state. */
 export function EditorEmpty() {
   const view = useEmptyVaultView();
+  // No notes and no folders at all: offer the ways to start, but not in a
+  // signed-in person's second vault. A synced folder is only empty once the
+  // server has said so: someone who just joined a team's vault is looking at
+  // notes that are still on their way.
+  const vaultEmpty = useStore((s) => s.tree !== null && (s.tree.children ?? []).length === 0);
+  const knownEmpty = useStore((s) => s.openFolderIsSynced === false) || view.state === "empty-vault";
+  const vaultPath = useStore((s) => s.vault?.path ?? null);
+  const authStatus = useStore((s) => s.authStatus);
+  const [firstVault, setFirstVault] = useState(false);
+  useEffect(() => {
+    if (!vaultEmpty) return;
+    let alive = true;
+    void isExtraVault().then((extra) => alive && setFirstVault(!extra));
+    return () => {
+      alive = false;
+    };
+  }, [vaultEmpty, vaultPath, authStatus]);
+  if (vaultEmpty && knownEmpty && firstVault && view.canCreateRoot !== false) {
+    return (
+      <div className="editor-empty">
+        <EmptyVaultStart />
+      </div>
+    );
+  }
   if (view.state === "nothing-shared") {
     return (
       <div className="editor-empty">

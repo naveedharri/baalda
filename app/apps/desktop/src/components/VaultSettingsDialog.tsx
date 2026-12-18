@@ -32,7 +32,7 @@ import * as ipc from "../lib/ipc";
 import { requestTurnOnSyncAfterAuth, useStore } from "../store";
 import { MembersAccessTab, prefetchRoster } from "./MembersAccessTab";
 import { AsyncButton } from "./AsyncButton";
-import { McpTab } from "./McpTab";
+import { ConnectAiTab } from "./ConnectAiTab";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { useResetLocalCopy } from "./useResetLocalCopy";
 // Static, not via ./Face: this module is itself a lazy chunk, so it pays for
@@ -79,9 +79,10 @@ import { PlanHeader } from "./PlanHeader";
 // by a DELETED vault has to be reachable from somewhere or the money is
 // unrecoverable. Only the per-vault card at the top of that tab needs a synced
 // vault, and it says so itself.
+// Connect AI ("mcp") is not one: an AI app on this computer needs no sync;
+// only its MCP part does, and it says so itself.
 const TEAM_TABS = new Set<SettingsTab>([
   "members",
-  "mcp",
   "skills",
   "versioning",
 ]);
@@ -125,11 +126,10 @@ const SETTINGS_TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNo
   { id: "dashboards", label: "Dashboards", icon: <MenuIcon><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></MenuIcon> },
   {
     id: "mcp",
-    label: "MCP",
+    label: "Connect AI",
     icon: (
       <MenuIcon>
-        <path d="M4 17l6-6-6-6" />
-        <path d="M12 19h8" />
+        <path d="m12 3 2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2Z" />
       </MenuIcon>
     ),
   },
@@ -199,7 +199,7 @@ const RD_LABEL: Partial<Record<string, string>> = {
   members: "People and access",
   versioning: "Version history",
   "import-export": "Import and export",
-  mcp: "MCP",
+  mcp: "Connect AI",
 };
 const rdLabel = (t: { id: string; label: string }) => RD_LABEL[t.id] ?? t.label;
 
@@ -436,7 +436,9 @@ export function VaultSettingsDialog({
               ) : shown === "billing" ? (
                 <BillingTab canManage={canManage} isSynced={isSynced} />
               ) : shown === "mcp" ? (
-                <McpTab
+                <ConnectAiTab
+                  isSynced={isSynced}
+                  onRequestSignIn={onRequestSignIn}
                   manager={canManage}
                   onAddAgent={
                     canManage

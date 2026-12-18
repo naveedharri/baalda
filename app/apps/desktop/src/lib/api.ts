@@ -113,6 +113,8 @@ export interface AuthUser {
   name: string;
   emailVerified?: boolean;
   image?: string | null;
+  /** When the account was made (Better Auth sends it with the session). */
+  createdAt?: string | null;
 }
 
 export interface SessionInfo {

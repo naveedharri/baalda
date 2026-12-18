@@ -16,7 +16,7 @@ Agents that can't reach your disk use the **Model Context Protocol** endpoint. A
 | Self-hosted | `https://<your-server>/api/mcp` |
 | Local dev server | `http://localhost:3010/api/mcp` |
 
-1. In the app, open **Vault settings → MCP** and create a token. A token belongs to one person and one vault.
+1. In the app, open **Vault settings → Connect AI** and create a token. A token belongs to one person and one vault.
    For an AI agent that works on its own (on a server, say), an owner or admin can instead add an **agent account**
    (Vault settings → People and access → **Add agent**) and create its tokens on the agent's **Tokens** tab. The agent
    is a member with no email or password; its tokens reach only what the agent was given (its own level, groups,

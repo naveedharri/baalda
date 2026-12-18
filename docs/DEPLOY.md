@@ -845,15 +845,14 @@ set `BAALDA_ADMIN_TOKEN` (at least 32 random characters) and create messages wit
 
 An account belongs to **one server**. A teammate who signs up on the managed
 instance by mistake gets an account and a vault there, and nobody notices until
-you cannot see them in Members — so the app asks which server before it takes a
-password.
+you cannot see them in Members — so the sign-in card always names the server it
+is about to post to.
 
-**On first run**, the sign-in dialog opens on *"Where do your notes live?"* with
-two options: the managed service, or **Your own server**. Choosing your own asks
-for the URL and checks `GET <url>/health` before it goes any further, so a typo
-is one inline sentence instead of a `Load failed` three screens later. The
-sign-in form that follows names the server it is about to post to, with a
-**Change** link back.
+**On first run**, the sign-in card opens on the managed service, with **Use a
+self-hosted server** at the bottom. That step asks for the address and checks
+`GET <url>/health` before it goes any further, so a typo is one inline sentence
+instead of a `Load failed` three screens later. The card then names your server,
+with a **Change** link back.
 
 **Later**, or on a device already signed in somewhere else: **Account settings →
 Connection**. Same health check, same rules. Changing the server is a de-facto

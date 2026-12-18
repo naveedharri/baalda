@@ -8,6 +8,15 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
+- **A better start for new vaults.** Your first vault asks how you want to start: with your AI (copy one prompt and
+  it builds the vault around your work), from one of 8 templates, or with starter notes. An empty vault offers the
+  same three. Someone who already has a vault still gets the starter notes straight away.
+- **Getting started.** A small list, opened from the top bar, for a first note, sync, connecting an AI and inviting
+  someone. Each step ticks itself when you do it, and you can hide the list for good.
+- **Connect AI.** The MCP page in Vault Settings is now Connect AI and works without sync too: copy the folder and a
+  prompt for an AI app on this computer, or use MCP for an AI you use online. Each part has a short how-to.
+- **New accounts get two optional questions**: how you heard about Baalda and who it is for. The answers stay on your
+  computer.
 - **Comments (#391).** Leave a comment in a note with Cmd/Ctrl+Shift+M or /Comment: it is written as
   `%%Your name: text%%` and shows as a small bubble with your name. Reply by adding one right after it. AI tools
   read and answer comments the same way, by editing the note. Public pages leave comments out.
@@ -60,7 +69,13 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   too on Windows and Linux. A short message says the new size and offers Reset. Each computer remembers its own
   level, also set in Account Settings → Appearance → Zoom.
 
+### Changed
+- **New sign-in card.** It says why it is open (turning on sync, joining a vault, accepting an invitation), shows the
+  vault it is about, and keeps the self-hosted server one click away. The top bar is flat, with a line under it.
+
 ### Fixed
+- **Deleting the vault you have open works on Windows.** Windows refused to move the folder while Baalda still had
+  files open in it.
 - **Notes an AI moves land in one place on Windows.** When a note or folder was moved by someone else (or an AI
   tool) while another program on a Windows computer had the file open, that computer kept the old copy, wrote the
   note a second time at its new place, and could bring a deleted folder back for everyone ("Folder was kept").
