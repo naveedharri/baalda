@@ -332,8 +332,21 @@ export function AuthDialog({
     if (!passwordSignUp && mode === "sign-up") setMode("sign-in");
   }, [passwordSignUp, mode]);
 
+  /** Bumped by every new server check and by anything that leaves one (Back,
+   *  the managed server, closing the card): a check that finishes after that
+   *  must not switch the app's server or show its chip. */
+  const checkGen = useRef(0);
+  useEffect(() => () => {
+    checkGen.current++;
+  }, []);
+  /** The address field selects its text once per visit to the server step, not on every redraw. */
+  const urlSelected = useRef(false);
+
   const chooseManaged = async () => {
+    checkGen.current++;
+    setChecking(null);
     setServerError(null);
+    setConnectedHost(null);
     writeServerChoice("managed");
     // DEFAULT_SERVER_URL, never the production constant: a dev build refuses a
     // persisted production URL (`resolveServerUrl`), so hard-coding it here
@@ -357,13 +370,16 @@ export function AuthDialog({
     }
     setServerError(null);
     setChecking(serverHost(url));
+    const gen = ++checkGen.current;
     try {
       await authManager.api.health(url);
     } catch (e) {
+      if (gen !== checkGen.current) return;
       setServerError(serverFailureMessage(e, url));
       setChecking(null);
       return;
     }
+    if (gen !== checkGen.current) return;
     setChecking(null);
     writeServerChoice("custom");
     await useStore.getState().setServerUrl(url);
@@ -578,15 +594,13 @@ export function AuthDialog({
       <p>
         {mode === "sign-up" ? "New account on " : mode === "reset" ? "Resetting on " : "Signing in to "}
         <span className="ad-host">{host}</span>
-        {/* Join with a code has no link: the code already belongs to a server. */}
-        {context?.kind !== "join" && (
-          <>
-            <span aria-hidden="true" className="ad-dot">·</span>
-            <button type="button" className="ad-link" onClick={openServerStep}>
-              {onManaged ? "Use a self-hosted server" : "Change"}
-            </button>
-          </>
-        )}
+        {/* Join with a code keeps the link too: the code is typed after
+            sign-in and checked by whichever server this is, so someone on a
+            team's own server must be able to get there first (#91). */}
+        <span aria-hidden="true" className="ad-dot">·</span>
+        <button type="button" className="ad-link" onClick={openServerStep}>
+          {onManaged ? "Use a self-hosted server" : "Change"}
+        </button>
       </p>
     </div>
   );
@@ -630,6 +644,7 @@ export function AuthDialog({
               className="ad-back"
               aria-label="Back to sign in"
               onClick={() => {
+                checkGen.current++;
                 setServerError(null);
                 setChecking(null);
                 setStep(stepAfterServer());
@@ -657,7 +672,14 @@ export function AuthDialog({
               <input
                 autoFocus
                 ref={(el) => {
-                  if (el && !onManaged && urlDraft === host) el.select();
+                  if (!el) {
+                    urlSelected.current = false;
+                    return;
+                  }
+                  if (!urlSelected.current && !onManaged && urlDraft === host) {
+                    urlSelected.current = true;
+                    el.select();
+                  }
                 }}
                 aria-label="Server address"
                 aria-invalid={serverError ? true : undefined}
