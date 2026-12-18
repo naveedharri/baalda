@@ -70,14 +70,23 @@ export function VaultFullCard() {
           if (!row) { setUsage(null); return; }
           // Plus counts notes across every vault of the account.
           const accountNotes = (u.limits as { accountNotes?: number | null } | undefined)?.accountNotes ?? null;
+          // Room again (an upgrade, notes deleted): the notes held back for the
+          // limit go now, not when their hold (up to hours) runs out.
+          const roomFor = (notes: number, limit: number | null) => {
+            if ((limit === null || notes < limit) && syncManager.registry.noteLimitRefusalCount() > 0) {
+              syncManager.retryNoteLimitHolds();
+            }
+          };
           if (accountNotes !== null) {
             setUsage({ orgId, notes: u.totals.notes, limit: accountNotes, planLimit: accountNotes, plan: "Plus" });
+            roomFor(u.totals.notes, accountNotes);
             return;
           }
           // The vault's own limit (a vault from before the Free limit has more
           // room); an older server only sends the account's.
           const limit = row.noteLimit !== undefined ? row.noteLimit : (u.limits?.notesPerVault ?? null);
           setUsage({ orgId, notes: row.notes, limit, planLimit: u.limits?.notesPerVault ?? null, plan: "Free" });
+          roomFor(row.notes, limit);
         })
         .catch(() => { /* unknown: keep what we had */ });
     void ask();

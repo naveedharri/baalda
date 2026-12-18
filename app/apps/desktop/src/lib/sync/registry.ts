@@ -2675,6 +2675,23 @@ export class VaultRegistry {
   }
 
   /**
+   * The vault has room for notes again (an upgrade, notes deleted, a bigger
+   * plan): ask about the notes held back for the note limit on the next pass.
+   * Their hold otherwise doubles up to hours, and nothing else asks: an
+   * upgrade changes no one's access. Returns whether any were held.
+   */
+  retryNoteLimitRefusals(): boolean {
+    let any = false;
+    for (const e of this.heldRefused.values()) {
+      if (e.failure.kind === "note" && e.failure.code === "note_limit_reached") {
+        e.at = 0;
+        any = true;
+      }
+    }
+    return any;
+  }
+
+  /**
    * `path` (a note, or a folder and everything in it) left the disk: stop
    * holding it. Returns whether anything was held there.
    */
