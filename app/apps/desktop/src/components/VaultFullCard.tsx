@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useStore } from "../store";
 import { authManager } from "../lib/auth/authManager";
 import { syncManager } from "../lib/sync/docSession";
 import {
+  heldNotesRetryKey,
   readVaultFullSnooze,
   vaultFullCopy,
   vaultFullSnoozed,
@@ -54,6 +55,8 @@ export function VaultFullCard() {
   // No limit on the last answer (Team, self-hosted): stop asking after every
   // sync run; the vault changing or a refused note asks again.
   const unlimited = usage?.orgId === orgId && usage.limit === null;
+  // The usage answer the held-back notes were last sent again for.
+  const retriedFor = useRef<string | null>(null);
 
   useEffect(() => {
     if (!orgId || !teamModel || !syncEnabled) {
@@ -72,10 +75,13 @@ export function VaultFullCard() {
           const accountNotes = (u.limits as { accountNotes?: number | null } | undefined)?.accountNotes ?? null;
           // Room again (an upgrade, notes deleted): the notes held back for the
           // limit go now, not when their hold (up to hours) runs out.
+          // Once per answer: a server that still refuses is not asked again
+          // until the count or the limit moves.
           const roomFor = (notes: number, limit: number | null) => {
-            if ((limit === null || notes < limit) && syncManager.registry.noteLimitRefusalCount() > 0) {
-              syncManager.retryNoteLimitHolds();
-            }
+            const key = heldNotesRetryKey(orgId, notes, limit, syncManager.registry.noteLimitRefusalCount(), retriedFor.current);
+            if (key === null) return;
+            retriedFor.current = key;
+            syncManager.retryNoteLimitHolds();
           };
           if (accountNotes !== null) {
             setUsage({ orgId, notes: u.totals.notes, limit: accountNotes, planLimit: accountNotes, plan: "Plus" });

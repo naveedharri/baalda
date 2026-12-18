@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { authManager } from "../lib/auth/authManager";
 import * as ipc from "../lib/ipc";
 import { useStore } from "../store";
+import { syncManager } from "../lib/sync/docSession";
 import type { MyBillingAccount } from "../lib/api";
 import {
   freeControlsLine,
@@ -166,6 +167,12 @@ export function UpgradeDialog({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+
+  // Paid: notes this computer held back for the note limit can go now, not
+  // when their hold runs out.
+  useEffect(() => {
+    if (phase === "success") syncManager.retryNoteLimitHolds();
+  }, [phase]);
 
   // Stop any in-flight poll when the dialog unmounts.
   useEffect(() => {

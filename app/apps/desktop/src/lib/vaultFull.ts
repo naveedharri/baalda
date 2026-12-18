@@ -117,3 +117,22 @@ export function writeVaultFullSnooze(orgId: string, snooze: VaultFullSnooze): vo
     /* no storage: the card simply shows again next launch */
   }
 }
+
+/**
+ * Notes held back for the note limit go again when the server's usage answer
+ * shows room. Returns the key to remember for that ask, or null: no room,
+ * nothing held, or this same answer (vault, count, limit) was already acted
+ * on, so a server that still refuses is not asked again until something moves.
+ */
+export function heldNotesRetryKey(
+  orgId: string,
+  notes: number,
+  limit: number | null,
+  held: number,
+  lastKey: string | null,
+): string | null {
+  if (held <= 0) return null;
+  if (limit !== null && notes >= limit) return null;
+  const key = `${orgId}|${notes}|${limit ?? "none"}`;
+  return key === lastKey ? null : key;
+}

@@ -4855,6 +4855,8 @@ export const useStore = create<AppStore>((set, get) => ({
     // Subscriptions list. The Upgrade dialog, if it is still open, watches
     // these and flips to its success screen on its own.
     await Promise.all([get().refreshOrgBilling(), get().refreshMyBilling()]);
+    // Notes held back here for the note limit can go now.
+    syncManager.retryNoteLimitHolds();
     const active = get().session?.activeOrganizationId ?? null;
     const target = orgId ?? active;
     const row = target ? get().myBilling?.vaults.find((v) => v.orgId === target) : undefined;

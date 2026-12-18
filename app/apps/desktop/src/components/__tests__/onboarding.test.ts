@@ -175,6 +175,17 @@ it("another vault opening closes the pop-up with nothing written there", async (
   expect(disk.files).toEqual([]);
 });
 
+it("the same vault signalled again (its open event) keeps the pop-up", async () => {
+  await render(StartScreen);
+  await change({ startChoice: true });
+  const current = useStore.getState().vault as { path: string; name: string; epoch: unknown } | null;
+  expect(current).not.toBeNull();
+  await change({ vault: { ...current! } });
+  await settle();
+  expect(useStore.getState().startChoice).toBe(true);
+  expect($(".st-card")).not.toBeNull();
+});
+
 it("Back after the AI prompt was copied keeps the folder", async () => {
   const deleteLocalVault = vi.fn(async () => {});
   const closeLocalVault = vi.fn(async () => {});

@@ -2376,7 +2376,13 @@ export class AttachmentSync {
             return;
           }
           if (e instanceof VersionOverStorage) {
-            this.setFileState(a.relPath, "queued");
+            // Its newest bytes are only here: hollow, never the green of a file
+            // the server has. Asked again on the slow retry, so room made by a
+            // delete or an upgrade lets it go without another edit.
+            this.fileStates.delete(a.relPath);
+            this.localOnlyFiles.set(a.relPath, "unsynced");
+            this.publishFileStates();
+            this.transientFailed = true;
             console.info(`[attachments] ${a.relPath} grew past the vault's storage — waiting`);
             return;
           }

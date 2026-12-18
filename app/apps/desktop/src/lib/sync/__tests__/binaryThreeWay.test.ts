@@ -622,4 +622,26 @@ describe("a file version refused for storage", () => {
     await a.sync.reconcile();
     expect(server.current("D")).toBe("V1 and a lot more");
   });
+
+  it("shows as not on the server yet, and asks again by itself with no further edit", async () => {
+    vi.useFakeTimers();
+    try {
+      const server = new FakeServer();
+      server.seed("D", "Team/mine.docx", "V1");
+      const a = device("A", server, { "Team/mine.docx": "V1" }, { "Team/mine.docx": "D" });
+      await a.sync.reconcile();
+      a.files.set("Team/mine.docx", enc("V1 and a lot more"));
+      server.storageFull.add("D");
+      const sync = a.sync as unknown as { scheduleReconcile: () => void };
+      const again = vi.spyOn(sync, "scheduleReconcile").mockImplementation(() => {});
+      await a.sync.reconcile();
+      expect(server.current("D")).toBe("V1");
+      // Hollow, never the green of a file the server has.
+      expect(a.sync.localOnlyPaths()).toContainEqual(["Team/mine.docx", "unsynced"]);
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(again).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

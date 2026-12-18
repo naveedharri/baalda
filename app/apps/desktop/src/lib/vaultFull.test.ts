@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ALMOST_FULL_LEFT, noteLimitChipText, vaultFullCopy, vaultFullView,
+import { ALMOST_FULL_LEFT, heldNotesRetryKey, noteLimitChipText, vaultFullCopy, vaultFullView,
   vaultFullSnoozed,
   DEFAULT_REMINDER_HOURS,
 } from "./vaultFull";
@@ -134,5 +134,30 @@ describe("vaultFullCopy on Plus", () => {
     const almost = vaultFullCopy({ full: false, notes: 90, limit: 100, percent: 90 }, true, null, "Plus");
     expect(almost.title).toBe("Your notes are almost at the limit");
     expect(almost.subtitle).toBe("Plus plan note limit");
+  });
+});
+
+describe("held-back notes go again when there is room", () => {
+  it("asks once per usage answer with room, never while full or with nothing held", () => {
+    expect(heldNotesRetryKey("o", 1000, 1000, 500, null)).toBeNull(); // full
+    expect(heldNotesRetryKey("o", 990, 1000, 0, null)).toBeNull(); // nothing held
+    const k = heldNotesRetryKey("o", 990, 1000, 500, null);
+    expect(k).not.toBeNull();
+    // The server still refused after that ask: the same answer does not ask again.
+    expect(heldNotesRetryKey("o", 990, 1000, 500, k)).toBeNull();
+    // Something moved (a note deleted, the limit raised): ask again.
+    expect(heldNotesRetryKey("o", 989, 1000, 500, k)).not.toBeNull();
+    expect(heldNotesRetryKey("o", 990, null, 500, k)).not.toBeNull();
+    // Another vault with the same numbers is its own answer.
+    expect(heldNotesRetryKey("p", 990, 1000, 500, k)).not.toBeNull();
+  });
+
+  it("the card asks through that guard, never straight away", async () => {
+    const fs = await import("node:fs");
+    const src = fs.readFileSync(new URL("../components/VaultFullCard.tsx", import.meta.url), "utf8");
+    const at = src.indexOf("syncManager.retryNoteLimitHolds()");
+    expect(at).toBeGreaterThan(0);
+    expect(src.lastIndexOf("heldNotesRetryKey(", at)).toBeGreaterThan(0);
+    expect(src.match(/retryNoteLimitHolds\(\)/g)).toHaveLength(1);
   });
 });
