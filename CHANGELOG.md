@@ -171,6 +171,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   "Make local only" still leaves everyone's copy.
 - **The graph opens on Ring.** Ring is the default shape; saved graph settings keep their tuned values and move to
   Ring once.
+- **0.1.125 (silent).** A Plus plan, a better start for new vaults with templates and Getting started, clearer limits on Free, and more reliable drag and drop in the sidebar.
 - **0.1.124 (silent).** More reliable sync when another program has a note or file open, and when an AI tool moves notes and folders.
 - **0.1.123 (silent).** Comments in notes, AI tools told who they work for, giving a vault to someone else, deleting your own account, and self-host options for sign-up domains and secrets from files.
 - **0.1.123 (silent).** Comments in notes, AI tools know who they work for, delete your account, give a vault to someone else, agent tokens in one step, quieter and faster server restarts, more reliable sync.
