@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 
 const written = new Map<string, string>();
 vi.mock("../../ipc", () => ({
-  writeNote: vi.fn(async (path: string, body: string) => { written.set(path, body); }),
+  writeNoteIfMissing: vi.fn(async (path: string, body: string) => { written.set(path, body); return true; }),
 }));
 import { VAULT_TEMPLATES, writeTemplate } from "../templates";
 import { TEMPLATE_EXAMPLES } from "../templateExamples";

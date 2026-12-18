@@ -23,8 +23,8 @@ const key = (vaultPath: string) => `baalda.gettingStarted:${vaultPath}`;
 export const GETTING_STARTED_CHANGED = "baalda:getting-started";
 /** Fired by the store when an invite is sent. */
 export const INVITED = "baalda:invited";
-/** Fired when someone copies the set-up prompt for an AI app: an AI app
- *  on this computer leaves no other trace the app can see. */
+/** Fired when an AI app is connected (an MCP token is made, Vault Settings →
+ *  MCP): the one trace of an AI app the app can see. */
 export const AI_CONNECT = "baalda:ai-connect";
 
 export function readGettingStarted(vaultPath: string): GettingStartedState | null {

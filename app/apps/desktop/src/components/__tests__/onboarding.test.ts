@@ -10,6 +10,11 @@ const syncAsked = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/ipc", async (orig) => ({
   ...((await orig()) as Record<string, unknown>),
   writeNote: async (path: string) => void disk.files.push(path),
+  writeNoteIfMissing: async (path: string) => {
+    if (disk.files.includes(path)) return false;
+    disk.files.push(path);
+    return true;
+  },
   listChildren: async () => disk.files.map((p) => ({ name: p, path: p, kind: "file" })),
   getRecentVaults: async () => [],
 }));
@@ -80,11 +85,24 @@ it("a step done in one vault is not ticked in the next", async () => {
 
 it("teammates count only in a synced vault", async () => {
   startGettingStarted();
+  set({ session: { activeOrganizationId: "o1", user: { id: "me" } } });
   await render(GettingStarted);
-  await change({ members: [{ id: "1" }, { id: "2" }] });
+  await change({ members: [{ id: "1", organizationId: "o1", userId: "me", role: "owner" }, { id: "2", organizationId: "o1", userId: "u2", role: "member" }] });
   expect(done("/a")?.invite).toBeUndefined();
   await change({ syncEnabled: true });
   expect(done("/a")).toMatchObject({ sync: true, invite: true });
+});
+
+it("another vault's roster, or people already there when I joined, tick nothing", async () => {
+  startGettingStarted();
+  set({ session: { activeOrganizationId: "o1", user: { id: "me" } }, syncEnabled: true });
+  await render(GettingStarted);
+  // The last vault's members, still in the store.
+  await change({ members: [{ id: "1", organizationId: "old", userId: "me", role: "owner" }, { id: "2", organizationId: "old", userId: "u2", role: "member" }] });
+  expect(done("/a")?.invite).toBeUndefined();
+  // A joiner: someone else owns this vault.
+  await change({ members: [{ id: "1", organizationId: "o1", userId: "owner", role: "owner" }, { id: "2", organizationId: "o1", userId: "me", role: "member" }] });
+  expect(done("/a")?.invite).toBeUndefined();
 });
 
 it("Turn on sync while signed out asks for this folder, or it would never run", async () => {
@@ -145,6 +163,35 @@ it("never writes over what an AI put in the vault meanwhile", async () => {
   expect(disk.files).toEqual(["AGENTS.md"]);
   expect($(".st-error")?.textContent).toContain("already has something in it");
   expect(useStore.getState().startChoice).toBe(true);
+});
+
+it("another vault opening closes the pop-up with nothing written there", async () => {
+  await render(StartScreen);
+  await change({ startChoice: true });
+  expect($(".st-card")).not.toBeNull();
+  await change({ vault: vault("/team") });
+  await settle();
+  expect(useStore.getState().startChoice).toBe(false);
+  expect(disk.files).toEqual([]);
+});
+
+it("Back after the AI prompt was copied keeps the folder", async () => {
+  const deleteLocalVault = vi.fn(async () => {});
+  const closeLocalVault = vi.fn(async () => {});
+  set({ deleteLocalVault, closeLocalVault, refreshTree: vi.fn(async () => {}) });
+  Object.assign(navigator, { clipboard: { writeText: vi.fn(async () => {}) } });
+  await render(StartScreen);
+  await change({ startChoice: true });
+  await click(all(".st-way")[0]);
+  await settle();
+  await click($(".st-copy"));
+  await settle();
+  await click(all("button").find((b) => b.textContent === "Back"));
+  await settle();
+  await click(all("button").find((b) => b.textContent === "Back"));
+  await settle();
+  expect(deleteLocalVault).not.toHaveBeenCalled();
+  expect(closeLocalVault).toHaveBeenCalled();
 });
 
 it("Escape closes the start pop-up", async () => {

@@ -82,7 +82,14 @@ export function GettingStarted() {
 function StepsList({ vaultPath }: { vaultPath: string }) {
   const reduce = useReducedMotion();
   const titles = useStore((s) => s.titles);
-  const memberCount = useStore((s) => s.members.length);
+  // Only this vault's members, and only for someone who can invite: a joiner
+  // finds people already there, which is no invite of theirs.
+  const memberCount = useStore((s) => {
+    const org = s.session?.activeOrganizationId;
+    const mine = s.members.filter((m) => m.organizationId === org);
+    const me = mine.find((m) => m.userId === s.session?.user.id);
+    return me?.role === "owner" || me?.role === "admin" ? mine.length : 0;
+  });
   const pendingInvites = useStore((s) => s.pendingInvitations.length);
   const syncEnabled = useStore((s) => s.syncEnabled);
   const signedIn = useStore((s) => s.authStatus === "signed-in");

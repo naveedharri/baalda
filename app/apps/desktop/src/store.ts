@@ -6209,8 +6209,27 @@ function seenOnThisComputer(): boolean {
  */
 export async function onboardingAlreadySeen(): Promise<boolean> {
   if (useStore.getState().authStatus !== "signed-in") return seenOnThisComputer();
+  // A mark that never reached the account (sent offline) goes again now.
+  if (markOwed()) sendSeenMark();
   const seen = await authManager.api.getOnboardingSeen();
   return seen ?? seenOnThisComputer();
+}
+
+// Per account: another account signing in here must not inherit the mark.
+const markOwedKey = () => `context.onboarding.markOwed.${useStore.getState().session?.user.id ?? ""}`;
+function markOwed(): boolean {
+  try {
+    return localStorage.getItem(markOwedKey()) === "1";
+  } catch {
+    return false;
+  }
+}
+function sendSeenMark(): void {
+  const key = markOwedKey();
+  void authManager.api.markOnboardingSeen().then(
+    () => { try { localStorage.removeItem(key); } catch { /* blocked */ } },
+    () => { try { localStorage.setItem(key, "1"); } catch { /* blocked */ } },
+  );
 }
 
 /** It was gone through (a way chosen, or the pop-up closed): never again for
@@ -6222,7 +6241,7 @@ export function rememberOnboardingSeen(): void {
   } catch {
     /* storage blocked: the account mark still holds */
   }
-  if (useStore.getState().authStatus === "signed-in") void authManager.api.markOnboardingSeen().catch(() => {});
+  if (useStore.getState().authStatus === "signed-in") sendSeenMark();
 }
 
 /**

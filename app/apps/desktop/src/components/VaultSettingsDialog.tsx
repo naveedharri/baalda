@@ -445,6 +445,7 @@ export function VaultSettingsDialog({
                   onAddAgentStarted={() => setAddAgentAsked(false)}
                   startInvite={inviteAsked}
                   onInviteStarted={() => setInviteAsked(false)}
+                  roleKnown={!!myMember}
                 />
               ) : shown === "billing" ? (
                 <BillingTab canManage={canManage} isSynced={isSynced} />

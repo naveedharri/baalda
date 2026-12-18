@@ -471,7 +471,8 @@ export async function writeStarterNotes(
 ): Promise<string | null> {
   try {
     for (const note of STARTER_NOTES) {
-      await ipc.writeNote(note.path, note.body, expectedEpoch);
+      // Create-only: an AI or another app writing here meanwhile keeps its file.
+      await ipc.writeNoteIfMissing(note.path, note.body, expectedEpoch);
     }
     return WELCOME_NOTE_PATH;
   } catch (e) {

@@ -797,14 +797,14 @@ export async function writeTemplate(
   vaultName: string,
   epoch?: ipc.VaultEpoch,
 ): Promise<string> {
-  await ipc.writeNote(AGENTS_PATH, templateAgentsMd(vaultName, t), epoch);
+  await ipc.writeNoteIfMissing(AGENTS_PATH, templateAgentsMd(vaultName, t), epoch);
   for (const f of t.folders) {
     const example = exampleFor(t, f.name);
-    await ipc.writeNote(`${f.name}/AGENTS.md`, folderAgentsMd(f, example), epoch);
-    await ipc.writeNote(`${f.name}/${f.note.name}.md`, f.note.body, epoch);
-    if (example) await ipc.writeNote(`${f.name}/${example.name}.md`, example.body, epoch);
+    await ipc.writeNoteIfMissing(`${f.name}/AGENTS.md`, folderAgentsMd(f, example), epoch);
+    await ipc.writeNoteIfMissing(`${f.name}/${f.note.name}.md`, f.note.body, epoch);
+    if (example) await ipc.writeNoteIfMissing(`${f.name}/${example.name}.md`, example.body, epoch);
   }
-  await ipc.writeNote(WELCOME_PATH, welcomeMd(vaultName, t), epoch);
+  await ipc.writeNoteIfMissing(WELCOME_PATH, welcomeMd(vaultName, t), epoch);
   return WELCOME_PATH;
 }
 

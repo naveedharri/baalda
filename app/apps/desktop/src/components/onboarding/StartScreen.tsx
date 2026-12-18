@@ -29,7 +29,7 @@ export async function applyStart(write: (epoch: VaultEpoch | undefined) => Promi
   const now = useStore.getState();
   if (now.vault?.epoch !== vault.epoch) return;
   if (now.tree && !vaultIsEmpty(now.tree)) {
-    throw new Error("This vault already has something in it, so nothing was added. Close this to see it.");
+    throw new Error("This vault already has something in it, so nothing was added.");
   }
   const notePath = await write(vault.epoch);
   if (!notePath) throw new Error("Couldn't write the notes. Check that you can save files in this vault's folder.");
@@ -100,6 +100,13 @@ function StartModal({ initial, fromEmpty, onDone }: { initial: StartStep; fromEm
   }, [screen]);
 
   const vault = useStore((s) => s.vault);
+  // The pop-up belongs to the vault it opened over. Another vault opening (a
+  // link, a membership ending, a missing folder) closes it with nothing done:
+  // never starter notes in, or a folder taken from, a vault nobody chose here.
+  const openedEpoch = useRef(vault?.epoch);
+  useEffect(() => {
+    if (vault?.epoch !== openedEpoch.current) useStore.getState().setStartChoice(false);
+  }, [vault?.epoch]);
   const name = vault?.name ?? "Your vault";
   const path = vault?.path ?? "";
   const guideUrl = useAiSetupUrl();
@@ -118,6 +125,7 @@ function StartModal({ initial, fromEmpty, onDone }: { initial: StartStep; fromEm
   };
 
   async function start(write: Parameters<typeof applyStart>[0]) {
+    if (useStore.getState().vault?.epoch !== openedEpoch.current) return useStore.getState().setStartChoice(false);
     setBusy(true);
     setError(null);
     try {
@@ -136,14 +144,16 @@ function StartModal({ initial, fromEmpty, onDone }: { initial: StartStep; fromEm
   async function leave() {
     const st = useStore.getState();
     const v = st.vault;
-    if (!v) return;
+    if (!v || v.epoch !== openedEpoch.current) return st.setStartChoice(false);
     // Read it again first: an AI may have just written its first file here.
     await st.refreshTree().catch(() => {});
     const { tree, vault: still } = useStore.getState();
     if (still?.epoch !== v.epoch) return;
     const empty = tree !== null && vaultIsEmpty(tree);
     st.setStartChoice(false);
-    if (!empty || st.syncEnabled) return st.closeLocalVault();
+    // Once the prompt was copied an AI may be about to write here: keep the
+    // folder (only closed), or the AI recreates one the app has forgotten.
+    if (!empty || st.syncEnabled || armed) return st.closeLocalVault();
     try {
       await st.deleteLocalVault(v.path);
     } catch (e) {
@@ -165,7 +175,7 @@ function StartModal({ initial, fromEmpty, onDone }: { initial: StartStep; fromEm
   const startersOnClose = !fromEmpty && !armed;
   async function dismiss() {
     if (busy) return;
-    if (startersOnClose) {
+    if (startersOnClose && useStore.getState().vault?.epoch === openedEpoch.current) {
       setBusy(true);
       try {
         await applyStart(writeStarterNotes);

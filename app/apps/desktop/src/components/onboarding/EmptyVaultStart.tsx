@@ -4,6 +4,7 @@ import { toast } from "../../lib/toast";
 import { writeStarterNotes } from "../../lib/vault/seed";
 import { ArrowRight, BrainCircuitIcon, ScratchIcon, TemplateIcon } from "./icons";
 import { applyStart, openStart } from "./StartScreen";
+import { rememberOnboardingSeen } from "../../store";
 
 /**
  * A vault with no notes and no folders shows the same three ways to start as
@@ -17,6 +18,8 @@ export function EmptyVaultStart() {
     setBusy(true);
     try {
       await applyStart(writeStarterNotes);
+      // A way was chosen: the start pop-up never shows again.
+      rememberOnboardingSeen();
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e), "error");
     } finally {
