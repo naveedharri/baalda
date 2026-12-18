@@ -2256,14 +2256,12 @@ html:not(.rd-off) .upgrade-tier .upgrade-features li.has-icon::before { display:
 html:not(.rd-off) .upgrade-tiers.has-three { column-gap: 20px; }
 html:not(.rd-off) .upgrade-tiers.has-three .upgrade-tier { --tier-pad: 24px; }
 .upgrade-interval { display: flex; justify-content: center; margin: 0 0 18px; }
-/* No accent colour on the switch: the saving reads in
-   the same quiet ink as the words around it. */
-/* The saving is green: money kept reads as good news. */
+/* The saving is green text, no fill: money kept reads as good news. */
 .upgrade-interval .upgrade-tier-save {
-  display: inline-block; margin-left: 2px; padding: 1px 8px; border-radius: 999px;
-  background: var(--rdc-e4f3e6, #e4f3e6); color: var(--rdc-2f8a4a, #2f8a4a); font-weight: 600;
+  display: inline-block; margin-left: 4px; padding: 0; border-radius: 0;
+  background: none; color: var(--rdc-2f8a4a, #2f8a4a); font-weight: 600;
 }
-html[data-theme="dark"] .upgrade-interval .upgrade-tier-save { background: rgba(47, 138, 74, 0.2); color: #7fd39a; }
+html[data-theme="dark"] .upgrade-interval .upgrade-tier-save { background: none; color: #7fd39a; }
 /* No colour on the switch at all: a clear track with a hairline edge, the
    picked side a white pill. */
 html .upgrade-interval .upgrade-tier-toggle {
@@ -4335,6 +4333,11 @@ html:not(.rd-off) .sidebar-header-id:hover { background: transparent !important;
    open note's white card; it turns white only under the pointer. The tree
    below still marks the open note. (2026-12-18) */
 html:not(.rd-off) .sidebar .tree-row.pinned-row.selected:not(:hover) { --rd-row-bg: transparent; background: transparent !important; }
+/* The folder a drop goes into (2026-12-19): white with the accent ring, so it
+   stands out from the lavender drop area around it and from a hovered row.
+   It was the drop area's own lavender, so it could not be seen. */
+html:not(.rd-off) .sidebar .tree-row.drop-target { --rd-row-bg: var(--rd-surface, #fff) !important; color: var(--accent); }
+html:not(.rd-off) .sidebar .tree-row.drop-target::after { box-shadow: inset 0 0 0 2px var(--accent), 0 4px 14px -6px rgba(124, 92, 255, 0.45); }
 html:not(.rd-off) .sidebar .tree-row.pinned-row.selected { font-weight: inherit; }
 html:not(.rd-off) .sidebar .tree-row.pinned-row.selected:not(:hover)::after { box-shadow: none !important; }
 html:not([data-theme="dark"]):not(.rd-off) .sidebar .tree-row.pinned-row.selected:hover::after { box-shadow: var(--hover-ring); }

@@ -2,12 +2,20 @@
 // The templates behind "How do you want to start?" (components/onboarding/
 // StartScreen), and the prompt for "Set up with your AI". A template is a
 // handful of folders, each with an `AGENTS.md` index and one note to copy, plus
-// a short `Welcome.md` and a root `AGENTS.md` saying what goes where.
+// a short `Welcome.md` and a root `AGENTS.md` saying what goes where. Each
+// folder also gets one filled example (`templateExamples.ts`), and every note
+// links to its neighbours, so the graph opens connected.
 //
 // Notes never start with a `# Title` that repeats the file name: the editor
 // shows the file name as the title already.
 
 import * as ipc from "../ipc";
+import { TEMPLATE_EXAMPLES, type ExampleNote } from "./templateExamples";
+
+/** The filled example note a template puts in this folder, if it has one. */
+export function exampleFor(t: VaultTemplate, folder: string): ExampleNote | null {
+  return TEMPLATE_EXAMPLES[t.id]?.[folder] ?? null;
+}
 
 export type TemplateFolder = {
   /** Folder name, also the routing-table row. */
@@ -726,7 +734,7 @@ You are working in ${vaultName}, a Baalda vault set up for ${t.setUpFor}. It is 
 |---|---|---|
 ${rows}
 
-When you add a new top-level folder, give it an \`AGENTS.md\` and a row in this table.
+When you add a new top-level folder, give it an \`AGENTS.md\` and a row in this table. People start at [[Welcome]].
 
 ## House rules
 
@@ -739,12 +747,16 @@ When you add a new top-level folder, give it an \`AGENTS.md\` and a row in this 
 `;
 }
 
-function folderAgentsMd(f: TemplateFolder): string {
+function folderAgentsMd(f: TemplateFolder, example: ExampleNote | null): string {
+  const exampleRow = example ? `\n| \`${example.name}.md\` | An example. Change it or delete it. |` : "";
+  const links = [f.note.name, ...(example ? [example.name] : [])].map((n) => `[[${n}]]`).join(" · ");
   return `${f.purpose}
 
 | Note | What it is |
 |---|---|
-| \`${f.note.name}.md\` | ${/template/i.test(f.note.name) ? "Copy this to start a new note here." : "Start here."} |
+| \`${f.note.name}.md\` | ${/template/i.test(f.note.name) ? "Copy this to start a new note here." : "Start here."} |${exampleRow}
+
+Open: ${links}
 
 When you add, rename or remove a note here, update this table.
 `;
@@ -754,7 +766,12 @@ function welcomeMd(vaultName: string, t: VaultTemplate): string {
   const steps = t.firstSteps
     .map((s, i) => `${i + 1}. ${s.replace(/\{([^}]+)\}/g, (_, name: string) => `\`${name}/\``)}`)
     .join("\n");
-  const folderList = t.folders.map((f) => f.name).join(", ");
+  const folderList = t.folders
+    .map((f) => {
+      const ex = exampleFor(t, f.name);
+      return `- **${f.name}**: ${ex ? `[[${ex.name}]] (an example) and ` : ""}[[${f.note.name}]]`;
+    })
+    .join("\n");
   return `## Welcome to ${vaultName}
 
 This vault is set up for ${t.setUpFor}. Every note is a plain file on your computer.
@@ -765,7 +782,9 @@ ${steps}
 
 ## Where things go
 
-${folderList} each have a folder. \`AGENTS.md\` lists what goes where, for you and your AI.
+${folderList}
+
+\`AGENTS.md\` lists what goes where, for you and your AI. Open the graph to see how these notes link up.
 `;
 }
 
@@ -780,8 +799,10 @@ export async function writeTemplate(
 ): Promise<string> {
   await ipc.writeNote(AGENTS_PATH, templateAgentsMd(vaultName, t), epoch);
   for (const f of t.folders) {
-    await ipc.writeNote(`${f.name}/AGENTS.md`, folderAgentsMd(f), epoch);
+    const example = exampleFor(t, f.name);
+    await ipc.writeNote(`${f.name}/AGENTS.md`, folderAgentsMd(f, example), epoch);
     await ipc.writeNote(`${f.name}/${f.note.name}.md`, f.note.body, epoch);
+    if (example) await ipc.writeNote(`${f.name}/${example.name}.md`, example.body, epoch);
   }
   await ipc.writeNote(WELCOME_PATH, welcomeMd(vaultName, t), epoch);
   return WELCOME_PATH;
