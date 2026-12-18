@@ -185,7 +185,8 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
     }
     // Vault settings, MCP.
     if (id === "ai") st.requestSettings("mcp");
-    if (id === "invite") st.requestSettings("members");
+    // Straight to the invite window, not just the page with its button.
+    if (id === "invite") st.requestSettings("members", "invite");
   };
   const ease = [0.22, 1, 0.36, 1] as const;
   const pct = Math.round((count / steps.length) * 100);

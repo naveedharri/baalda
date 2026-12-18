@@ -4296,14 +4296,15 @@ html:not([data-theme="dark"]):not(.rd-off) .role-field-trigger:hover, html:not([
   box-shadow: 0 1px 3px rgba(var(--rd-ink), 0.10), 0 0 0 1px rgba(var(--rd-ink), 0.04) !important;
 }
 /* In the invite window the selects sit in their field with no box of their
-   own; hover is the lavender wash. */
+   own, and no colour on hover or while open. */
 html:not([data-theme="dark"]):not(.rd-off) .invite-people .role-field-trigger, html:not([data-theme="dark"]):not(.rd-off) .invite-people .invite-field-trigger {
   background: transparent !important;
   border: 1px solid transparent !important;
   box-shadow: none !important;
 }
-html:not([data-theme="dark"]):not(.rd-off) .invite-people .role-field-trigger:hover, html:not([data-theme="dark"]):not(.rd-off) .invite-people .invite-field-trigger:hover {
-  background: var(--rd-fill) !important;
+html:not(.rd-off) .invite-people .role-field-trigger:hover, html:not(.rd-off) .invite-people .invite-field-trigger:hover,
+html:not(.rd-off) .invite-people .role-field-trigger[aria-expanded="true"], html:not(.rd-off) .invite-people .invite-field-trigger[aria-expanded="true"] {
+  background: transparent !important;
   border-color: transparent !important;
   box-shadow: none !important;
 }

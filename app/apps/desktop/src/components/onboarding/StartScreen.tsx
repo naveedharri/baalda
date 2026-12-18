@@ -191,7 +191,8 @@ function StartModal({ initial, fromEmpty, onDone }: { initial: StartStep; fromEm
       busy,
       run: () => picked && void start((epoch) => writeTemplate(picked, name, epoch)),
     },
-    copy: { label: "Open my vault", off: !build.reached, run: () => void openBuilt(onDone) },
+    // Once the AI has started writing, the last step is ticked and Continue is the only way on.
+    copy: { label: "Continue", off: !build.reached, run: () => void openBuilt(onDone) },
   };
 
   return createPortal(
@@ -201,7 +202,7 @@ function StartModal({ initial, fromEmpty, onDone }: { initial: StartStep; fromEm
       dir={dir}
       step={screen === "choose" ? 1 : 2}
       total={2}
-      back={canBack ? { label: "Back", run: () => (screen === "choose" ? void leave() : goTo("choose")) } : null}
+      back={canBack && !(screen === "copy" && build.reached) ? { label: "Back", run: () => (screen === "choose" ? void leave() : goTo("choose")) } : null}
       next={nextFor[screen]}
       onClose={() => void dismiss()}
       closeLabel={startersOnClose ? "Close and add starter notes" : "Close and open my vault"}
@@ -465,9 +466,9 @@ function AiSteps({ copied, build, paste }: { copied: boolean; build: Build; past
     {
       key: "build",
       label: build.reached ? "Your AI is building your vault" : "Your AI builds your vault",
-      state: build.reached ? "now" : "todo",
+      state: build.reached ? "done" : "todo",
       sub: build.reached
-        ? `${build.notes} ${build.notes === 1 ? "note" : "notes"} so far. You can open it now.`
+        ? `${build.notes} ${build.notes === 1 ? "note" : "notes"} so far. It keeps writing after you continue.`
         : "It asks about your work, then writes the folders and notes. They appear here as it goes.",
     },
   ];

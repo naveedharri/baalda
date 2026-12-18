@@ -289,6 +289,55 @@ html[data-theme="dark"] .gsp-tile { background: color-mix(in srgb, var(--tile-in
 .gsp-link { border: 0; padding: 0; background: none; color: var(--text-secondary); font: inherit; text-decoration: underline; cursor: pointer; }
 .gsp-link:hover { color: var(--text-primary); }
 
+/* A livelier card (2026-12-19): the head is the brand's violet with a soft
+   light in its corner, a finished step becomes a round badge in its own
+   colour that pops in and draws its tick, its words get a coloured strike, and
+   the step to do next sits on a tinted card. */
+html .gsp-head {
+  position: relative; overflow: hidden; border-bottom: 0; color: #fff;
+  background:
+    radial-gradient(90% 160% at 100% 0%, rgba(255, 255, 255, 0.28) 0%, transparent 55%),
+    radial-gradient(70% 120% at 0% 100%, rgba(186, 160, 255, 0.55) 0%, transparent 60%),
+    linear-gradient(118deg, #5d3fe6 0%, #7c5cff 52%, #a68bff 100%);
+}
+html .gsp-title { color: #fff; letter-spacing: -0.01em; }
+html .gsp-count { color: rgba(255, 255, 255, 0.78); font-weight: 500; }
+html .gsp-head .gsp-icon { color: rgba(255, 255, 255, 0.9); }
+html .gsp-head .gsp-icon:hover { background: rgba(255, 255, 255, 0.18); color: #fff; }
+html:not([data-theme="dark"]) .gsp { border-color: color-mix(in srgb, var(--accent) 30%, var(--border)); }
+.gsp-meter { height: 8px; }
+.gsp-meter > i {
+  background: linear-gradient(90deg, #6a4cf0, #9f84ff, #6a4cf0) 0 0 / 200% 100%;
+  animation: gsp-shine 3.2s linear infinite;
+}
+@keyframes gsp-shine { to { background-position: -200% 0; } }
+.gsp-step.is-done .gsp-tile, html[data-theme="dark"] .gsp-step.is-done .gsp-tile {
+  border-radius: 50%; color: #fff;
+  background: linear-gradient(140deg, color-mix(in srgb, var(--tile-ink) 62%, #fff), var(--tile-ink));
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--tile-fill) 42%, transparent), 0 4px 10px color-mix(in srgb, var(--tile-ink) 32%, transparent);
+  animation: gsp-pop 0.5s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+.gsp-step.is-done .gsp-tile svg path { stroke-dasharray: 24; stroke-dashoffset: 24; animation: gsp-draw 0.38s 0.2s ease-out forwards; }
+.gsp-step:nth-child(2).is-done .gsp-tile, .gsp-step:nth-child(2).is-done .gsp-tile svg path { animation-delay: 0.08s, 0.28s; }
+.gsp-step:nth-child(3).is-done .gsp-tile, .gsp-step:nth-child(3).is-done .gsp-tile svg path { animation-delay: 0.16s, 0.36s; }
+.gsp-step:nth-child(4).is-done .gsp-tile, .gsp-step:nth-child(4).is-done .gsp-tile svg path { animation-delay: 0.24s, 0.44s; }
+@keyframes gsp-pop { 0% { transform: scale(0.4); opacity: 0; } 60% { transform: scale(1.14); opacity: 1; } 100% { transform: scale(1); } }
+@keyframes gsp-draw { to { stroke-dashoffset: 0; } }
+.gsp-step.is-done .gsp-words b {
+  text-decoration: line-through; text-decoration-thickness: 2px;
+  text-decoration-color: color-mix(in srgb, var(--tile-ink) 55%, transparent);
+}
+.gsp-step.is-next {
+  margin: var(--sp-1) calc(-1 * var(--sp-2)); padding: var(--sp-3) var(--sp-2);
+  border-radius: 12px; border-bottom-color: transparent;
+  background: color-mix(in srgb, var(--tile-fill) 22%, transparent);
+}
+.gsp-step.is-next .gsp-tile { background: #fff; box-shadow: 0 1px 3px color-mix(in srgb, var(--tile-ink) 25%, transparent); }
+html[data-theme="dark"] .gsp-step.is-next .gsp-tile { background: color-mix(in srgb, var(--tile-ink) 30%, transparent); box-shadow: none; }
+@media (prefers-reduced-motion: reduce) {
+  .gsp-meter > i, .gsp-step.is-done .gsp-tile { animation: none; }
+  .gsp-step.is-done .gsp-tile svg path { animation: none; stroke-dashoffset: 0; }
+}
 /* With the right panel open the pop-up moves left of it, so it never covers
    Activity or Versions. */
 html:has(.version-panel) .gsp { right: calc(min(320px, 85vw) + 16px); }

@@ -238,7 +238,8 @@ export function VaultSettingsDialog({
     // So wait, up to 4 s, until the section is there AND the page has stopped
     // changing height for 300 ms; scrolling at first sight left it off-screen
     // on some window sizes once the page grew under it (2026-11-29).
-    if (!initialSection) return;
+    // "invite" is an action (the invite window), not a place on the page.
+    if (!initialSection || initialSection === "invite") return;
     const timers: number[] = [];
     let tries = 0;
     let lastHeight = -1;
@@ -283,6 +284,9 @@ export function VaultSettingsDialog({
   const setTab = (t: SettingsTab) => setTabRaw(visibleTab(t));
   // MCP's agent tip opens People and access with Add agent already open.
   const [addAgentAsked, setAddAgentAsked] = useState(false);
+  // Getting started's "Invite someone" opens it with the invite window already open.
+  // (The dialog is rebuilt for every request, so its first value is enough.)
+  const [inviteAsked, setInviteAsked] = useState(initialSection === "invite");
 
   // Esc, click-away, focus and the backdrop all live in `SettingsModal`.
   const activeOrg =
@@ -439,6 +443,8 @@ export function VaultSettingsDialog({
                   resetToken={tabReset}
                   startAddAgent={addAgentAsked}
                   onAddAgentStarted={() => setAddAgentAsked(false)}
+                  startInvite={inviteAsked}
+                  onInviteStarted={() => setInviteAsked(false)}
                 />
               ) : shown === "billing" ? (
                 <BillingTab canManage={canManage} isSynced={isSynced} />
