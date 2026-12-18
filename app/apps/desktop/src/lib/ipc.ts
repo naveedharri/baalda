@@ -31,6 +31,8 @@ export const onWindowFocusChanged = (cb: (focused: boolean) => void): Promise<Un
 
 /** This webview's width in physical px (to turn an OS drop position into page px). */
 export const webviewWidthPx = async (): Promise<number> => (await getCurrentWebview().size()).width;
+/** Physical px per logical px of the window's screen (2 on a Retina Mac). */
+export const windowScaleFactor = (): Promise<number> => getCurrentWindow().scaleFactor();
 
 /** Native, unprivileged viewer positioned inside the current dashboard tab. */
 export interface DashboardLinkBounds { x: number; y: number; width: number; height: number }
