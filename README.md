@@ -57,7 +57,7 @@ There are two ways in, and both see the same notes with the same access.
 
 **Local agents** need no setup. Point Claude Code, Codex or any CLI tool at your vault folder and it edits the notes directly. Your team sees the changes live.
 
-**Cloud agents** use MCP. Create a token in **Vault settings → Connect AI**, then add the server, for example in Claude Code:
+**Cloud agents** use MCP. Create a token in **Vault settings → MCP**, then add the server, for example in Claude Code:
 
 ```bash
 claude mcp add --transport http baalda https://api.baalda.com/api/mcp \

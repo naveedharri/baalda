@@ -5,6 +5,11 @@
 
 export type ThemeMode = "light" | "dark" | "system";
 
+/** Dark mode is off for now (2026-12-18): the app always paints light, and
+ *  the theme choice is hidden. A saved choice is kept, so turning this back
+ *  on brings each person's choice back. */
+export const DARK_MODE_ENABLED = false;
+
 const STORAGE_KEY = "cbk-theme";
 const MODES: ThemeMode[] = ["light", "dark", "system"];
 
@@ -27,7 +32,7 @@ export function resolveTheme(mode: ThemeMode): "light" | "dark" {
 /** Stamp the resolved theme onto <html> so the token overrides apply. */
 function paint(mode: ThemeMode) {
   if (typeof document === "undefined") return; // node tests import the store
-  document.documentElement.setAttribute("data-theme", resolveTheme(mode));
+  document.documentElement.setAttribute("data-theme", DARK_MODE_ENABLED ? resolveTheme(mode) : "light");
 }
 
 /** Persist + apply a mode. */

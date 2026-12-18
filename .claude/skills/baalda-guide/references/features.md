@@ -289,7 +289,7 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   Can edit, amber for Can view, grey for No access. **Activity** lists what
   they did recently: joining, notes they created or edited, and access they were given. You only
   see notes you can open yourself. Owners and
-  admins can see anyone's profile; members can see their own activity. A short tip points to the Connect AI tab for managing access by chatting
+  admins can see anyone's profile; members can see their own activity. A short tip points to the MCP tab for managing access by chatting
   with an AI assistant.
 
 ## History and recovery
@@ -313,7 +313,7 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   rename. An AI tool can read it to know what it may change. It never leaves that computer and is
   removed when they sign out. Baalda still checks every change: one it refuses is put back.
 - **Remote / cloud agents** use the built-in **MCP endpoint** (`<server>/api/mcp`). Create a
-  token in Vault Settings → Connect AI. Tools: list vaults, who am I (the person, role and rules),
+  token in Vault Settings → MCP. Tools: list vaults, who am I (the person, role and rules),
   list/create/move/delete folders,
   list/read/search/create/update/append/edit/move/delete notes, list files and read their
   extracted text, and move/rename/delete files. The AI is bound by the exact same
@@ -393,14 +393,18 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   self-hosted server. It is live and self-serve today: a team can sign up, sync and collaborate
   right away on Free, and upgrade to Team from inside the app when they need more people.
   - **Free**: $0, forever. Up to 2 people on the account (the owner counts) and 1 synced vault.
-    Notes and storage are unlimited for normal use. The AI connection point (MCP) is included,
+    Each vault can hold a set number of notes and a set amount of attachment storage; the app's
+    Upgrade window shows the current numbers. A vault that was already in use before the note
+    limit came in keeps all its notes and can add a set number more on top. When a vault is
+    full, every note already synced keeps syncing; new notes stay on that computer only, with a
+    notice on the note and in the sidebar, until the owner upgrades. The AI connection point (MCP) is included,
     and so is one agent account (on top of the 2 people).
     Images and files embedded in notes (the `attachments/` folder) sync; standalone files in the
     sidebar need Team. Accounts that already had more vaults or members
     keep what they have; they just cannot add more without Team.
-  - **Team**: $10 per seat per month, or $110 per seat per year, with a minimum of 3 seats.
+  - **Team**: $10 per seat per month, or $96 per seat per year ($8 a month), with a minimum of 3 seats.
     Every person is a seat, the owner included; agent accounts are unlimited and take no seat. One Team account covers every vault the owner
-    has, with unlimited vaults and unlimited people within the seats bought. Adds the Baalda
+    has, with unlimited vaults, unlimited notes and attachments, and unlimited people within the seats bought. Adds the Baalda
     Assistant and standalone file sync.
   - **How to buy**: Account Settings → Plan & Billing (the owner). Pick the number of seats and
     monthly or yearly; checkout opens in the browser. Seats can be added later from the same

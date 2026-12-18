@@ -52,6 +52,14 @@ function codeOf(body: unknown): string | null {
   return typeof b.code === "string" ? b.code : typeof b.error === "string" ? b.error : null;
 }
 
+/** The Upgrade window's reason line when the Free plan's agent is already used. */
+export const AGENT_LIMIT_REASON = "Free includes 1 agent. Team has no limit.";
+
+/** Was adding an agent refused because the Free plan's agent is already used? */
+export function isAgentLimitError(e: unknown): boolean {
+  return e instanceof ApiError && codeOf(e.body) === "agent_limit_reached";
+}
+
 /** What to tell the person when adding an agent fails. */
 export function agentErrorMessage(e: unknown, canManageBilling: boolean): string {
   if (e instanceof ApiError) {

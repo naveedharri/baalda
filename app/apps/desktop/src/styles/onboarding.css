@@ -289,3 +289,12 @@ html[data-theme="dark"] .gsp-tile { background: color-mix(in srgb, var(--tile-in
    Activity or Versions. */
 html:has(.version-panel) .gsp { right: calc(min(320px, 85vw) + 16px); }
 html:has(.version-panel.right-panel) .gsp { right: calc(min(420px, 92vw) + 16px); }
+/* "Other": a box for their own words, under the answers, in the chips' look. */
+.sq-other {
+  display: block; width: 100%; max-width: 420px; height: 40px; margin-top: 12px; padding: 0 14px;
+  border: 0; border-radius: 12px; outline: none;
+  background: var(--rd-surface, #fff); color: var(--text-primary); font: 400 13.5px var(--font-body);
+  box-shadow: 0 0 0 1px rgba(var(--rd-ink, 11, 10, 16), 0.12); transition: box-shadow .16s ease;
+}
+.sq-other::placeholder { color: var(--text-tertiary); }
+.sq-other:focus { box-shadow: 0 0 0 2px var(--accent, #7c5cff); }

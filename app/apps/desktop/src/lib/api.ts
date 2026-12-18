@@ -1049,7 +1049,14 @@ export interface BillingConfig {
   /** `team` = per-seat account billing; `vault` (or absent) = an older server
    *  that bills each vault separately through `plans`. */
   model?: "vault" | "team";
-  free?: { people: number; syncedVaults: number };
+  free?: {
+    people: number;
+    syncedVaults: number;
+    notesPerVault?: number;
+    storageMbPerVault?: number;
+    /** Hours "Not now" hides the full-vault card (absent on older servers). */
+    reminderHours?: number;
+  };
   team?: {
     minSeats: number;
     currency: string;
@@ -1058,7 +1065,7 @@ export interface BillingConfig {
   };
   /** Old servers (`model` absent or `vault`). */
   plans?: BillingPlan[];
-  freeLimits?: { vaultsPerUser: number; membersPerVault: number; notesPerVault?: number };
+  freeLimits?: { vaultsPerUser: number; membersPerVault: number; notesPerVault?: number; storageMbPerVault?: number };
 }
 
 export type BillingStatus = "none" | "active" | "past_due" | "canceled";
@@ -1120,7 +1127,7 @@ export interface MyBillingAccount {
   /** Vaults with pending invitations that hold seats; counts sum to
    *  `seats.reserved`. Absent on older servers. */
   invitedByVault?: { orgId: string; name: string; count: number }[];
-  limits: { people: number | null; vaults: number | null; fileSync: boolean };
+  limits: { people: number | null; vaults: number | null; fileSync: boolean; notesPerVault?: number | null; storageBytes?: number | null };
   lapsed: boolean;
   canManage: boolean;
   complimentaryUntil: string | null;
@@ -1132,7 +1139,12 @@ export interface BillingUsageVault {
   people: number;
   notes: number;
   storageBytes: number;
+  /** This vault's own attachment limit in bytes (absent on older servers). */
+  storageLimit?: number | null;
   files: number;
+  /** The note limit this vault meets (a vault made before the Free limit keeps
+   *  its notes plus an allowance); null = none. Absent on older servers. */
+  noteLimit?: number | null;
 }
 
 /** `GET /api/billing/account/usage`. */
@@ -1975,6 +1987,11 @@ export class ApiClient {
     body: { orgId: string | null; event: MessageReceiptEvent; actionId?: string },
   ): Promise<void> {
     await this.request("POST", `/api/messages/${encodeURIComponent(id)}/receipt`, { body });
+  }
+
+  /** The two optional sign-up questions (`PUT /api/me/signup-answers`): the first answer stays. */
+  async saveSignupAnswers(body: { heard: string | null; heardOther?: string | null; forWhom: string | null; skipped: boolean }): Promise<void> {
+    await this.request("PUT", "/api/me/signup-answers", { body });
   }
 
   /** A Google- or Microsoft-only account adds a Baalda password (`POST /api/me/password`). */

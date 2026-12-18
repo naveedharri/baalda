@@ -1,5 +1,7 @@
 import type pg from "pg";
 import { resolveAccountPlan, type PlanLimits } from "./plan.js";
+import { effectiveNoteLimit } from "./note-quota.js";
+import { effectiveStorageLimit } from "./entitlements.js";
 
 /**
  * Per-vault usage for an account (`GET /api/billing/account/usage`). Counts
@@ -18,6 +20,12 @@ export interface OrgUsage {
   notes: number;
   storageBytes: number;
   files: number;
+  /** The note limit this vault meets (its own allowance when it existed before
+   *  the Free limit), or null for none. */
+  noteLimit: number | null;
+  /** The attachment limit in bytes this vault meets (its own allowance when it
+   *  existed before the Free limit), or null for none. */
+  storageLimit: number | null;
 }
 
 export interface AccountUsage {
@@ -34,6 +42,8 @@ export async function accountUsage(db: Queryable, accountId: string): Promise<Ac
     notes: number;
     storage: string;
     files: number;
+    baseline: number | null;
+    storage_baseline: string | null;
   }>(
     `SELECT o.id AS org_id, o.name,
             (SELECT count(*)::int FROM member m WHERE m."organizationId" = o.id
@@ -43,7 +53,9 @@ export async function accountUsage(db: Queryable, accountId: string): Promise<Ac
             (SELECT coalesce(sum(b.size), 0)::bigint FROM blobs b JOIN vaults v ON v.id = b.vault_id
               WHERE v.organization_id = o.id AND b.status = 'ready') AS storage,
             (SELECT count(*)::int FROM files f JOIN vaults v ON v.id = f.vault_id
-              WHERE v.organization_id = o.id) AS files
+              WHERE v.organization_id = o.id) AS files,
+            (SELECT max(v.free_note_baseline) FROM vaults v WHERE v.organization_id = o.id) AS baseline,
+            (SELECT max(v.free_storage_baseline_bytes) FROM vaults v WHERE v.organization_id = o.id) AS storage_baseline
        FROM billing_account_orgs bao
        JOIN organization o ON o.id = bao.organization_id
       WHERE bao.billing_account_id = $1
@@ -60,6 +72,7 @@ export async function accountUsage(db: Queryable, accountId: string): Promise<Ac
       WHERE bao.billing_account_id = $1`,
     [accountId],
   );
+  const plan = await resolveAccountPlan(db, { accountId });
   const vaults = rows.map((r) => ({
     orgId: r.org_id,
     name: r.name,
@@ -67,8 +80,12 @@ export async function accountUsage(db: Queryable, accountId: string): Promise<Ac
     notes: Number(r.notes),
     storageBytes: Number(r.storage),
     files: Number(r.files),
+    noteLimit: effectiveNoteLimit(plan.limits.notesPerVault, r.baseline == null ? null : Number(r.baseline)),
+    storageLimit: effectiveStorageLimit(
+      plan.limits.storageBytes ?? null,
+      r.storage_baseline == null ? null : Number(r.storage_baseline),
+    ),
   }));
-  const plan = await resolveAccountPlan(db, { accountId });
   return {
     vaults,
     totals: {

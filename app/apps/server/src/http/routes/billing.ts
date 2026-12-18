@@ -96,6 +96,21 @@ function checkoutSuccessUrl(scheme: string | null): string {
   return scheme ? `${base}&app=${encodeURIComponent(scheme)}` : base;
 }
 
+/**
+ * The payment provider failed. Its own error (a status, a body, sometimes an
+ * internal token message) goes to the server log only; the person gets one
+ * plain sentence. `error` stays a sentence for older desktops, which show it
+ * as is; `code` is what newer ones branch on.
+ */
+const PROVIDER_FAILED_TEXT = "Payments are not answering right now. Nothing was charged. Please try again in a few minutes.";
+function providerFailureText(what: string, err: unknown): string {
+  console.warn(`billing: provider ${what}:`, (err as Error)?.message ?? err);
+  return PROVIDER_FAILED_TEXT;
+}
+function providerFailed(c: Context, what: string, err: unknown): Response {
+  return c.json({ error: providerFailureText(what, err), code: "provider_unavailable" }, 502);
+}
+
 /** Is this provider product one of the configured Team seat products? */
 function isTeamProduct(productId: string): boolean {
   return productId === teamProductId("month") || productId === teamProductId("year");
@@ -178,10 +193,11 @@ function renewalAmount(row: SubscriptionRow, renewalSeats: number | null = null)
   // seats: 5 seats at $50 with $20 off dropping to 3 renews at $30 − $20 = $10,
   // not $30 × 3/5 = $18. A percentage (or no discount) scales proportionally.
   const list = row.list_amount === null ? null : Number(row.list_amount);
-  const interval = row.interval === "month" || row.interval === "year" ? row.interval : null;
-  if (discounted && row.discount_basis_points === null && list !== null && interval) {
+  // The list price per seat is the subscription's OWN (list / seats), never the
+  // configured price: a customer who joined at an older price renews at theirs.
+  if (discounted && row.discount_basis_points === null && list !== null) {
     const fixedOff = Math.max(0, list - amount);
-    return Math.max(0, teamPricePerSeatCents(interval) * renewalSeats - fixedOff);
+    return Math.max(0, Math.round((list * renewalSeats) / seats) - fixedOff);
   }
   return Math.round((amount * renewalSeats) / seats);
 }
@@ -337,7 +353,16 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       return c.json({
         enabled: true,
         model: "team",
-        free: { people: 2, syncedVaults: 1 },
+        // Free's note and attachment limits come from the server's settings
+        // (ABUSE_MAX_NOTES, ABUSE_MAX_STORAGE_MB), so the app shows the real ones.
+        free: {
+          people: 2,
+          syncedVaults: 1,
+          notesPerVault: abuseMaxNotes(),
+          storageMbPerVault: config.abuseMaxStorageMb,
+          // How long "Not now" hides the full-vault card (a new held-back note brings it back sooner).
+          reminderHours: config.upgradeReminderHours,
+        },
         team: {
           minSeats: teamMinSeats(),
           currency: "usd",
@@ -348,7 +373,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
         },
         // One monthly entry so an old desktop still renders an upgrade card.
         plans: [{ id: "team-monthly", label: "Team", amount: perMonth, currency: "usd", interval: "month" }],
-        freeLimits: { vaultsPerUser: 1, membersPerVault: 2, notesPerVault: abuseMaxNotes() },
+        freeLimits: { vaultsPerUser: 1, membersPerVault: 2, notesPerVault: abuseMaxNotes(), storageMbPerVault: config.abuseMaxStorageMb },
       });
     }
     return c.json({
@@ -937,7 +962,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       });
       return c.json({ url });
     } catch (err) {
-      return c.json({ error: (err as Error).message || "checkout failed" }, 502);
+      return providerFailed(c, "checkout failed", err);
     }
   });
 
@@ -972,7 +997,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       });
       return c.json({ url });
     } catch (err) {
-      return c.json({ error: (err as Error).message || "portal failed" }, 502);
+      return providerFailed(c, "portal failed", err);
     }
   });
 
@@ -1009,7 +1034,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       return c.json(
         {
           error: "subscription_cancel_failed",
-          message: (err as Error).message || "provider cancel failed",
+          message: providerFailureText("provider cancel failed", err),
         },
         502,
       );
@@ -1087,7 +1112,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
         return c.json(
           {
             error: "subscription_resume_failed",
-            message: (err as Error).message || "provider resume failed",
+            message: providerFailureText("provider resume failed", err),
           },
           502,
         );
@@ -1200,7 +1225,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       const { url } = await deps.provider.getPortalUrl({ customerId });
       return c.json({ url });
     } catch (err) {
-      return c.json({ error: (err as Error).message || "portal failed" }, 502);
+      return providerFailed(c, "portal failed", err);
     }
   }
 
@@ -1219,7 +1244,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       snap = await deps.provider.cancelSubscription(row.provider_subscription_id, mode);
     } catch (err) {
       return c.json(
-        { error: "subscription_cancel_failed", message: (err as Error).message || "provider cancel failed" },
+        { error: "subscription_cancel_failed", message: providerFailureText("provider cancel failed", err) },
         502,
       );
     }
@@ -1294,7 +1319,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
         });
         return c.json({ ...preview, floor });
       } catch (err) {
-        return c.json({ error: (err as Error).message || "preview failed" }, 502);
+        return providerFailed(c, "preview failed", err);
       }
     }
     // No subscription yet: price a fresh checkout from the configured list price.
@@ -1344,7 +1369,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       // A cancel that raced this request (or one our row has not heard of yet).
       if (err instanceof SubscriptionCancelingError) return c.json(SUBSCRIPTION_CANCELING_BODY, 409);
       return c.json(
-        { error: "seat_update_failed", message: (err as Error).message || "provider seat update failed" },
+        { error: "seat_update_failed", message: providerFailureText("provider seat update failed", err) },
         502,
       );
     }
@@ -1395,7 +1420,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       });
       return c.json({ url, seats, ...(id ? { checkoutId: id } : {}) });
     } catch (err) {
-      return c.json({ error: (err as Error).message || "checkout failed" }, 502);
+      return providerFailed(c, "checkout failed", err);
     }
   });
 
@@ -1416,7 +1441,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
     try {
       checkout = await deps.provider.getCheckout(checkoutId);
     } catch (err) {
-      return c.json({ error: (err as Error).message || "provider unavailable" }, 502);
+      return providerFailed(c, "provider unavailable", err);
     }
     // Only the account the checkout was started for may reconcile it; anyone
     // else learns nothing about whether the id exists.
@@ -1452,7 +1477,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       snap = await deps.provider.resumeSubscription(row.provider_subscription_id);
     } catch (err) {
       return c.json(
-        { error: "subscription_resume_failed", message: (err as Error).message || "provider resume failed" },
+        { error: "subscription_resume_failed", message: providerFailureText("provider resume failed", err) },
         502,
       );
     }

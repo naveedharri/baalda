@@ -12,8 +12,7 @@ import {
  * for access is silent everywhere else: edits to existing notes keep syncing,
  * so a script or scheduled task can write new files into a view-only folder for
  * days before anyone notices teammates see none of them. Up whenever at least
- * one such refusal stands; Dismiss silences the current run only, like
- * `noteLimitBanner`.
+ * one such refusal stands; Dismiss silences the current run only.
  */
 export function createRefusalBanner(args: {
   syncEnabled: boolean;
@@ -30,7 +29,7 @@ export function createRefusalBanner(args: {
   return createRefusalBannerText(groupCreateRefusals(refusals));
 }
 
-/** Presentational, reusing the shared `Banner` shape like `NoteLimitBannerView`. */
+/** Presentational, reusing the shared `Banner` shape. */
 export function CreateRefusalBannerView({
   text,
   onDismiss,

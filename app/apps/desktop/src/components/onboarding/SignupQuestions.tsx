@@ -6,12 +6,14 @@ import { useStore } from "../../store";
 import {
   FOR_WHOM,
   HEARD_FROM,
+  HEARD_OTHER_MAX,
   readSignupAnswers,
   saveSignupAnswers,
   type ForWhom,
   type HeardFrom,
 } from "../../lib/signupQuestions";
 import { StepCard } from "./StepCard";
+import { authManager } from "../../lib/auth/authManager";
 
 /**
  * Two one-tap questions after someone creates an account, on one screen, in the
@@ -38,10 +40,17 @@ export function SignupQuestions() {
 
 function Questions({ userId, serverUrl }: { userId: string; serverUrl: string }) {
   const [heard, setHeard] = useState<HeardFrom | null>(null);
+  const [other, setOther] = useState("");
   const [forWhom, setForWhom] = useState<ForWhom | null>(null);
 
   const close = (skipped: boolean) => {
-    saveSignupAnswers(serverUrl, userId, skipped ? { heard: null, forWhom: null, skipped } : { heard, forWhom, skipped });
+    const heardOther = heard === "other" ? other.trim() || null : null;
+    const answers = skipped
+      ? { heard: null, heardOther: null, forWhom: null, skipped }
+      : { heard, heardOther, forWhom, skipped };
+    saveSignupAnswers(serverUrl, userId, answers);
+    // Best effort: an older server (404) or no connection just keeps it here.
+    authManager.api.saveSignupAnswers(answers).catch(() => {});
     useStore.getState().setSignupQuestions(false);
   };
 
@@ -60,7 +69,26 @@ function Questions({ userId, serverUrl }: { userId: string; serverUrl: string })
       next={{ label: "Continue", off: heard === null && forWhom === null, run: () => close(false) }}
       pane={
         <>
-          <Choices id="sq-heard" label="How did you hear about Baalda?" options={HEARD_FROM} value={heard} onPick={setHeard} />
+          <Choices id="sq-heard" label="How did you hear about Baalda?" options={HEARD_FROM} value={heard} onPick={setHeard}>
+            {heard === "other" && (
+              <input
+                className="sq-other"
+                autoFocus
+                value={other}
+                maxLength={HEARD_OTHER_MAX}
+                placeholder="Where did you hear about it?"
+                aria-label="Where did you hear about Baalda?"
+                spellCheck={false}
+                onChange={(e) => setOther(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    close(false);
+                  }
+                }}
+              />
+            )}
+          </Choices>
           <Choices
             id="sq-for"
             label="Who is it for?"
@@ -75,7 +103,8 @@ function Questions({ userId, serverUrl }: { userId: string; serverUrl: string })
   );
 }
 
-/** One question. Tapping the picked answer again clears it. */
+/** One question. Tapping the picked answer again clears it. `children`
+ *  shows under the answers (the "Other" box). */
 function Choices<T extends string>({
   id,
   label,
@@ -83,6 +112,7 @@ function Choices<T extends string>({
   value,
   onPick,
   icons,
+  children,
 }: {
   id: string;
   label: string;
@@ -90,6 +120,7 @@ function Choices<T extends string>({
   value: T | null;
   onPick: (id: T | null) => void;
   icons?: Record<T, ReactNode>;
+  children?: ReactNode;
 }) {
   return (
     <div className="sq-group" role="group" aria-labelledby={id}>
@@ -108,6 +139,7 @@ function Choices<T extends string>({
           </button>
         ))}
       </div>
+      {children}
     </div>
   );
 }

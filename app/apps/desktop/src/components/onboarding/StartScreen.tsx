@@ -7,6 +7,7 @@ import { copyText } from "../../lib/clipboard";
 import { toast } from "../../lib/toast";
 import type { VaultEpoch } from "../../lib/ipc";
 import { vaultIsEmpty, writeStarterNotes } from "../../lib/vault/seed";
+import { useAiSetupUrl } from "../../lib/aiSetupUrl";
 import { setupPrompt, VAULT_TEMPLATES, writeTemplate, type VaultTemplate } from "../../lib/vault/templates";
 import { startGettingStarted } from "./GettingStarted";
 import { StepCard, StepHead } from "./StepCard";
@@ -97,6 +98,7 @@ function StartModal({ initial, fromEmpty, onDone }: { initial: StartStep; fromEm
   const vault = useStore((s) => s.vault);
   const name = vault?.name ?? "Your vault";
   const path = vault?.path ?? "";
+  const guideUrl = useAiSetupUrl();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The template picked on its step; the button at the bottom right uses it.
@@ -231,7 +233,7 @@ function StartModal({ initial, fromEmpty, onDone }: { initial: StartStep; fromEm
           {screen === "copy" && (
             <>
               <StepHead id="st-title" title="Set up with your AI" sub="Copy this prompt into an AI app on this computer." />
-              <PromptField prompt={setupPrompt(path)} copied={copied} onCopied={onCopied} />
+              <PromptField prompt={setupPrompt(path, guideUrl)} copied={copied} onCopied={onCopied} />
               <AiSteps
                 copied={copied}
                 build={build}

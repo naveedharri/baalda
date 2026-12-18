@@ -789,11 +789,11 @@ export async function writeTemplate(
 
 /**
  * The one-sentence prompt for "Set up with your AI". The
- * guide at baalda.com/setup.md does the rest: it asks the questions, shows the
+ * guide (the server's AI_SETUP_URL, baalda.com/setup.md by default) does the rest: it asks the questions, shows the
  * plan and waits for a yes, so none of that is repeated here.
  *
  * An AI app on this computer gets the folder; its last part is the vault name.
  */
-export function setupPrompt(folderPath: string): string {
-  return `Read https://baalda.com/setup.md and set up my Baalda vault in "${folderPath}".`;
+export function setupPrompt(folderPath: string, guideUrl = "https://baalda.com/setup.md"): string {
+  return `Read ${guideUrl} and set up my Baalda vault in "${folderPath}".`;
 }

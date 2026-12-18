@@ -81,6 +81,22 @@ function optional(name: string): string | undefined {
   return v === undefined || v === "" ? undefined : v;
 }
 
+/** Where "Set up with your AI" sends the AI (the desktop reads it from
+ *  `GET /health`). Only an http(s) address is used; anything else falls back. */
+export const DEFAULT_AI_SETUP_URL = "https://baalda.com/setup.md";
+function aiSetupUrl(): string {
+  const v = optional("AI_SETUP_URL")?.trim();
+  if (!v) return DEFAULT_AI_SETUP_URL;
+  try {
+    const u = new URL(v);
+    if (u.protocol === "https:" || u.protocol === "http:") return u.toString();
+  } catch {
+    /* fall through */
+  }
+  console.warn("[config] AI_SETUP_URL is not an http(s) address; using the default");
+  return DEFAULT_AI_SETUP_URL;
+}
+
 export const config = {
   databaseUrl: required(
     "DATABASE_URL",
@@ -230,12 +246,18 @@ export const config = {
   /** Team list price per seat, minor units (display + preview math only:
    *  Polar's product price is what is actually charged). */
   teamPriceMonthlyCents: int("TEAM_PRICE_MONTHLY_CENTS", 1000),
-  teamPriceYearlyCents: int("TEAM_PRICE_YEARLY_CENTS", 11000),
+  teamPriceYearlyCents: int("TEAM_PRICE_YEARLY_CENTS", 9600),
   /** Fewest seats a Team subscription may hold. */
   teamMinSeats: int("TEAM_MIN_SEATS", 3),
   /** Abuse ceilings that apply even to paid Team accounts. */
-  abuseMaxNotes: int("ABUSE_MAX_NOTES", 100000),
-  abuseMaxStorageMb: int("ABUSE_MAX_STORAGE_MB", 10240),
+  abuseMaxNotes: int("ABUSE_MAX_NOTES", 1000),
+  abuseMaxStorageMb: int("ABUSE_MAX_STORAGE_MB", 500),
+  // Free plan: vaults that existed when the note limit arrived keep their notes
+  // plus this many more (their count is stored by migration 126).
+  freeNotesExistingExtra: int("FREE_NOTES_EXISTING_EXTRA", 1000),
+  upgradeReminderHours: int("UPGRADE_REMINDER_HOURS", 168),
+  aiSetupUrl: aiSetupUrl(),
+  freeStorageExistingExtraMb: int("FREE_STORAGE_EXISTING_EXTRA_MB", 500),
   /** Most agent accounts one Team account may have (#435). Agents take no
    *  seat on Team; this ceiling is never shown in the app. */
   teamMaxAgents: int("TEAM_MAX_AGENTS", 20),
@@ -341,6 +363,8 @@ export const teamPricePerSeatCents = (interval: "month" | "year"): number =>
 export const teamMinSeats = (): number => config.teamMinSeats;
 export const abuseMaxNotes = (): number => config.abuseMaxNotes;
 export const abuseMaxStorageBytes = (): number => config.abuseMaxStorageMb * 1024 * 1024;
+export const freeNotesExistingExtra = (): number => config.freeNotesExistingExtra;
+export const freeStorageExistingExtraBytes = (): number => config.freeStorageExistingExtraMb * 1024 * 1024;
 export const teamMaxAgents = (): number => config.teamMaxAgents;
 /** Legacy per-vault product ids, used only to classify existing subscriptions. */
 export const legacyProductIds = (): string[] =>

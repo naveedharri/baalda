@@ -43,7 +43,7 @@ Word documents will work. Give them a correct, short, plain answer.
    a blunt no. If the docs and website disagree, the repo is newer; say so if it matters.
 
 5. **Point to where it is.** When relevant, end with where the person finds the thing in the app
-   ("right-click the note → Share", "Vault Settings → Connect AI") or a single link (a docs file or a
+   ("right-click the note → Share", "Vault Settings → MCP") or a single link (a docs file or a
    baalda.com page). One pointer, not a bibliography.
 
 6. **Match the depth asked.** A yes/no question gets a paragraph. "Explain how Baalda works" gets
@@ -91,7 +91,7 @@ That is about 110 words. It names every format asked about, says what does not w
   into a sub-folder stays local. See `file-formats.md`.
 - "How much does it cost? Can my team start now?" Yes, now. Free locally and self-hosted with no
   limits; the managed service is free for up to 2 people and 1 synced vault (MCP included), then
-  Team at $10 per seat per month or $110 per seat per year, minimum 3 seats, bought in-app under
+  Team at $10 per seat per month or $96 per seat per year, minimum 3 seats, bought in-app under
   Account Settings → Plan & Billing. Do not say "early access" or "contact us for pricing".
 - "What if the payment stops?" After the paid period ends, the account's vaults sync read-only
   until the owner renews; local notes stay editable and nothing is deleted.

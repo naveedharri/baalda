@@ -1043,7 +1043,7 @@ export const editorThemeSpec: Record<string, Record<string, string>> = {
     backgroundColor: "transparent",
   },
   ".cm-tooltip.cm-tooltip-autocomplete": {
-    backgroundColor: "var(--bg-surface)",
+    backgroundColor: "var(--bg-app)",
     border: "1px solid var(--border)",
     borderRadius: "var(--radius-md)",
     boxShadow: "var(--shadow-lg)",
@@ -1061,8 +1061,11 @@ export const editorThemeSpec: Record<string, Record<string, string>> = {
     color: "var(--text-primary)",
     lineHeight: "1.8",
   },
+  // The highlighted suggestion is the app's active row: white with the soft
+  // hairline, never the light purple (2026-12-18).
   ".cm-tooltip-autocomplete > ul > li[aria-selected]": {
-    backgroundColor: "var(--accent-soft)",
+    backgroundColor: "var(--bg-hover)",
+    boxShadow: "var(--hover-ring, none)",
     color: "var(--text-primary)",
   },
   ".cm-completionLabel": { color: "inherit" },

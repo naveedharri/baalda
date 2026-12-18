@@ -126,12 +126,14 @@ vi.mock("../lib/ipc", () => ({
   listNoteTitles: vi.fn(async () => []),
   clearLastVault: vi.fn(async () => {}),
   getVaultEpoch: vi.fn(async () => 1),
+  getRecentVaults: vi.fn(async () => [] as { path: string }[]),
 }));
 
 import type { VaultInfo } from "../lib/ipc";
 import { ApiError } from "../lib/api";
 import { knownMemberships } from "../lib/vault/membershipLost";
-import { REGISTRY_REFRESH_GAP_MS, REGISTRY_SERVER_QUIET_MS, REGISTRY_SERVER_MAX_WAIT_MS, requestJoinWithCode, useStore } from "../store";
+import * as ipcMod from "../lib/ipc";
+import { REGISTRY_REFRESH_GAP_MS, REGISTRY_SERVER_QUIET_MS, REGISTRY_SERVER_MAX_WAIT_MS, isExtraVault, requestJoinWithCode, useStore } from "../store";
 
 const ORG = "org-a";
 
@@ -757,5 +759,47 @@ describe("turnOnSyncNow — one click, with feedback", () => {
     held.open();
     expect(await first).toBe(true);
     expect(turnOn).toHaveBeenCalledTimes(1);
+  });
+});
+
+// His onboarding (start pop-up + Getting started) is for a person's FIRST vault.
+// "First" used to count every folder this computer had opened, so a brand-new
+// account on a computer that had seen other vaults never got it.
+describe("isExtraVault: who gets the first-vault onboarding", () => {
+  const user = (createdAt?: string) =>
+    ({ user: { id: "u-new", name: "N", email: "n@example.com", createdAt }, activeOrganizationId: null }) as never;
+  const setUp = (createdAt: string | undefined, orgs: string[] = []) => {
+    useStore.setState({
+      vault: vault(),
+      authStatus: "signed-in",
+      session: user(createdAt),
+      organizations: orgs.map((id) => ({ id, name: id })) as never,
+      syncEnabled: false,
+      turningOnSync: false,
+    });
+    vi.mocked(ipcMod.getRecentVaults).mockResolvedValue([{ path: "/vaults/someone-elses" }, { path: "/vaults/a" }] as never);
+  };
+
+  it("an older account that opened other folders here gets the starter notes", async () => {
+    setUp(undefined);
+    expect(await isExtraVault()).toBe(true);
+    setUp(new Date(Date.now() - 3_600_000).toISOString());
+    expect(await isExtraVault()).toBe(true);
+  });
+
+  it("a just-made account gets the onboarding whatever this computer opened before", async () => {
+    setUp(new Date().toISOString());
+    expect(await isExtraVault()).toBe(false);
+  });
+
+  it("a just-made account that already joined a vault does not", async () => {
+    setUp(new Date().toISOString(), ["org-joined"]);
+    expect(await isExtraVault()).toBe(true);
+  });
+
+  it("signed out, every new vault gets it", async () => {
+    setUp(undefined);
+    useStore.setState({ authStatus: "signed-out", session: null });
+    expect(await isExtraVault()).toBe(false);
   });
 });

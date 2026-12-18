@@ -36,7 +36,7 @@ client can read and write the vault the same way a person does — gated by the
 
 - **Endpoint:** `POST /api/mcp` — JSON-RPC 2.0 over Streamable HTTP (single JSON
   reply; no SSE stream, so `GET`/`DELETE` return 405).
-- **Auth:** an MCP token minted from the desktop app's **Vault settings → Connect AI**
+- **Auth:** an MCP token minted from the desktop app's **Vault settings → MCP**
   tab (or `POST /api/mcp/tokens`). Send it as `Authorization: Bearer <token>`
   (or `?key=<token>`). Each token is scoped to one `(user, vault)` pair, so
   the client acts *as that user*: owners/admins get everything, members only what's

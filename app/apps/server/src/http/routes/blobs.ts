@@ -35,7 +35,7 @@ import { docsReferencing } from "../../blobs/refs.js";
 import { refsAreCurrent } from "../../blobs/attachment-cleanup.js";
 import { effectivePermission } from "../../permissions/resolver.js";
 import { readsWholeVault } from "../../permissions/vault-docs.js";
-import { canSyncAttachments, storageLimitBytes } from "../../billing/entitlements.js";
+import { canSyncAttachments, storageLimitBytes, effectiveStorageLimit } from "../../billing/entitlements.js";
 import { teamModel } from "../../billing/plan.js";
 import { verifyUploadToken } from "../../blobs/upload-token.js";
 import {
@@ -989,15 +989,43 @@ async function storageUsage(
  *
  * `excludeBlobId` is for the defensive check at `complete`, where the blob's own
  * pending row is already inside the sum and would otherwise be counted twice.
+ *
+ * Nothing already on the server is ever held back (2026-12-18): a new version
+ * of a file the server already holds (`docId` with a ready blob) always goes
+ * through, so editing an attachment never stops it syncing, and a vault that
+ * existed when the Free limit came in has its own, larger limit
+ * (`effectiveStorageLimit`). Only new files count against the limit.
  */
 async function checkStorageQuota(
   vaultId: string,
   orgId: string,
   addedBytes: number,
   excludeBlobId: string | null = null,
+  docId: string | null = null,
+  relPath: string | null = null,
 ): Promise<{ error: string; code: string; limitBytes: number; usedBytes: number } | null> {
-  const limitBytes = await storageLimitBytes(orgId);
-  if (limitBytes === null) return null;
+  const planLimit = await storageLimitBytes(orgId);
+  if (planLimit === null) return null;
+  if (docId || relPath) {
+    // A new version of a file the server already holds: by its file id, or for
+    // an embedded attachment (no file id) by its path.
+    const { rows: held } = await pool.query(
+      `SELECT 1 FROM blobs
+        WHERE vault_id = $1 AND status = 'ready'
+          AND ($3::text IS NULL OR id <> $3)
+          AND (($2::text IS NOT NULL AND doc_id = $2)
+               OR ($2::text IS NULL AND $4::text IS NOT NULL AND lower(rel_path) = lower($4)))
+        LIMIT 1`,
+      [vaultId, docId, excludeBlobId, relPath],
+    );
+    if (held.length > 0) return null;
+  }
+  const { rows: base } = await pool.query<{ b: string | null }>(
+    "SELECT free_storage_baseline_bytes AS b FROM vaults WHERE id = $1",
+    [vaultId],
+  );
+  const baseline = base[0]?.b == null ? null : Number(base[0].b);
+  const limitBytes = effectiveStorageLimit(planLimit, baseline) ?? planLimit;
   const { usedBytes } = await storageUsage(vaultId, excludeBlobId);
   if (usedBytes + addedBytes <= limitBytes) return null;
   return {
@@ -1211,7 +1239,7 @@ blobRoutes.post("/vaults/:vaultId/blobs/intent", async (c) => {
   );
   if (stale) return staleBase(c, stale);
 
-  const quota = await checkStorageQuota(vaultId, org, size);
+  const quota = await checkStorageQuota(vaultId, org, size, null, docId, relPath);
   if (quota) return c.json(quota, 402);
 
   // An empty file has no bytes to send, so there is no PUT and no `complete`:
@@ -1830,7 +1858,7 @@ blobRoutes.post("/blobs/:id/complete", async (c) => {
     // excluded from the sum — it is already in there, and counting the same
     // bytes twice would refuse an upload that fits.
     if (row.vault_id) {
-      const quota = await checkStorageQuota(row.vault_id, org, head.size, row.id);
+      const quota = await checkStorageQuota(row.vault_id, org, head.size, row.id, row.doc_id ?? null, row.rel_path ?? null);
       if (quota) {
         // Same disposal as a failed verification: the object goes, and the
         // pending row goes with it so it stops holding the dedupe slot.

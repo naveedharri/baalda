@@ -2648,6 +2648,13 @@ export class VaultRegistry {
       .map((e) => e.failure);
   }
 
+  /** The note at `path` was refused because the vault is at the Free plan's
+   *  note limit: it stays on this computer only (the open note says so). */
+  isNoteLimitRefused(path: string): boolean {
+    const e = this.heldRefused.get(pathKey(path));
+    return e?.failure.kind === "note" && e.failure.code === "note_limit_reached";
+  }
+
   /**
    * Access may have changed: ask about every held refusal again on the next
    * pass. Entries stay listed (they are still unsynced) until that pass answers.

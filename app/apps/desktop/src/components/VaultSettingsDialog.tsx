@@ -32,7 +32,7 @@ import * as ipc from "../lib/ipc";
 import { requestTurnOnSyncAfterAuth, useStore } from "../store";
 import { MembersAccessTab, prefetchRoster } from "./MembersAccessTab";
 import { AsyncButton } from "./AsyncButton";
-import { ConnectAiTab } from "./ConnectAiTab";
+import { McpTab } from "./McpTab";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { useResetLocalCopy } from "./useResetLocalCopy";
 // Static, not via ./Face: this module is itself a lazy chunk, so it pays for
@@ -44,6 +44,7 @@ import { SettingsCrossLink } from "./SettingsCrossLink";
 import { SettingsTip, SettingsTipSlot } from "./SettingsTip";
 import { Switch } from "./Switch";
 import { ThemeToggle } from "./ThemeToggle";
+import { DARK_MODE_ENABLED } from "../lib/theme";
 import { AppearanceRows } from "./AppearanceRows";
 import {
   APPEARANCE_DEFAULTS,
@@ -79,10 +80,9 @@ import { PlanHeader } from "./PlanHeader";
 // by a DELETED vault has to be reachable from somewhere or the money is
 // unrecoverable. Only the per-vault card at the top of that tab needs a synced
 // vault, and it says so itself.
-// Connect AI ("mcp") is not one: an AI app on this computer needs no sync;
-// only its MCP part does, and it says so itself.
 const TEAM_TABS = new Set<SettingsTab>([
   "members",
+  "mcp",
   "skills",
   "versioning",
 ]);
@@ -126,10 +126,11 @@ const SETTINGS_TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNo
   { id: "dashboards", label: "Dashboards", icon: <MenuIcon><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></MenuIcon> },
   {
     id: "mcp",
-    label: "Connect AI",
+    label: "MCP",
     icon: (
       <MenuIcon>
-        <path d="m12 3 2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2Z" />
+        <path d="M4 17l6-6-6-6" />
+        <path d="M12 19h8" />
       </MenuIcon>
     ),
   },
@@ -199,7 +200,7 @@ const RD_LABEL: Partial<Record<string, string>> = {
   members: "People and access",
   versioning: "Version history",
   "import-export": "Import and export",
-  mcp: "Connect AI",
+  mcp: "MCP",
 };
 const rdLabel = (t: { id: string; label: string }) => RD_LABEL[t.id] ?? t.label;
 
@@ -307,8 +308,14 @@ export function VaultSettingsDialog({
     visibleFolders(locals, localClasses.classes).length > 0;
   const tabs = useMemo(() => {
     const out = [GENERAL_TAB];
-    if (showVaults) out.push(...SETTINGS_TABS);
-    else out.push(...SETTINGS_TABS.filter((t) => t.id !== "vaults"));
+    // Appearance holds the vault's defaults for everyone, so a local vault has
+    // nothing on it while dark mode (its Theme switch) is off: no empty page.
+    const hideAppearance = !isSynced && !DARK_MODE_ENABLED;
+    out.push(
+      ...SETTINGS_TABS.filter(
+        (t) => (showVaults || t.id !== "vaults") && !(hideAppearance && t.id === "appearance"),
+      ),
+    );
     if (billingEnabled) {
       const idx = out.findIndex((t) => t.id === "dashboards");
       out.splice(
@@ -318,7 +325,7 @@ export function VaultSettingsDialog({
       );
     }
     return out;
-  }, [showVaults, billingEnabled, teamBilling]);
+  }, [showVaults, billingEnabled, teamBilling, isSynced]);
 
   // Warm the Members tab's roster as the dialog opens (#307); paint only.
   useEffect(() => {
@@ -436,9 +443,7 @@ export function VaultSettingsDialog({
               ) : shown === "billing" ? (
                 <BillingTab canManage={canManage} isSynced={isSynced} />
               ) : shown === "mcp" ? (
-                <ConnectAiTab
-                  isSynced={isSynced}
-                  onRequestSignIn={onRequestSignIn}
+                <McpTab
                   manager={canManage}
                   onAddAgent={
                     canManage
@@ -2246,12 +2251,12 @@ function AppearanceTab({ canManage, isSynced }: { canManage: boolean; isSynced: 
             readOnly={!canManage}
           />
         </>
-      ) : (
+      ) : DARK_MODE_ENABLED ? (
         <div className="menu-row">
           <span className="menu-row-label">Theme</span>
           <ThemeToggle />
         </div>
-      )}
+      ) : null}
     </>
   );
 }

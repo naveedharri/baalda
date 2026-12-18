@@ -182,3 +182,33 @@ describe("PolarBillingProvider.previewSeatChange", () => {
     expect(p.proratedNow).toBeNull();
   });
 });
+
+describe("a customer on an older price is quoted their own price", () => {
+  it("prices new seats from the subscription's own list price, not the configured one", async () => {
+    const { config } = await import("../src/config.js");
+    const was = config.teamPriceYearlyCents;
+    (config as { teamPriceYearlyCents: number }).teamPriceYearlyCents = 9600;
+    try {
+      vi.spyOn(provider, "getSubscription").mockResolvedValue(snap({ seats: 3, listAmount: 33000, amount: 33000 }));
+      const p = await provider.previewSeatChange("sub_1", 5);
+      expect(p.newAmount).toBe(55000);
+      // With no list price on the subscription, the configured price stands in.
+      vi.spyOn(provider, "getSubscription").mockResolvedValue(snap({ seats: 3, listAmount: null, amount: null }));
+      const q = await provider.previewSeatChange("sub_1", 5);
+      expect(q.newAmount).toBe(48000);
+    } finally {
+      (config as { teamPriceYearlyCents: number }).teamPriceYearlyCents = was;
+    }
+  });
+
+  it("reads the per-seat price from the subscription's own seat tiers", async () => {
+    const { seatPriceOf } = await import("../src/billing/polar.js");
+    const tiers = (t: unknown[]) => [{ amount_type: "seat_based", seat_tiers: { tiers: t } }];
+    expect(seatPriceOf(tiers([{ min_seats: 3, max_seats: null, price_per_seat: 11000 }]), 3)).toBe(11000);
+    expect(seatPriceOf(tiers([{ min_seats: 3, max_seats: null, price_per_seat: 11000 }]), 40)).toBe(11000);
+    expect(seatPriceOf([{ seatTiers: { tiers: [{ minSeats: 1, maxSeats: 9, pricePerSeat: 1000 }, { minSeats: 10, maxSeats: null, pricePerSeat: 800 }] } }], 12)).toBe(800);
+    expect(seatPriceOf(tiers([{ min_seats: 3, max_seats: null, price_per_seat: 9600 }]), 2)).toBeNull();
+    expect(seatPriceOf([{ amount_type: "fixed", price_amount: 1000 }], 3)).toBeNull();
+    expect(seatPriceOf(undefined, 3)).toBeNull();
+  });
+});

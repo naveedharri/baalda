@@ -16,7 +16,7 @@ the AI connection point (MCP) included. Past that, upgrade to Team from inside t
 ## What does the paid plan cost, and can my team start today?
 Yes, today. Sign up in the app, turn on sync, invite the team. Free covers 2 people and 1 synced
 vault. For more, the owner opens Account Settings → Plan & Billing and buys Team: $10 per seat per
-month or $110 per seat per year, minimum 3 seats, one seat per person including the owner. One
+month or $96 per seat per year, minimum 3 seats, one seat per person including the owner. One
 Team account covers all the owner's vaults, and adds standalone file
 sync. baalda.com/pricing is the place to ask questions or talk to the team, but nobody has to wait
 for a call to get started.
@@ -158,7 +158,7 @@ renaming, moving and deleting, keep Baalda open (or use the sidebar, or the AI t
 Two ways. (1) Local: because notes are plain files, any tool on your computer, for example
 Claude Code, can edit them directly; Baalda notices the change and syncs it. (2) Remote: Baalda
 has a built-in MCP endpoint (Model Context Protocol, the standard way AI assistants connect to
-tools). Create a token in Vault Settings → Connect AI, give it to your AI client, and the AI can list,
+tools). Create a token in Vault Settings → MCP, give it to your AI client, and the AI can list,
 search, read, create, update, move and delete notes, limited by the same permissions as a person.
 There is no built-in chat panel or bundled AI model; you bring your own AI.
 

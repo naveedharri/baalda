@@ -23,7 +23,7 @@ const key = (vaultPath: string) => `baalda.gettingStarted:${vaultPath}`;
 export const GETTING_STARTED_CHANGED = "baalda:getting-started";
 /** Fired by the store when an invite is sent. */
 export const INVITED = "baalda:invited";
-/** Fired when someone copies the folder or the prompt in Connect AI: an AI app
+/** Fired when someone copies the set-up prompt for an AI app: an AI app
  *  on this computer leaves no other trace the app can see. */
 export const AI_CONNECT = "baalda:ai-connect";
 

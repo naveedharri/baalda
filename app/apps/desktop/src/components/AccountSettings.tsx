@@ -46,7 +46,6 @@ import { AppearanceRows } from "./AppearanceRows";
 import { MenuSelect } from "./MenuSelect";
 import { useShallow } from "zustand/react/shallow";
 import {
-  appearanceSource,
   type AppearanceKey,
   type AppearanceSettings,
 } from "../lib/appearanceSettings";
@@ -635,11 +634,6 @@ function StatusTab() {
 function AppearanceTab() {
   const editorFont = useStore((s) => s.editorFont);
   const homeSectionHidden = useStore((s) => s.homeSectionHidden);
-  const overrides = useStore((s) => s.appearanceOverrides);
-  const vaultAppearance = useStore((s) => s.vaultAppearance);
-  const orgId = useStore((s) =>
-    s.vault && s.syncEnabled ? (s.session?.activeOrganizationId ?? null) : null,
-  );
   const values = useStore(
     useShallow((s) => ({
       theme: s.themeMode,
@@ -650,9 +644,6 @@ function AppearanceTab() {
       properties: s.propertiesMode,
     })),
   );
-  // A synced vault always has a value for every row (a key it never saved is
-  // the app default), so treat it as present even before its row has loaded.
-  const vault = orgId ? (vaultAppearance[orgId] ?? {}) : null;
   const set = <K extends AppearanceKey>(key: K, value: AppearanceSettings[K] | undefined) => {
     const st = useStore.getState();
     // The legacy setters also keep the old per-key storage current.
@@ -676,25 +667,6 @@ function AppearanceTab() {
       mode="personal"
       values={values}
       onChange={set}
-      trailing={(key) => {
-        const source = appearanceSource(key, overrides, vault);
-        if (source === "vault") return <span className="appearance-tag">Vault default</span>;
-        if (source === "personal" && vault) {
-          return (
-            <button
-              type="button"
-              className="link-btn appearance-clear"
-              onClick={(e) => {
-                e.preventDefault();
-                useStore.getState().setAppearanceOverride(key, undefined);
-              }}
-            >
-              Reset to vault default
-            </button>
-          );
-        }
-        return null;
-      }}
     />
     <div className="menu-row">
       <span className="menu-row-label">

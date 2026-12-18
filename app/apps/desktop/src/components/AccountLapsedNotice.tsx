@@ -123,7 +123,8 @@ export function AccountLapsedNotice() {
       await useStore.getState().refreshLocks();
       toast("Team plan resumed");
     } catch (e) {
-      toast(`Couldn't resume the plan: ${e instanceof Error ? e.message : String(e)}`, "error");
+      void e;
+      toast("We couldn't turn your plan back on right now. Please try again in a few minutes.", "error");
     } finally {
       setBusy(false);
     }

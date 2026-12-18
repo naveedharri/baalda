@@ -41,6 +41,7 @@ export const TEAM_BENEFITS = [
   "Unlimited people, one seat each",
   "Unlimited agent accounts",
   "Unlimited synced vaults",
+  "Unlimited notes and attachments",
   "Standalone file sync",
   "Priority support",
 ] as const;
@@ -50,10 +51,44 @@ export const FREE_PLAN_INCLUDES = [
   "2 people",
   "1 agent account",
   "1 synced vault",
-  "Unlimited notes and attachments",
   "MCP for your AI tools",
   "Real-time collaboration",
 ] as const;
+
+/** "1 GB", "1.5 GB", "500 MB" for a size the server gives in MB. */
+export function formatStorageMb(mb: number): string {
+  if (mb >= 1024) {
+    const gb = mb / 1024;
+    return `${Number.isInteger(gb) ? gb : gb.toFixed(1)} GB`;
+  }
+  return `${mb} MB`;
+}
+
+/**
+ * The Free card's list, with the note and attachment limits the server reports
+ * (`billingConfig.free`, or `freeLimits` from servers that send only that).
+ * A limit the server does not report is left out rather than guessed.
+ */
+export function freePlanIncludes(
+  cfg: Pick<BillingConfig, "free" | "freeLimits"> | null | undefined,
+): string[] {
+  const notes = cfg?.free?.notesPerVault ?? cfg?.freeLimits?.notesPerVault;
+  const storageMb = cfg?.free?.storageMbPerVault ?? cfg?.freeLimits?.storageMbPerVault;
+  const [people, agents, vaults, ...rest] = FREE_PLAN_INCLUDES;
+  return [
+    people!,
+    agents!,
+    vaults!,
+    ...(notes != null ? [`Up to ${notes.toLocaleString("en-US")} notes per vault`] : []),
+    ...(storageMb != null ? [`${formatStorageMb(storageMb)} of attachments per vault`] : []),
+    ...rest,
+  ];
+}
+
+/** What one seat costs per month on the chosen interval (a yearly price spread over 12 months). */
+export function perSeatPerMonth(price: { interval: "month" | "year"; amount: number }): number {
+  return price.interval === "year" ? Math.round(price.amount / 12) : price.amount;
+}
 
 /** @deprecated Use {@link TEAM_BENEFITS}. Kept for older imports. */
 export const PRO_BENEFITS = TEAM_BENEFITS;
@@ -888,4 +923,28 @@ export function invitedVaultAction(input: {
 /** The toast for the Vaults-tab fallback. */
 export function invitedVaultFallbackToast(name: string): string {
   return `Open ${name} to manage its invitations.`;
+}
+
+/**
+ * One short, plain sentence for a billing step that failed, never the raw
+ * error: a payment provider's answer can carry a status, a JSON body or an
+ * internal token message, none of which helps the person in front of it.
+ * `step` says what was being tried, so the sentence can name it.
+ */
+export function billingErrorText(e: unknown, step: "checkout" | "browser" | "manage" = "checkout"): string {
+  if (step === "browser") return "Your web browser didn't open. Try again, or open the checkout link from the next screen.";
+  const status = typeof (e as { status?: unknown })?.status === "number" ? (e as { status: number }).status : null;
+  const body = (e as { body?: unknown })?.body;
+  const code =
+    body && typeof body === "object"
+      ? String((body as { code?: unknown }).code ?? (body as { error?: unknown }).error ?? "")
+      : "";
+  const what = step === "checkout" ? "open checkout" : "open your billing page";
+  if (code === "already_subscribed") return "You already have Team. Close this window to see your plan.";
+  if (status === 401) return "You've been signed out. Sign in again, then try once more.";
+  if (status === 403) return "Only the person who pays for this account can do this.";
+  if (status === 429) return "Too many tries in a row. Wait a minute, then try again.";
+  if (status === 0 || status === null || (e instanceof TypeError))
+    return `We couldn't reach Baalda to ${what}. Check your internet connection and try again.`;
+  return `We couldn't ${what} right now. Nothing was charged. Please try again in a few minutes.`;
 }

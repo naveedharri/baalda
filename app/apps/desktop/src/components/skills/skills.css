@@ -2119,6 +2119,13 @@ button.secondary.skills-fix-btn {
   justify-content: center;
   padding-bottom: calc(var(--sp-8) * 2);
 }
+/* The settings page lets its content hug what it holds (`.settings-main >
+   .settings-content`), which left the empty Team tab's drop frame short with
+   bare page under it. An empty Skills page takes the whole height instead, so
+   the frame reaches down to the tips at the bottom. */
+.settings-main > .settings-content:has(> .skills-scroll > .skills-empty.is-page) {
+  flex: 1 1 auto;
+}
 /* An admin's empty Team grid takes a dropped .zip or .skill: the empty area
    wears the same dashed light-blue frame the drop overlay uses, quieter. */
 .skills-empty.is-page.is-drop {

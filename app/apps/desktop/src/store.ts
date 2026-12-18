@@ -3830,6 +3830,7 @@ export const useStore = create<AppStore>((set, get) => ({
       await consumeQueuedNoteLink(get);
       await consumeTurnOnSyncAfterAuth(get, joined);
       // One button signs in and signs up here, so a new account is told by age.
+      if (isNewAccount(session.user.createdAt)) newAccountUserId = session.user.id;
       if (!joined && !joiningWithCode && isNewAccount(session.user.createdAt)) {
         set({ signupQuestions: true });
       }
@@ -3878,6 +3879,7 @@ export const useStore = create<AppStore>((set, get) => ({
         if (!joined && !joiningWithCode && !get().vault && get().organizations.length === 0) {
           set({ newVaultPrompt: true });
         }
+        newAccountUserId = session.user.id;
         if (!joined && !joiningWithCode) set({ signupQuestions: true });
         // The dialog closes the instant the session lands, so this is the only
         // place the person hears that a confirmation email went out. Raised
@@ -6163,10 +6165,16 @@ vaultVisibility.subscribe((v) => useStore.setState({ vaultVisibility: v }));
 // A timed status set before a restart still clears on time.
 scheduleStatusClear(useStore.getState().activityStatusUntil);
 
+/** The account made on this computer in this run (signed up, or a first
+ *  Google/Microsoft sign-in): its first vault gets the onboarding whatever
+ *  other vaults this computer has opened before. */
+let newAccountUserId: string | null = null;
+
 /**
  * Is the open vault one more vault for someone who is signed in and already has
  * one? Then they know Baalda: no onboarding, just the starter notes. Signed
- * out, every new vault gets it.
+ * out, every new vault gets it. A just-made account counts only its own vaults:
+ * the folders this computer opened before may be someone else's.
  */
 export async function isExtraVault(): Promise<boolean> {
   const { vault, authStatus, organizations, session, syncEnabled, turningOnSync } = useStore.getState();
@@ -6175,6 +6183,7 @@ export async function isExtraVault(): Promise<boolean> {
   // Turning on sync makes this vault's own org before its folder is bound.
   const own = bound ?? (syncEnabled || turningOnSync ? session?.activeOrganizationId : null);
   if (organizations.some((o) => o.id !== own)) return true;
+  if (session && (session.user.id === newAccountUserId || isNewAccount(session.user.createdAt))) return false;
   try {
     return (await ipc.getRecentVaults()).some((r) => r.path !== vault.path);
   } catch {

@@ -8,13 +8,15 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
+- **A notice when a vault is full on Free.** A card at the bottom of the sidebar says when a vault on Free
+  is almost full or full, and a note that stays on this computer because the vault is full says so at its top,
+  with a way to upgrade. Notes already in the vault keep syncing. A vault that was in use before the limit came
+  in keeps all its notes and gets extra room on top.
 - **A better start for new vaults.** Your first vault asks how you want to start: with your AI (copy one prompt and
   it builds the vault around your work), from one of 8 templates, or with starter notes. An empty vault offers the
   same three. Someone who already has a vault still gets the starter notes straight away.
 - **Getting started.** A small list, opened from the top bar, for a first note, sync, connecting an AI and inviting
   someone. Each step ticks itself when you do it, and you can hide the list for good.
-- **Connect AI.** The MCP page in Vault Settings is now Connect AI and works without sync too: copy the folder and a
-  prompt for an AI app on this computer, or use MCP for an AI you use online. Each part has a short how-to.
 - **New accounts get two optional questions**: how you heard about Baalda and who it is for. The answers stay on your
   computer.
 - **Comments (#391).** Leave a comment in a note with Cmd/Ctrl+Shift+M or /Comment: it is written as
@@ -158,6 +160,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   panel's own greys instead of a blue tint.
 
 ### Changed
+- **Upgrade window.** The Free plan card lists its real note and attachment limits, which come from
+  the server; the yearly price is shown per seat per month; feature lists show ticks; the plans sit in the
+  middle of the window. Adding a second agent on Free offers the upgrade right there.
 - **A deleted vault leaves every member's computer.** When the owner deletes a vault, it is removed from the other
   members' computers too, the same as being removed from it; a computer that was closed does it when it next opens.
   "Make local only" still leaves everyone's copy.

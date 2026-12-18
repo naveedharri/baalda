@@ -1,3 +1,4 @@
+import { noteLimitChipText } from "../lib/vaultFull";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import "./editor.css";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -390,6 +391,46 @@ function LocalOnlyChip({ code, notePath }: { code: string | null; notePath: stri
   );
 }
 
+/** The open note was refused because the vault is full on the Free plan: a
+ *  strip at the top of the note with the way out (Upgrade for the owner,
+ *  whom to ask for everyone else). */
+function NoteLimitChip() {
+  const orgId = useStore((s) => s.session?.activeOrganizationId ?? null);
+  const myUserId = useStore((s) => s.session?.user.id ?? null);
+  const members = useStore((s) => s.members);
+  const limit = useStore((s) => s.billingConfig?.free?.notesPerVault ?? s.billingConfig?.freeLimits?.notesPerVault ?? null);
+  const mine = members.filter((m) => m.organizationId === orgId);
+  const isOwner = mine.find((m) => m.userId === myUserId)?.role === "owner";
+  const owner = mine.find((m) => m.role === "owner");
+  const ownerName = owner?.user?.name || owner?.user?.email || null;
+  return (
+    <div className="rd-notelimit" role="status">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="10" />
+        <path d="M12 16v-4M12 8h.01" />
+      </svg>
+      <span className="rd-notelimit-text">
+        <span className="rd-notelimit-title">Only on this computer</span>
+        <span className="rd-notelimit-why">{noteLimitChipText(isOwner, ownerName)}</span>
+      </span>
+      {isOwner && (
+        <button
+          type="button"
+          className="vault-full-card-cta rd-notelimit-cta"
+          onClick={() => useStore.getState().requestUpgradeDialog({
+            reason: limit != null ? `Free includes ${limit.toLocaleString("en-US")} notes per vault. Team has no limit.` : "Team has no note limit.",
+          })}
+        >
+          <span>Get unlimited notes</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M5 12h14M13 6l6 6-6 6" />
+          </svg>
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function Editor() {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -426,6 +467,8 @@ export function Editor() {
     return hit ? hit.code : undefined;
   });
   const localOnly = localOnlyCode !== undefined;
+  // Refused because the vault is at the Free plan's note limit (2026-12-18).
+  const noteLimited = useStore((s) => !!(s.syncEnabled && notePath && syncManager.registry.isNoteLimitRefused(notePath)));
 
   const [peers, setPeers] = useState<Peer[]>([]);
   const [readOnly, setReadOnly] = useState(false);
@@ -1018,9 +1061,11 @@ export function Editor() {
 
   return (
     <div className="editor-column" style={editorMeasureStyle(editorMeasure)}>
-      {(readOnly || showToolbar || localOnly) && (
+      {(readOnly || showToolbar || localOnly || noteLimited) && (
         <div className="editor-topbar">
-          {localOnly && notePath ? (
+          {noteLimited ? (
+            <NoteLimitChip />
+          ) : localOnly && notePath ? (
             <LocalOnlyChip code={localOnlyCode ?? null} notePath={notePath} />
           ) : readOnly && (
             <ViewOnlyChip

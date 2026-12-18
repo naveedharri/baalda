@@ -2189,6 +2189,67 @@ html:not(.rd-off) .upgrade-tier-cta.primary:hover:not(:disabled) {
   background: var(--accent-hover);
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.18) inset, 0 10px 22px -8px rgba(124, 92, 255, 0.6);
 }
+/* Upgrade, round 3 (2026-12-18): a soft neutral page, roomy white cards with
+   big radii, pill buttons, and a line icon on every feature. Team is the one
+   lit card: a lilac edge and a wash that deepens toward its foot. */
+html .modal.upgrade-dialog.is-page .modal-page-content { margin: auto; }
+html:not(.rd-off):not([data-theme="dark"]) .modal.upgrade-dialog.is-page { background: #f4f3f1; }
+html:not(.rd-off) .upgrade-tiers { column-gap: 24px; }
+/* The whole window fits without scrolling (he asked 2026-12-18): tighter
+   page padding and no scroll bar. A very short window can still scroll by
+   wheel or trackpad, so nothing is ever out of reach. */
+html:not(.rd-off) .modal.upgrade-dialog.is-page .modal-page-body {
+  padding: var(--sp-6) var(--sp-6) var(--sp-6); scrollbar-width: none;
+}
+html:not(.rd-off) .modal.upgrade-dialog.is-page .modal-page-body::-webkit-scrollbar { display: none; }
+html:not(.rd-off) .modal.upgrade-dialog.is-page .upgrade-tiers-heading { margin-bottom: 20px; }
+html:not(.rd-off) .modal.upgrade-dialog.is-page .upgrade-tiers-heading:has(+ .upgrade-reason) { margin-bottom: 6px; }
+html:not(.rd-off) .modal.upgrade-dialog.is-page .upgrade-tiers-heading + .upgrade-reason { margin: 0 0 18px; }
+html:not(.rd-off) .upgrade-tier-controls { margin-top: 10px; }
+html:not(.rd-off) .upgrade-tier-action { margin-top: 12px; }
+html:not(.rd-off) .upgrade-tier {
+  --tier-pad: 26px;
+  padding: var(--tier-pad); border-radius: 26px; background: #fff;
+  box-shadow: 0 0 0 1px rgba(var(--rd-ink), 0.08), 0 1px 2px rgba(var(--rd-ink), 0.03), 0 18px 40px -28px rgba(var(--rd-ink), 0.22);
+}
+html:not(.rd-off) .upgrade-tier.is-featured {
+  padding: var(--tier-pad);
+  background: linear-gradient(180deg, #fff 0%, #faf8ff 38%, #efe9ff 100%);
+  box-shadow: 0 0 0 1.5px rgba(124, 92, 255, 0.45), 0 1px 2px rgba(76, 52, 200, 0.06), 0 24px 50px -28px rgba(76, 52, 200, 0.35);
+}
+html:not(.rd-off) .upgrade-tier-name { font-size: 17px; font-weight: 600; }
+html:not(.rd-off) .upgrade-tier-tagline { font-size: 14px; color: var(--text-secondary); margin-top: 2px; }
+html:not(.rd-off) .upgrade-tier-price { margin-top: 14px; }
+html:not(.rd-off) .upgrade-tier-price .upgrade-amount { font-size: 40px; font-weight: 500; letter-spacing: -0.03em; }
+html:not(.rd-off) .upgrade-tier-unit { font-size: 12px; }
+/* Pill buttons, full width. */
+html:not(.rd-off) .upgrade-tier-cta { height: 44px; border-radius: 999px; font-size: 14.5px; font-weight: 500; width: 100%; }
+html:not(.rd-off) .upgrade-tier .upgrade-tier-cta.ghost-pill,
+html:not(.rd-off) .upgrade-tier .upgrade-tier-cta.ghost-pill:disabled {
+  border-radius: 999px; border: 0; background: transparent; color: var(--text-tertiary);
+  box-shadow: inset 0 0 0 1px rgba(var(--rd-ink), 0.14);
+}
+html:not(.rd-off) .upgrade-tier .upgrade-tier-cta.primary { border-radius: 999px; }
+html:not(.rd-off) .upgrade-tier-cta.ghost-pill:disabled::before { display: none; }
+html:not(.rd-off) .upgrade-tier-cta.primary {
+  background: var(--accent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 8px 20px -10px rgba(124, 92, 255, 0.7);
+}
+html:not(.rd-off) .upgrade-tier-cta.primary:hover:not(:disabled) { background: var(--accent-hover); }
+/* No rule between the top and the list: the space does it. */
+html:not(.rd-off) .upgrade-tier-list-head { border-top: 0; padding-top: 6px; font-size: 13px; color: var(--text-tertiary); }
+html:not(.rd-off) .upgrade-tier .upgrade-features { gap: 0; }
+html:not(.rd-off) .upgrade-tier .upgrade-features li.has-icon {
+  display: flex; align-items: center; gap: 14px; padding: 5px 0;
+  font-size: 14.5px; line-height: 1.35; color: var(--text-primary);
+}
+html:not(.rd-off) .upgrade-tier .upgrade-features li.has-icon::before { display: none; }
+.upgrade-feature-icon { width: 19px; height: 19px; flex: none; color: var(--text-secondary); }
+.upgrade-tier.is-featured .upgrade-feature-icon { color: var(--accent); }
+html[data-theme="dark"]:not(.rd-off) .upgrade-tier { background: var(--rd-surface); }
+html[data-theme="dark"]:not(.rd-off) .upgrade-tier.is-featured {
+  background: linear-gradient(180deg, var(--rd-surface) 0%, #262236 100%);
+}
 
 /* Account → Vaults → one vault: section labels keep their own line, never
    squashed under the cards below. */
@@ -3809,14 +3870,413 @@ html:not(.rd-off) .account-vault-page .account-vault-action-control .ghost-pill 
   height: 32px; padding: 0 14px; border-radius: 9px; font: 500 13px var(--font-body);
 }
 
-/* Top bar: the controls sit flat in the top row with a line under it, no
-   floating pill. App actions a shade darker, window buttons a shade lighter. */
-html:not(.rd-off) .main-header { border-bottom: 1px solid var(--border); }
-html:not(.rd-off) .header-actions,
-html[data-platform="windows"] .header-actions { border: 0; background: transparent; box-shadow: none; padding: 0 !important; gap: 4px; }
-html:not(.rd-off) .header-actions .icon-btn,
-html[data-theme="dark"]:not(.rd-off) .header-actions .icon-btn { color: color-mix(in srgb, var(--text-primary) 88%, transparent); }
-html:not(.rd-off) .header-actions .icon-btn:hover,
-html[data-theme="dark"]:not(.rd-off) .header-actions .icon-btn:hover { color: var(--text-primary); background: var(--bg-hover); }
-.windows-controls button { color: var(--text-tertiary, var(--text-secondary)); }
-.windows-controls button:hover { color: var(--text-primary); }
+
+/* Free vault near or at its note limit: a card above the identity bar
+   (VaultFullCard). A soft lilac wash, a tinted icon tile, a compact CTA and a
+   labelled meter at its foot. */
+.vault-full-card {
+  position: relative; box-sizing: border-box; padding: 11px 12px 12px; border-radius: 12px;
+  /* On the sidebar's content lines: the Agent Skills hairline's left edge and width. */
+  margin: 6px 0 12px 12px; width: calc(var(--sidebar-layout-w, 300px) - 62px);
+  background:
+    radial-gradient(120% 90% at 100% 0%, rgba(124, 92, 255, 0.10), transparent 60%),
+    linear-gradient(180deg, #fff, #fbfaff);
+  /* No outline: a soft shadow alone lifts it (he asked for fewer borders, 2026-12-18). */
+  box-shadow: 0 1px 2px rgba(76, 52, 200, 0.07), 0 8px 20px -10px rgba(76, 52, 200, 0.24);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.vault-full-card-head { display: flex; align-items: center; gap: 8px; }
+.vault-full-card-icon {
+  width: 24px; height: 24px; flex: none; border-radius: 7px; display: grid; place-items: center;
+  background: #efeaff; color: var(--accent);
+}
+.vault-full-card-icon svg { width: 14px; height: 14px; }
+.vault-full-card-titles { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+.vault-full-card-title { font-size: 12.5px; font-weight: 600; letter-spacing: -0.005em; color: var(--text-primary); line-height: 1.25; }
+.vault-full-card-subtitle { display: none; }
+.vault-full-card-body { margin: 0; font-size: 11.5px; line-height: 1.4; color: var(--text-secondary); }
+.vault-full-card-cta {
+  appearance: none; border: 0; cursor: pointer; align-self: flex-start;
+  display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 11px 0 12px; border-radius: 8px;
+  font: 600 11.5px/1 var(--font-body); color: #fff;
+  background: linear-gradient(180deg, #8a6dff, var(--accent));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 4px 10px -5px rgba(124, 92, 255, 0.7);
+  transition: transform 120ms ease, box-shadow 120ms ease, filter 120ms ease;
+}
+.vault-full-card-cta svg { width: 12px; height: 12px; transition: transform 140ms ease; }
+.vault-full-card-cta:hover { filter: brightness(1.05); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 6px 14px -6px rgba(124, 92, 255, 0.75); }
+.vault-full-card-cta:hover svg { transform: translateX(2px); }
+.vault-full-card-cta:active { transform: translateY(1px); }
+.vault-full-card-meter { display: flex; flex-direction: column; gap: 5px; margin-top: 2px; }
+.vault-full-card-meter-row { display: flex; justify-content: space-between; align-items: baseline; font-size: 10.5px; color: var(--text-tertiary); }
+.vault-full-card-meter-state { font-weight: 600; color: var(--accent); }
+.vault-full-card-track { height: 5px; border-radius: 999px; background: rgba(124, 92, 255, 0.12); overflow: hidden; }
+.vault-full-card-track > span {
+  display: block; height: 100%; border-radius: inherit;
+  background: linear-gradient(90deg, #b3a2ff, var(--accent));
+  box-shadow: 0 0 8px rgba(124, 92, 255, 0.45);
+}
+html[data-theme="dark"] .vault-full-card {
+  background: radial-gradient(120% 90% at 100% 0%, rgba(165, 151, 255, 0.12), transparent 60%), var(--rd-surface, #1f1e1c);
+  box-shadow: 0 14px 28px -16px rgba(0, 0, 0, 0.7);
+}
+html[data-theme="dark"] .vault-full-card-icon { background: rgba(165, 151, 255, 0.16); box-shadow: none; }
+
+/* An open note the server refused because the vault is full on Free: a card
+   at the top of the note, inset from the pane's edges like the other note
+   notices, with the same upgrade button as the sidebar card. */
+.editor-topbar:has(> .rd-notelimit) { padding: 14px var(--sp-6, 24px) 4px; justify-content: center; container-type: inline-size; }
+.rd-notelimit {
+  display: flex; align-items: center; gap: 14px; box-sizing: border-box;
+  width: 100%; max-width: 880px; margin: 0 auto;
+  padding: 12px 12px 12px 14px; border-radius: 14px;
+  background:
+    radial-gradient(90% 140% at 100% 0%, rgba(124, 92, 255, 0.09), transparent 60%),
+    linear-gradient(180deg, #fff, #fbfaff);
+  box-shadow:
+    0 0 0 1px rgba(124, 92, 255, 0.16),
+    0 1px 2px rgba(76, 52, 200, 0.06),
+    0 10px 24px -14px rgba(76, 52, 200, 0.28);
+}
+.rd-notelimit > svg {
+  width: 30px; height: 30px; flex: none; padding: 7px; box-sizing: border-box; border-radius: 9px;
+  color: var(--accent); background: linear-gradient(140deg, #f1ecff, #e2d9ff);
+  box-shadow: inset 0 0 0 1px rgba(124, 92, 255, 0.14);
+}
+.rd-notelimit-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.rd-notelimit-title { font-size: 13px; font-weight: 600; color: var(--text-primary); line-height: 1.3; }
+.rd-notelimit-why { font-size: 12.5px; line-height: 1.4; color: var(--text-secondary); text-wrap: pretty; }
+.rd-notelimit-cta { flex: none; align-self: center; white-space: nowrap; }
+html[data-theme="dark"] .rd-notelimit {
+  background: radial-gradient(90% 140% at 100% 0%, rgba(165, 151, 255, 0.12), transparent 60%), var(--rd-surface, #1f1e1c);
+  box-shadow: 0 0 0 1px rgba(165, 151, 255, 0.22), 0 14px 28px -18px rgba(0, 0, 0, 0.7);
+}
+html[data-theme="dark"] .rd-notelimit > svg { background: rgba(165, 151, 255, 0.16); box-shadow: none; }
+/* Narrow panes: the button goes under the words. */
+@container (max-width: 520px) {
+  .rd-notelimit { flex-wrap: wrap; }
+  .rd-notelimit-text { flex-basis: calc(100% - 44px); }
+  .rd-notelimit-cta { margin-left: 44px; }
+}
+
+/* Hover = the active white look (2026-12-18): --bg-hover is white in the light
+   theme. The soft ring goes ONLY on rows in menus and lists, like the settings
+   menu: on icon buttons it drew a box around the icon, and on anything with
+   its own border (cards, pills, outlined buttons, Activity rows) a second
+   border. :where keeps it weak, so a control with its own hover shadow keeps it. */
+html:not([data-theme="dark"]) :where(
+  .tree-row:hover,
+  .context-menu li:hover,
+  .context-menu li.menu-note.menu-link:hover,
+  .backlink:hover,
+  .menu-item:hover,
+  .settings-nav-crosslink .menu-item:hover,
+  .member-access-row:hover,
+  .access-board-row:hover,
+  .vaults-split-item:hover,
+  .group-picker-row:hover,
+  .dashboard-header-menu-items button:hover,
+  .vault-switcher .menu-item:hover,
+  .vault-switcher > .vault-card + .menu-sep + .menu-item:hover,
+  .vault-switcher > .vault-card + .menu-sep + .menu-item + .menu-item:hover,
+  .vault-switcher > .vault-card + .menu-sep + .menu-item + .menu-item + .menu-item:hover,
+  .skills-shortcut-row:hover,
+  .home-sidebar-row:not(.is-unset):hover,
+  .peer-row:hover,
+  .dashboard-folder-options button:hover,
+  .home-sidebar-menu-items button:hover,
+  .home-sidebar-row:hover,
+  .home-picker button:hover
+) { box-shadow: var(--hover-ring); }
+
+/* "Only on this computer" for standalone files: drawn exactly like the note
+   strip (.rd-notelimit), not like the violet floating banners (2026-12-18). */
+html:not(.rd-off) .banner-slot > .banner.attachment-sync-notice {
+  box-sizing: border-box; width: calc(100% - 48px); max-width: 880px; margin: 14px auto 0;
+  padding: 12px 12px 12px 14px; gap: 14px; flex-wrap: nowrap; align-items: center;
+  border-radius: 14px; border: 0 !important;
+  background:
+    radial-gradient(90% 140% at 100% 0%, rgba(124, 92, 255, 0.09), transparent 60%),
+    linear-gradient(180deg, #fff, #fbfaff) !important;
+  box-shadow: 0 0 0 1px rgba(124, 92, 255, 0.16), 0 1px 2px rgba(76, 52, 200, 0.06), 0 10px 24px -14px rgba(76, 52, 200, 0.28) !important;
+}
+html:not(.rd-off) .banner-slot > .banner.attachment-sync-notice .banner-icon {
+  width: 30px; height: 30px; border-radius: 9px; color: var(--accent);
+  background: linear-gradient(140deg, #f1ecff, #e2d9ff); box-shadow: inset 0 0 0 1px rgba(124, 92, 255, 0.14);
+}
+html:not(.rd-off) .banner-slot > .banner.attachment-sync-notice .attachment-sync-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+html:not(.rd-off) .banner-slot > .banner.attachment-sync-notice .attachment-sync-title { font-size: 13px; font-weight: 600; line-height: 1.3; color: var(--text-primary) !important; }
+html:not(.rd-off) .banner-slot > .banner.attachment-sync-notice .attachment-sync-body { font-size: 12.5px; line-height: 1.4; color: var(--text-secondary); text-wrap: pretty; }
+html:not(.rd-off) .banner-slot > .banner.attachment-sync-notice > .attachment-sync-cta { flex: none; }
+html[data-theme="dark"]:not(.rd-off) .banner-slot > .banner.attachment-sync-notice {
+  background: radial-gradient(90% 140% at 100% 0%, rgba(165, 151, 255, 0.12), transparent 60%), var(--rd-surface, #1f1e1c) !important;
+  box-shadow: 0 0 0 1px rgba(165, 151, 255, 0.22), 0 14px 28px -18px rgba(0, 0, 0, 0.7) !important;
+}
+html[data-theme="dark"]:not(.rd-off) .banner-slot > .banner.attachment-sync-notice .banner-icon { background: rgba(165, 151, 255, 0.16); box-shadow: none; }
+@media (max-width: 760px) {
+  html:not(.rd-off) .banner-slot > .banner.attachment-sync-notice { flex-wrap: wrap; }
+  html:not(.rd-off) .banner-slot > .banner.attachment-sync-notice > .attachment-sync-cta { margin-left: 44px; }
+}
+
+/* Upgrade window: a failed step reads as a calm note, not an alarm (2026-12-18). */
+html:not(.rd-off) .modal.upgrade-dialog .auth-error {
+  margin-top: 10px; padding: 9px 12px; border-radius: 12px; border: 0;
+  background: rgba(225, 29, 72, 0.06); color: #9f1239;
+  font-size: 12.5px; line-height: 1.45; text-align: left; text-wrap: pretty;
+}
+html[data-theme="dark"]:not(.rd-off) .modal.upgrade-dialog .auth-error { background: rgba(251, 113, 133, 0.1); color: #fda4af; }
+
+/* "Not now" beside the upgrade button: plain text, no fill (2026-12-18). */
+html:not(.rd-off) .vault-full-card-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+html:not(.rd-off) .vault-full-card-later {
+  appearance: none; border: 0; background: none; padding: 4px 2px; cursor: pointer;
+  font: inherit; font-size: 12px; font-weight: 500; color: var(--text-secondary);
+}
+html:not(.rd-off) .vault-full-card-later:hover { color: var(--text-primary); box-shadow: none; background: none; }
+html:not(.rd-off) .banner-slot > .banner.attachment-sync-notice > .attachment-sync-later { flex: none; margin-left: -4px; }
+
+/* Sidebar rows paint their plate on ::after (and drop the row's own shadow),
+   so the shared hover ring is given to that layer: hover matches the
+   settings menu, white plate with a soft hairline (2026-12-18). */
+html:not([data-theme="dark"]):not(.rd-off) .sidebar .tree-row:hover:not(.selected)::after { box-shadow: var(--hover-ring); }
+
+/* Selected = hover, never grey (2026-12-18): a chosen row (the open vault, the
+   selected Home row, the chosen status, a selected tree row outside the
+   sidebar) is the same white plate with the soft hairline as hover and the
+   settings menu. Menus take the settings window's warm off-white, so a white
+   row shows on them the way it does in settings. */
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu) { background: var(--bg-app); }
+html:not([data-theme="dark"]):not(.rd-off) .vault-switcher .vault-card.current,
+html:not([data-theme="dark"]):not(.rd-off) .home-sidebar-row.selected,
+html:not([data-theme="dark"]):not(.rd-off) .tree-row.selected:not(.sidebar .tree-row),
+html:not([data-theme="dark"]):not(.rd-off) .status-options .menu-item.active {
+  background: var(--bg-hover) !important;
+  box-shadow: var(--hover-ring);
+}
+
+/* No light-purple states left (2026-12-18): every hover, open, selected,
+   ticked and pressed state is the white of an active row, like the settings
+   menu. Rows in menus and lists add the soft hairline; segments and toggles
+   a small lift, like the Monthly | Yearly switch; a chosen card keeps its
+   accent edge so the choice still shows; buttons just turn white. The light
+   purple stays only where it is not a state (badges, tags, wells, Set a home). */
+html:not([data-theme="dark"]):not(.rd-off) .context-submenu, html:not([data-theme="dark"]):not(.rd-off) .menu-submenu { background: var(--bg-app); }
+html:not([data-theme="dark"]):not(.rd-off) .context-menu li.menu-sub-row.open,
+html:not([data-theme="dark"]):not(.rd-off) .menu-item.active,
+html:not([data-theme="dark"]):not(.rd-off) .menu-item.active:hover,
+html:not([data-theme="dark"]):not(.rd-off) .menu-item:active,
+html:not([data-theme="dark"]):not(.rd-off) .search-result.active,
+html:not([data-theme="dark"]):not(.rd-off) .transfer-person:hover,
+html:not([data-theme="dark"]):not(.rd-off) .transfer-person.is-picked,
+html:not([data-theme="dark"]):not(.rd-off) .vaults-split-item.selected,
+html:not([data-theme="dark"]):not(.rd-off) .skills-tree-row.is-active,
+html:not([data-theme="dark"]):not(.rd-off) .skills-tree-row:hover,
+html:not([data-theme="dark"]):not(.rd-off) .skills-list-row:not(.is-static):hover,
+html:not([data-theme="dark"]):not(.rd-off) .skills-list-row:not(.is-static):focus-visible,
+html:not([data-theme="dark"]):not(.rd-off) .groups-row:hover,
+html:not([data-theme="dark"]):not(.rd-off) .dashboard-folder-options button[aria-selected="true"],
+html:not([data-theme="dark"]):not(.rd-off) .skills-shortcut-row:active,
+html:not([data-theme="dark"]):not(.rd-off) .rd-status-btn:hover,
+html:not([data-theme="dark"]):not(.rd-off) .rd-status-quick:hover,
+html:not([data-theme="dark"]):not(.rd-off) .tree-row.checked,
+html:not([data-theme="dark"]):not(.rd-off) .tree-row.checked:hover,
+html:not([data-theme="dark"]):not(.rd-off) .group-picker-list.is-grid .group-picker-row.is-picked {
+  background: var(--bg-hover) !important;
+  box-shadow: var(--hover-ring) !important;
+}
+html:not([data-theme="dark"]):not(.rd-off) .member-access-view-btn.is-active,
+html:not([data-theme="dark"]):not(.rd-off) .settings-content .subhead .member-access-view-btn.is-active,
+html:not([data-theme="dark"]):not(.rd-off) .members-access-switch-btn.is-active,
+html:not([data-theme="dark"]):not(.rd-off) .graph-icon-btn.is-active,
+html:not([data-theme="dark"]):not(.rd-off) .graph-shape-btn.is-active,
+html:not([data-theme="dark"]):not(.rd-off) .right-panel-tab.active,
+html:not([data-theme="dark"]):not(.rd-off) .panel-btn.active,
+html:not([data-theme="dark"]):not(.rd-off) .history-btn.active,
+html:not([data-theme="dark"]):not(.rd-off) .health-chip.active,
+html:not([data-theme="dark"]):not(.rd-off) .vault-icon-option.active,
+html:not([data-theme="dark"]):not(.rd-off) .filetree-actions .tree-tool.on,
+html:not([data-theme="dark"]):not(.rd-off) .filetree-actions .tree-tool.on:hover,
+html:not([data-theme="dark"]):not(.rd-off) .rd-status-clear button.on {
+  background: var(--bg-hover) !important;
+  box-shadow: 0 1px 3px rgba(var(--rd-ink), 0.12) !important;
+}
+html:not([data-theme="dark"]):not(.rd-off) .server-option.active,
+html:not([data-theme="dark"]):not(.rd-off) .upgrade-plan-card.selected,
+html:not([data-theme="dark"]):not(.rd-off) .dashboard-template[aria-pressed="true"],
+html:not([data-theme="dark"]):not(.rd-off) .dashboard-template[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--bg-hover) !important;
+}
+html:not([data-theme="dark"]):not(.rd-off) .local-sync-btn:hover:not(:disabled),
+html:not([data-theme="dark"]):not(.rd-off) .manage-seats-scheduled .link-btn:hover:not(:disabled),
+html:not([data-theme="dark"]):not(.rd-off) .limit-nudge.is-info .link-btn:hover,
+html:not([data-theme="dark"]):not(.rd-off) .health-heal:hover:not(:disabled),
+html:not([data-theme="dark"]):not(.rd-off) .skills-install.is-share:hover,
+html:not([data-theme="dark"]):not(.rd-off) .vault-icon-settings .vault-icon-head-actions button.secondary.vault-icon-upload:hover:not(:disabled),
+html:not([data-theme="dark"]):not(.rd-off) .appearance-defaults-head .appearance-reset:hover,
+html:not([data-theme="dark"]):not(.rd-off) .access-board-arrow:hover:not(:disabled),
+html:not([data-theme="dark"]):not(.rd-off) .vault-switch-chip:hover:not(:disabled),
+html:not([data-theme="dark"]):not(.rd-off) .filetree-actions .tree-tool:active,
+html:not([data-theme="dark"]):not(.rd-off) .selbar-icon:active,
+html:not([data-theme="dark"]):not(.rd-off) .wf-btn-ghost:active:not(:disabled),
+html:not([data-theme="dark"]):not(.rd-off) .groups-template:active,
+html:not([data-theme="dark"]):not(.rd-off) .graph-icon-btn:active {
+  background: var(--bg-hover) !important;
+}
+html:not([data-theme="dark"]):not(.rd-off) .members-table tbody tr:hover td,
+html:not([data-theme="dark"]):not(.rd-off) .members-table tbody tr.is-clickable:focus-visible td,
+html:not([data-theme="dark"]):not(.rd-off) .members-table tbody tr.is-selected td,
+html:not([data-theme="dark"]):not(.rd-off) .members-table tbody tr.is-selected:hover td {
+  background: var(--bg-hover) !important;
+}
+
+/* One look for every menu and every hover (2026-12-18). Menus are the app's
+   warm off-white, so the white active row shows in them too; icons in menus
+   stand on nothing (no tinted tiles: the redesign's --bg-subtle is a
+   lavender); hovers that were grey or lavender are white; a card in a
+   list (Settings → Vaults) turns white with the soft hairline, never grey. */
+html:not([data-theme="dark"]):not(.rd-off) .account-popover, html:not([data-theme="dark"]):not(.rd-off) .vault-popover, html:not([data-theme="dark"]):not(.rd-off) .context-menu, html:not([data-theme="dark"]):not(.rd-off) .invites-flyout, html:not([data-theme="dark"]):not(.rd-off) .backlinks-popover, html:not([data-theme="dark"]):not(.rd-off) .dashboard-header-menu-items, html:not([data-theme="dark"]):not(.rd-off) .home-sidebar-menu-items { background: var(--bg-surface) !important; }
+html:not([data-theme="dark"]):not(.rd-off) .account-popover .menu-icon, html:not([data-theme="dark"]):not(.rd-off) .vault-popover .menu-icon, html:not([data-theme="dark"]):not(.rd-off) .context-menu .menu-icon, html:not([data-theme="dark"]):not(.rd-off) .invites-flyout .menu-icon, html:not([data-theme="dark"]):not(.rd-off) .backlinks-popover .menu-icon, html:not([data-theme="dark"]):not(.rd-off) .dashboard-header-menu-items .menu-icon, html:not([data-theme="dark"]):not(.rd-off) .home-sidebar-menu-items .menu-icon { background: none !important; }
+html:not([data-theme="dark"]):not(.rd-off) .header-actions .icon-btn:hover,
+html:not([data-theme="dark"]):not(.rd-off) .access-board-row:hover,
+html:not([data-theme="dark"]):not(.rd-off) .vault-icon-option:hover,
+html:not([data-theme="dark"]):not(.rd-off) .rd-status-clear button:hover,
+html:not([data-theme="dark"]):not(.rd-off) .join-code-row .link-btn:hover,
+html:not([data-theme="dark"]):not(.rd-off) .rd-status-field-main:hover,
+html:not([data-theme="dark"]):not(.rd-off) .skills-shortcut-row:hover,
+html:not([data-theme="dark"]):not(.rd-off) .auth-dialog .modal-header .icon-btn:hover,
+html:not([data-theme="dark"]):not(.rd-off) .graph-icon-btn:hover,
+html:not([data-theme="dark"]):not(.rd-off) .invite-close:hover,
+html:not([data-theme="dark"]):not(.rd-off) .io-row:hover,
+html:not([data-theme="dark"]):not(.rd-off) .dashboard-gallery-search-btn:hover,
+html:not([data-theme="dark"]):not(.rd-off) .dashboard-gallery-search.open .dashboard-gallery-search-btn,
+html:not([data-theme="dark"]):not(.rd-off) .skills-md-input:hover {
+  background: var(--bg-hover) !important;
+}
+html:not([data-theme="dark"]):not(.rd-off) .vaults-card:hover {
+  background: var(--bg-hover) !important;
+  box-shadow: var(--hover-ring) !important;
+}
+
+/* Pressing a button never flashes the light purple first (2026-12-18): the
+   press looks like the state it lands on. */
+html:not([data-theme="dark"]):not(.rd-off) .filetree-actions .tree-tool:active,
+html:not([data-theme="dark"]):not(.rd-off) .selbar-icon:active,
+html:not([data-theme="dark"]):not(.rd-off) .wf-btn-ghost:active:not(:disabled),
+html:not([data-theme="dark"]):not(.rd-off) .groups-template:active,
+html:not([data-theme="dark"]):not(.rd-off) .graph-icon-btn:active,
+html:not([data-theme="dark"]):not(.rd-off) .settings-nav .menu-item:active,
+html:not([data-theme="dark"]):not(.rd-off) .settings-nav .menu-item:hover {
+  background: var(--bg-hover) !important;
+}
+
+/* "Set a home" keeps its faint lavender fill and dashed edge, the same on
+   hover (no white). Its ⋯ stands on nothing. */
+html:not([data-theme="dark"]):not(.rd-off) .home-sidebar-row.is-unset,
+html:not([data-theme="dark"]):not(.rd-off) .home-sidebar-row.is-unset:hover { background: color-mix(in srgb, var(--accent) 4%, transparent) !important; box-shadow: none !important; }
+html:not([data-theme="dark"]):not(.rd-off) .home-sidebar-menu, html:not([data-theme="dark"]):not(.rd-off) .home-sidebar-menu summary { background: transparent !important; }
+
+/* Select buttons look like the theme button beside them: white with a
+   hairline, never the lavender well. */
+html:not([data-theme="dark"]):not(.rd-off) .role-field-trigger, html:not([data-theme="dark"]):not(.rd-off) .invite-field-trigger {
+  background: var(--bg-surface) !important;
+  border: 1px solid var(--border) !important;
+}
+/* Hover lifts it a little; the edge stays a light hairline (a dark edge
+   looked like a different control). */
+html:not([data-theme="dark"]):not(.rd-off) .role-field-trigger:hover, html:not([data-theme="dark"]):not(.rd-off) .invite-field-trigger:hover {
+  background: var(--bg-surface) !important;
+  border-color: var(--border) !important;
+  box-shadow: 0 1px 3px rgba(var(--rd-ink), 0.10), 0 0 0 1px rgba(var(--rd-ink), 0.04) !important;
+}
+
+/* "Vault default" is a quiet note, not a purple badge. */
+html:not([data-theme="dark"]):not(.rd-off) .appearance-tag {
+  color: var(--text-secondary) !important;
+  background: var(--bg-app) !important;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+/* Row plates end 6px sooner on the right (2026-12-18), the Agent Skills row
+   with them, so both still line up. */
+html:not(.rd-off) .sidebar .tree-row::after { right: 16px; }
+html:not(.rd-off) .skills-shortcut-row { width: calc(var(--sidebar-layout-w, 300px) - 22px); padding-right: 32px; }
+
+/* The start pop-up's cards follow the same rule: white, never the light purple;
+   the accent edge still shows the one under the pointer and the chosen one. */
+html:not([data-theme="dark"]):not(.rd-off) .st-way:hover:not(:disabled),
+html:not([data-theme="dark"]):not(.rd-off) .st-tpl:hover:not(:disabled),
+html:not([data-theme="dark"]):not(.rd-off) .st-tpl.is-on,
+html:not([data-theme="dark"]):not(.rd-off) .st-tpl.is-on:hover:not(:disabled) { background: var(--bg-hover) !important; }
+
+/* The vault name at the top of the sidebar has no hover (2026-12-18). */
+html:not(.rd-off) .sidebar-header-id:hover { background: transparent !important; box-shadow: none !important; }
+
+/* A pinned note is a shortcut, not where you are: its row never keeps the
+   open note's white card; it turns white only under the pointer. The tree
+   below still marks the open note. (2026-12-18) */
+html:not(.rd-off) .sidebar .tree-row.pinned-row.selected:not(:hover) { --rd-row-bg: transparent; background: transparent !important; }
+html:not(.rd-off) .sidebar .tree-row.pinned-row.selected { font-weight: inherit; }
+html:not(.rd-off) .sidebar .tree-row.pinned-row.selected:not(:hover)::after { box-shadow: none !important; }
+html:not([data-theme="dark"]):not(.rd-off) .sidebar .tree-row.pinned-row.selected:hover::after { box-shadow: var(--hover-ring); }
+
+/* Two-way switches (Team | On this device, Board | List) look like People |
+   Access groups: a clear track with a hairline, the chosen side a white pill
+   with its own hairline, so it shows on the off-white page. */
+html:not([data-theme="dark"]):not(.rd-off) .member-access-view,
+html:not([data-theme="dark"]):not(.rd-off) .settings-content .subhead .member-access-view {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: inset 0 0 0 1px rgba(var(--rd-ink), 0.10) !important;
+}
+html:not([data-theme="dark"]):not(.rd-off) .member-access-view-btn.is-active {
+  background: var(--rd-surface, #fff) !important;
+  box-shadow: 0 0 0 1px rgba(var(--rd-ink), 0.08), 0 1px 3px rgba(var(--rd-ink), 0.10) !important;
+}
+
+/* Menus are white and the row under the pointer, open or chosen is a soft
+   grey, the sidebar's own colour (2026-12-18, the reverse of the first try: a white row on an
+   off-white menu read as the grey being the highlight). Same in every menu. */
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row):hover,
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row).active,
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row).current,
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row).open,
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row):active,
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row)[aria-selected="true"],
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row).is-on {
+  background: var(--bg-app) !important;
+}
+
+/* Vault menu: New vault, Join with code and Manage vaults had an older white
+   hover that outranked the menu-wide one. Same grey as every other row. */
+html:not([data-theme="dark"]):not(.rd-off) .vault-switcher .menu-item:hover,
+html:not([data-theme="dark"]):not(.rd-off) .vault-switcher > .vault-card + .menu-sep + .menu-item:hover,
+html:not([data-theme="dark"]):not(.rd-off) .vault-switcher > .vault-card + .menu-sep + .menu-item + .menu-item:hover,
+html:not([data-theme="dark"]):not(.rd-off) .vault-switcher > .vault-card + .menu-sep + .menu-item + .menu-item + .menu-item:hover {
+  background: var(--bg-app) !important;
+}
+
+/* The "Account settings ↗" / "Vault settings ↗" link under the settings nav:
+   room on both sides of the text and the arrow. */
+html:not([data-theme="dark"]):not(.rd-off) .settings-nav-crosslink .menu-item {
+  padding-left: 14px !important;
+  padding-right: 14px !important;
+}
+
+/* In menus the grey fill is enough: no hairline ring around the row under
+   the pointer or the chosen one. Next to the menu's divider lines the ring
+   made a stack of lines. */
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row):hover,
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row).active,
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row).current,
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row).open,
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row):active,
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row)[aria-selected="true"],
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row).is-on,
+html:not([data-theme="dark"]):not(.rd-off) .vault-switcher .menu-item:hover,
+html:not([data-theme="dark"]):not(.rd-off) .vault-switcher > .vault-card + .menu-sep + .menu-item:hover,
+html:not([data-theme="dark"]):not(.rd-off) .vault-switcher > .vault-card + .menu-sep + .menu-item + .menu-item:hover,
+html:not([data-theme="dark"]):not(.rd-off) .vault-switcher > .vault-card + .menu-sep + .menu-item + .menu-item + .menu-item:hover,
+html:not([data-theme="dark"]):not(.rd-off) .vault-switcher .vault-card.current {
+  box-shadow: none !important;
+  outline: none !important;
+}

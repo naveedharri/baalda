@@ -104,8 +104,8 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
   const [firstTitles] = useState(titles);
   const noteCount = titles === firstTitles ? null : titles.length;
 
-  // An AI is connected once the account has an MCP connection, or the folder or
-  // prompt was copied in Connect AI. An invite counts once it is sent.
+  // An AI is connected once the account has an MCP connection, or the set-up
+  // prompt was copied. An invite counts once it is sent.
   const [aiConnected, setAiConnected] = useState(false);
   const [invited, setInvited] = useState(false);
   useEffect(() => {
@@ -182,7 +182,7 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
         st.setAuthPrompt("sign-in");
       }
     }
-    // Vault settings, Connect AI: an AI app on this computer or MCP.
+    // Vault settings, MCP.
     if (id === "ai") st.requestSettings("mcp");
     if (id === "invite") st.requestSettings("members");
   };

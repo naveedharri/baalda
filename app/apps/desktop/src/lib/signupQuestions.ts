@@ -2,8 +2,10 @@
 // The two questions asked once, right after someone creates an account:
 // how they heard about Baalda, and who it is for.
 //
-// Answers stay on this device for now, per server and account: the server has
-// nowhere to keep them yet. Once it does, `readSignupAnswers` is what to send.
+// The answer goes to the server (one row per account, removed with it, read
+// only as totals); this device also remembers it per server and account so
+// the questions never show twice. The ids are one list with the server's
+// `routes/signup-answers.ts`.
 
 export const HEARD_FROM = [
   { id: "youtube", label: "YouTube" },
@@ -24,8 +26,13 @@ export const FOR_WHOM = [
 export type HeardFrom = (typeof HEARD_FROM)[number]["id"];
 export type ForWhom = (typeof FOR_WHOM)[number]["id"];
 
+/** Longest "Other" answer kept (the server cuts it there too). */
+export const HEARD_OTHER_MAX = 200;
+
 export interface SignupAnswers {
   heard: HeardFrom | null;
+  /** Their own words when they picked "Other". */
+  heardOther?: string | null;
   forWhom: ForWhom | null;
   /** Asked and answered, or asked and skipped: never asked again either way. */
   skipped: boolean;
@@ -46,7 +53,7 @@ export function readSignupAnswers(serverUrl: string, userId: string): SignupAnsw
 export function saveSignupAnswers(
   serverUrl: string,
   userId: string,
-  answers: Pick<SignupAnswers, "heard" | "forWhom" | "skipped">,
+  answers: Pick<SignupAnswers, "heard" | "heardOther" | "forWhom" | "skipped">,
 ): void {
   try {
     localStorage.setItem(key(serverUrl, userId), JSON.stringify({ ...answers, at: new Date().toISOString() }));

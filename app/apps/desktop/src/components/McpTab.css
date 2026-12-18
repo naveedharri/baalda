@@ -487,57 +487,6 @@ html .mcp-conn-list.is-static .mcp-conn:hover {
   color: var(--text-secondary);
 }
 
-/* ---- Connect AI (ConnectAiTab.tsx): one card per way, an icon tile and
-   one line up top, short rows under. Tones from What's new. */
-.ai-card { margin-top: var(--sp-4, 16px); border: 1px solid var(--border); border-radius: 16px; background: var(--bg-surface); overflow: hidden; }
-.ai-card-head { display: flex; align-items: flex-start; gap: 12px; padding: 16px 18px; flex-wrap: wrap; }
-.ai-tile { flex: none; width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: color-mix(in srgb, var(--tile-fill) 40%, transparent); color: var(--tile-ink); }
-.ai-tile svg { width: 20px; height: 20px; }
-.ai-tile.tone-green { --tile-fill: #9bd8a9; --tile-ink: #3f8850; }
-.ai-tile.tone-violet { --tile-fill: #cbbcf6; --tile-ink: #7c5cff; }
-[data-theme="dark"] .ai-tile { background: color-mix(in srgb, var(--tile-fill) 20%, transparent); color: var(--tile-fill); }
-.ai-card-words { flex: 1; min-width: 180px; display: flex; flex-direction: column; gap: 2px; }
-.ai-card-words b { font-size: var(--fs-md); font-weight: 600; color: var(--text-primary); }
-.ai-card-words > span:not(.ai-card-title) { max-width: 560px; font-size: var(--fs-sm); line-height: 1.5; color: var(--text-secondary); }
-.ai-card-title { display: flex; align-items: center; gap: 4px; }
-/* The ? and the small how-to it opens under itself. */
-.icon-btn.ai-help-btn { width: 24px; height: 24px; border-radius: 50%; color: var(--text-tertiary, var(--text-secondary)); }
-.icon-btn.ai-help-btn:hover, .icon-btn.ai-help-btn[aria-expanded="true"] { background: var(--bg-hover); color: var(--accent); }
-.icon-btn.ai-help-btn { padding: 0; }
-.icon-btn.ai-help-btn svg { flex: none; width: 17px; height: 17px; }
-html .modal-backdrop.ai-help-backdrop, html:not(.rd-off) .modal-backdrop.ai-help-backdrop { display: block; background: transparent; backdrop-filter: none; -webkit-backdrop-filter: none; }
-.ai-help { position: absolute; width: min(380px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-surface); box-shadow: var(--shadow-lg); outline: none; }
-.ai-help-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 10px 10px 16px; border-bottom: 1px solid var(--border); font-size: var(--fs-md); color: var(--text-primary); }
-.ai-help-head b { font-weight: 600; }
-.ai-help-head svg { width: 15px; height: 15px; }
-.ai-help-steps { margin: 0; padding: 14px 16px; list-style: none; display: flex; flex-direction: column; gap: 14px; }
-.ai-help-steps li { display: flex; gap: 12px; margin: 0; }
-.ai-help-words { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; position: relative; font-size: var(--fs-sm); line-height: 1.5; color: var(--text-secondary); }
-.ai-help-words b { font-weight: 600; color: var(--text-primary); }
-.ai-help-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-.ai-help-actions:has(.mcp-copy-btn) { position: absolute; top: 0; right: 0; margin: 0; }
-.ai-help-words:has(.mcp-copy-btn) { padding-right: 40px; }
-.ai-help-foot { margin: 0; padding: 10px 16px 12px; border-top: 1px solid var(--border); font-size: var(--fs-sm); line-height: 1.5; color: var(--text-secondary); }
-.ai-card-actions { flex: none; display: inline-flex; align-self: center; }
-.ai-card-actions:empty { display: none; }
-.ai-rows { border-top: 1px solid var(--border); }
-.ai-row { display: flex; align-items: center; gap: 12px; padding: 10px 18px; border-bottom: 1px solid var(--border); }
-.ai-row:last-child { border-bottom: 0; }
-.ai-row-icon { flex: none; width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: var(--bg-app); color: var(--text-secondary); }
-.ai-row-icon svg { width: 15px; height: 15px; }
-.ai-row-label { flex: none; width: 104px; font-size: var(--fs-sm); font-weight: 500; color: var(--text-primary); }
-.ai-row-value { flex: 1; min-width: 0; }
-.ai-row-value .mcp-field { width: 100%; }
-.ai-row-note { font: 500 var(--fs-sm) var(--font-mono, monospace); color: var(--text-secondary); }
-.ai-card-body { border-top: 1px solid var(--border); padding: 14px 18px 16px; }
-.ai-card-body .mcp-rows { margin: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
-.ai-card-body .mcp-rows .profile-row { padding-left: 0; padding-right: 0; }
-.ai-card-body .mcp-tokens { margin-top: var(--sp-3, 12px); }
-.ai-sync-card { display: flex; align-items: center; gap: var(--sp-3, 12px); }
-.ai-sync-card > svg { flex: none; width: 18px; height: 18px; color: var(--accent); }
-.ai-sync-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-sm); color: var(--text-secondary); }
-.ai-sync-text b { color: var(--text-primary); font-weight: 600; }
-
 /* An opened token row: copy the token again. */
 .mcp-token-copy {
   display: flex;

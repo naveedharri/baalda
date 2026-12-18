@@ -6,7 +6,8 @@ import * as ipc from "../lib/ipc";
 import { useStore } from "../store";
 import type { MyBillingAccount } from "../lib/api";
 import {
-  FREE_PLAN_INCLUDES,
+  freePlanIncludes,
+  perSeatPerMonth,
   LEGACY_PRO_BENEFITS,
   legacyFreePlanExplanation,
   TEAM_BENEFITS,
@@ -15,8 +16,10 @@ import {
   yearlySavingsLabel,
   checkoutPollDelay,
   teamCheckoutPaid,
+  billingErrorText,
 } from "../lib/billing";
 import { CheckIcon } from "./CheckIcon";
+import { MenuIcon } from "./MenuIcon";
 
 /** Poll budget while waiting for the checkout to be paid (cadence: `checkoutPollDelay`). */
 const POLL_BUDGET_MS = 10 * 60 * 1000;
@@ -118,7 +121,7 @@ export function UpgradeDialog({
     };
   }, [teamMode, minSeats]);
 
-  const [interval, setInterval] = useState<"month" | "year">(monthly || !yearly ? "month" : "year");
+  const [interval, setInterval] = useState<"month" | "year">(yearly || !monthly ? "year" : "month");
   const [phase, setPhase] = useState<"plan" | "waiting" | "success" | "timeout">("plan");
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -240,7 +243,7 @@ export function UpgradeDialog({
       setPhase("waiting");
       startPolling();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(billingErrorText(e, "checkout"));
     } finally {
       setBusy(false);
     }
@@ -262,7 +265,7 @@ export function UpgradeDialog({
     try {
       await ipc.openExternal(checkoutUrl);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(billingErrorText(e, "browser"));
     }
   };
 
@@ -340,12 +343,13 @@ export function UpgradeDialog({
                     {"\u00a0"}
                   </div>
                 </div>
-                <div className="upgrade-tier-list-head is-placeholder" aria-hidden="true">
-                  {"\u00a0"}
-                </div>
+                <div className="upgrade-tier-list-head">Free includes:</div>
                 <ul className="upgrade-features">
-                  {FREE_PLAN_INCLUDES.map((item) => (
-                    <li key={item}>{item}</li>
+                  {freePlanIncludes(billingConfig).map((item) => (
+                    <li key={item} className="has-icon">
+                      <FeatureIcon text={item} />
+                      {item}
+                    </li>
                   ))}
                 </ul>
               </section>
@@ -384,20 +388,21 @@ export function UpgradeDialog({
                 <div className="upgrade-tier-price">
                   {selected && (
                     <>
-                      <span className="upgrade-amount">{formatMoney(selected.amount, currency)}</span>
+                      {/* Always per seat per month: a yearly price is shown
+                          spread over its 12 months. The checkout shows the total. */}
+                      <span className="upgrade-amount">{formatMoney(perSeatPerMonth(selected), currency)}</span>
                       <span className="upgrade-tier-unit">
                         <span>{currency.toUpperCase()}</span>
-                        <span>/ seat / {selected.interval === "year" ? "year" : "month"}</span>
+                        <span>/ seat / month</span>
                       </span>
                     </>
                   )}
                 </div>
 
-                {/* The seat count is picked on the checkout page, which also
-                    shows the total; this row only keeps the subgrid aligned. */}
-                <div className="upgrade-tier-controls upgrade-tier-muted">
-                  Choose the number of seats at checkout
-                </div>
+                {/* Empty on purpose (2026-12-18): the seat count and the total are
+                    on the checkout page; the row only keeps the two cards'
+                    buttons level. */}
+                <div className="upgrade-tier-controls upgrade-tier-muted" aria-hidden="true" />
 
                 <div className="upgrade-tier-action">
                   <button
@@ -420,7 +425,10 @@ export function UpgradeDialog({
                 <div className="upgrade-tier-list-head">Everything in Free, and:</div>
                 <ul className="upgrade-features">
                   {TEAM_BENEFITS.map((benefit) => (
-                    <li key={benefit}>{benefit}</li>
+                    <li key={benefit} className="has-icon">
+                      <FeatureIcon text={benefit} />
+                      {benefit}
+                    </li>
                   ))}
                 </ul>
               </section>
@@ -579,29 +587,51 @@ export function UpgradeDialog({
  * folder row icon (the member Access board) and the people icon (Vault Settings
  * → Members and access), drawn thinner at this size.
  */
-function TierIcon({ kind }: { kind: "free" | "team" }) {
+/** A line icon for each plan feature, picked by what the line is about (the
+ *  lines come from the server's limits, so by words, not position). */
+function FeatureIcon({ text }: { text: string }) {
+  const t = text.toLowerCase();
+  const paths =
+    t.includes("agent") ? (
+      <><rect x="4" y="8" width="16" height="12" rx="3" /><path d="M12 8V4M9 13h.01M15 13h.01M9.5 17h5" /></>
+    ) : t.includes("people") ? (
+      <><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" /></>
+    ) : t.includes("vault") && !t.includes("per vault") ? (
+      <><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /></>
+    ) : t.includes("notes") ? (
+      <><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5M9 13h6M9 17h4" /></>
+    ) : t.includes("attachment") || t.includes("file") ? (
+      <><path d="m21.4 11.6-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5" /></>
+    ) : t.includes("mcp") || t.includes("ai") ? (
+      <><path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9z" /><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" /></>
+    ) : t.includes("collaboration") ? (
+      <><path d="M4 4l7 17 2.5-7.5L21 11z" /></>
+    ) : t.includes("support") ? (
+      <><path d="M21 12a9 9 0 1 1-3.5-7.1L21 4v5h-5" /><path d="M12 7v5l3 2" /></>
+    ) : (
+      <path d="M5 12.5l4.5 4.5L19 7.5" />
+    );
   return (
-    <svg
-      width="40"
-      height="40"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.25"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      {kind === "free" ? (
-        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
-      ) : (
-        <>
-          <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-          <circle cx="9" cy="7" r="4" />
-          <path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
-        </>
-      )}
+    <svg className="upgrade-feature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {paths}
     </svg>
+  );
+}
+
+function TierIcon({ kind }: { kind: "free" | "team" }) {
+  // The settings menus' own icons: Account Settings → Profile for Free,
+  // Vault Settings → People and access for Team.
+  return kind === "free" ? (
+    <MenuIcon>
+      <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+      <circle cx="12" cy="7" r="4" />
+    </MenuIcon>
+  ) : (
+    <MenuIcon>
+      <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
+    </MenuIcon>
   );
 }
 

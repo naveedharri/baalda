@@ -220,7 +220,7 @@ That's the core move behind [[Wikilinks and backlinks]]. Back to [[How Baalda wo
     path: "Getting Started/Working with your AI.md",
     body: `Baalda exposes your vault over **MCP**, so an assistant like **Claude** (in Claude Desktop or Cowork) can read and write these notes directly.
 
-1. Open **Vault Settings → Connect AI** and create a connection token.
+1. Open **Vault Settings → MCP** and create a connection token.
 2. Add it to Claude as an MCP server.
 3. Ask Claude to search, summarise, and write notes. Its edits appear here live, exactly the way a teammate's would (see [[Collaborating with your team]]).
 

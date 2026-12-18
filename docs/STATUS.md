@@ -25,7 +25,7 @@ tags: [baalda, status, roadmap]
   owner can transfer one between their vaults from Vault Settings → Billing.
   **2026-10-07 (branch `feat/team-seat-billing`):** Free + Team pricing behind `BILLING_MODEL=team`
   (default `vault` until the production flip). Free: 2 people per account, 1 synced vault, MCP
-  included, no standalone file sync. Team: $10 per seat per month or $110 per seat
+  included, no standalone file sync. Team: $10 per seat per month or $96 per seat
   per year, minimum 3 seats, unlimited vaults on one account, managed in Account Settings → Plan &
   Usage. A lapsed account syncs read-only; local files stay editable. Per-vault transfer is retired
   under the Team model (`transfer_retired`); existing subscribers keep their price through a Polar

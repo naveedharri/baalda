@@ -1,6 +1,6 @@
 import type pg from "pg";
 import { pool as defaultPool } from "../db/pool.js";
-import { config, billingEnabled } from "../config.js";
+import { config, billingEnabled, freeStorageExistingExtraBytes } from "../config.js";
 import type { BillingInterval } from "./provider.js";
 import { resolveAccountPlan, teamModel, checkInviteSeat } from "./plan.js";
 
@@ -185,6 +185,22 @@ export async function storageLimitBytes(
 ): Promise<number | null> {
   if (teamModel()) return (await resolveAccountPlan(db, { orgId })).limits.storageBytes;
   return legacyStorageLimitBytes(orgId, db);
+}
+
+/**
+ * The attachment limit one vault meets: the plan's, or for a vault that
+ * existed when the Free limit came in, max(plan limit, what it held then +
+ * FREE_STORAGE_EXISTING_EXTRA_MB), so no vault is stopped the day the limit
+ * arrives. No plan limit stays no limit.
+ */
+export function effectiveStorageLimit(
+  planLimit: number | null,
+  baselineBytes: number | null | undefined,
+  extraBytes: number = freeStorageExistingExtraBytes(),
+): number | null {
+  if (planLimit === null) return null;
+  if (baselineBytes == null) return planLimit;
+  return Math.max(planLimit, baselineBytes + Math.max(0, extraBytes));
 }
 
 /** Vault-model storage cap (today's per-org rule). */
