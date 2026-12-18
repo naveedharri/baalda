@@ -85,7 +85,7 @@ export function VaultFullCard() {
     return () => { live = false; if (timer !== null) clearInterval(timer); };
     // runPhase: a finished run may have added or refused notes (not asked
     // while unlimited); held: a note just refused for the limit.
-  }, [orgId, teamModel, syncEnabled, unlimited ? false : runPhase === "idle" || runPhase === "error", held]);
+  }, [orgId, teamModel, syncEnabled, unlimited, unlimited ? false : runPhase === "idle" || runPhase === "error", held]);
 
   if (!usage || usage.orgId !== orgId) return null;
   const view = vaultFullView(usage.notes, usage.limit, usage.planLimit);

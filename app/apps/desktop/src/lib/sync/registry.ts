@@ -5792,6 +5792,19 @@ export class VaultRegistry {
       if (inside.some((n) => !this.inboundSuppressed.has(n.path))) return false;
       return inside.length + files.length > 0;
     };
+    // A file or folder at a path this device deleted moments ago is held back
+    // (it may be the deleted note itself, its disk removal still to come). One
+    // the user re-created there is not, but it looks the same until the mark
+    // ages out, and then nothing asked again: it stayed unsynced until some
+    // unrelated change (a folder too, and every file waiting inside it). So
+    // remember when the last such mark ends and pull right after.
+    let ownDeleteWaitUntil = 0;
+    const heldByOwnDelete = (p: string): boolean => {
+      const until = this.ownDeleteExpiry(p);
+      if (until === null) return false;
+      ownDeleteWaitUntil = Math.max(ownDeleteWaitUntil, until);
+      return true;
+    };
     const missingFolders = folders.filter(
       (f) =>
         !this.folderByPath.has(f.path) &&
@@ -5801,7 +5814,7 @@ export class VaultRegistry {
         !movedAway(f.path, this.revokedFolders.get(f.path) ?? "") &&
         !insideDeadFolder(f.path) &&
         !this.hiddenPaths.has(pathKey(f.path)) &&
-        !this.isOwnDelete(f.path) &&
+        !heldByOwnDelete(f.path) &&
         !this.isHeldRefusal(f.path),
     );
 
@@ -5896,18 +5909,6 @@ export class VaultRegistry {
       const listed = new Set(serverNotes.map((n) => noteDocId(n)));
       for (const id of [...this.deletedDocIds]) if (listed.has(id)) this.deletedDocIds.delete(id);
     }
-    // A file at a path this device deleted moments ago is held back (it may be
-    // the deleted note itself, its disk removal still to come). One the user
-    // re-created there is not, but it looks the same until the mark ages out,
-    // and then nothing asked again: it stayed unsynced until some unrelated
-    // change. So remember when the last such mark ends and pull right after.
-    let ownDeleteWaitUntil = 0;
-    const heldByOwnDelete = (p: string): boolean => {
-      const until = this.ownDeleteExpiry(p);
-      if (until === null) return false;
-      ownDeleteWaitUntil = Math.max(ownDeleteWaitUntil, until);
-      return true;
-    };
     let missingNotes = notes.filter(
       (n) =>
         !resolvedNotePathsCi.has(pathKey(n.path)) &&
