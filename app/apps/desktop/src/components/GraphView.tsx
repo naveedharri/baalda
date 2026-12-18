@@ -165,6 +165,8 @@ const HUB_SHINE = 0.9;
 const ORBIT_TURN_S = 420;
 /** Above this many notes Orbit holds still: turning them all costs too much per frame. */
 const ORBIT_SPIN_MAX = 3000;
+/** Likewise for links: each is redrawn as several curve pieces every frame. */
+const ORBIT_SPIN_LINKS_MAX = 6000;
 /** Orbit's entrance: each note glides out for this long, the outer ones starting later. */
 const UNFURL_MS = 1100;
 const UNFURL_STAGGER_MS = 700;
@@ -1180,6 +1182,9 @@ export function GraphView({ onClose }: { onClose: () => void }) {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     const sim = simRef.current!;
+    // Set by the cleanup: a frame or spring-back already asked for must not run
+    // against the disposed renderer, or keep this closure alive for ever.
+    let disposed = false;
 
     // GPU renderer for the global scope (best-effort; if WebGL2 is unavailable
     // we simply never switch to it). Its own canvas — a canvas can hold only one
@@ -1384,8 +1389,18 @@ export function GraphView({ onClose }: { onClose: () => void }) {
         !reducedMotion &&
         S.hoveredId == null &&
         !S.drag &&
-        S.visNodes.length <= ORBIT_SPIN_MAX
+        S.visNodes.length <= ORBIT_SPIN_MAX &&
+        S.visEdges.length <= ORBIT_SPIN_LINKS_MAX &&
+        // Nobody is looking: the window runs unthrottled behind other apps,
+        // so a turning graph there kept the computer busy for nothing.
+        !document.hidden &&
+        document.hasFocus()
       );
+    }
+
+    /** A re-frame asked for (filter change, Reset) still gliding into place. */
+    function refitOwed(): boolean {
+      return performance.now() < S.fitUntil;
     }
 
     function unfurling(): boolean {
@@ -2415,6 +2430,7 @@ export function GraphView({ onClose }: { onClose: () => void }) {
 
     function loop() {
       S.rafId = null;
+      if (disposed) return;
       const introActive =
         S.introStart > 0 && performance.now() - S.introStart < INTRO_MS;
       // When the Web Worker owns the layout (big global graph) we NEVER tick the
@@ -2465,7 +2481,7 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       }
       // The globe keeps turning after the layout rests. That costs drawing only:
       // the physics stays asleep, so an idle spin never re-runs the layout.
-      const spinning = globeMoving() || globeEasing() || morphing() || unfurling() || orbitTurning();
+      const spinning = globeMoving() || globeEasing() || morphing() || unfurling() || orbitTurning() || refitOwed();
       // The idle spin alone is slow enough to draw at 30 fps; anything else
       // (settling, a turn, a morph, a hover) draws every frame.
       const idleSpinOnly =
@@ -2502,7 +2518,8 @@ export function GraphView({ onClose }: { onClose: () => void }) {
         window.clearTimeout(S.idleTimer);
         S.idleTimer = window.setTimeout(() => {
           const waking = isTemplate(viewWanted()) ? S.templateSprings.size > 0 : sim.alpha() > REST_ALPHA;
-          if (S.rafId == null && (waking || S.drag || globeMoving() || globeEasing() || morphing())) {
+          if (disposed) return;
+          if (S.rafId == null && (waking || S.drag || globeMoving() || globeEasing() || morphing() || orbitTurning() || refitOwed())) {
             S.restFrames = 0;
             S.rafId = requestAnimationFrame(loop);
           } else if (S.rafId == null) {
@@ -2513,6 +2530,7 @@ export function GraphView({ onClose }: { onClose: () => void }) {
     }
 
     function requestDraw() {
+      if (disposed) return;
       S.needsDraw = true;
       if (S.rafId == null) S.rafId = requestAnimationFrame(loop);
     }
@@ -2680,6 +2698,13 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       }
     }
 
+    /** The pointer went onto the panel or out of the window: nothing is hovered. */
+    function handlePointerLeave() {
+      if (S.drag) return;
+      clearHoverTips();
+      requestDraw();
+    }
+
     function endDrag(e: PointerEvent) {
       const drag = S.drag;
       canvas!.classList.remove("is-dragging");
@@ -2696,6 +2721,9 @@ export function GraphView({ onClose }: { onClose: () => void }) {
         requestDraw();
       }
       if (drag?.type === "spot") {
+        // The hover held while it was in hand ends with the drag (a touch has
+        // no pointer left to move it on).
+        if (e.pointerType !== "mouse") clearHoverTips();
         if (!drag.moved) {
           useStore.getState().openNoteByPath(drag.node.path).then(onClose);
         } else {
@@ -2704,7 +2732,7 @@ export function GraphView({ onClose }: { onClose: () => void }) {
           if (off) {
             S.templateSprings.set(drag.node, { dx: off.dx, dy: off.dy, t0: performance.now() });
             const tick = () => {
-              if (!S.templateSprings.size) return;
+              if (disposed || !S.templateSprings.size) return;
               requestDraw();
               requestAnimationFrame(tick);
             };
@@ -2754,10 +2782,12 @@ export function GraphView({ onClose }: { onClose: () => void }) {
     canvas.addEventListener("pointermove", handlePointerMove);
     canvas.addEventListener("pointerup", endDrag);
     canvas.addEventListener("pointercancel", endDrag);
+    canvas.addEventListener("pointerleave", handlePointerLeave);
 
     requestDraw();
 
     return () => {
+      disposed = true;
       ro.disconnect();
       themeObserver.disconnect();
       window.clearTimeout(S.idleTimer);
@@ -2777,6 +2807,7 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       canvas.removeEventListener("pointermove", handlePointerMove);
       canvas.removeEventListener("pointerup", endDrag);
       canvas.removeEventListener("pointercancel", endDrag);
+      canvas.removeEventListener("pointerleave", handlePointerLeave);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -2950,6 +2981,7 @@ export function GraphView({ onClose }: { onClose: () => void }) {
             onChange={applyPatch}
             onReset={onReset}
             legend={legend}
+            drawsFlat={webglError != null}
           />
         )}
 

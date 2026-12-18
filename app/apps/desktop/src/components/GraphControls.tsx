@@ -14,6 +14,8 @@ export interface GraphControlsProps {
   onChange: (patch: Partial<GraphSettings>) => void;
   onReset: () => void;
   legend: LegendEntry[];
+  /** No WebGL here: every shape draws as the force layout, so its sliders apply. */
+  drawsFlat?: boolean;
 }
 
 /** Numeric settings that get a labeled range slider, with friendly labels. */
@@ -94,7 +96,7 @@ function formatValue(key: SliderKey, value: number): string {
 export function GraphControls(props: GraphControlsProps): React.JSX.Element {
   const { settings, onChange, onReset, legend } = props;
   // Orbit, Radial and Ring place notes by folder and link count, not by physics.
-  const fixedShape = isTemplate(settings.shape);
+  const fixedShape = isTemplate(settings.shape) && !props.drawsFlat;
 
   // One slider row: friendly label, native range input, live numeric readout.
   const slider = (key: SliderKey) => {
