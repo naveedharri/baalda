@@ -6191,11 +6191,52 @@ export async function isExtraVault(): Promise<boolean> {
   }
 }
 
-// A person's first vault asks "How do you want to start?"; later ones are
-// seeded straight away (lib/vault/seed.ts).
-setStartChoiceHandler(async () => {
+/** Signed out, "shown once" is kept on this computer. */
+export const ONBOARDING_SEEN_KEY = "baalda.onboardingSeen";
+
+function seenOnThisComputer(): boolean {
+  try {
+    return localStorage.getItem(ONBOARDING_SEEN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Has this person been shown the first-vault onboarding already? Signed in, the
+ * account says (once on any computer is enough); a server too old to say
+ * falls back to this computer. Signed out, this computer says.
+ */
+export async function onboardingAlreadySeen(): Promise<boolean> {
+  if (useStore.getState().authStatus !== "signed-in") return seenOnThisComputer();
+  const seen = await authManager.api.getOnboardingSeen();
+  return seen ?? seenOnThisComputer();
+}
+
+/** It was gone through (a way chosen, or the pop-up closed): never again for
+ *  this account, nor on this computer. Not when it is only shown: Back on its
+ *  first screen takes the empty vault away, and the next vault offers it again. */
+export function rememberOnboardingSeen(): void {
+  try {
+    localStorage.setItem(ONBOARDING_SEEN_KEY, "1");
+  } catch {
+    /* storage blocked: the account mark still holds */
+  }
+  if (useStore.getState().authStatus === "signed-in") void authManager.api.markOnboardingSeen().catch(() => {});
+}
+
+/**
+ * A new, empty vault: show "How do you want to start?" (then Getting started)
+ * only to someone who has never been shown it and has no other vault. True when
+ * it is shown; false seeds the starter notes straight away (lib/vault/seed.ts).
+ */
+export async function offerStartChoice(): Promise<boolean> {
   const epoch = useStore.getState().vault?.epoch;
+  if (await onboardingAlreadySeen()) return false;
   if (await isExtraVault()) return false;
-  if (sameVault(useStore.getState, epoch)) useStore.getState().setStartChoice(true);
+  if (!sameVault(useStore.getState, epoch)) return true;
+  useStore.getState().setStartChoice(true);
   return true;
-});
+}
+
+setStartChoiceHandler(offerStartChoice);

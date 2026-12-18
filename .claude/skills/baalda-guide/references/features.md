@@ -402,7 +402,13 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
     Images and files embedded in notes (the `attachments/` folder) sync; standalone files in the
     sidebar need Team. Accounts that already had more vaults or members
     keep what they have; they just cannot add more without Team.
-  - **Team**: $10 per seat per month, or $96 per seat per year ($8 a month), with a minimum of 3 seats.
+  - **Plus**: $8 a month, or $72 a year ($6 a month), one price for the whole account. Up to 2
+    people (the owner counts), 10 agent accounts, unlimited synced vaults, 100,000 notes and 10 GB
+    of attachments in total across the account, and standalone file sync. Every limit counts
+    across all the account's vaults. Moving from Plus to Team happens at once on the same plan:
+    only the difference for the time left is charged. A Plus vault can be given only to someone
+    on Plus or Team.
+  - **Team** (shown as "Most popular"): $10 per seat per month, or $96 per seat per year ($8 a month), with a minimum of 3 seats.
     Every person is a seat, the owner included; agent accounts are unlimited and take no seat. One Team account covers every vault the owner
     has, with unlimited vaults, unlimited notes and attachments, and unlimited people within the seats bought. Adds the Baalda
     Assistant and standalone file sync.

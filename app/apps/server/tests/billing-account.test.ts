@@ -88,6 +88,7 @@ describe("account billing routes (team model)", () => {
     expect(team.free).toEqual({
       people: 2,
       syncedVaults: 1,
+      agents: 1,
       notesPerVault: config.abuseMaxNotes,
       storageMbPerVault: config.abuseMaxStorageMb,
       reminderHours: config.upgradeReminderHours,

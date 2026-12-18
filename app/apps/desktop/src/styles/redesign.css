@@ -2195,7 +2195,7 @@ html:not(.rd-off) .upgrade-tier-cta.primary:hover:not(:disabled) {
 html .modal.upgrade-dialog.is-page .modal-page-content { margin: auto; }
 html:not(.rd-off):not([data-theme="dark"]) .modal.upgrade-dialog.is-page { background: #f4f3f1; }
 html:not(.rd-off) .upgrade-tiers { column-gap: 24px; }
-/* The whole window fits without scrolling (he asked 2026-12-18): tighter
+/* The whole window fits without scrolling: tighter
    page padding and no scroll bar. A very short window can still scroll by
    wheel or trackpad, so nothing is ever out of reach. */
 html:not(.rd-off) .modal.upgrade-dialog.is-page .modal-page-body {
@@ -2246,6 +2246,111 @@ html:not(.rd-off) .upgrade-tier .upgrade-features li.has-icon {
 html:not(.rd-off) .upgrade-tier .upgrade-features li.has-icon::before { display: none; }
 .upgrade-feature-icon { width: 19px; height: 19px; flex: none; color: var(--text-secondary); }
 .upgrade-tier.is-featured .upgrade-feature-icon { color: var(--accent); }
+/* Plus (2026-12-18): three cards, one Monthly / Yearly switch above them,
+   and a "Most popular" pill on Team. */
+.upgrade-tiers.has-three { grid-template-columns: repeat(3, minmax(0, 380px)); }
+/* Three cards need the room: the window comes closer to the screen's edges
+   and the content may use it. */
+.modal.upgrade-dialog.is-page:has(.upgrade-tiers.has-three) { width: min(1360px, calc(100vw - 2 * 32px)); }
+.modal.upgrade-dialog.is-page:has(.upgrade-tiers.has-three) .modal-page-content { max-width: 1220px; }
+html:not(.rd-off) .upgrade-tiers.has-three { column-gap: 20px; }
+html:not(.rd-off) .upgrade-tiers.has-three .upgrade-tier { --tier-pad: 24px; }
+.upgrade-interval { display: flex; justify-content: center; margin: 0 0 18px; }
+/* No accent colour on the switch: the saving reads in
+   the same quiet ink as the words around it. */
+/* The saving is green: money kept reads as good news. */
+.upgrade-interval .upgrade-tier-save {
+  display: inline-block; margin-left: 2px; padding: 1px 8px; border-radius: 999px;
+  background: var(--rdc-e4f3e6, #e4f3e6); color: var(--rdc-2f8a4a, #2f8a4a); font-weight: 600;
+}
+html[data-theme="dark"] .upgrade-interval .upgrade-tier-save { background: rgba(47, 138, 74, 0.2); color: #7fd39a; }
+/* No colour on the switch at all: a clear track with a hairline edge, the
+   picked side a white pill. */
+html .upgrade-interval .upgrade-tier-toggle {
+  background: transparent; box-shadow: inset 0 0 0 1px rgba(var(--rd-ink, 0, 0, 0), 0.12);
+}
+html .upgrade-interval .upgrade-tier-toggle button.active {
+  background: #fff; color: var(--text-primary);
+  box-shadow: 0 0 0 1px rgba(var(--rd-ink, 0, 0, 0), 0.1), 0 1px 2px rgba(var(--rd-ink, 0, 0, 0), 0.08);
+}
+html[data-theme="dark"] .upgrade-interval .upgrade-tier-toggle button.active { background: var(--rd-surface, var(--bg-surface)); }
+/* The plan someone is on reads green: a soft green
+   pill with a white check on green, like the app's synced marks. */
+html .upgrade-tier .upgrade-tier-cta.ghost-pill.is-current,
+html .upgrade-tier .upgrade-tier-cta.ghost-pill.is-current:disabled {
+  background: var(--rdc-e4f3e6, #e4f3e6); color: var(--rdc-2f8a4a, #2f8a4a);
+  box-shadow: inset 0 0 0 1px rgba(47, 138, 74, 0.25); font-weight: 600; opacity: 1; gap: 8px;
+}
+html .upgrade-tier .upgrade-tier-cta.ghost-pill.is-current::before {
+  display: inline-block; content: ""; width: 18px; height: 18px; flex: none; border-radius: 50%;
+  background: var(--rdc-2f8a4a, #2f8a4a) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4.5 8.2l2.2 2.2 4.8-4.8' fill='none' stroke='%23fff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 18px no-repeat;
+}
+html[data-theme="dark"] .upgrade-tier .upgrade-tier-cta.ghost-pill.is-current { background: rgba(47, 138, 74, 0.2); color: #7fd39a; }
+/* The plan's people: overlapping faces with a white ring, no tile behind.
+   Its own row class, never .upgrade-tier-icon (whose rules size and colour
+   any svg inside it, which shrank the faces). */
+.upgrade-tier-people { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 44px; margin-bottom: 18px; }
+.upgrade-tier-faces { display: inline-flex; align-items: center; }
+.upgrade-tier-faces > * + * { margin-left: -10px; }
+.upgrade-tier-faces > .avatar,
+.upgrade-tier-faces > .upgrade-tier-faces-plus {
+  position: relative; width: 44px; height: 44px; border-radius: 50%; flex: none;
+  box-shadow: 0 0 0 3px #fff;
+}
+.upgrade-tier-faces > .avatar svg, .upgrade-tier-faces > .avatar img { width: 100%; height: 100%; }
+html[data-theme="dark"] .upgrade-tier-faces > .avatar,
+html[data-theme="dark"] .upgrade-tier-faces > .upgrade-tier-faces-plus { box-shadow: 0 0 0 3px var(--rd-surface, var(--bg-surface)); }
+.upgrade-tier-faces-plus {
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--rdc-efeaff, #efeaff); color: var(--accent); font-size: 22px; font-weight: 500; line-height: 1;
+}
+.upgrade-tier-badge {
+  flex: none; padding: 3px 10px; border-radius: 999px;
+  background: var(--rdc-efeaff, #efeaff); color: var(--accent);
+  font-size: 12px; font-weight: 600; line-height: 1.4; white-space: nowrap;
+}
+html:not(.rd-off) .upgrade-tier .upgrade-tier-cta.ghost-pill.is-buy:not(:disabled) {
+  color: var(--text-primary); box-shadow: inset 0 0 0 1px rgba(var(--rd-ink), 0.2); cursor: pointer;
+}
+html:not(.rd-off) .upgrade-tier .upgrade-tier-cta.ghost-pill.is-buy:hover:not(:disabled) { background: var(--rd-fill); }
+@media (max-width: 900px) {
+  .upgrade-tiers.has-three {
+    grid-template-columns: minmax(0, 460px);
+    grid-template-rows: none;
+    row-gap: var(--sp-4);
+  }
+  .upgrade-tiers.has-three .upgrade-tier { grid-row: auto; grid-template-rows: none; }
+}
+html[data-theme="dark"]:not(.rd-off) .upgrade-tier-badge { background: rgba(124, 92, 255, 0.2); }
+/* Upgrade opens as a FULL PAGE, not a panel over a dimmed app:
+   it fills the window, only a close button at the top right.
+   The waiting / done screens use the same page, their words centred. */
+.modal-backdrop.is-page:has(> .modal.upgrade-dialog.is-tiers) {
+  background: transparent; backdrop-filter: none; padding: 0;
+}
+html .modal.upgrade-dialog.is-tiers {
+  position: fixed; inset: 0; width: 100vw; max-width: none; height: 100vh; max-height: none;
+  margin: 0; padding: 0; border: 0; border-radius: 0; box-shadow: none;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+html .modal.upgrade-dialog.is-tiers:has(.upgrade-tiers.has-three) { width: 100vw; }
+html:not(.rd-off):not([data-theme="dark"]) .modal.upgrade-dialog.is-tiers { background: #f4f3f1; }
+html[data-theme="dark"] .modal.upgrade-dialog.is-tiers { background: var(--bg-app); }
+.upgrade-drag { position: absolute; top: 0; left: 0; right: 0; height: 40px; z-index: 1; }
+html .modal.upgrade-dialog.is-tiers > .modal-header {
+  position: absolute; top: 14px; right: 18px; z-index: 2;
+  margin: 0; padding: 0; border: 0; background: transparent;
+}
+html .modal.upgrade-dialog.is-tiers > .modal-header > span { display: none; }
+html .modal.upgrade-dialog.is-tiers > .modal-header .icon-btn { width: 32px; height: 32px; border-radius: 999px; font-size: 15px; }
+html .modal.upgrade-dialog.is-tiers > .modal-header .icon-btn:hover { background: var(--rd-fill, var(--bg-hover)); }
+/* Windows draws its own caption buttons in the top row: close sits below them. */
+html[data-platform="windows"] .modal.upgrade-dialog.is-tiers > .modal-header { top: calc(var(--chrome-row-h) + 8px); }
+html .modal.upgrade-dialog.is-tiers > .modal-page-body {
+  flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column;
+  padding: 56px 32px 32px; background: transparent;
+}
+html .modal.upgrade-dialog.is-tiers.is-compact > .modal-page-body > .modal-page-content { margin: auto; max-width: 460px; }
 html[data-theme="dark"]:not(.rd-off) .upgrade-tier { background: var(--rd-surface); }
 html[data-theme="dark"]:not(.rd-off) .upgrade-tier.is-featured {
   background: linear-gradient(180deg, var(--rd-surface) 0%, #262236 100%);
@@ -2977,6 +3082,8 @@ html:not(.rd-off) .vault-icon-settings .vault-icon-customise {
   background: transparent; box-shadow: none; padding: var(--sp-2) 0 0;
 }
 html:not(.rd-off) .settings-content .vault-root-path { background: transparent; padding: 0; }
+/* Room between the icon grid above and the Freeze vault root card. */
+html:not(.rd-off) .settings-content .freeze-root-row { margin-top: var(--sp-4); }
 
 /* Danger zone: each action is its own red-edged card, with a gap between. */
 /* Stacked Danger zone cards sit 8px apart: the page's own gap already spaces
@@ -3881,7 +3988,7 @@ html:not(.rd-off) .account-vault-page .account-vault-action-control .ghost-pill 
   background:
     radial-gradient(120% 90% at 100% 0%, rgba(124, 92, 255, 0.10), transparent 60%),
     linear-gradient(180deg, #fff, #fbfaff);
-  /* No outline: a soft shadow alone lifts it (he asked for fewer borders, 2026-12-18). */
+  /* No outline: a soft shadow alone lifts it ( for fewer borders, 2026-12-18). */
   box-shadow: 0 1px 2px rgba(76, 52, 200, 0.07), 0 8px 20px -10px rgba(76, 52, 200, 0.24);
   display: flex; flex-direction: column; gap: 8px;
 }
@@ -4187,6 +4294,18 @@ html:not([data-theme="dark"]):not(.rd-off) .role-field-trigger:hover, html:not([
   background: var(--bg-surface) !important;
   border-color: var(--border) !important;
   box-shadow: 0 1px 3px rgba(var(--rd-ink), 0.10), 0 0 0 1px rgba(var(--rd-ink), 0.04) !important;
+}
+/* In the invite window the selects sit in their field with no box of their
+   own; hover is the lavender wash. */
+html:not([data-theme="dark"]):not(.rd-off) .invite-people .role-field-trigger, html:not([data-theme="dark"]):not(.rd-off) .invite-people .invite-field-trigger {
+  background: transparent !important;
+  border: 1px solid transparent !important;
+  box-shadow: none !important;
+}
+html:not([data-theme="dark"]):not(.rd-off) .invite-people .role-field-trigger:hover, html:not([data-theme="dark"]):not(.rd-off) .invite-people .invite-field-trigger:hover {
+  background: var(--rd-fill) !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
 }
 
 /* "Vault default" is a quiet note, not a purple badge. */

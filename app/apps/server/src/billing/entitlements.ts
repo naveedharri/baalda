@@ -188,6 +188,43 @@ export async function storageLimitBytes(
 }
 
 /**
+ * Plus: attachment bytes allowed across every vault of the vault's account, or
+ * null when its plan counts per vault (or not at all).
+ */
+export async function accountStorageLimitBytes(
+  orgId: string,
+  db: Queryable = defaultPool,
+): Promise<number | null> {
+  if (!teamModel()) return null;
+  return (await resolveAccountPlan(db, { orgId })).limits.accountStorageBytes;
+}
+
+/**
+ * Attachment bytes (ready and pending uploads, like the per-vault count) in
+ * every vault of the account this vault belongs to; a vault no account claims
+ * counts alone.
+ */
+export async function accountStorageUsed(
+  orgId: string,
+  excludeBlobId: string | null = null,
+  db: Queryable = defaultPool,
+): Promise<number> {
+  const { rows } = await db.query<{ used: string }>(
+    `WITH orgs AS (
+       SELECT bao.organization_id FROM billing_account_orgs bao
+        WHERE bao.billing_account_id = (SELECT billing_account_id FROM billing_account_orgs WHERE organization_id = $1)
+       UNION SELECT $1::text)
+     SELECT coalesce(sum(b.size), 0)::bigint AS used
+       FROM blobs b JOIN vaults v ON v.id = b.vault_id
+      WHERE v.organization_id IN (SELECT organization_id FROM orgs)
+        AND b.status IN ('pending', 'ready')
+        AND ($2::text IS NULL OR b.id <> $2)`,
+    [orgId, excludeBlobId],
+  );
+  return Number(rows[0]?.used ?? 0);
+}
+
+/**
  * The attachment limit one vault meets: the plan's, or for a vault that
  * existed when the Free limit came in, max(plan limit, what it held then +
  * FREE_STORAGE_EXISTING_EXTRA_MB), so no vault is stopped the day the limit

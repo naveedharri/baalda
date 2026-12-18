@@ -2,6 +2,8 @@
 // The two optional questions asked once after someone creates an account.
 //
 //  PUT /api/me/signup-answers        {heard, heardOther?, forWhom, skipped} (the first answer stays)
+//  GET /api/me/onboarding            {seen}: was this account shown the first-vault onboarding
+//  PUT /api/me/onboarding            mark it shown (once; no way to unmark)
 //  GET /api/admin/signup-answers     operator: totals only (?since=ISO date), plus the
 //                                    "Other" texts grouped and counted, never who wrote them
 //
@@ -62,6 +64,21 @@ export function createSignupAnswerRoutes(): Hono {
       // Their own words count only beside "Other".
       [s.userId, heard, heard === "other" ? other : null, forWhom, skipped],
     );
+    return c.json({ ok: true });
+  });
+
+  routes.get("/me/onboarding", async (c) => {
+    const s = await getSession(c);
+    if (!s) return c.json({ error: "Authentication required" }, 401);
+    const { rowCount } = await pool.query("SELECT 1 FROM onboarding_seen WHERE user_id = $1", [s.userId]);
+    c.header("Cache-Control", "no-store");
+    return c.json({ seen: (rowCount ?? 0) > 0 });
+  });
+
+  routes.put("/me/onboarding", async (c) => {
+    const s = await getSession(c);
+    if (!s) return c.json({ error: "Authentication required" }, 401);
+    await pool.query("INSERT INTO onboarding_seen (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", [s.userId]);
     return c.json({ ok: true });
   });
 

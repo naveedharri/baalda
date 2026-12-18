@@ -83,6 +83,7 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
   const reduce = useReducedMotion();
   const titles = useStore((s) => s.titles);
   const memberCount = useStore((s) => s.members.length);
+  const pendingInvites = useStore((s) => s.pendingInvitations.length);
   const syncEnabled = useStore((s) => s.syncEnabled);
   const signedIn = useStore((s) => s.authStatus === "signed-in");
   const folderSynced = useStore((s) => s.openFolderIsSynced);
@@ -104,8 +105,8 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
   const [firstTitles] = useState(titles);
   const noteCount = titles === firstTitles ? null : titles.length;
 
-  // An AI is connected once the account has an MCP connection, or the set-up
-  // prompt was copied. An invite counts once it is sent.
+  // An AI is connected once the account has an MCP token (made in Vault
+  // settings, MCP, which also says so at once). An invite counts once it is sent.
   const [aiConnected, setAiConnected] = useState(false);
   const [invited, setInvited] = useState(false);
   useEffect(() => {
@@ -143,9 +144,9 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
       ai: aiConnected,
       // A vault on this computer only has no members; the store may still hold
       // another vault's.
-      invite: (syncEnabled && memberCount > 1) || invited,
+      invite: (syncEnabled && (memberCount > 1 || pendingInvites > 0)) || invited,
     };
-  }, [saved, noteCount, needsSync, syncEnabled, memberCount, aiConnected, invited]);
+  }, [saved, noteCount, needsSync, syncEnabled, memberCount, pendingInvites, aiConnected, invited]);
 
   // Keep what was ticked automatically, so it stays ticked.
   useEffect(() => {

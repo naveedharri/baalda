@@ -403,6 +403,12 @@ confirm `/health` and a real sync round-trip, then promote.
 | `POLAR_PRODUCT_TEAM_YEARLY_ID` | with `team` | unset | Polar seat-based product, per seat per year. |
 | `TEAM_PRICE_MONTHLY_CENTS` / `TEAM_PRICE_YEARLY_CENTS` | no | `1000` / `9600` | Per-seat prices shown in the app and seat previews. Polar's product price is what is charged. |
 | `TEAM_MIN_SEATS` | no | `3` | Smallest seat count a Team checkout accepts. |
+| `POLAR_PRODUCT_PLUS_MONTHLY_ID` / `POLAR_PRODUCT_PLUS_YEARLY_ID` | no | unset | Team model: Polar products for the Plus plan (one price for the account, no seats). Plus is offered only when both are set. |
+| `PLUS_PRICE_MONTHLY_CENTS` / `PLUS_PRICE_YEARLY_CENTS` | no | `800` / `7200` | Plus prices shown in the app. Polar's product price is what is charged. |
+| `PLUS_PEOPLE` / `PLUS_AGENTS` | no | `2` / `10` | Plus: people (the owner counts) and agent accounts on the account. |
+| `PLUS_SYNCED_VAULTS` | no | `0` | Plus: synced vaults on the account; `0` = no limit. |
+| `PLUS_NOTES` / `PLUS_STORAGE_MB` | no | `100000` / `10240` | Plus: live notes and attachment storage, counted across every vault of the account; `0` notes = no limit. |
+| `FREE_PEOPLE` / `FREE_SYNCED_VAULTS` / `FREE_AGENTS` | no | `2` / `1` / `1` | Team model, Free plan: people, synced vaults and agent accounts per account. Accounts that already hold more keep what they have. |
 | `ABUSE_MAX_NOTES` / `ABUSE_MAX_STORAGE_MB` | no | `1000` / `500` | Team model: the Free plan's per-vault limits on live notes and attachment storage (402 `note_limit_reached` / `storage_limit_reached`). The app reads them from `GET /api/billing/config` and shows them in the Upgrade window, so changing them needs no new release. Team vaults have no limit. Never applied with billing off. |
 | `FREE_STORAGE_EXISTING_EXTRA_MB` | no | `500` | Team model, Free plan: a vault that already existed when the attachment limit came in keeps every file it had and may add this many MB more before the limit applies to it. Vaults made later get `ABUSE_MAX_STORAGE_MB`. Files already on the server are never refused, and a new version of a file the server already holds is never held back. |
 | `AI_SETUP_URL` | no | `https://baalda.com/setup.md` | The guide the app's "Set up with your AI" prompt points an AI at. The app reads it from `GET /health`; only an http(s) address is used. |

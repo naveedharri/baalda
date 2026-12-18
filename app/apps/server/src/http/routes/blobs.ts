@@ -35,7 +35,13 @@ import { docsReferencing } from "../../blobs/refs.js";
 import { refsAreCurrent } from "../../blobs/attachment-cleanup.js";
 import { effectivePermission } from "../../permissions/resolver.js";
 import { readsWholeVault } from "../../permissions/vault-docs.js";
-import { canSyncAttachments, storageLimitBytes, effectiveStorageLimit } from "../../billing/entitlements.js";
+import {
+  canSyncAttachments,
+  storageLimitBytes,
+  effectiveStorageLimit,
+  accountStorageLimitBytes,
+  accountStorageUsed,
+} from "../../billing/entitlements.js";
 import { teamModel } from "../../billing/plan.js";
 import { verifyUploadToken } from "../../blobs/upload-token.js";
 import {
@@ -1005,7 +1011,9 @@ async function checkStorageQuota(
   relPath: string | null = null,
 ): Promise<{ error: string; code: string; limitBytes: number; usedBytes: number } | null> {
   const planLimit = await storageLimitBytes(orgId);
-  if (planLimit === null) return null;
+  // Plus counts attachments across every vault of the account.
+  const accountLimit = planLimit === null ? await accountStorageLimitBytes(orgId) : null;
+  if (planLimit === null && accountLimit === null) return null;
   if (docId || relPath) {
     // A new version of a file the server already holds: by its file id, or for
     // an embedded attachment (no file id) by its path.
@@ -1020,12 +1028,22 @@ async function checkStorageQuota(
     );
     if (held.length > 0) return null;
   }
+  if (planLimit === null && accountLimit !== null) {
+    const usedBytes = await accountStorageUsed(orgId, excludeBlobId);
+    if (usedBytes + addedBytes <= accountLimit) return null;
+    return {
+      error: `Your account has used its ${Math.round(accountLimit / (1024 * 1024 * 1024))} GB of attachment storage`,
+      code: "storage_limit_reached",
+      limitBytes: accountLimit,
+      usedBytes,
+    };
+  }
   const { rows: base } = await pool.query<{ b: string | null }>(
     "SELECT free_storage_baseline_bytes AS b FROM vaults WHERE id = $1",
     [vaultId],
   );
   const baseline = base[0]?.b == null ? null : Number(base[0].b);
-  const limitBytes = effectiveStorageLimit(planLimit, baseline) ?? planLimit;
+  const limitBytes = effectiveStorageLimit(planLimit, baseline) ?? planLimit!;
   const { usedBytes } = await storageUsage(vaultId, excludeBlobId);
   if (usedBytes + addedBytes <= limitBytes) return null;
   return {
@@ -2568,7 +2586,15 @@ blobRoutes.get("/vaults/:vaultId/storage", async (c) => {
 
   const usage = await storageUsage(vaultId);
   const limitBytes = await storageLimitBytes(org);
-  return c.json({ ...usage, limitBytes });
+  // Plus counts across the account: say so, with the account's figures.
+  const accountLimitBytes = limitBytes === null ? await accountStorageLimitBytes(org) : null;
+  return c.json({
+    ...usage,
+    limitBytes,
+    ...(accountLimitBytes !== null
+      ? { accountLimitBytes, accountUsedBytes: await accountStorageUsed(org) }
+      : {}),
+  });
 });
 
 /**

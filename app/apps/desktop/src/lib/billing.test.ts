@@ -1018,7 +1018,7 @@ describe("billingErrorText", () => {
   });
   it("names the cause the person can act on", () => {
     expect(billingErrorText(apiErr(401))).toMatch(/signed out/);
-    expect(billingErrorText(apiErr(409, { error: "already_subscribed" }))).toMatch(/already have Team/);
+    expect(billingErrorText(apiErr(409, { error: "already_subscribed" }))).toMatch(/already have a paid plan/);
     expect(billingErrorText(apiErr(429))).toMatch(/Wait a minute/);
     expect(billingErrorText(new TypeError("Failed to fetch"))).toMatch(/internet connection/);
     expect(billingErrorText(apiErr(502, { code: "provider_unavailable" }))).toMatch(/Nothing was charged/);

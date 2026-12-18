@@ -14,7 +14,7 @@
 // `authManager`, `docSession` and the Tauri IPC are faked, as in
 // `versionStore.test.ts`.
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
   listOrganizations: vi.fn(async () => [] as unknown[]),
@@ -28,6 +28,8 @@ const api = vi.hoisted(() => ({
   listVaults: vi.fn(async () => [] as unknown[]),
   listVaultLocks: vi.fn(async () => [] as unknown[]),
   getAuthMethods: vi.fn(async () => ({ passwordReset: false })),
+  getOnboardingSeen: vi.fn(async () => false as boolean | null),
+  markOnboardingSeen: vi.fn(async () => {}),
 }));
 
 const authManager = vi.hoisted(() => ({
@@ -133,7 +135,7 @@ import type { VaultInfo } from "../lib/ipc";
 import { ApiError } from "../lib/api";
 import { knownMemberships } from "../lib/vault/membershipLost";
 import * as ipcMod from "../lib/ipc";
-import { REGISTRY_REFRESH_GAP_MS, REGISTRY_SERVER_QUIET_MS, REGISTRY_SERVER_MAX_WAIT_MS, isExtraVault, requestJoinWithCode, useStore } from "../store";
+import { REGISTRY_REFRESH_GAP_MS, REGISTRY_SERVER_QUIET_MS, REGISTRY_SERVER_MAX_WAIT_MS, isExtraVault, offerStartChoice, ONBOARDING_SEEN_KEY, rememberOnboardingSeen, requestJoinWithCode, useStore } from "../store";
 
 const ORG = "org-a";
 
@@ -801,5 +803,79 @@ describe("isExtraVault: who gets the first-vault onboarding", () => {
     setUp(undefined);
     useStore.setState({ authStatus: "signed-out", session: null });
     expect(await isExtraVault()).toBe(false);
+  });
+});
+
+// The first-vault onboarding is shown once per account (kept on the server, so
+// no other computer shows it again), and signed out once per computer.
+describe("offerStartChoice: the onboarding is shown once", () => {
+  const mem = new Map<string, string>();
+  beforeEach(() => {
+    mem.clear();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => void mem.set(k, v),
+      removeItem: (k: string) => void mem.delete(k),
+    });
+    vi.mocked(ipcMod.getRecentVaults).mockResolvedValue([] as never);
+    useStore.setState({ vault: vault(), startChoice: false, organizations: [], syncEnabled: false, turningOnSync: false } as never);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+  const signedIn = (createdAt = new Date().toISOString()) =>
+    useStore.setState({
+      authStatus: "signed-in",
+      session: { user: { id: "u-x", name: "X", email: "x@example.com", createdAt }, activeOrganizationId: null },
+    } as never);
+
+  it("a new account that never saw it gets it; the account is marked only once it is gone through", async () => {
+    signedIn();
+    api.getOnboardingSeen.mockResolvedValueOnce(false);
+    expect(await offerStartChoice()).toBe(true);
+    expect(useStore.getState().startChoice).toBe(true);
+    // Only shown: Back may still take the empty vault away, and the next vault offers it again.
+    expect(api.markOnboardingSeen).not.toHaveBeenCalled();
+    expect(mem.get(ONBOARDING_SEEN_KEY)).toBeUndefined();
+    rememberOnboardingSeen();
+    expect(api.markOnboardingSeen).toHaveBeenCalledTimes(1);
+    expect(mem.get(ONBOARDING_SEEN_KEY)).toBe("1");
+  });
+
+  it("an account that saw it anywhere never gets it again, even brand new on this computer", async () => {
+    signedIn();
+    api.getOnboardingSeen.mockResolvedValueOnce(true);
+    expect(await offerStartChoice()).toBe(false);
+    expect(useStore.getState().startChoice).toBe(false);
+    expect(api.markOnboardingSeen).not.toHaveBeenCalled();
+  });
+
+  it("a server too old to say falls back to this computer", async () => {
+    signedIn();
+    mem.set(ONBOARDING_SEEN_KEY, "1");
+    api.getOnboardingSeen.mockResolvedValueOnce(null);
+    expect(await offerStartChoice()).toBe(false);
+    mem.clear();
+    api.getOnboardingSeen.mockResolvedValueOnce(null);
+    expect(await offerStartChoice()).toBe(true);
+  });
+
+  it("signed out: once per computer, and the server is not asked", async () => {
+    useStore.setState({ authStatus: "signed-out", session: null } as never);
+    expect(await offerStartChoice()).toBe(true);
+    // Back on the first screen: nothing was gone through, so it is offered again.
+    useStore.setState({ startChoice: false } as never);
+    expect(await offerStartChoice()).toBe(true);
+    rememberOnboardingSeen();
+    useStore.setState({ startChoice: false } as never);
+    expect(await offerStartChoice()).toBe(false);
+    expect(api.getOnboardingSeen).not.toHaveBeenCalled();
+    expect(api.markOnboardingSeen).not.toHaveBeenCalled();
+  });
+
+  it("someone who already has a vault is not shown it, and nothing is marked", async () => {
+    signedIn(new Date(Date.now() - 86_400_000).toISOString());
+    useStore.setState({ organizations: [{ id: "org-old", name: "Old" }] } as never);
+    api.getOnboardingSeen.mockResolvedValueOnce(false);
+    expect(await offerStartChoice()).toBe(false);
+    expect(api.markOnboardingSeen).not.toHaveBeenCalled();
   });
 });

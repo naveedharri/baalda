@@ -1,7 +1,7 @@
 import { Polar } from "@polar-sh/sdk";
 import { HTTPClient } from "@polar-sh/sdk/lib/http.js";
 import { Webhook, WebhookVerificationError } from "standardwebhooks";
-import { config, teamMinSeats, teamPricePerSeatCents, teamProductId } from "../config.js";
+import { config, isPlusProduct, plusProductId, teamMinSeats, teamPricePerSeatCents, teamProductId } from "../config.js";
 import {
   SubscriptionCancelingError,
   WebhookSignatureError,
@@ -455,11 +455,13 @@ function normalizeType(polarType: string): NormalizedBillingEvent["type"] | null
 
 export class PolarBillingProvider implements BillingProvider {
   async createCheckout(args: CreateCheckoutArgs): Promise<{ url: string; id?: string }> {
-    // Team seat products only. The legacy per-vault product ids are kept in
-    // config purely to classify subscriptions bought before the switch.
-    const productId = teamProductId(args.interval);
+    // Team seat products, or the fixed-price Plus products. The legacy
+    // per-vault product ids are kept in config purely to classify
+    // subscriptions bought before the switch.
+    const plus = args.product === "plus";
+    const productId = plus ? plusProductId(args.interval) : teamProductId(args.interval);
     if (!productId) {
-      throw new Error(`No Polar Team product configured for interval "${args.interval}"`);
+      throw new Error(`No Polar ${plus ? "Plus" : "Team"} product configured for interval "${args.interval}"`);
     }
     const minSeats = Math.max(args.minSeats, teamMinSeats());
     const seats = Math.max(args.seats, minSeats);
@@ -474,8 +476,8 @@ export class PolarBillingProvider implements BillingProvider {
         products: [productId],
         successUrl: args.successUrl,
         ...(customerEmail ? { customerEmail } : {}),
-        seats,
-        minSeats,
+        // Plus is one price for the account: no seats.
+        ...(plus ? {} : { seats, minSeats }),
         metadata,
       });
     const email = checkoutEmailFor(args.email);
@@ -1004,7 +1006,8 @@ export class PolarBillingProvider implements BillingProvider {
       userId: userIdRaw || null,
       providerCustomerId: nonEmpty(pick("customer_id", "customerId")),
       providerSubscriptionId: String(sub.id ?? ""),
-      plan: "pro",
+      // Plus is told apart by its product; every other subscription is Team or legacy.
+      plan: isPlusProduct(nonEmpty(pick("product_id", "productId"))) ? "plus" : "pro",
       status,
       currentPeriodEnd: currentPeriodEnd ? new Date(currentPeriodEnd) : null,
       cancelAtPeriodEnd: Boolean(pick("cancel_at_period_end", "cancelAtPeriodEnd")),

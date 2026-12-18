@@ -166,15 +166,26 @@ export async function endOffer(
 
 /** Can the receiver's account take this vault? Throws the refusal. In the transaction. */
 /**
- * A vault on Team goes only to someone on Team: it never drops to Free by
- * being given away. Asked when the owner offers it and again when the person
- * accepts (they may have left Team meanwhile).
+ * A vault on Team goes only to someone on Team, and a vault on Plus only to
+ * someone on Plus or Team: it never drops to a smaller plan by being given
+ * away. Asked when the owner offers it and again when the person accepts (they
+ * may have left their plan meanwhile).
  */
 async function requireTeamReceiver(db: Db, orgId: string, toUserId: string, asker: "owner" | "receiver"): Promise<void> {
   if (!planEnforced() || !teamModel()) return;
-  if ((await resolveAccountPlan(db, { orgId })).plan !== "team") return;
+  const ours = (await resolveAccountPlan(db, { orgId })).plan;
+  if (ours === "free") return;
   const theirs = await resolveAccountPlan(db, { userId: toUserId });
-  if (theirs.plan === "team" && !theirs.lapsed) return;
+  if (!theirs.lapsed && (theirs.plan === "team" || (ours === "plus" && theirs.plan === "plus"))) return;
+  if (ours === "plus") {
+    throw new TransferError(
+      402,
+      "paid_plan_required",
+      asker === "owner"
+        ? "This vault is on a Plus plan, so only someone on Plus or Team can own it. Ask them to upgrade first."
+        : "This vault is on a Plus plan, so you need Plus or Team to own it. Upgrade, then accept.",
+    );
+  }
   throw new TransferError(
     402,
     "team_plan_required",
@@ -211,7 +222,9 @@ async function checkReceiverPlan(client: pg.PoolClient, orgId: string, toUserId:
     throw new TransferError(
       402,
       "vault_limit_reached",
-      "Your account already has its synced vault on the Free plan. Upgrade to Team, then accept.",
+      plan.plan === "plus"
+        ? `Your Plus plan includes ${plan.limits.vaults} synced vaults, and they're all in use. Upgrade to Team, then accept.`
+        : "Your account already has its synced vault on the Free plan. Upgrade to Team, then accept.",
       { limit: plan.limits.vaults },
     );
   }
@@ -232,7 +245,7 @@ async function checkReceiverPlan(client: pg.PoolClient, orgId: string, toUserId:
   if (cap !== null && people > cap) {
     throw plan.plan === "team"
       ? new TransferError(402, "seat_limit_reached", `This vault would bring you to ${people} people, and you have ${cap} seats. Add seats, then accept.`, { seats: cap, used: people })
-      : new TransferError(402, "member_limit_reached", `The Free plan includes ${cap} people, and this vault would bring you to ${people}. Upgrade to Team, then accept.`, { limit: cap });
+      : new TransferError(402, "member_limit_reached", `The ${plan.plan === "plus" ? "Plus" : "Free"} plan includes ${cap} people, and this vault would bring you to ${people}. Upgrade to Team, then accept.`, { limit: cap });
   }
   if (plan.limits.agents !== null && agents > plan.limits.agents) {
     throw new TransferError(402, "agent_limit_reached", "This vault has more agent accounts than your plan includes. Upgrade to Team, then accept.", { limit: plan.limits.agents });

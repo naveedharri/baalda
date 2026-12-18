@@ -99,7 +99,7 @@ describe("team model, billing not enforced", () => {
     const org = await vaultOn(acct, owner);
     const plan = await resolveAccountPlan(pool, { orgId: org });
     // A self-hosted server has no agent cap either (#435).
-    expect(plan.limits).toEqual({ people: null, vaults: null, storageBytes: null, notesPerVault: null, fileSync: true, agents: null });
+    expect(plan.limits).toEqual({ people: null, vaults: null, storageBytes: null, accountStorageBytes: null, accountNotes: null, notesPerVault: null, fileSync: true, agents: null });
     expect(await checkInviteSeat(pool, org, "a@x.com")).toBeNull();
     expect(await canSyncAttachments(org)).toBe(true);
   });

@@ -947,10 +947,7 @@ function FreezeRootRow({ canManage }: { canManage: boolean }) {
         <span className="menu-row-label">
           Freeze vault root
           <span className="field-hint">
-            Stops anything new being created at the top level of this vault:
-            new notes and folders have to go inside an existing folder. Applies
-            to everyone, including you; only an owner or admin can turn it off.
-            Nothing already at the root is moved, renamed, or hidden.
+            New notes and folders must go inside a folder. Applies to everyone.
           </span>
         </span>
         <Switch
@@ -1047,7 +1044,7 @@ function TeamVaultBillingCard({
   orgId: string | null;
   vaultName: string | null;
   isOwner: boolean;
-  plan: "free" | "pro" | "team";
+  plan: "free" | "pro" | "plus" | "team";
   vaultAccountId: string | null;
   onMoved: () => Promise<unknown>;
 }) {

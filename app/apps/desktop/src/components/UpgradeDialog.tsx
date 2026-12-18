@@ -6,8 +6,12 @@ import * as ipc from "../lib/ipc";
 import { useStore } from "../store";
 import type { MyBillingAccount } from "../lib/api";
 import {
+  freeControlsLine,
   freePlanIncludes,
+  plusPerMonth,
+  plusPlanIncludes,
   perSeatPerMonth,
+  switchToTeamCopy,
   LEGACY_PRO_BENEFITS,
   legacyFreePlanExplanation,
   TEAM_BENEFITS,
@@ -19,7 +23,7 @@ import {
   billingErrorText,
 } from "../lib/billing";
 import { CheckIcon } from "./CheckIcon";
-import { MenuIcon } from "./MenuIcon";
+import { LazyAvatar } from "./Face";
 
 /** Poll budget while waiting for the checkout to be paid (cadence: `checkoutPollDelay`). */
 const POLL_BUDGET_MS = 10 * 60 * 1000;
@@ -81,7 +85,7 @@ export function UpgradeDialog({
     if (!orgId) return false;
     // Team model: the vault's billing account turned Team (the deep-link
     // hand-back refreshes this list).
-    if (s.myBilling?.vaults.some((v) => v.orgId === orgId && v.accountPlan === "team")) return true;
+    if (s.myBilling?.vaults.some((v) => v.orgId === orgId && (v.accountPlan === "team" || v.accountPlan === "plus"))) return true;
     if (s.myBilling?.vaults.some((v) => v.orgId === orgId && v.plan === "pro")) return true;
     return orgId === activeOrgId && s.orgBilling?.status === "active";
   });
@@ -98,12 +102,22 @@ export function UpgradeDialog({
   const monthly = plans.find((p) => p.interval === "month");
   const yearly = plans.find((p) => p.interval === "year");
   const minSeats = team?.minSeats ?? 3;
+  // Plus (one price for the whole account) shows only when the server offers it.
+  const plus = teamMode ? (billingConfig?.plus ?? null) : null;
 
   const [account, setAccount] = useState<MyBillingAccount | null>(null);
   const used = account?.seats.used ?? 0;
   // No seat picker here: the checkout page lets the buyer change the count.
   // We send the default (plan minimum, or everyone already counted).
   const seats = defaultSeats(used, minSeats);
+  const currentPlan = account?.plan ?? "free";
+  const onPlus = currentPlan === "plus";
+  // Plus → Team keeps the subscription and its interval; seats cover everyone
+  // on the account and every invitation that holds one.
+  const switchSeats = defaultSeats(used + (account?.seats.reserved ?? 0), minSeats);
+  const switchInterval: "month" | "year" = account?.interval ?? "month";
+  // Which plan the last checkout or move was for (the success words).
+  const [bought, setBought] = useState<"plus" | "team">("team");
   useEffect(() => {
     if (!teamMode) return;
     let live = true;
@@ -122,7 +136,8 @@ export function UpgradeDialog({
   }, [teamMode, minSeats]);
 
   const [interval, setInterval] = useState<"month" | "year">(yearly || !monthly ? "year" : "month");
-  const [phase, setPhase] = useState<"plan" | "waiting" | "success" | "timeout">("plan");
+  const [phase, setPhase] = useState<"plan" | "waiting" | "success" | "timeout" | "switch">("plan");
+  const [busyPlan, setBusyPlan] = useState<"plus" | "team" | null>(null);
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -228,13 +243,17 @@ export function UpgradeDialog({
     timerRef.current = window.setTimeout(() => void tick(), checkoutPollDelay(0));
   };
 
-  const startCheckout = async () => {
+  const startCheckout = async (product: "plus" | "team" = "team") => {
     if ((!teamMode && !orgId) || busy) return;
     setBusy(true);
+    setBusyPlan(product);
     setError(null);
+    setBought(product);
     try {
       const res: { url: string; checkoutId?: string } = teamMode
-        ? await authManager.api.teamCheckout({ seats, interval })
+        ? await authManager.api.teamCheckout(
+            product === "plus" ? { plan: "plus", interval } : { seats, interval },
+          )
         : await authManager.api.createBillingCheckout(orgId!, interval);
       const { url } = res;
       checkoutIdRef.current = res.checkoutId ?? null;
@@ -246,6 +265,27 @@ export function UpgradeDialog({
       setError(billingErrorText(e, "checkout"));
     } finally {
       setBusy(false);
+      setBusyPlan(null);
+    }
+  };
+
+  /** Plus → Team on the same subscription (after the "switch" screen). */
+  const switchToTeam = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    setBought("team");
+    try {
+      await authManager.api.switchToTeam({ seats: switchSeats });
+      setPhase("success");
+    } catch (e) {
+      setError(billingErrorText(e, "switch"));
+    } finally {
+      setBusy(false);
+      // Either way the plan may have moved: every screen reads it again.
+      void useStore.getState().refreshOrgBilling();
+      void useStore.getState().refreshMyBilling();
+      void useStore.getState().refreshLocks();
     }
   };
 
@@ -300,6 +340,9 @@ export function UpgradeDialog({
         }`}
         onClick={(e) => e.stopPropagation()}
       >
+        {/* Team mode opens as a full page (2026-12-18): it covers the whole
+            window, so this strip keeps the window draggable by its top. */}
+        {teamMode && <div className="upgrade-drag" data-tauri-drag-region aria-hidden="true" />}
         <div className="modal-header">
           <span>{teamMode ? "Upgrade" : "Upgrade to Pro"}</span>
           <button className="icon-btn" onClick={onClose} aria-label="Close">
@@ -311,15 +354,40 @@ export function UpgradeDialog({
 
         {phase === "plan" && teamMode && (
           <>
-            <h2 className="upgrade-tiers-heading">Plans that grow with your team</h2>
+            <h2 className="upgrade-tiers-heading">Get your whole team on the same page</h2>
             {reason && <p className="upgrade-reason muted">{reason}</p>}
-            <div className="upgrade-tiers">
+            {(monthly && yearly) || (plus?.prices.length ?? 0) > 1 ? (
+              <div className="upgrade-interval">
+                <div className="segmented upgrade-tier-toggle" role="radiogroup" aria-label="Billing interval">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={interval === "month"}
+                    className={interval === "month" ? "active" : ""}
+                    onClick={() => setInterval("month")}
+                  >
+                    Monthly
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={interval === "year"}
+                    className={interval === "year" ? "active" : ""}
+                    onClick={() => setInterval("year")}
+                  >
+                    Yearly
+                    {saveLabel && <span className="upgrade-tier-save">{saveLabel}</span>}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+            <div className={`upgrade-tiers${plus ? " has-three" : ""}`}>
               <section className="upgrade-tier" aria-label="Free plan">
                 {/* Every card has the same eight rows (icon, head, tagline,
                     price, controls, action, list head, list) so the subgrid
                     lines them up; Free fills Team-only rows with placeholders. */}
-                <div className="upgrade-tier-icon">
-                  <TierIcon kind="free" />
+                <div className="upgrade-tier-people">
+                  <TierFaces count={2} />
                 </div>
                 <div className="upgrade-tier-head">
                   <span className="upgrade-tier-name">Free</span>
@@ -333,15 +401,18 @@ export function UpgradeDialog({
                   </span>
                 </div>
                 <div className="upgrade-tier-controls upgrade-tier-muted">
-                  Up to 2 people · 1 synced vault
+                  {freeControlsLine(billingConfig)}
                 </div>
                 <div className="upgrade-tier-action">
-                  <button type="button" className="ghost-pill upgrade-tier-cta" disabled>
+                  <button
+                    type="button"
+                    className="ghost-pill upgrade-tier-cta is-current"
+                    disabled
+                    style={currentPlan === "free" ? undefined : { visibility: "hidden" }}
+                    aria-hidden={currentPlan === "free" ? undefined : true}
+                  >
                     Your current plan
                   </button>
-                  <div className="upgrade-tier-footnote upgrade-tier-centered" aria-hidden="true">
-                    {"\u00a0"}
-                  </div>
                 </div>
                 <div className="upgrade-tier-list-head">Free includes:</div>
                 <ul className="upgrade-features">
@@ -354,35 +425,68 @@ export function UpgradeDialog({
                 </ul>
               </section>
 
+              {plus && (
+                <section className="upgrade-tier" aria-label="Plus plan">
+                  <div className="upgrade-tier-people">
+                    <TierFaces count={2} />
+                  </div>
+                  <div className="upgrade-tier-head">
+                    <span className="upgrade-tier-name">Plus</span>
+                  </div>
+                  <div className="upgrade-tier-tagline">More room for you and one teammate</div>
+                  <div className="upgrade-tier-price">
+                    {plusPerMonth(plus, interval) != null && (
+                      <>
+                        {/* Per month for the whole account; a yearly price is
+                            shown spread over its 12 months. */}
+                        <span className="upgrade-amount">
+                          {formatMoney(plusPerMonth(plus, interval)!, plus.currency)}
+                        </span>
+                        <span className="upgrade-tier-unit">
+                          <span>{plus.currency.toUpperCase()}</span>
+                          <span>/ month</span>
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  <div className="upgrade-tier-controls upgrade-tier-muted" aria-hidden="true" />
+                  <div className="upgrade-tier-action">
+                    {onPlus ? (
+                      <button type="button" className="ghost-pill upgrade-tier-cta is-current" disabled>
+                        Your current plan
+                      </button>
+                    ) : (
+                      <button
+                        className="ghost-pill upgrade-tier-cta is-buy"
+                        disabled={busy || plusPerMonth(plus, interval) == null || currentPlan === "team"}
+                        aria-busy={busyPlan === "plus"}
+                        onClick={() => void startCheckout("plus")}
+                      >
+                        {busyPlan === "plus" && <span className="btn-spinner" aria-hidden="true" />}
+                        <span>Get Plus</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="upgrade-tier-list-head">Everything in Free, and:</div>
+                  <ul className="upgrade-features">
+                    {plusPlanIncludes(billingConfig).map((item) => (
+                      <li key={item} className="has-icon">
+                        <FeatureIcon text={item} />
+                        {item}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+
               <section className="upgrade-tier is-featured" aria-label="Team plan">
-                <div className="upgrade-tier-icon">
-                  <TierIcon kind="team" />
+                <div className="upgrade-tier-people">
+                  {/* Three and a plus: three people or more. */}
+                  <TierFaces count={3} plus />
+                  <span className="upgrade-tier-badge">Most popular</span>
                 </div>
                 <div className="upgrade-tier-head">
                   <span className="upgrade-tier-name">Team</span>
-                  {monthly && yearly && (
-                    <div className="segmented upgrade-tier-toggle" role="radiogroup" aria-label="Billing interval">
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={interval === "month"}
-                        className={interval === "month" ? "active" : ""}
-                        onClick={() => setInterval("month")}
-                      >
-                        Monthly
-                      </button>
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={interval === "year"}
-                        className={interval === "year" ? "active" : ""}
-                        onClick={() => setInterval("year")}
-                      >
-                        Yearly
-                        {saveLabel && <span className="upgrade-tier-save"> · {saveLabel}</span>}
-                      </button>
-                    </div>
-                  )}
                 </div>
                 <div className="upgrade-tier-tagline">For teams of {minSeats} or more</div>
                 <div className="upgrade-tier-price">
@@ -407,24 +511,26 @@ export function UpgradeDialog({
                 <div className="upgrade-tier-action">
                   <button
                     className="primary upgrade-tier-cta"
-                    disabled={busy || !selected}
-                    aria-busy={busy}
-                    onClick={() => void startCheckout()}
+                    disabled={busy || (!onPlus && !selected)}
+                    aria-busy={busyPlan === "team"}
+                    onClick={() => {
+                      if (onPlus) {
+                        setError(null);
+                        setPhase("switch");
+                      } else void startCheckout("team");
+                    }}
                   >
-                    {busy && <span className="btn-spinner" aria-hidden="true" />}
-                    <span>
-                      Get Team
-                    </span>
+                    {busyPlan === "team" && <span className="btn-spinner" aria-hidden="true" />}
+                    <span>{onPlus ? "Switch to Team" : "Get Team"}</span>
                   </button>
-                  <div className="upgrade-tier-footnote upgrade-tier-centered">
-                    No commitment · Cancel anytime
-                  </div>
                   {error && <div className="auth-error">{error}</div>}
                 </div>
 
-                <div className="upgrade-tier-list-head">Everything in Free, and:</div>
+                <div className="upgrade-tier-list-head">
+                  {plus ? "Everything in Plus, and:" : "Everything in Free, and:"}
+                </div>
                 <ul className="upgrade-features">
-                  {TEAM_BENEFITS.map((benefit) => (
+                  {(plus ? TEAM_BENEFITS.filter((b) => b !== "Standalone file sync") : TEAM_BENEFITS).map((benefit) => (
                     <li key={benefit} className="has-icon">
                       <FeatureIcon text={benefit} />
                       {benefit}
@@ -511,6 +617,35 @@ export function UpgradeDialog({
           </>
         )}
 
+        {phase === "switch" && (
+          <div className="upgrade-waiting">
+            <div className="subhead">Switch to Team?</div>
+            <div className="muted">
+              {switchToTeamCopy({
+                seats: switchSeats,
+                perSeat: team?.prices.find((p) => p.interval === switchInterval)?.perSeat ?? null,
+                currency,
+                interval: switchInterval,
+              })}
+            </div>
+            {error && <div className="auth-error">{error}</div>}
+            <div className="upgrade-waiting-actions">
+              <button
+                className="primary sm"
+                disabled={busy}
+                aria-busy={busy}
+                onClick={() => void switchToTeam()}
+              >
+                {busy && <span className="btn-spinner" aria-hidden="true" />}
+                <span>Switch to Team</span>
+              </button>
+              <button className="ghost-pill sm" disabled={busy} onClick={backToPlans}>
+                Back
+              </button>
+            </div>
+          </div>
+        )}
+
         {phase === "waiting" && (
           <div className="upgrade-waiting">
             <span className="btn-spinner accent" aria-hidden="true" />
@@ -563,11 +698,15 @@ export function UpgradeDialog({
             <div className="upgrade-success-mark" aria-hidden="true">
               <CheckIcon size={22} />
             </div>
-            <div className="subhead">{teamMode ? "You're on Team" : "You're on Pro"}</div>
+            <div className="subhead">
+              {!teamMode ? "You're on Pro" : bought === "plus" ? "You're on Plus" : "You're on Team"}
+            </div>
             <div className="muted">
-              {teamMode
-                ? "Your vaults now sync standalone files, and your seats are ready for your team."
-                : "This vault now has unlimited members and standalone file sync."}
+              {!teamMode
+                ? "This vault now has unlimited members and standalone file sync."
+                : bought === "plus"
+                  ? "Your vaults now sync standalone files, with more room for notes and attachments."
+                  : "Your vaults now sync standalone files, and your seats are ready for your team."}
             </div>
             <button className="primary sm" onClick={onClose}>
               Done
@@ -618,20 +757,22 @@ function FeatureIcon({ text }: { text: string }) {
   );
 }
 
-function TierIcon({ kind }: { kind: "free" | "team" }) {
-  // The settings menus' own icons: Account Settings → Profile for Free,
-  // Vault Settings → People and access for Team.
-  return kind === "free" ? (
-    <MenuIcon>
-      <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-      <circle cx="12" cy="7" r="4" />
-    </MenuIcon>
-  ) : (
-    <MenuIcon>
-      <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-      <circle cx="9" cy="7" r="4" />
-      <path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
-    </MenuIcon>
+/** Fixed seeds: the same three characters on every computer. */
+const TIER_FACES = ["baalda-plan-ana", "baalda-plan-ben", "baalda-plan-cleo"] as const;
+
+/**
+ * The faces at the top of each plan card (the app's
+ * own people instead of line icons): Free and Plus two people, Team three and
+ * a plus (three or more). The same illustrated characters as every profile picture.
+ */
+function TierFaces({ count, plus = false }: { count: number; plus?: boolean }) {
+  return (
+    <span className="upgrade-tier-faces" aria-hidden="true">
+      {TIER_FACES.slice(0, count).map((seed, i) => (
+        <LazyAvatar key={seed} label={"ABC"[i]!} userId={seed} />
+      ))}
+      {plus && <span className="upgrade-tier-faces-plus">+</span>}
+    </span>
   );
 }
 

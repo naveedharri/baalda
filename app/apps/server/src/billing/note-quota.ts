@@ -9,11 +9,10 @@ export const FREE_NOTE_LIMIT = 20_000;
 /** Neutral, plan-aware refusal text; the code stays `note_limit_reached`. */
 export function noteLimitMessage(limit: number = FREE_NOTE_LIMIT): string {
   const base = `This vault has reached its sync limit of ${limit.toLocaleString("en-US")} notes.`;
-  // Team model: only Free vaults have a note limit, and the app shows it, so the
-  // message names it.
+  // Team model: Free counts notes per vault, Plus across the account, so the
+  // words fit both and name no count (a vault may already hold far more).
   return billingModel() === "team"
-    // No count: a vault may hold far more notes than the limit already.
-    ? "This vault has reached the Free plan's note limit. Upgrade to add more notes."
+    ? "Your plan's note limit has been reached. Upgrade to add more notes."
     : base;
 }
 /**
@@ -50,6 +49,7 @@ export async function withNoteQuota<T>(vaultId: string, fallback: DB, work: (db:
   const owned = !("release" in fallback);
   const db = owned ? await pool.connect() : fallback as pg.PoolClient;
   let locked = false;
+  let accountLock: string | null = null;
   try {
     await db.query("SELECT pg_advisory_lock(hashtextextended($1, 0))", [`note-quota:${vaultId}`]); locked = true;
     const { rows } = await db.query<{ organization_id: string; free_note_baseline: number | null }>(
@@ -60,7 +60,25 @@ export async function withNoteQuota<T>(vaultId: string, fallback: DB, work: (db:
     if (teamModel()) {
       // Team model: `limits.notesPerVault` (Free = the hidden ABUSE_MAX_NOTES
       // ceiling, Team/self-host = none). Same lock, same error code.
-      const planLimit = rows[0] ? (await resolveAccountPlan(db, { orgId: rows[0].organization_id })).limits.notesPerVault : null;
+      const plan = rows[0] ? await resolveAccountPlan(db, { orgId: rows[0].organization_id }) : null;
+      const accountCap = plan?.limits.accountNotes ?? null;
+      if (rows[0] && accountCap !== null) {
+        // Plus: one count across every vault of the account, under an account
+        // lock (always taken after the vault's, so two vaults never deadlock).
+        accountLock = `note-quota-account:${plan!.accountId ?? rows[0].organization_id}`;
+        await db.query("SELECT pg_advisory_lock(hashtextextended($1, 0))", [accountLock]);
+        const total = await db.query<{ count: number }>(
+          `WITH orgs AS (
+             SELECT organization_id FROM billing_account_orgs
+              WHERE billing_account_id = (SELECT billing_account_id FROM billing_account_orgs WHERE organization_id = $1)
+             UNION SELECT $1::text)
+           SELECT count(*)::int AS count FROM notes n JOIN vaults v ON v.id = n.vault_id
+            WHERE v.organization_id IN (SELECT organization_id FROM orgs) AND n.deleted_at IS NULL`,
+          [rows[0].organization_id],
+        );
+        return await work(db, Math.max(0, accountCap - Number(total.rows[0]?.count ?? 0)), accountCap);
+      }
+      const planLimit = plan ? plan.limits.notesPerVault : null;
       const limit = effectiveNoteLimit(planLimit, rows[0]?.free_note_baseline);
       if (limit === null) return await work(db, null, FREE_NOTE_LIMIT);
       cap = limit;
@@ -68,7 +86,10 @@ export async function withNoteQuota<T>(vaultId: string, fallback: DB, work: (db:
     const count = await db.query<{ count: number }>("SELECT count(*)::int AS count FROM notes WHERE vault_id = $1 AND deleted_at IS NULL", [vaultId]);
     return await work(db, Math.max(0, cap - Number(count.rows[0]?.count ?? 0)), cap);
   } finally {
-    try { if (locked) await db.query("SELECT pg_advisory_unlock(hashtextextended($1, 0))", [`note-quota:${vaultId}`]); }
+    try {
+      if (accountLock) await db.query("SELECT pg_advisory_unlock(hashtextextended($1, 0))", [accountLock]);
+      if (locked) await db.query("SELECT pg_advisory_unlock(hashtextextended($1, 0))", [`note-quota:${vaultId}`]);
+    }
     catch (e) { if (owned) db.release(true); throw e; }
     if (owned) db.release();
   }

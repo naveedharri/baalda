@@ -257,10 +257,14 @@ html[data-theme="dark"] .sq-chip svg { color: var(--accent); }
 .gsp-title { font-weight: 600; color: var(--text-primary); }
 .gsp-count { flex: 1; color: var(--text-tertiary, var(--text-secondary)); font-size: var(--fs-xs); }
 .gsp-icon { width: 28px; height: 28px; }
+/* It sits on the white page, so it needs a firm edge, a deeper shadow and a
+   tinted head to read as its own card. */
+html:not([data-theme="dark"]) .gsp { border-color: color-mix(in srgb, var(--accent) 22%, var(--border)); box-shadow: 0 18px 48px rgba(28, 20, 60, 0.20), 0 4px 12px rgba(28, 20, 60, 0.10); }
+html:not([data-theme="dark"]) .gsp-head { background: var(--rd-fill, color-mix(in srgb, var(--accent) 8%, transparent)); border-bottom-color: color-mix(in srgb, var(--accent) 16%, var(--border)); }
 .gsp-icon:hover { background: var(--bg-hover); color: var(--text-primary); }
 .gsp-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-3) var(--sp-4) var(--sp-4); }
 .gsp .gsp-step { gap: 10px; }
-.gsp-meter { height: 4px; border-radius: 999px; background: var(--bg-hover, rgba(0, 0, 0, 0.06)); overflow: hidden; }
+.gsp-meter { height: 6px; border-radius: 999px; background: var(--rd-fill, color-mix(in srgb, var(--accent) 14%, transparent)); overflow: hidden; }
 .gsp-meter > i { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width .5s cubic-bezier(.22, 1, .36, 1); }
 .gsp-steps { list-style: none; margin: var(--sp-2) 0 0; padding: 0; }
 .gsp-step { display: flex; align-items: flex-start; gap: var(--sp-3); padding: var(--sp-3) 0; border-bottom: 1px solid var(--border); }

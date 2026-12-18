@@ -1052,6 +1052,8 @@ export interface BillingConfig {
   free?: {
     people: number;
     syncedVaults: number;
+    /** Agent accounts on Free (absent on older servers). */
+    agents?: number;
     notesPerVault?: number;
     storageMbPerVault?: number;
     /** Hours "Not now" hides the full-vault card (absent on older servers). */
@@ -1062,6 +1064,18 @@ export interface BillingConfig {
     currency: string;
     /** `perSeat` in minor units (cents). */
     prices: { interval: "month" | "year"; perSeat: number }[];
+  };
+  /** The Plus plan (one price for the account), only when the server offers
+   *  it. Every limit counts across the whole account; null = no limit. */
+  plus?: {
+    currency: string;
+    /** `amount` in minor units (cents) for the whole account. */
+    prices: { interval: "month" | "year"; amount: number }[];
+    people: number;
+    syncedVaults: number | null;
+    storageMb: number;
+    notes: number | null;
+    agents: number;
   };
   /** Old servers (`model` absent or `vault`). */
   plans?: BillingPlan[];
@@ -1084,7 +1098,7 @@ export interface LegacyCharge {
 export interface MyBillingAccount {
   id: string;
   status: BillingStatus;
-  plan: "free" | "team";
+  plan: "free" | "plus" | "team";
   interval: "month" | "year" | null;
   currentPeriodEnd: string | null;
   cancelAtPeriodEnd: boolean;
@@ -1127,7 +1141,17 @@ export interface MyBillingAccount {
   /** Vaults with pending invitations that hold seats; counts sum to
    *  `seats.reserved`. Absent on older servers. */
   invitedByVault?: { orgId: string; name: string; count: number }[];
-  limits: { people: number | null; vaults: number | null; fileSync: boolean; notesPerVault?: number | null; storageBytes?: number | null };
+  limits: {
+    people: number | null;
+    vaults: number | null;
+    fileSync: boolean;
+    notesPerVault?: number | null;
+    storageBytes?: number | null;
+    /** Plus: attachment bytes and notes across the whole account; null = none. */
+    accountStorageBytes?: number | null;
+    accountNotes?: number | null;
+    agents?: number | null;
+  };
   lapsed: boolean;
   canManage: boolean;
   complimentaryUntil: string | null;
@@ -1189,7 +1213,7 @@ export interface OrgBilling {
   /** Team model only (`BILLING_MODEL=team`): the plan of the billing account
    *  this vault is attached to, and that account's id. Absent on servers still
    *  on the per-vault model, where `plan` is the whole answer. */
-  accountPlan?: "free" | "team";
+  accountPlan?: "free" | "plus" | "team";
   accountId?: string | null;
 }
 
@@ -1215,7 +1239,7 @@ export interface MyBillingVault {
   /** Team model only (`BILLING_MODEL=team`): the plan of the billing account
    *  this vault is attached to, and that account's id. Absent on servers still
    *  on the per-vault model, where `plan` is the whole answer. */
-  accountPlan?: "free" | "team";
+  accountPlan?: "free" | "plus" | "team";
   accountId?: string | null;
 }
 
@@ -1992,6 +2016,21 @@ export class ApiClient {
   /** The two optional sign-up questions (`PUT /api/me/signup-answers`): the first answer stays. */
   async saveSignupAnswers(body: { heard: string | null; heardOther?: string | null; forWhom: string | null; skipped: boolean }): Promise<void> {
     await this.request("PUT", "/api/me/signup-answers", { body });
+  }
+
+  /** Was this account shown the first-vault onboarding? null when the server can't say (an older one). */
+  async getOnboardingSeen(): Promise<boolean | null> {
+    try {
+      const { data } = await this.request<{ seen?: unknown }>("GET", "/api/me/onboarding");
+      return typeof data?.seen === "boolean" ? data.seen : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Remember on the account that the first-vault onboarding was shown. */
+  async markOnboardingSeen(): Promise<void> {
+    await this.request("PUT", "/api/me/onboarding");
   }
 
   /** A Google- or Microsoft-only account adds a Baalda password (`POST /api/me/password`). */
@@ -3290,6 +3329,8 @@ export class ApiClient {
       model: data.model ?? "vault",
       free: data.free,
       team: data.team,
+      // Plus, only when the server offers it (absent on older servers).
+      ...(data.plus ? { plus: data.plus } : {}),
       plans: data.plans,
       freeLimits: data.freeLimits,
     };
@@ -3396,10 +3437,12 @@ export class ApiClient {
     return data;
   }
 
-  /** Start a hosted Team checkout for the caller's account. */
+  /** Start a hosted checkout for the caller's account: Team (with seats) or,
+   *  with `plan: "plus"`, Plus (one price, no seats). */
   async teamCheckout(input: {
-    seats: number;
+    seats?: number;
     interval: "month" | "year";
+    plan?: "plus" | "team";
     successUrl?: string;
   }): Promise<{ url: string; checkoutId?: string }> {
     const { data } = await this.request<{ url: string; checkoutId?: string }>(
@@ -3420,6 +3463,15 @@ export class ApiClient {
       "/api/billing/account/reconcile",
       { body: { checkoutId } },
     );
+    return data;
+  }
+
+  /** Plus → Team: the same subscription moves to Team at once; only the
+   *  difference for the time left is charged. Answers the account. */
+  async switchToTeam(input: { seats?: number } = {}): Promise<MyBillingAccount> {
+    const { data } = await this.request<MyBillingAccount>("POST", "/api/billing/account/switch-to-team", {
+      body: input,
+    });
     return data;
   }
 

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { AI_CONNECT } from "../lib/gettingStarted";
 import { syncManager } from "../lib/sync/docSession";
 import { createPortal } from "react-dom";
 import type { McpToolInfo, McpTokenRow } from "../lib/api";
@@ -370,6 +371,8 @@ export function NewMcpTokenDialog({
       const { token, ...row } = minted;
       setCreated({ name: minted.name, token, copyable: minted.copyable });
       onCreated(row);
+      // Getting started ticks "Connect your AI": a token is what an AI app uses.
+      window.dispatchEvent(new Event(AI_CONNECT));
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       setError(message);

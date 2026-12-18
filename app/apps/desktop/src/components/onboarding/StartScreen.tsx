@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence } from "motion/react";
-import { useStore } from "../../store";
+import { rememberOnboardingSeen, useStore } from "../../store";
 import { copyText } from "../../lib/clipboard";
 import { toast } from "../../lib/toast";
 import type { VaultEpoch } from "../../lib/ipc";
@@ -74,7 +74,11 @@ export function StartScreen() {
           key="start"
           initial={ctx.initial}
           fromEmpty={ctx.fromEmpty}
-          onDone={() => useStore.getState().setStartChoice(false)}
+          onDone={() => {
+            // Gone through (a way chosen or the pop-up closed): never shown again.
+            rememberOnboardingSeen();
+            useStore.getState().setStartChoice(false);
+          }}
         />
       )}
     </AnimatePresence>
@@ -153,6 +157,27 @@ function StartModal({ initial, fromEmpty, onDone }: { initial: StartStep; fromEm
     setError(null);
     setScreen(to);
   };
+
+  // Closing the pop-up of a just-created vault is a choice too: it gets the
+  // starter notes, never an empty vault with nothing to show. Not once an AI
+  // was given the prompt (it is building the vault), and not when opened from
+  // the empty vault's own cards, which stay there to pick from.
+  const startersOnClose = !fromEmpty && !armed;
+  async function dismiss() {
+    if (busy) return;
+    if (startersOnClose) {
+      setBusy(true);
+      try {
+        await applyStart(writeStarterNotes);
+      } catch (e) {
+        // Something is in the vault already (an AI, sync): just close.
+        console.warn("[start] no starter notes on close", e);
+      } finally {
+        setBusy(false);
+      }
+    }
+    onDone();
+  }
   // Opened from an empty vault, its first screen has nothing behind it.
   const canBack = !(fromEmpty && screen === first);
 
@@ -178,9 +203,9 @@ function StartModal({ initial, fromEmpty, onDone }: { initial: StartStep; fromEm
       total={2}
       back={canBack ? { label: "Back", run: () => (screen === "choose" ? void leave() : goTo("choose")) } : null}
       next={nextFor[screen]}
-      onClose={onDone}
-      closeLabel="Close and open my vault"
-      onEscape={() => !busy && onDone()}
+      onClose={() => void dismiss()}
+      closeLabel={startersOnClose ? "Close and add starter notes" : "Close and open my vault"}
+      onEscape={() => void dismiss()}
       busy={busy}
       pane={
         <>

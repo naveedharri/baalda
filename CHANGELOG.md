@@ -8,6 +8,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
+- **A Plus plan**, between Free and Team, for one or two people who need more room: one price for the account,
+  unlimited synced vaults, more notes and attachments, and standalone file sync. Moving from Plus to Team happens
+  at once, paying only the difference. The Upgrade window shows all three plans, with Team marked as the most popular.
 - **A notice when a vault is full on Free.** A card at the bottom of the sidebar says when a vault on Free
   is almost full or full, and a note that stays on this computer because the vault is full says so at its top,
   with a way to upgrade. Notes already in the vault keep syncing. A vault that was in use before the limit came
