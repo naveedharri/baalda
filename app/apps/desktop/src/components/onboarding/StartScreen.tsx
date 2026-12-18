@@ -320,7 +320,7 @@ function TemplatePicker({
             className={`st-tpl${on ? " is-on" : ""}`}
             onClick={() => onPick(t)}
             disabled={disabled}
-            title={t.blurb}
+            title={t.folders.map((f) => f.name).join(" · ")}
           >
             {ic && (
               <span className="st-tpl-icon" style={{ background: ic.bg, color: ic.fg }}>
@@ -330,7 +330,6 @@ function TemplatePicker({
             <span className="st-tpl-words">
               <b>{t.title}</b>
               <span className="st-tpl-blurb">{t.blurb}</span>
-              <span>{t.folders.map((f) => f.name).join(" · ")}</span>
             </span>
             <span className="st-tpl-mark" aria-hidden="true">
               {on && <CheckMark size={11} />}

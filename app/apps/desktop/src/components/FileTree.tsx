@@ -14,6 +14,7 @@ import {
 } from "react";
 import { StatusMoment } from "./StatusMoment";
 import { NOT_CREATOR_MESSAGE, canDeleteItem } from "../lib/sync/deletePolicy";
+import { dropFolderOfRow } from "../lib/treeDrop";
 import {
   Tree,
   type NodeApi,
@@ -158,12 +159,12 @@ function basename(path: string): string {
   return path.split("/").pop() ?? path;
 }
 
-/** Resolve a client (CSS px) point to the vault-relative dir under it, using the
- *  `data-tree-dir` attribute each tree row carries. Falls back to the vault root. */
-function dirAtClientPoint(x: number, y: number): string {
+/** The folder an outside drop at this client (CSS px) point goes into: the
+ *  folder row under it, else the vault root ("") — see `lib/treeDrop.ts`. */
+function folderAtClientPoint(x: number, y: number): string {
   const el = document.elementFromPoint(x, y);
   const row = el?.closest("[data-tree-dir]") as HTMLElement | null;
-  return row?.dataset.treeDir ?? "";
+  return dropFolderOfRow(row?.dataset.treeDir, row?.dataset.treePath);
 }
 
 /**
@@ -975,11 +976,16 @@ export function FileTree() {
         // or been zoomed since the last one.
         if (p.type === "enter") await measurePhysicalPerCss();
         if (p.type === "enter" || p.type === "over") {
-          setDropActive(insideTree(p.position.x, p.position.y) !== null);
+          const at = insideTree(p.position.x, p.position.y);
+          setDropActive(at !== null);
+          // Light the folder it would land in, as a drag inside the tree does.
+          setDropInto(at ? folderAtClientPoint(at.x, at.y) || null : null);
         } else if (p.type === "leave") {
           setDropActive(false);
+          setDropInto(null);
         } else if (p.type === "drop") {
           setDropActive(false);
+          setDropInto(null);
           if (!p.paths?.length) return;
           const pt = insideTree(p.position.x, p.position.y);
           // Dropped onto the open note (outside the tree, an editable editor is
@@ -1010,10 +1016,10 @@ export function FileTree() {
             }
             return;
           }
-          // Otherwise it's an import: into the folder under the pointer (a
-          // sidebar drop) or the vault root (dropped on the main area with no
-          // note open). Same import the menu uses — files or whole folders.
-          const dest = pt ? dirAtClientPoint(pt.x, pt.y) : "";
+          // Otherwise it's an import: into the folder row under the pointer,
+          // else the vault root (over a note, empty space, or the main area
+          // with no note open). Same import the menu uses — files or whole folders.
+          const dest = pt ? folderAtClientPoint(pt.x, pt.y) : "";
           // Read fresh: this listener is registered once, so the render's own
           // view of locks and the root latch would be the first frame's.
           const refused = createBlockReasonFor(useStore.getState(), dest);

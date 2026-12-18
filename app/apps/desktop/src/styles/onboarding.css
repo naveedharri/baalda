@@ -289,21 +289,16 @@ html[data-theme="dark"] .gsp-tile { background: color-mix(in srgb, var(--tile-in
 .gsp-link { border: 0; padding: 0; background: none; color: var(--text-secondary); font: inherit; text-decoration: underline; cursor: pointer; }
 .gsp-link:hover { color: var(--text-primary); }
 
-/* A livelier card (2026-12-19): the head is the brand's violet with a soft
-   light in its corner, a finished step becomes a round badge in its own
+/* A livelier card (2026-12-19): the head is the brand's solid violet, a finished step becomes a round badge in its own
    colour that pops in and draws its tick, its words get a coloured strike, and
    the step to do next sits on a tinted card. */
-html .gsp-head {
-  position: relative; overflow: hidden; border-bottom: 0; color: #fff;
-  background:
-    radial-gradient(90% 160% at 100% 0%, rgba(255, 255, 255, 0.28) 0%, transparent 55%),
-    radial-gradient(70% 120% at 0% 100%, rgba(186, 160, 255, 0.55) 0%, transparent 60%),
-    linear-gradient(118deg, #5d3fe6 0%, #7c5cff 52%, #a68bff 100%);
+html .gsp > .gsp-head, html:not([data-theme="dark"]) .gsp > .gsp-head {
+  border-bottom: 0; color: #fff; background: var(--accent, #7c5cff);
 }
-html .gsp-title { color: #fff; letter-spacing: -0.01em; }
-html .gsp-count { color: rgba(255, 255, 255, 0.78); font-weight: 500; }
-html .gsp-head .gsp-icon { color: rgba(255, 255, 255, 0.9); }
-html .gsp-head .gsp-icon:hover { background: rgba(255, 255, 255, 0.18); color: #fff; }
+html .gsp > .gsp-head .gsp-title { color: #fff; letter-spacing: -0.01em; }
+html .gsp > .gsp-head .gsp-count { color: rgba(255, 255, 255, 0.8); font-weight: 500; }
+html .gsp > .gsp-head .gsp-icon { color: rgba(255, 255, 255, 0.9); }
+html .gsp > .gsp-head .gsp-icon:hover { background: rgba(255, 255, 255, 0.18); color: #fff; }
 html:not([data-theme="dark"]) .gsp { border-color: color-mix(in srgb, var(--accent) 30%, var(--border)); }
 .gsp-meter { height: 8px; }
 .gsp-meter > i {
