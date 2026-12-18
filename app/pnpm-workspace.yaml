@@ -35,3 +35,6 @@ overrides:
   # Mammoth's CLI uses the v1 compatibility API retained in argparse 2.
   # argparse 1 pulls in unpatched sprintf-js (GHSA-hp3w-g68c-fv3c).
   "mammoth>argparse": "2.0.1"
+  # Babel (through @vitejs/plugin-react) still asks for semver 6; 6.3.2 fixes
+  # its range-parsing ReDoS (GHSA-rfgr-cjwv-66j6).
+  "semver@>=6.0.0 <6.3.2": "^6.3.2"
