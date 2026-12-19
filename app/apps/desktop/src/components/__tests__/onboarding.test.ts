@@ -34,7 +34,7 @@ vi.mock("../../store", async (orig) => ({ ...((await orig()) as Record<string, u
 import { ASK_START_AGAIN_MS, EditorEmpty } from "../EditorPlaceholders";
 import { GettingStarted, startGettingStarted } from "../onboarding/GettingStarted";
 import { EXAMPLE_PROMPTS, openStart, StartScreen } from "../onboarding/StartScreen";
-import { forgetGettingStarted, markMadeHere, markStartDone, readGettingStarted, startDone, updateGettingStarted } from "../../lib/gettingStarted";
+import { forgetGettingStarted, markMadeHere, markStartDone, readGettingStarted, setStartGuidesOff, startDone, updateGettingStarted } from "../../lib/gettingStarted";
 import { VAULT_TEMPLATES } from "../../lib/vault/templates";
 import { createVaultWithStart, useStore } from "../../store";
 
@@ -756,4 +756,39 @@ it("Back out of a new vault before copying takes the template out and the empty 
   await settle();
   expect(disk.files).toEqual([]);
   expect(deleteLocalVault).toHaveBeenCalledWith("/a");
+});
+
+it("start help switched off: no ways to start in an empty vault, and the list and its top bar button hide until it is back on", async () => {
+  setStartGuidesOff(true);
+  await render(EditorEmpty);
+  await settle();
+  expect(all(".ob-empty-card")).toHaveLength(0);
+  await act(async () => root.unmount());
+  root = createRoot(host);
+
+  setStartGuidesOff(false);
+  set({ titles: notes(3) });
+  startGettingStarted();
+  await render(GettingStarted);
+  expect($(".gs-pill")).not.toBeNull();
+  await act(async () => setStartGuidesOff(true));
+  expect($(".gs-pill")).toBeNull();
+  // Kept, only hidden: back on, it is there again.
+  await act(async () => setStartGuidesOff(false));
+  expect($(".gs-pill")).not.toBeNull();
+});
+
+it("start help switched off: a new vault that never chose a way is not asked again", async () => {
+  vi.useFakeTimers();
+  try {
+    setStartGuidesOff(true);
+    set({ vault: vault("/a#off") });
+    markMadeHere("/a#off");
+    await render(StartScreen);
+    await act(async () => root.render(createElement("div", null, createElement(EditorEmpty), createElement(StartScreen))));
+    await act(async () => { vi.advanceTimersByTime(ASK_START_AGAIN_MS * 3); });
+    expect(useStore.getState().startChoice).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
 });
