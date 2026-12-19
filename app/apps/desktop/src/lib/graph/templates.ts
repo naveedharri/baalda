@@ -67,8 +67,18 @@ const SUBFOLDER_GAP = 1.5;
 export const CORE_LABEL = "Most linked";
 /** Where Radial's slices start, as a share of the radius. */
 const RADIAL_INNER = 0.2;
-/** Curve segments per link in these shapes. */
-export const CURVE_SEGMENTS = 8;
+/** Most straight pieces a link's curve is drawn with. Eight showed their
+ *  corners on long links; this many read as one smooth curve. */
+export const CURVE_SEGMENTS = 24;
+
+/** Pieces per curve for a graph with this many links: very large graphs use
+ *  fewer, since the links are short on screen there and every piece is
+ *  rewritten each frame while Orbit turns. */
+export function curveSegmentsFor(links: number): number {
+  if (links > 20000) return 10;
+  if (links > 6000) return 16;
+  return CURVE_SEGMENTS;
+}
 
 /** Top-level folder of a note; the same name the colour legend uses. */
 function sectionOf(folder: string): string {
@@ -471,7 +481,7 @@ export function curvePull(shape: TemplateShape, sameFolder: boolean): number {
   return sameFolder ? 0.82 : 0.15;
 }
 
-/** Write one link as CURVE_SEGMENTS straight pieces bent toward the origin. */
+/** Write one link as `segments` straight pieces bent toward the origin. */
 export function writeCurve(
   ax: number,
   ay: number,
@@ -480,13 +490,14 @@ export function writeCurve(
   pull: number,
   out: Float32Array,
   at: number,
+  segments = CURVE_SEGMENTS,
 ): number {
   const qx = ((ax + bx) / 2) * pull;
   const qy = ((ay + by) / 2) * pull;
   let px = ax;
   let py = ay;
-  for (let s = 1; s <= CURVE_SEGMENTS; s++) {
-    const t = s / CURVE_SEGMENTS;
+  for (let s = 1; s <= segments; s++) {
+    const t = s / segments;
     const u = 1 - t;
     const x = u * u * ax + 2 * u * t * qx + t * t * bx;
     const y = u * u * ay + 2 * u * t * qy + t * t * by;

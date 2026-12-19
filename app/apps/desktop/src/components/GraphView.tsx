@@ -44,6 +44,7 @@ import {
 } from "../lib/graph/globe";
 import {
   CURVE_SEGMENTS,
+  curveSegmentsFor,
   curvePull,
   isTemplate,
   templateLayout,
@@ -2031,7 +2032,8 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       // the sim nodes forceLink resolved in place.
       const edges = S.visEdges;
       const curved = isTemplate(view) ? view : null;
-      const per = curved ? CURVE_SEGMENTS * 4 : 4;
+      const segs = curveSegmentsFor(edges.length);
+      const per = curved ? segs * 4 : 4;
       const ringCount = view === "orbit" && S.template ? S.template.rings.length : 0;
       const room = edges.length * per + ringCount * RING_SEGMENTS * 4;
       if (edgePositions.length < room) {
@@ -2072,7 +2074,7 @@ export function GraphView({ onClose }: { onClose: () => void }) {
           const a = tpl.index.get(src);
           const b = tpl.index.get(tgt);
           const same = a !== undefined && b !== undefined && tpl.group[a] === tpl.group[b];
-          w = writeCurve(src.gx!, src.gy!, tgt.gx!, tgt.gy!, curvePull(curved, same), edgePositions, w);
+          w = writeCurve(src.gx!, src.gy!, tgt.gx!, tgt.gy!, curvePull(curved, same), edgePositions, w, segs);
           tint(src.rgb!, tgt.rgb!, w);
           continue;
         }
