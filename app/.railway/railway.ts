@@ -65,6 +65,11 @@ const SERVER_ENV = [
   "OPENAI_API_KEY",
   "REDIS_URL",
   "PG_POOL_MAX",
+  // Per-connection Postgres sort/hash memory (a size such as 16MB).
+  "PG_WORK_MEM",
+  // MCP tool calls per token: sustained per minute and burst.
+  "MCP_RATE_LIMIT_PER_MIN",
+  "MCP_RATE_LIMIT_BURST",
   "MAX_NOTE_MB",
   "MAX_BLOB_BYTES",
   "MAX_INFLIGHT_UPLOAD_BYTES",
