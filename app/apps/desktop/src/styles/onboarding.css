@@ -255,6 +255,7 @@ html[data-theme="dark"] .sq-chip svg { color: var(--accent); }
 .gsp { position: fixed; right: 16px; bottom: 16px; width: min(348px, calc(100vw - 24px)); max-height: calc(100vh - 80px); z-index: 150; display: flex; flex-direction: column; overflow: hidden; background: var(--bg-surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-lg); color: var(--text-primary); font-size: var(--fs-sm); outline: none; }
 .gsp-head { flex: none; display: flex; align-items: center; gap: var(--sp-1); min-height: 48px; padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4); border-bottom: 1px solid var(--border); }
 .gsp-title { font-weight: 600; color: var(--text-primary); }
+.gsp-note { margin: var(--sp-3) 0 0; font-size: var(--fs-sm); line-height: 1.45; color: var(--text-secondary); }
 .gsp-count { flex: 1; color: var(--text-tertiary, var(--text-secondary)); font-size: var(--fs-xs); }
 .gsp-icon { width: 28px; height: 28px; }
 /* It sits on the white page, so it needs a firm edge, a deeper shadow and a

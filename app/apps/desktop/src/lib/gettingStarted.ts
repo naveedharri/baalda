@@ -15,6 +15,9 @@ export type GettingStartedState = {
   done: Partial<Record<StepId, boolean>>;
   /** The pop-up is shut; the pill in the top bar stays. */
   folded?: boolean;
+  /** Offered in a local vault someone already used before the list existed
+   *  (never synced, notes in it), not one a start path just made. */
+  kind?: "existing";
 };
 
 const key = (vaultPath: string) => `baalda.gettingStarted:${vaultPath}`;
@@ -53,6 +56,26 @@ export function updateGettingStarted(
 ): void {
   const now = readGettingStarted(vaultPath);
   if (now) writeGettingStarted(vaultPath, { ...now, ...change(now) });
+}
+
+const EXISTING_OFF = "baalda.gettingStarted.existingOff";
+
+/** "Hide for good" in one of the lists offered to an existing local vault: no
+ *  other such vault on this computer offers one again. */
+export function existingListsOff(): boolean {
+  try {
+    return localStorage.getItem(EXISTING_OFF) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function turnOffExistingLists(): void {
+  try {
+    localStorage.setItem(EXISTING_OFF, "1");
+  } catch {
+    /* blocked storage: each vault's own list still stays hidden */
+  }
 }
 
 /** The vault was deleted: a new one in the same folder starts its own list. */

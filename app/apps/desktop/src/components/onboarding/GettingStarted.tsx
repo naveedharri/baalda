@@ -2,13 +2,17 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { requestTurnOnSyncAfterAuth, useStore } from "../../store";
+import { readKnownVaults, requestTurnOnSyncAfterAuth, useStore } from "../../store";
+import * as ipc from "../../lib/ipc";
+import { vaultIsEmpty } from "../../lib/vault/seed";
 import { authManager } from "../../lib/auth/authManager";
 import {
   AI_CONNECT,
+  existingListsOff,
   GETTING_STARTED_CHANGED,
   INVITED,
   readGettingStarted,
+  turnOffExistingLists,
   updateGettingStarted,
   writeGettingStarted,
   type StepId,
@@ -31,6 +35,48 @@ export function startGettingStarted(opts: { ai?: boolean } = {}): void {
   });
 }
 
+/** How long a local vault is on screen before its list is offered: the app has
+ *  settled (sync state, the tree), and the list arrives in front of the person. */
+export const EXISTING_OFFER_DELAY_MS = 5000;
+
+/**
+ * The list for someone who used Baalda before it existed: a vault on this
+ * computer only, with notes in it, never synced, by a person with no vault on
+ * Baalda at all (anyone with one, alone or with a team, has had sync and knows
+ * the way). Its first step is already done; sync is the next one. Offered once
+ * per vault; "Hide for good" there stops it in every other such vault.
+ */
+export async function offerExistingVaultList(path: string): Promise<boolean> {
+  const st = useStore.getState();
+  const v = st.vault;
+  if (!v || v.path !== path || readGettingStarted(path) || existingListsOff()) return false;
+  if (st.openFolderIsSynced !== false || st.syncEnabled || st.turningOnSync || st.startChoice) return false;
+  if (st.authStatus !== "signed-in" && st.authStatus !== "signed-out") return false;
+  if (!st.tree || vaultIsEmpty(st.tree)) return false;
+  // Never synced: a folder made local only still names the vault it left, and
+  // an unreadable config says nothing, so it waits for the next launch.
+  const config = await ipc.getVaultConfig(v.epoch).catch(() => undefined);
+  if (config === undefined) return false;
+  if (config && /"(organizationId|serverVaultId|unsyncedFrom)"/.test(config)) return false;
+  if (st.authStatus === "signed-in") {
+    const vaults = await authManager.api.listOrganizations().catch(() => null);
+    if (vaults === null || vaults.length > 0) return false;
+  } else if (readKnownVaults().length > 0) return false;
+  const now = useStore.getState();
+  if (now.vault?.path !== path || readGettingStarted(path) || existingListsOff()) return false;
+  if (now.syncEnabled || now.turningOnSync || now.startChoice || now.openFolderIsSynced !== false) return false;
+  writeGettingStarted(path, {
+    open: true,
+    kind: "existing",
+    baseNotes: now.titles.length,
+    needsSync: true,
+    ai: false,
+    // Their notes are there already.
+    done: { write: true },
+  });
+  return true;
+}
+
 type Step = { id: StepId; title: string; text: string; action: string; tone: string; icon: ReactNode };
 const I = { width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true } as const;
 
@@ -46,7 +92,7 @@ const STEPS: Step[] = [
   {
     id: "sync",
     title: "Turn on sync",
-    text: "Back it up and keep it the same on every device.",
+    text: "Back it up and keep it the same on every computer.",
     action: "Turn on sync",
     tone: "green",
     icon: <svg {...I}><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16" /><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8" /><path d="M21 3v5h-5M3 21v-5h5" /></svg>,
@@ -77,6 +123,16 @@ const STEPS: Step[] = [
  */
 export function GettingStarted() {
   const vaultPath = useStore((s) => s.vault?.path ?? null);
+  // A vault used before the list existed: offered once things have settled.
+  const local = useStore((s) => s.openFolderIsSynced === false && !s.syncEnabled && !s.turningOnSync && !s.startChoice);
+  const hasItems = useStore((s) => !!s.tree && !vaultIsEmpty(s.tree));
+  const auth = useStore((s) => s.authStatus);
+  useEffect(() => {
+    if (!vaultPath || !local || !hasItems || auth === "unknown") return;
+    if (readGettingStarted(vaultPath) || existingListsOff()) return;
+    const t = setTimeout(() => void offerExistingVaultList(vaultPath), EXISTING_OFFER_DELAY_MS);
+    return () => clearTimeout(t);
+  }, [vaultPath, local, hasItems, auth]);
   return vaultPath ? <StepsList key={vaultPath} vaultPath={vaultPath} /> : null;
 }
 
@@ -175,7 +231,11 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
   const isDone = (id: StepId) => saved.done[id] === true;
   const count = steps.filter((s) => isDone(s.id)).length;
   const allDone = count === steps.length;
-  const hide = () => updateGettingStarted(vaultPath, () => ({ open: false }));
+  const existing = saved.kind === "existing";
+  const hide = () => {
+    if (existing) turnOffExistingLists();
+    updateGettingStarted(vaultPath, () => ({ open: false }));
+  };
   const fold = () => updateGettingStarted(vaultPath, (now) => ({ folded: now.folded !== true }));
   const act = (id: StepId) => {
     const st = useStore.getState();
@@ -209,10 +269,10 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
         className={`gs-pill${sheetOpen ? " active" : ""}`}
         onClick={fold}
         aria-expanded={sheetOpen}
-        title="Getting started"
+        title={existing ? "Next steps" : "Getting started"}
       >
         <span className="gs-pill-ring" style={{ ["--p" as string]: `${pct}%` }} aria-hidden="true" />
-        <span>Get started</span>
+        <span>{existing ? "Next steps" : "Get started"}</span>
         <span className="gs-pill-count">
           {count}/{steps.length}
         </span>
@@ -224,14 +284,14 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
               key="gsp"
               className="gsp"
               style={{ transformOrigin: "bottom right" }}
-              aria-label="Getting started"
+              aria-label={existing ? "Next steps" : "Getting started"}
               initial={reduce ? false : { y: 8, scale: 0.97, opacity: 0 }}
               animate={{ y: 0, scale: 1, opacity: 1, transition: { duration: 0.2, ease } }}
               exit={reduce ? { opacity: 0 } : { y: 8, scale: 0.97, opacity: 0, transition: { duration: 0.14, ease } }}
               onKeyDown={(e) => { if (e.key === "Escape") fold(); }}
             >
               <div className="gsp-head">
-                <span className="gsp-title">{allDone ? "You’re all set" : "Getting started"}</span>
+                <span className="gsp-title">{allDone ? "You’re all set" : existing ? "Get more from Baalda" : "Getting started"}</span>
                 <span className="gsp-count">
                   {count} of {steps.length}
                 </span>
@@ -245,6 +305,9 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
                 <div className="gsp-meter" aria-hidden="true">
                   <i style={{ width: `${pct}%` }} />
                 </div>
+                {existing && needsSync && !isDone("sync") && (
+                  <p className="gsp-note">Right now your notes are only on this computer.</p>
+                )}
                 <ol className="gsp-steps">
                   {steps.map((st) => {
                     const d = isDone(st.id);
