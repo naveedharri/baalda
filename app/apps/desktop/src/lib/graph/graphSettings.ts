@@ -76,7 +76,7 @@ export const DEFAULT_SETTINGS: GraphSettings = {
   edgeThickness: 2.7,
   labelScale: 0.4,
   colorMode: "folder",
-  shape: "globe",
+  shape: "orbit",
   search: "",
   minDegree: 0,
   hideOrphans: true,
@@ -94,6 +94,10 @@ export const SETTING_RANGES = {
   minDegree: { min: 0, max: 20, step: 1 },
 } as const;
 
+// v10: Orbit is the default shape again. A v9 blob took Globe without anyone
+// picking it, so it takes Orbit once and keeps everything else; a v8 blob (Orbit
+// was already the default then) keeps its shape too, since that one was picked
+// or was Orbit anyway.
 // v9: Globe became the default shape. A saved blob holds a shape even when its
 // owner never picked one (every change saves the whole blob), so a v8 blob takes
 // the new default once and keeps everything else; from then on the shape they
@@ -105,10 +109,11 @@ export const SETTING_RANGES = {
  *  small vault, or a graph without WebGL, falls back to. */
 export const PICKABLE_SHAPES: readonly GraphShape[] = ["orbit", "globe", "radial", "ring"];
 
-export const SETTINGS_STORAGE_KEY = "context.graph.settings.v9";
+export const SETTINGS_STORAGE_KEY = "context.graph.settings.v10";
 /** Older keys, newest first, and what each must not carry over. */
 const PREVIOUS_STORAGE_KEYS: { key: string; drop: readonly (keyof GraphSettings)[] }[] = [
-  { key: "context.graph.settings.v8", drop: ["shape"] },
+  { key: "context.graph.settings.v9", drop: ["shape"] },
+  { key: "context.graph.settings.v8", drop: [] },
   { key: "context.graph.settings.v7", drop: ["charge", "linkDistance", "linkStrength", "gravity", "shape"] },
   { key: "context.graph.settings.v6", drop: ["charge", "linkDistance", "linkStrength", "gravity", "shape"] },
 ];

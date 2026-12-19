@@ -22,22 +22,33 @@ describe("graph settings", () => {
     (globalThis as { localStorage?: Storage }).localStorage = original;
   });
 
-  it("opens on Globe by default", () => {
-    expect(DEFAULT_SETTINGS.shape).toBe("globe");
-    expect(loadSettings().shape).toBe("globe");
+  it("opens on Orbit by default", () => {
+    expect(DEFAULT_SETTINGS.shape).toBe("orbit");
+    expect(loadSettings().shape).toBe("orbit");
   });
 
   it("opens on the shape someone picked, every time after", () => {
-    saveSettings({ ...DEFAULT_SETTINGS, shape: "orbit" });
-    expect(loadSettings().shape).toBe("orbit");
+    saveSettings({ ...DEFAULT_SETTINGS, shape: "globe" });
+    expect(loadSettings().shape).toBe("globe");
     saveSettings({ ...loadSettings(), shape: "ring" });
     expect(loadSettings().shape).toBe("ring");
   });
 
-  it("moves v8 settings to Globe once, keeping everything else", () => {
+  it("moves v9 settings (Globe given to everyone) to Orbit once, keeping everything else", () => {
+    localStorage.setItem(
+      "context.graph.settings.v9",
+      JSON.stringify({ ...DEFAULT_SETTINGS, shape: "globe", labelScale: 0.9, charge: -120 }),
+    );
+    const loaded = loadSettings();
+    expect(loaded.shape).toBe("orbit");
+    expect(loaded.labelScale).toBe(0.9);
+    expect(loaded.charge).toBe(-120);
+  });
+
+  it("keeps the shape someone picked under v8, when Orbit was already the default", () => {
     localStorage.setItem(
       "context.graph.settings.v8",
-      JSON.stringify({ ...DEFAULT_SETTINGS, shape: "orbit", labelScale: 0.9, charge: -120 }),
+      JSON.stringify({ ...DEFAULT_SETTINGS, shape: "globe", labelScale: 0.9, charge: -120 }),
     );
     const loaded = loadSettings();
     expect(loaded.shape).toBe("globe");
@@ -45,7 +56,15 @@ describe("graph settings", () => {
     expect(loaded.charge).toBe(-120);
   });
 
-  it("moves older settings to Globe once, keeping the looks but not the old forces", () => {
+  it("reads the newest older settings first", () => {
+    localStorage.setItem("context.graph.settings.v8", JSON.stringify({ ...DEFAULT_SETTINGS, shape: "ring", labelScale: 0.3 }));
+    localStorage.setItem("context.graph.settings.v9", JSON.stringify({ ...DEFAULT_SETTINGS, shape: "globe", labelScale: 0.7 }));
+    const loaded = loadSettings();
+    expect(loaded.labelScale).toBe(0.7);
+    expect(loaded.shape).toBe("orbit");
+  });
+
+  it("moves older settings to Orbit once, keeping the looks but not the old forces", () => {
     for (const version of ["v6", "v7"]) {
       localStorage.clear();
       localStorage.setItem(
@@ -53,7 +72,7 @@ describe("graph settings", () => {
         JSON.stringify({ ...DEFAULT_SETTINGS, shape: "ring", labelScale: 0.9, charge: -1500, linkDistance: 400 }),
       );
       const loaded = loadSettings();
-      expect(loaded.shape).toBe("globe");
+      expect(loaded.shape).toBe("orbit");
       expect(loaded.labelScale).toBe(0.9);
       expect(loaded.charge).toBe(DEFAULT_SETTINGS.charge);
       expect(loaded.linkDistance).toBe(DEFAULT_SETTINGS.linkDistance);
