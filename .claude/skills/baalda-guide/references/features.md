@@ -28,7 +28,8 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   Codex, Cursor or the Claude desktop app, and it builds the vault with you; its last step shows
   how to come back to the vault each day and gives prompts to copy and try), **From a template**
   (8 ready-made setups) or **With starter notes**. A small **Get started** list in the top bar then
-  walks through a first note, sync, connecting an AI and inviting someone. Every new vault you make
+  walks through a first note (already ticked when the starter notes, a template or the AI wrote
+  some), sync, connecting an AI and inviting someone. Every new vault you make
   gets its own list (sync, inviting and AI are set up per vault), not vaults you join or open.
   Someone who used Baalda before this list existed, and has only vaults on their own computer that
   never synced, gets the same list as **Next steps** (their first step already ticked, sync next).

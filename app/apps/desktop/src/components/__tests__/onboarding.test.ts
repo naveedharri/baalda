@@ -62,6 +62,18 @@ const all = (sel: string) => [...document.querySelectorAll<HTMLElement>(sel)];
 const click = (el: HTMLElement | null | undefined) => act(async () => el?.click());
 const done = (path: string) => readGettingStarted(path)?.done;
 
+it("notes written for them (starter notes, a template, an AI) tick the first step from the start; an empty vault's list does not", () => {
+  set({ titles: notes(20) });
+  startGettingStarted();
+  expect(done("/a")).toEqual({ write: true });
+  set({ vault: vault("/ai"), titles: [] });
+  startGettingStarted({ ai: true });
+  expect(done("/ai")).toEqual({ write: true, ai: true });
+  set({ vault: vault("/blank"), titles: [] });
+  startGettingStarted();
+  expect(done("/blank")).toEqual({});
+});
+
 it("a step done in one vault is not ticked in the next", async () => {
   set({ titles: notes(5) });
   startGettingStarted();

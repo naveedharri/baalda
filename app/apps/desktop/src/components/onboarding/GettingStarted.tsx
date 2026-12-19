@@ -26,19 +26,25 @@ export function startGettingStarted(opts: { ai?: boolean } = {}): void {
   const st = useStore.getState();
   const v = st.vault;
   if (!v || readGettingStarted(v.path)) return;
+  // Notes already written for them (starter notes, a template, an AI) count
+  // as the first note (decided 2026-12-19).
+  const hasNotes = st.titles.length > 0 || opts.ai === true;
   writeGettingStarted(v.path, {
     open: true,
     baseNotes: st.titles.length,
     needsSync: !st.syncEnabled && !st.turningOnSync && st.openFolderIsSynced !== true,
     ai: opts.ai === true,
-    // An AI built this vault, so it is already connected.
-    done: opts.ai === true ? { ai: true } : {},
+    done: {
+      ...(hasNotes ? { write: true } : {}),
+      // An AI built this vault, so it is already connected.
+      ...(opts.ai === true ? { ai: true } : {}),
+    },
   });
 }
 
 /** How long a new vault's notes stay unchanged before its list starts: the
  *  starter notes (or a template, or a teammate's sync) have all landed, so they
- *  are counted as already there and never tick "Write your first note". */
+ *  are counted as already there (and as the first note). */
 export const NEW_VAULT_LIST_DELAY_MS = 2000;
 
 /**

@@ -235,8 +235,7 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
   function dismiss() {
     if (busy) return;
     const here = useStore.getState().vault?.epoch === openedEpoch.current;
-    // A new vault closed into, or one an AI builds: it has started. An AI's
-    // list keeps its notes from ticking "Write your first note".
+    // A new vault closed into, or one an AI builds: it has started.
     if (here && (build.reached || !fromEmpty)) {
       if (path) markStartDone(path);
       startGettingStarted(build.reached ? { ai: true } : undefined);

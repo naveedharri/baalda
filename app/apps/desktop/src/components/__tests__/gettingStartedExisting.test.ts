@@ -243,11 +243,12 @@ it("a vault this app just made gets the new-vault list, never the old-vault one,
   await act(async () => { vi.advanceTimersByTime(EXISTING_OFFER_DELAY_MS + 1000); });
   vi.useRealTimers();
   await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
-  expect(list("/root/Second")).toMatchObject({ open: true, baseNotes: 20, needsSync: true, ai: false, done: {} });
+  // Its starter notes count as the first note.
+  expect(list("/root/Second")).toMatchObject({ open: true, baseNotes: 20, needsSync: true, ai: false, done: { write: true } });
   expect(list("/root/Second")?.kind).toBeUndefined();
   expect(await offerExistingVaultList("/root/Second")).toBe(false);
   expect(document.querySelector(".gs-pill")?.textContent).toContain("Get started");
-  expect(document.querySelector(".gs-pill-count")?.textContent).toBe("0/4");
+  expect(document.querySelector(".gs-pill-count")?.textContent).toBe("1/4");
   // A folder that was there before (opened, not made) still gets the old-vault one.
   set({ vault: vault("/old"), openFolderIsSynced: false });
   expect(await offerExistingVaultList("/old")).toBe(true);
@@ -354,7 +355,7 @@ it("in a vault on this computer only, another vault's token or connector never t
 it("right after opening another folder, the last vault's sync, people and AI never tick steps here", async () => {
   const me = { id: "me" };
   // Vault B (this computer only) has a list waiting on sync.
-  set({ vault: vault("/b"), authStatus: "signed-in", syncEnabled: false, openFolderIsSynced: false });
+  set({ vault: vault("/b"), authStatus: "signed-in", syncEnabled: false, openFolderIsSynced: false, titles: [] });
   startGettingStarted();
   expect(list("/b")?.needsSync).toBe(true);
   // Vault A syncs, has a teammate and an invite out, and an AI connected.

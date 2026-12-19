@@ -340,6 +340,25 @@ html[data-theme="dark"] .gsp-step.is-next .gsp-tile { background: color-mix(in s
 }
 /* With the right panel open the pop-up moves left of it, so it never covers
    Activity or Versions. */
+/* Smaller all round (2026-12-19): it sat too large over the page. */
+.gsp { width: min(304px, calc(100vw - 24px)); border-radius: 12px; font-size: 12.5px; }
+.gsp-head { min-height: 40px; padding: 6px 6px 6px 14px; }
+.gsp-title { font-size: 13px; }
+.gsp-count { font-size: 11.5px; }
+.gsp-icon { width: 24px; height: 24px; }
+.gsp-body { padding: 10px 14px 12px; }
+.gsp-meter { height: 6px; }
+.gsp-step { gap: 10px; padding: 9px 0; }
+.gsp-step.is-next { padding: 9px 8px; border-radius: 10px; }
+.gsp-tile { width: 24px; height: 24px; border-radius: 7px; }
+.gsp-tile svg { width: 13px; height: 13px; }
+.gsp-words { padding-top: 2px; gap: 1px; }
+.gsp-words b { font-size: 12.5px; }
+.gsp-text { font-size: 11.5px; line-height: 1.4; }
+.gsp-go { margin-top: 6px; }
+html .gsp button.gsp-go { height: auto; min-height: 0; padding: 4px 11px; font-size: 12px; line-height: 16px; }
+.gsp-note, .gsp-foot { font-size: 11.5px; }
+.gsp-foot { margin-top: 10px; }
 html:has(.version-panel) .gsp { right: calc(min(320px, 85vw) + 16px); }
 html:has(.version-panel.right-panel) .gsp { right: calc(min(420px, 92vw) + 16px); }
 /* "Other": a box for their own words, under the answers, in the chips' look. */
