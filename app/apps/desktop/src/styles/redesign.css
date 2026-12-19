@@ -2065,8 +2065,7 @@ html:not(.rd-off) .installed-agent-row {
   border-radius: 10px; padding: 10px 12px; border: 0 !important; margin: 0;
 }
 html:not(.rd-off) .mcp-conn + .mcp-conn,
-html:not(.rd-off) .checkpoint-row + .checkpoint-row,
-html:not(.rd-off) .status-options .menu-item + .menu-item { box-shadow: 0 -1px 0 rgba(var(--rd-ink), 0.06); }
+html:not(.rd-off) .checkpoint-row + .checkpoint-row { box-shadow: 0 -1px 0 rgba(var(--rd-ink), 0.06); }
 html:not(.rd-off) .checkpoint-row:hover,
 html:not(.rd-off) .mcp-conn:hover,
 html:not(.rd-off) .status-options .menu-item:hover { background: var(--bg-app); }
