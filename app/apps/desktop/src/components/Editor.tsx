@@ -36,6 +36,8 @@ import { viewerFor } from "../lib/formats";
 import { relativeAgo } from "./Identity";
 import { EditorEmpty, EditorSkeleton } from "./EditorPlaceholders";
 import { FaceSvg } from "./Avatar";
+import { appCommentFaces } from "./commentFaces";
+import { setCommentFaces } from "../lib/editor/comments";
 import { agoFromIso, lastEditedTooltip } from "./versionFormat";
 import { noteContentReady, shouldShowNoteSkeleton } from "../lib/editor/noteLoading";
 import { registerLiveView } from "./liveEditorViews";
@@ -437,6 +439,8 @@ function NoteLimitChip() {
 }
 
 export function Editor() {
+  // Faces before the names in comments (#391): a teammate's picture, an AI tool's logo.
+  useEffect(() => setCommentFaces(appCommentFaces), []);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
 

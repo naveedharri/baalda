@@ -315,7 +315,7 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
 - **Local agents** (Claude Code, Codex, any script): nothing to configure. They edit the `.md`
   files; Baalda notices and syncs. A human typing and an AI rewriting the same note merge.
   **Comments**: anyone (and any AI) can leave a comment in a note: Cmd/Ctrl+Shift+M or /Comment
-  writes `%%Name: text%%`, shown as a lavender bubble with the name. A reply is another comment right
+  writes `%%Name: text%%`, shown as a yellow note with the name and that person's picture (or the AI tool's logo, for Claude, Codex, Cursor, Gemini or Grok). A reply is another comment right
   after it. Comments are part of the note's text (they sync, and anyone who can open the note sees them),
   same syntax as Obsidian comments; public links leave them out.
   While someone is signed in to a synced vault, Baalda keeps `.context/whoami.md` in the vault

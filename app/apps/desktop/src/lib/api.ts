@@ -17,7 +17,7 @@ import type {
 } from "./skills/types";
 import { parseVaultAppearanceSettings, type VaultAppearanceSettings } from "./appearanceSettings";
 import type { SeedResultFields } from "./sync/seedRegister";
-import { rememberAgent, rememberAvatarImage } from "./avatarIdentity";
+import { rememberAgent, rememberAvatarImage, rememberMemberNames } from "./avatarIdentity";
 import { parseHealth, type ServerHealth } from "./serverFeatures";
 import { CLIENT_OUTDATED_CODE, CLIENT_VERSION, CLIENT_VERSION_PARAM } from "./clientVersion";
 import { APP_CHANNEL, APP_SCHEME } from "./deepLinkScheme";
@@ -4611,6 +4611,7 @@ export class ApiClient {
       rememberAvatarImage(m.userId, m.image ?? null);
       rememberAgent(m.userId, !!m.agent);
     }
+    rememberMemberNames(orgId, members);
     return {
       members,
       invitations: data.invitations ?? [],

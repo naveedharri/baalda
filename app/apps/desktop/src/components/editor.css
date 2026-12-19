@@ -712,3 +712,13 @@
     animation: none;
   }
 }
+
+/* A comment's AI tool face (#391): marks drawn in black turn white in dark mode. */
+html[data-theme="dark"] .cm-comment-face.is-mono img {
+  filter: invert(1);
+}
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) .cm-comment-face.is-mono img {
+    filter: invert(1);
+  }
+}
