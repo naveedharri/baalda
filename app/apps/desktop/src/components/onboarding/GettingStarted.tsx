@@ -28,7 +28,7 @@ export function startGettingStarted(opts: { ai?: boolean } = {}): void {
   if (!v || readGettingStarted(v.path)) return;
   // Notes already written for them (starter notes, a template, an AI) count
   // as the first note (decided 2026-12-19).
-  const hasNotes = st.titles.length > 0 || opts.ai === true;
+  const hasNotes = st.titles.length > 0 || (st.tree !== null && !vaultIsEmpty(st.tree)) || opts.ai === true;
   writeGettingStarted(v.path, {
     open: true,
     baseNotes: st.titles.length,

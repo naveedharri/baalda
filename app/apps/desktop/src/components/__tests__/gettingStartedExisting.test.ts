@@ -355,7 +355,7 @@ it("in a vault on this computer only, another vault's token or connector never t
 it("right after opening another folder, the last vault's sync, people and AI never tick steps here", async () => {
   const me = { id: "me" };
   // Vault B (this computer only) has a list waiting on sync.
-  set({ vault: vault("/b"), authStatus: "signed-in", syncEnabled: false, openFolderIsSynced: false, titles: [] });
+  set({ vault: vault("/b"), authStatus: "signed-in", syncEnabled: false, openFolderIsSynced: false, titles: [], tree: { name: "", path: "", kind: "folder", children: [] } });
   startGettingStarted();
   expect(list("/b")?.needsSync).toBe(true);
   // Vault A syncs, has a teammate and an invite out, and an AI connected.

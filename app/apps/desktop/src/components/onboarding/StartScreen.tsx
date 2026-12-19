@@ -8,7 +8,7 @@ import { toast } from "../../lib/toast";
 import type { TreeNode, VaultEpoch } from "../../lib/ipc";
 import { vaultIsEmpty, writeStarterNotes } from "../../lib/vault/seed";
 import { useAiSetupUrl } from "../../lib/aiSetupUrl";
-import { setupPrompt, VAULT_TEMPLATES, writeTemplate, type VaultTemplate } from "../../lib/vault/templates";
+import { personalizePrompt, setupPrompt, VAULT_TEMPLATES, writeTemplate, type VaultTemplate } from "../../lib/vault/templates";
 import { startGettingStarted } from "./GettingStarted";
 import { markStartDone } from "../../lib/gettingStarted";
 import { StepCard, StepHead } from "./StepCard";
@@ -37,14 +37,18 @@ const treeShape = (tree: TreeNode | null | undefined): string => {
 
 /** Run a start choice against the open vault, then open the note it returns.
  *  `key` names the choice, so a retry after a part-way failure can finish it. */
-export async function applyStart(write: (epoch: VaultEpoch | undefined) => Promise<string | null>, key = "starters"): Promise<void> {
+export async function applyStart(
+  write: (epoch: VaultEpoch | undefined) => Promise<string | null>,
+  key = "starters",
+  opts: { stay?: boolean } = {},
+): Promise<string | null> {
   const vault = useStore.getState().vault;
-  if (!vault) return;
+  if (!vault) return null;
   // Templates and starter notes are for an empty vault. An AI, sync or another
   // app may have written here since the pop-up opened: never write over that.
   await useStore.getState().refreshTree();
   const now = useStore.getState();
-  if (now.vault?.epoch !== vault.epoch) return;
+  if (now.vault?.epoch !== vault.epoch) return null;
   const ours = leftover && leftover.epoch === vault.epoch && leftover.key === key && leftover.shape === treeShape(now.tree);
   if (now.tree && !vaultIsEmpty(now.tree) && !ours) {
     throw new Error("This vault already has something in it, so nothing was added.");
@@ -65,9 +69,12 @@ export async function applyStart(write: (epoch: VaultEpoch | undefined) => Promi
   markStartDone(vault.path);
   await now.refreshTree();
   await now.refreshTitles();
+  // A template's pop-up stays for its last step (a prompt to make it theirs).
+  if (opts.stay) return notePath;
   now.setStartChoice(false);
   await now.openNoteByPath(notePath);
   startGettingStarted();
+  return notePath;
 }
 
 async function noteLeftover(epoch: VaultEpoch, key: string): Promise<void> {
@@ -144,8 +151,10 @@ export function StartScreen() {
 
 // Step 1 picks a way: an AI app on this computer, a template or starter notes.
 // Step 2 is that way's own screen; starter notes need none.
-type Screen = "choose" | "template" | "copy";
-const ORDER: Record<Screen, number> = { choose: 0, template: 1, copy: 1 };
+// A template has a third: a prompt to make it theirs with an AI, which nothing
+// waits for.
+type Screen = "choose" | "template" | "personalize" | "copy";
+const ORDER: Record<Screen, number> = { choose: 0, template: 1, personalize: 2, copy: 1 };
 
 function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: StartStep; fromEmpty: boolean; again?: boolean; onDone: () => void }) {
   const first: Screen = initial === "ai" ? "copy" : initial === "template" ? "template" : "choose";
@@ -181,12 +190,20 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
     setArmed(true);
   };
 
-  async function start(write: Parameters<typeof applyStart>[0], key?: string) {
+  // The template written, and the note to open once they are done here.
+  const [builtNote, setBuiltNote] = useState<string | null>(null);
+  const [tplCopied, setTplCopied] = useState(false);
+  async function start(write: Parameters<typeof applyStart>[0], key?: string, stay = false) {
     if (useStore.getState().vault?.epoch !== openedEpoch.current) return useStore.getState().setStartChoice(false);
     setBusy(true);
     setError(null);
     try {
-      await applyStart(write, key);
+      const note = await applyStart(write, key, { stay });
+      if (stay && note) {
+        setBuiltNote(note);
+        goTo("personalize");
+        return;
+      }
       onDone();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -242,6 +259,13 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
     }
     onDone();
   }
+  async function openTemplateVault() {
+    const here = useStore.getState().vault?.epoch === openedEpoch.current;
+    onDone();
+    if (!here) return;
+    if (builtNote) await useStore.getState().openNoteByPath(builtNote);
+    startGettingStarted();
+  }
   // Opened from an empty vault, its first screen has nothing behind it.
   const canBack = !(fromEmpty && screen === first);
 
@@ -253,8 +277,10 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
       label: busy ? "Adding…" : "Use this template",
       off: !picked,
       busy,
-      run: () => picked && void start((epoch) => writeTemplate(picked, name, epoch), `template:${picked.title}`),
+      run: () => picked && void start((epoch) => writeTemplate(picked, name, epoch), `template:${picked.title}`, true),
     },
+    // Copying is up to them: the vault is ready either way.
+    personalize: { label: "Open my vault", run: () => void openTemplateVault() },
     // Once the AI has started writing, the last step is ticked and Continue is the only way on.
     copy: {
       label: "Continue",
@@ -273,9 +299,10 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
       instant={!fromEmpty}
       paneKey={screen}
       dir={dir}
-      step={screen === "choose" ? 1 : 2}
-      total={2}
-      back={canBack && !(screen === "copy" && build.reached) ? { label: "Back", run: () => (screen === "choose" ? void leave() : goTo("choose")) } : null}
+      step={ORDER[screen] + 1}
+      total={screen === "template" || screen === "personalize" ? 3 : 2}
+      // The template is written by then: nothing to go back to.
+      back={canBack && screen !== "personalize" && !(screen === "copy" && build.reached) ? { label: "Back", run: () => (screen === "choose" ? void leave() : goTo("choose")) } : null}
       next={nextFor[screen]}
       onClose={closable ? dismiss : undefined}
       closeLabel={fromEmpty ? "Close" : "Close and open my vault"}
@@ -329,13 +356,33 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
             </>
           )}
 
+          {screen === "personalize" && (
+            <>
+              <StepHead
+                id="st-title"
+                title="Make it yours with your AI"
+                sub={`Your ${picked?.title ?? "template"} vault is ready. Copy this prompt into an AI app on this computer and it fills the vault in for your work.`}
+              />
+              <PromptField
+                prompt={personalizePrompt(path, picked?.title ?? "", guideUrl)}
+                copied={tplCopied}
+                onCopied={() => setTplCopied(true)}
+              />
+              <ol className="st-help-steps st-tpl-help">
+                <li>Start a new chat in the <b>Claude</b> app (<b>Cowork</b> or <b>Code</b>), <b>Codex</b> or <b>Cursor</b>, and paste it.</li>
+                <li>Answer a few questions. Your notes change here as it writes.</li>
+              </ol>
+              <p className="st-help-note">You can skip this and do it any time. Open your vault to start.</p>
+            </>
+          )}
+
           {screen === "copy" && (
             <>
-              <StepHead id="st-title" title="Set up with your AI" sub="Copy this prompt into an AI app on this computer." />
-              <PromptField prompt={setupPrompt(path, guideUrl)} copied={copied} onCopied={onCopied} />
+              <StepHead id="st-title" title="Set up with your AI" sub="Your AI asks about your work, then builds the vault for you." />
               <AiSteps
                 copied={copied}
                 build={build}
+                prompt={<PromptField prompt={setupPrompt(path, guideUrl)} copied={copied} onCopied={onCopied} />}
                 paste={
                   <>
                     Paste it into your AI app
@@ -530,8 +577,7 @@ const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform
 const STEP_HELP: Record<string, ReactNode> = {
   copy: (
     <>
-      <p>A prompt is a short message you give your AI. This one tells it where your new vault is on this computer, and how to set it up for you.</p>
-      <p>It was copied when this screen opened. If you have copied something else since, press <b>Copy again</b>.</p>
+      <p>Press <b>Copy</b>, then paste it into your AI app in the next step.</p>
     </>
   ),
   paste: (
@@ -586,7 +632,7 @@ function ExamplePrompt({ prompt, onCopied }: { prompt: string; onCopied: () => v
 
 /** Three numbered steps, each ticked only when it has really happened. Each
  *  opens to say how; the last one says how to use the vault from then on. */
-function AiSteps({ copied, build, paste }: { copied: boolean; build: Build; paste: ReactNode }) {
+function AiSteps({ copied, build, paste, prompt }: { copied: boolean; build: Build; paste: ReactNode; prompt: ReactNode }) {
   const [tried, setTried] = useState(false);
   const notesSoFar = `${build.notes} ${build.notes === 1 ? "note" : "notes"} so far`;
   const steps: { key: string; label: ReactNode; state: "done" | "now" | "todo"; sub?: string }[] = [
@@ -612,6 +658,12 @@ function AiSteps({ copied, build, paste }: { copied: boolean; build: Build; past
   // The step to do now starts open; a step the person opened stays theirs.
   const current = steps.find((x) => x.state === "now")?.key ?? (build.reached ? "use" : "copy");
   const [chosen, setChosen] = useState<string | null | undefined>(undefined);
+  // When the step to do moves on, it opens, whatever was opened or shut before.
+  const [chosenFor, setChosenFor] = useState(current);
+  if (chosenFor !== current) {
+    setChosenFor(current);
+    setChosen(undefined);
+  }
   const open = chosen === undefined ? current : chosen;
   return (
     <ol className="st-progress st-guide" aria-live="polite">
@@ -642,7 +694,16 @@ function AiSteps({ copied, build, paste }: { copied: boolean; build: Build; past
             </button>
             {isOpen && (
               <div className="st-guide-help" id={`st-help-${x.key}`}>
-                {x.key === "use" ? <DailyHelp onCopied={() => setTried(true)} /> : STEP_HELP[x.key]}
+                {x.key === "use" ? (
+                  <DailyHelp onCopied={() => setTried(true)} />
+                ) : x.key === "copy" ? (
+                  <>
+                    {prompt}
+                    {STEP_HELP.copy}
+                  </>
+                ) : (
+                  STEP_HELP[x.key]
+                )}
               </div>
             )}
           </li>

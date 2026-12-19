@@ -818,3 +818,12 @@ export async function writeTemplate(
 export function setupPrompt(folderPath: string, guideUrl = "https://baalda.com/setup.md"): string {
   return `Read ${guideUrl} and set up my Baalda vault in "${folderPath}".`;
 }
+
+/**
+ * The prompt after a template is written: the same guide, told which template
+ * the vault starts from, so it keeps those folders and only asks what it needs
+ * to fill them in for this person.
+ */
+export function personalizePrompt(folderPath: string, templateTitle: string, guideUrl = "https://baalda.com/setup.md"): string {
+  return `Read ${guideUrl} and personalize my Baalda vault in "${folderPath}". It starts from the "${templateTitle}" template.`;
+}

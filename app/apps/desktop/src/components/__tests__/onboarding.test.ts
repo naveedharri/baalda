@@ -177,8 +177,26 @@ it("a template is picked first, one at a time, then used", async () => {
   await click(next());
   await settle();
   expect(disk.files).toContain(`${VAULT_TEMPLATES[1].folders[0].name}/AGENTS.md`);
+  // Step 3 of 3: a prompt to make it theirs, naming the template. Nothing waits
+  // on it, and the template is written, so there is no going back.
+  expect(useStore.getState().startChoice).toBe(true);
+  expect($(".st-count")?.textContent).toBe("Step 3 of 3");
+  expect($(".st-field span")?.textContent).toContain(`personalize my Baalda vault in "/a"`);
+  expect($(".st-field span")?.textContent).toContain(`"${VAULT_TEMPLATES[1].title}" template`);
+  expect(all("button").find((b) => b.textContent?.includes("Back"))).toBeUndefined();
+  expect(next()?.disabled).toBe(false);
+  expect(next()?.textContent).toContain("Open my vault");
+  expect(useStore.getState().openNoteByPath).not.toHaveBeenCalled();
+  await click(next());
+  await settle();
   expect(useStore.getState().openNoteByPath).toHaveBeenCalledWith("Welcome.md");
   expect(useStore.getState().startChoice).toBe(false);
+  expect(readGettingStarted("/a")).toMatchObject({ open: true, done: { write: true } });
+});
+
+it("the template's step count reads 2 of 3 while picking", async () => {
+  await openTemplates();
+  expect($(".st-count")?.textContent).toBe("Step 2 of 3");
 });
 
 it("never writes over what an AI put in the vault meanwhile", async () => {
@@ -217,6 +235,8 @@ for (const before of [null, "/old"]) {
     await click($(".st-next"));
     await settle();
     expect(disk.files.length).toBeGreaterThan(0);
+    await click($(".st-next"));
+    await settle();
     expect(useStore.getState().startChoice).toBe(false);
   });
 }
@@ -294,6 +314,8 @@ it("a template that failed part-way can be finished, writing only what is missin
   await settle();
   expect(disk.files.length).toBeGreaterThan(1);
   expect(new Set(disk.files).size).toBe(disk.files.length);
+  await click($(".st-next"));
+  await settle();
   expect(useStore.getState().startChoice).toBe(false);
 });
 
@@ -442,6 +464,36 @@ it("the steps are numbered 1 to 3 until done; once the AI writes, step 2 counts 
   await settle();
   expect(writeText).toHaveBeenLastCalledWith(EXAMPLE_PROMPTS[0]);
   expect(marks()).toEqual(["", "", ""]);
+});
+
+it("the prompt and its Copy button sit inside step 1, and the step to do always opens, even after one was shut", async () => {
+  Object.assign(navigator, { clipboard: { writeText: vi.fn(async () => {}) } });
+  await render(StartScreen);
+  await change({ startChoice: true });
+  await click(all(".st-way")[0]);
+  await settle();
+  const openLi = () => all(".st-guide > li.is-open");
+  // Step 1 is open with the prompt in it; nothing sits above the steps.
+  expect(openLi()).toHaveLength(1);
+  expect(openLi()[0].querySelector(".st-field .st-copy")).not.toBeNull();
+  expect(document.querySelector(".st-pane > .st-field")).toBeNull();
+  // Shut it by hand, then copy from step 1 opened again.
+  const heads = all(".st-guide-head");
+  await click(heads[0]);
+  expect(openLi()).toHaveLength(0);
+  await click(heads[0]);
+  await click($(".st-copy"));
+  await settle();
+  // Step 2 is now the one to do: it opens.
+  expect(openLi()).toHaveLength(1);
+  expect(openLi()[0].textContent).toMatch(/Paste it into your AI app/);
+  // Shut step 2; when the AI starts, step 3 opens anyway.
+  await click(all(".st-guide-head")[1]);
+  expect(openLi()).toHaveLength(0);
+  await change({ tree: { ...empty, children: [{ id: "AGENTS.md", name: "AGENTS.md", path: "AGENTS.md", isDir: false }] }, titles: notes(1) });
+  await settle();
+  expect(openLi()).toHaveLength(1);
+  expect(openLi()[0].textContent).toMatch(/Use it every day/);
 });
 
 it("Escape closes the pop-up opened from the empty vault's cards", async () => {

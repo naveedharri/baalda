@@ -80,6 +80,9 @@ html[data-theme="dark"] .st-progress li.is-done .st-progress-dot { background: #
 .st-progress-num { font-size: 11px; line-height: 1; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-tertiary); }
 .st-progress li:is(.is-now, .is-wait) .st-progress-num { color: var(--accent, #7c5cff); }
 /* Example prompts to try: the prompt field, smaller. */
+/* The prompt sits inside the step that copies it. */
+.st-guide-help > .st-field { margin: 4px 0 10px; }
+.st-tpl-help { margin-top: 18px; }
 .st-examples { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 .st-field.st-example { margin: 0; height: 46px; gap: 10px; padding: 0 6px 0 14px; border-radius: 12px; background: var(--rd-surface, #fff); }
 html[data-theme="dark"] .st-field.st-example { background: #262421; }
