@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// The "Getting started" list of a person's first vault, kept per vault on this
-// device. The list itself is components/onboarding/GettingStarted.
+// The "Getting started" list of every vault this app makes (and of local
+// vaults used before it existed), kept per vault on this computer. The list itself is components/onboarding/GettingStarted.
 
 export type StepId = "write" | "sync" | "ai" | "invite";
 
@@ -75,6 +75,27 @@ export function turnOffExistingLists(): void {
     localStorage.setItem(EXISTING_OFF, "1");
   } catch {
     /* blocked storage: each vault's own list still stays hidden */
+  }
+}
+
+const LISTS_OFF = "baalda.gettingStarted.off";
+
+/** "Hide for good" in any vault's list: that list goes, and no other vault on
+ *  this computer starts one again (new vaults included). Per computer, so it
+ *  holds for someone who never signs in. */
+export function listsOff(): boolean {
+  try {
+    return localStorage.getItem(LISTS_OFF) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function turnOffLists(): void {
+  try {
+    localStorage.setItem(LISTS_OFF, "1");
+  } catch {
+    /* blocked storage: the vault's own list still stays hidden */
   }
 }
 

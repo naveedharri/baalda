@@ -12,7 +12,9 @@ import {
   GETTING_STARTED_CHANGED,
   madeHere,
   INVITED,
+  listsOff,
   readGettingStarted,
+  turnOffLists,
   turnOffExistingLists,
   updateGettingStarted,
   writeGettingStarted,
@@ -25,7 +27,7 @@ import { Spinner } from "../Spinner";
 export function startGettingStarted(opts: { ai?: boolean } = {}): void {
   const st = useStore.getState();
   const v = st.vault;
-  if (!v || readGettingStarted(v.path)) return;
+  if (!v || readGettingStarted(v.path) || listsOff()) return;
   writeGettingStarted(v.path, {
     open: true,
     baseNotes: st.titles.length,
@@ -34,6 +36,26 @@ export function startGettingStarted(opts: { ai?: boolean } = {}): void {
     // An AI built this vault, so it is already connected.
     done: opts.ai === true ? { ai: true } : {},
   });
+}
+
+/** How long a new vault's notes stay unchanged before its list starts: the
+ *  starter notes (or a template, or a teammate's sync) have all landed, so they
+ *  are counted as already there and never tick "Write your first note". */
+export const NEW_VAULT_LIST_DELAY_MS = 2000;
+
+/**
+ * Every vault this app made (New vault) gets the list, not only someone's first:
+ * sync, invite and AI are set up per vault, so each new one starts from zero.
+ * The start pop-up starts its own; this covers the vaults that skip it (a
+ * second vault gets the starter notes straight away). Never once "Hide for
+ * good" was pressed in any vault, never in a vault someone joined or opened.
+ */
+export function offerNewVaultList(path: string): boolean {
+  const st = useStore.getState();
+  if (st.vault?.path !== path || readGettingStarted(path) || listsOff() || !madeHere(path)) return false;
+  if (st.startChoice || !st.tree || vaultIsEmpty(st.tree) || st.titles.length === 0) return false;
+  startGettingStarted();
+  return readGettingStarted(path) !== null;
 }
 
 /** How long a local vault is on screen before its list is offered: the app has
@@ -50,7 +72,7 @@ export const EXISTING_OFFER_DELAY_MS = 5000;
 export async function offerExistingVaultList(path: string): Promise<boolean> {
   const st = useStore.getState();
   const v = st.vault;
-  if (!v || v.path !== path || readGettingStarted(path) || existingListsOff() || madeHere(path)) return false;
+  if (!v || v.path !== path || readGettingStarted(path) || existingListsOff() || listsOff() || madeHere(path)) return false;
   if (st.openFolderIsSynced !== false || st.syncEnabled || st.turningOnSync || st.startChoice) return false;
   if (st.authStatus !== "signed-in" && st.authStatus !== "signed-out") return false;
   if (!st.tree || vaultIsEmpty(st.tree) || st.titles.length === 0) return false;
@@ -73,7 +95,7 @@ export async function offerExistingVaultList(path: string): Promise<boolean> {
     return false;
   }
   const now = useStore.getState();
-  if (now.vault?.path !== path || readGettingStarted(path) || existingListsOff()) return false;
+  if (now.vault?.path !== path || readGettingStarted(path) || existingListsOff() || listsOff()) return false;
   if (now.syncEnabled || now.turningOnSync || now.startChoice || now.openFolderIsSynced !== false) return false;
   writeGettingStarted(path, {
     open: true,
@@ -126,7 +148,7 @@ const STEPS: Step[] = [
 ];
 
 /**
- * Getting started: a pill in the top bar of a person's first vault, and the
+ * Getting started: a pill in the top bar of each vault this app made, and the
  * short list it opens at the bottom right. Write a note, turn on sync (left out
  * when it already syncs), connect AI, invite. Each step ticks itself when the
  * app sees it happen. Keyed by vault, so nothing carries over to the next one.
@@ -139,10 +161,20 @@ export function GettingStarted() {
   const auth = useStore((s) => s.authStatus);
   useEffect(() => {
     if (!vaultPath || !local || !hasItems || auth === "unknown") return;
-    if (readGettingStarted(vaultPath) || existingListsOff() || madeHere(vaultPath)) return;
+    if (readGettingStarted(vaultPath) || existingListsOff() || listsOff() || madeHere(vaultPath)) return;
     const t = setTimeout(() => void offerExistingVaultList(vaultPath), EXISTING_OFFER_DELAY_MS);
     return () => clearTimeout(t);
   }, [vaultPath, local, hasItems, auth]);
+  // A vault this app made: its list starts once its notes stop arriving (the
+  // timer starts over with each change to the count).
+  const startChoice = useStore((s) => s.startChoice);
+  const noteTotal = useStore((s) => s.titles.length);
+  useEffect(() => {
+    if (!vaultPath || !hasItems || startChoice) return;
+    if (!madeHere(vaultPath) || readGettingStarted(vaultPath) || listsOff()) return;
+    const t = setTimeout(() => void offerNewVaultList(vaultPath), NEW_VAULT_LIST_DELAY_MS);
+    return () => clearTimeout(t);
+  }, [vaultPath, hasItems, startChoice, noteTotal]);
   return vaultPath ? <StepsList key={vaultPath} vaultPath={vaultPath} /> : null;
 }
 
@@ -181,7 +213,9 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
   const noteCount = titles === firstTitles ? null : titles.length;
 
   // An AI is connected once the account has an MCP token (made in Vault
-  // settings, MCP, which also says so at once). An invite counts once it is sent.
+  // settings, MCP, which also says so at once) or an AI app signed in to this
+  // vault itself (a connector), seen when the window comes back to the front.
+  // An invite counts once it is sent.
   const [aiConnected, setAiConnected] = useState(false);
   const [invited, setInvited] = useState(false);
   useEffect(() => {
@@ -201,7 +235,8 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
     const check = () =>
       void authManager.api
         .listMcpConnections()
-        .then((r) => { if (live && r.tokens.length > 0) setAiConnected(true); })
+        // A token made, or an AI app that signed in itself (Claude's connector).
+        .then((r) => { if (live && (r.tokens.length > 0 || (r.connectors?.length ?? 0) > 0)) setAiConnected(true); })
         .catch(() => {});
     check();
     window.addEventListener("focus", check);
@@ -242,7 +277,9 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
   const count = steps.filter((s) => isDone(s.id)).length;
   const allDone = count === steps.length;
   const existing = saved.kind === "existing";
+  // For good: this list, and every vault's after it, on this computer.
   const hide = () => {
+    turnOffLists();
     if (existing) turnOffExistingLists();
     updateGettingStarted(vaultPath, () => ({ open: false }));
   };

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment jsdom
-// Getting started for someone who used Baalda before it existed: a local vault
-// with notes, never synced, by a person with no vault on Baalda at all.
+// Getting started for every vault this app makes, and for someone who used
+// Baalda before it existed: a local vault with notes, never synced, by a person
+// with no vault on Baalda at all. "Hide for good" ends both on this computer.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -11,6 +12,7 @@ const env = vi.hoisted(() => ({
   vaults: [] as unknown[] | Error,
   known: [] as unknown[],
   orgCalls: 0,
+  mcp: { tokens: [] as unknown[], connectors: [] as unknown[] },
 }));
 vi.mock("../../lib/ipc", async (orig) => ({
   ...((await orig()) as Record<string, unknown>),
@@ -34,7 +36,7 @@ vi.mock("../../lib/auth/authManager", async (orig) => {
               if (env.vaults instanceof Error) throw env.vaults;
               return env.vaults;
             },
-            listMcpConnections: async () => ({ tokens: [] }),
+            listMcpConnections: async () => env.mcp,
           };
         }
         return Reflect.get(t, k);
@@ -47,8 +49,8 @@ vi.mock("../../store", async (orig) => ({
   readKnownVaults: () => env.known,
 }));
 
-import { EXISTING_OFFER_DELAY_MS, GettingStarted, offerExistingVaultList, startGettingStarted } from "../onboarding/GettingStarted";
-import { existingListsOff, readGettingStarted, updateGettingStarted } from "../../lib/gettingStarted";
+import { EXISTING_OFFER_DELAY_MS, GettingStarted, NEW_VAULT_LIST_DELAY_MS, offerExistingVaultList, offerNewVaultList, startGettingStarted } from "../onboarding/GettingStarted";
+import { existingListsOff, listsOff, markMadeHere, readGettingStarted, updateGettingStarted } from "../../lib/gettingStarted";
 import { createVaultWithStart, ONBOARDING_SEEN_KEY, useStore } from "../../store";
 
 const real = useStore.getState();
@@ -62,7 +64,7 @@ let root: Root;
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   localStorage.clear();
-  Object.assign(env, { config: null, vaults: [], known: [], orgCalls: 0 });
+  Object.assign(env, { config: null, vaults: [], known: [], orgCalls: 0, mcp: { tokens: [], connectors: [] } });
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -165,22 +167,43 @@ it("never in an empty vault, while the start pop-up is up, or where a list alrea
   expect(list()?.kind).toBeUndefined();
 });
 
-it("Hide for good stops it in every other such vault; a new person's list doesn't", async () => {
+it("Hide for good in any list stops lists for good on this computer: new vaults and old local ones", async () => {
   set({ vault: vault("/new") });
   startGettingStarted();
   await act(async () => root.render(createElement(GettingStarted)));
-  (document.querySelector(".gsp-link") as HTMLElement).click();
-  expect(existingListsOff()).toBe(false);
+  await act(async () => (document.querySelector(".gsp-link") as HTMLElement).click());
+  expect(list("/new")?.open).toBe(false);
+  expect(listsOff()).toBe(true);
+  // An old local vault is not offered one any more…
+  await act(async () => set({ vault: vault("/old") }));
+  expect(await offerExistingVaultList("/old")).toBe(false);
+  // …nor a vault made later, nor a start path's own list.
+  markMadeHere("/later");
+  set({ vault: vault("/later") });
+  expect(offerNewVaultList("/later")).toBe(false);
+  startGettingStarted();
+  expect(list("/later")).toBeNull();
+});
 
-  await act(async () => set({ vault: vault("/old") }));
+it("Hide for good in an old local vault's list stops it in every vault too", async () => {
   expect(await offerExistingVaultList("/old")).toBe(true);
-  await act(async () => set({ vault: vault("/old2") }));
-  await act(async () => set({ vault: vault("/old") }));
+  await act(async () => root.render(createElement(GettingStarted)));
   await act(async () => (document.querySelector(".gsp-link") as HTMLElement).click());
   expect(list()?.open).toBe(false);
   expect(existingListsOff()).toBe(true);
+  expect(listsOff()).toBe(true);
   set({ vault: vault("/other") });
   expect(await offerExistingVaultList("/other")).toBe(false);
+});
+
+it("the X only folds the list away: the pill stays and other vaults still get theirs", async () => {
+  set({ vault: vault("/new") });
+  startGettingStarted();
+  await act(async () => root.render(createElement(GettingStarted)));
+  await act(async () => (document.querySelector(".gs-pill") as HTMLElement).click());
+  expect(list("/new")).toMatchObject({ open: true, folded: true });
+  expect(document.querySelector(".gs-pill")).not.toBeNull();
+  expect(listsOff()).toBe(false);
 });
 
 it("offered on its own a few seconds after the vault is on screen, not for a vault already left", async () => {
@@ -197,7 +220,7 @@ it("offered on its own a few seconds after the vault is on screen, not for a vau
   expect(document.querySelector(".gsp-title")?.textContent).toBe("Get more from Baalda");
 });
 
-it("a vault this app just made never gets it, even when it skipped the start pop-up and holds starter notes", async () => {
+it("a vault this app just made gets the new-vault list, never the old-vault one, even when it skipped the start pop-up", async () => {
   // Signed out, the start already gone through on this computer, no vault known:
   // a second New vault gets the starter notes straight away.
   localStorage.setItem(ONBOARDING_SEEN_KEY, "1");
@@ -205,14 +228,98 @@ it("a vault this app just made never gets it, even when it skipped the start pop
   expect(made.path).toBe("/root/Second");
   vi.useFakeTimers();
   await act(async () => root.render(createElement(GettingStarted)));
-  await act(async () => set({ vault: vault("/root/Second"), tree: withNotes, titles: [{ path: "Welcome.md", title: "Welcome" }], startChoice: false }));
+  const starters = Array.from({ length: 20 }, (_, i) => ({ path: `S${i}.md`, title: `S${i}` }));
+  await act(async () => set({ vault: vault("/root/Second"), tree: withNotes, titles: starters, startChoice: false }));
   await act(async () => { vi.advanceTimersByTime(EXISTING_OFFER_DELAY_MS + 1000); });
   vi.useRealTimers();
   await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
-  expect(list("/root/Second")).toBeNull();
+  expect(list("/root/Second")).toMatchObject({ open: true, baseNotes: 20, needsSync: true, ai: false, done: {} });
+  expect(list("/root/Second")?.kind).toBeUndefined();
   expect(await offerExistingVaultList("/root/Second")).toBe(false);
-  expect(document.querySelector(".gs-pill")).toBeNull();
-  // A folder that was there before (opened, not made) still gets it.
+  expect(document.querySelector(".gs-pill")?.textContent).toContain("Get started");
+  expect(document.querySelector(".gs-pill-count")?.textContent).toBe("0/4");
+  // A folder that was there before (opened, not made) still gets the old-vault one.
   set({ vault: vault("/old") });
   expect(await offerExistingVaultList("/old")).toBe(true);
+});
+
+it("every new vault gets its own list, started once its notes stop arriving, so starter notes never tick the first step", async () => {
+  vi.useFakeTimers();
+  markMadeHere("/n1");
+  await act(async () => root.render(createElement(GettingStarted)));
+  const notes = (n: number) => Array.from({ length: n }, (_, i) => ({ path: `N${i}.md`, title: `N${i}` }));
+  await act(async () => set({ vault: vault("/n1"), tree: withNotes, titles: notes(3) }));
+  // Notes still landing: the wait starts over each time.
+  for (const n of [8, 14, 20]) {
+    await act(async () => { vi.advanceTimersByTime(NEW_VAULT_LIST_DELAY_MS - 200); });
+    expect(list("/n1")).toBeNull();
+    await act(async () => set({ titles: notes(n) }));
+  }
+  await act(async () => { vi.advanceTimersByTime(NEW_VAULT_LIST_DELAY_MS + 50); });
+  expect(list("/n1")).toMatchObject({ open: true, baseNotes: 20, done: {} });
+  // A note written now does tick it.
+  await act(async () => set({ titles: notes(21) }));
+  expect(list("/n1")?.done.write).toBe(true);
+  // The next vault made starts from zero again.
+  markMadeHere("/n2");
+  await act(async () => set({ vault: vault("/n2"), tree: withNotes, titles: notes(20) }));
+  await act(async () => { vi.advanceTimersByTime(NEW_VAULT_LIST_DELAY_MS + 50); });
+  expect(list("/n2")).toMatchObject({ open: true, baseNotes: 20, done: {} });
+  expect(list("/n1")?.done.write).toBe(true);
+});
+
+it("a new vault that syncs leaves the sync step out; one signed in but local keeps it", async () => {
+  markMadeHere("/s1");
+  set({ vault: vault("/s1"), authStatus: "signed-in", syncEnabled: true, openFolderIsSynced: true });
+  expect(offerNewVaultList("/s1")).toBe(true);
+  expect(list("/s1")?.needsSync).toBe(false);
+  markMadeHere("/s2");
+  set({ vault: vault("/s2"), syncEnabled: false, openFolderIsSynced: false });
+  expect(offerNewVaultList("/s2")).toBe(true);
+  expect(list("/s2")?.needsSync).toBe(true);
+});
+
+it("never in a vault opened or joined (not made here), while the start pop-up is up, while empty, or where a list already is", async () => {
+  set({ vault: vault("/joined"), authStatus: "signed-in", syncEnabled: true, openFolderIsSynced: true });
+  expect(offerNewVaultList("/joined")).toBe(false);
+  markMadeHere("/m");
+  set({ vault: vault("/m"), syncEnabled: false, openFolderIsSynced: false, startChoice: true });
+  expect(offerNewVaultList("/m")).toBe(false);
+  set({ startChoice: false, tree: empty, titles: [] });
+  expect(offerNewVaultList("/m")).toBe(false);
+  set({ tree: withNotes, titles: [] });
+  expect(offerNewVaultList("/m")).toBe(false);
+  set({ titles: [{ path: "Plan.md", title: "Plan" }] });
+  // Another vault is open now: nothing written for /m.
+  set({ vault: vault("/elsewhere") });
+  expect(offerNewVaultList("/m")).toBe(false);
+  set({ vault: vault("/m") });
+  // The start pop-up's own list (an AI built it) is kept as it is.
+  startGettingStarted({ ai: true });
+  expect(offerNewVaultList("/m")).toBe(false);
+  expect(list("/m")).toMatchObject({ ai: true, done: { ai: true } });
+});
+
+it("Connect your AI ticks when an AI app signed in to the vault itself (a connector, no token)", async () => {
+  set({ vault: vault("/team"), authStatus: "signed-in", openFolderIsSynced: true, syncEnabled: true });
+  startGettingStarted();
+  await act(async () => root.render(createElement(GettingStarted)));
+  await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+  expect(list("/team")?.done.ai).toBeUndefined();
+  // Claude added Baalda from its own settings; the app sees it next time it comes to the front.
+  env.mcp = { tokens: [], connectors: [{ name: "Claude", connectedAt: "2026-12-19T10:00:00.000Z" }] };
+  await act(async () => { window.dispatchEvent(new Event("focus")); await new Promise((r) => setTimeout(r, 20)); });
+  expect(list("/team")?.done.ai).toBe(true);
+});
+
+it("an older server that names no connectors ticks only on a token", async () => {
+  set({ vault: vault("/team2"), authStatus: "signed-in", openFolderIsSynced: true, syncEnabled: true });
+  startGettingStarted();
+  env.mcp = { tokens: [] } as never;
+  await act(async () => root.render(createElement(GettingStarted)));
+  await act(async () => { window.dispatchEvent(new Event("focus")); await new Promise((r) => setTimeout(r, 20)); });
+  expect(list("/team2")?.done.ai).toBeUndefined();
+  env.mcp = { tokens: [{ id: "t1" }] } as never;
+  await act(async () => { window.dispatchEvent(new Event("focus")); await new Promise((r) => setTimeout(r, 20)); });
+  expect(list("/team2")?.done.ai).toBe(true);
 });
