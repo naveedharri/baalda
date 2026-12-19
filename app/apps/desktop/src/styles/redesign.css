@@ -1769,11 +1769,7 @@ html:not(.rd-off) .account-popover .menu-hint { display: inline !important; marg
 .rd-status-quick:hover { background: var(--accent-soft); color: var(--accent-hover); }
 /* Synced badge: same breathing room on the left as above and below. */
 html:not(.rd-off) .header-actions { padding-left: 8px !important; }
-/* As big as the Get started pill beside it: same height and text size. */
-html:not(.rd-off) .header-actions .sync-badge { box-sizing: border-box; height: 28px; padding: 0 12px 0 10px; gap: 7px; font-size: var(--fs-sm); }
-@container dashboard-header (max-width:600px) {
-  html:not(.rd-off) .header-actions .sync-badge { width: 26px; height: 26px; padding: 0; gap: 0; }
-}
+html:not(.rd-off) .header-actions .sync-badge { padding-left: 11px; padding-right: 12px; gap: 6px; }
 .rd-status-field.is-set .rd-status-field-main { color: var(--text-primary); }
 .rd-status-field.is-set .rd-status-set-icon { color: var(--accent); }
 .rd-status-set-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -4407,4 +4403,64 @@ html:not([data-theme="dark"]):not(.rd-off) .vault-switcher > .vault-card + .menu
 html:not([data-theme="dark"]):not(.rd-off) .vault-switcher .vault-card.current {
   box-shadow: none !important;
   outline: none !important;
+}
+
+/* Upgrade window (decided 2026-12-19): waiting for the payment is three steps
+   above a card; Switch to Team shows Plus now and Team next, side by side. */
+.upgrade-pay, .upgrade-switch { display: flex; flex-direction: column; align-items: center; padding: 32px 20px 20px; }
+.upgrade-pay { gap: 32px; }
+.upgrade-steps { display: flex; align-items: flex-start; }
+.upgrade-step { display: flex; flex-direction: column; align-items: center; gap: 10px; width: 150px; font-size: 13.5px; font-weight: 500; color: var(--text-tertiary); }
+.upgrade-step.done { color: var(--text-primary); }
+.upgrade-step.now { color: var(--text-primary); font-weight: 600; }
+.upgrade-step-dot {
+  display: grid; place-items: center; box-sizing: border-box; width: 30px; height: 30px; border-radius: 50%;
+  background: var(--bg-surface); border: 1.5px solid var(--accent-soft-hover); font-size: 13px; font-weight: 600; color: var(--text-tertiary);
+}
+.upgrade-step.done .upgrade-step-dot { background: var(--accent); border-color: var(--accent); color: #fff; }
+.upgrade-step.now .upgrade-step-dot { border: 0; box-shadow: 0 0 0 4px var(--accent-soft); }
+.upgrade-step.now .btn-spinner { width: 30px; height: 30px; margin: 0; border-width: 2px; border-color: var(--accent-soft-hover); border-top-color: var(--accent); }
+.upgrade-step-line { width: 70px; height: 2px; margin-top: 14px; border-radius: 2px; background: var(--accent-soft-hover); }
+.upgrade-step-line.done { background: var(--accent); }
+.upgrade-pay-card {
+  display: flex; flex-direction: column; gap: 12px; box-sizing: border-box; width: min(520px, 100%); padding: 32px 32px 26px;
+  border-radius: 20px; background: var(--rd-surface, var(--bg-surface)); box-shadow: var(--rd-card-shadow, var(--shadow-md)); text-align: left;
+}
+.upgrade-pay-chip { align-self: flex-start; padding: 5px 11px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-hover); font-size: 12.5px; font-weight: 600; }
+.upgrade-pay-title { font-family: var(--font-display); font-size: 24px; font-weight: 600; line-height: 1.15; color: var(--text-primary); }
+.upgrade-pay-title.big { font-size: 30px; }
+.upgrade-pay-text { margin: 0; font-size: 15px; line-height: 1.55; color: var(--text-secondary); }
+.upgrade-pay-status {
+  display: flex; align-items: center; gap: 10px; margin-top: 6px; padding: 12px 16px; border-radius: 12px;
+  background: var(--rd-fill-soft, var(--accent-soft)); font-size: 14px; font-weight: 500; color: var(--text-secondary);
+}
+.upgrade-pay-status .btn-spinner { width: 16px; height: 16px; border-width: 2px; border-color: var(--accent-soft-hover); border-top-color: var(--accent); }
+.upgrade-pay-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.upgrade-switch { gap: 16px; text-align: center; }
+.upgrade-switch .upgrade-pay-text { font-size: 16px; }
+.upgrade-switch-plans { display: flex; align-items: center; gap: 18px; margin: 14px 0 6px; }
+.upgrade-switch-tile {
+  display: flex; flex-direction: column; gap: 6px; box-sizing: border-box; width: 230px; padding: 20px 22px; border-radius: 16px;
+  background: var(--rd-surface, var(--bg-surface)); box-shadow: var(--rd-card-shadow, var(--shadow-md)); text-align: left;
+}
+.upgrade-switch-tile.new { box-shadow: 0 0 0 2px var(--accent), 0 12px 28px -12px color-mix(in srgb, var(--accent) 45%, transparent); }
+.upgrade-switch-tag { align-self: flex-start; padding: 3px 9px; border-radius: 999px; background: var(--rd-fill-soft, var(--accent-soft)); color: var(--text-secondary); font-size: 11.5px; font-weight: 600; }
+.upgrade-switch-tile.new .upgrade-switch-tag { background: var(--accent); color: #fff; }
+.upgrade-switch-name { margin-top: 6px; font-family: var(--font-display); font-size: 22px; font-weight: 600; color: var(--text-secondary); }
+.upgrade-switch-tile.new .upgrade-switch-name { color: var(--text-primary); }
+.upgrade-switch-price { font-size: 14.5px; font-weight: 500; color: var(--text-primary); }
+.upgrade-switch-note { font-size: 13px; color: var(--text-tertiary); }
+.upgrade-switch-arrow { flex: none; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); }
+.upgrade-switch-arrow svg { width: 18px; height: 18px; }
+.upgrade-switch-info {
+  display: flex; align-items: center; gap: 10px; box-sizing: border-box; width: min(496px, 100%); padding: 13px 18px; border-radius: 14px;
+  background: var(--rd-fill-soft, var(--accent-soft)); text-align: left; font-size: 14px; line-height: 1.45; color: var(--text-secondary);
+}
+.upgrade-switch-info svg { flex: none; width: 18px; height: 18px; color: var(--accent); }
+.upgrade-switch-foot { font-size: 13px; color: var(--text-tertiary); }
+@media (max-width: 620px) {
+  .upgrade-switch-plans { flex-direction: column; }
+  .upgrade-switch-arrow { transform: rotate(90deg); }
+  .upgrade-step { width: 110px; }
+  .upgrade-step-line { width: 30px; }
 }

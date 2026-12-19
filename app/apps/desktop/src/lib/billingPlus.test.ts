@@ -12,7 +12,8 @@ import {
   planPriceLine,
   plusPerMonth,
   plusPlanIncludes,
-  switchToTeamCopy,
+  checkoutPlanLine,
+  planPriceText,
   teamCheckoutPaid,
   vaultPlanLine,
   yearlySavingsLabel,
@@ -154,12 +155,13 @@ describe("Plus names", () => {
 });
 
 describe("moving from Plus to Team", () => {
-  it("says it happens at once and only the difference is paid today", () => {
-    const text = switchToTeamCopy({ seats: 3, perSeat: 1000, currency: "usd", interval: "month" });
-    expect(text).toContain("right away, with 3 seats");
-    expect(text).toContain("only the difference");
-    expect(text).toContain("$10 per seat each month");
-    expect(switchToTeamCopy({ seats: 1, perSeat: null, currency: "usd", interval: "year" })).not.toContain("per seat");
+  it("names each plan's price the way the tiles and the waiting screen show it", () => {
+    expect(planPriceText({ plan: "plus", cents: 7200, currency: "usd", interval: "year" })).toBe("$72 a year");
+    expect(planPriceText({ plan: "team", cents: 1000, currency: "usd", interval: "month" })).toBe("$10 per seat a month");
+    expect(planPriceText({ plan: "team", cents: null, currency: "usd", interval: "year" })).toBe("");
+    expect(checkoutPlanLine({ plan: "plus", cents: 800, currency: "usd", interval: "month" })).toBe("Plus · $8 a month");
+    expect(checkoutPlanLine({ plan: "team", cents: 9600, currency: "usd", interval: "year" })).toBe("Team · $96 per seat a year");
+    expect(checkoutPlanLine({ plan: "pro", cents: undefined, currency: "usd", interval: "year" })).toBe("Pro");
   });
 
   it("passes on the server's own sentence for Plus refusals", () => {

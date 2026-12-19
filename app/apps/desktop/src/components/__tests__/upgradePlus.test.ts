@@ -37,7 +37,20 @@ describe("Upgrade window with Plus", () => {
     // The Team button on Plus opens the "switch" screen, never a new checkout.
     expect(src).toMatch(/if \(onPlus\) \{\s*setError\(null\);\s*setPhase\("switch"\);\s*\} else void startCheckout\("team"\);/);
     expect(src).toContain("await authManager.api.switchToTeam({ seats: switchSeats })");
-    expect(src).toContain("switchToTeamCopy(");
+    // Side by side: Plus now, Team new, and that only the difference is paid today.
+    expect(src).toContain('<span className="upgrade-switch-name">Plus</span>');
+    expect(src).toContain('<span className="upgrade-switch-name">Team</span>');
+    expect(src).toContain("Today you pay only the difference for the rest of this billing period.");
+    expect(src).toContain("You can cancel anytime.");
+  });
+
+  it("waits for the payment on a three-step screen naming the plan", () => {
+    const pay = src.slice(src.indexOf('{(phase === "waiting" || phase === "timeout") && ('));
+    expect(pay.indexOf("Pick a plan")).toBeLessThan(pay.indexOf("Pay in your browser"));
+    expect(pay.indexOf("Pay in your browser")).toBeLessThan(pay.indexOf("All set"));
+    expect(pay).toContain("checkoutPlanLine(");
+    expect(pay).toContain("Open checkout again");
+    expect(pay).toContain("Check again");
   });
 
   it("names the plan bought on the success screen", () => {
@@ -61,6 +74,6 @@ describe("Upgrade window with Plus", () => {
     expect(src).toMatch(/if \(code === "seats_after_switch_failed" \|\| code === "not_on_plus"\) setSwitchedAlready\(true\);/);
     expect(src).toContain("if (busy || switchedAlready) return;");
     const screen = src.slice(src.indexOf('phase === "switch" && ('));
-    expect(screen.slice(0, 2000)).toMatch(/\{switchedAlready \? \(\s*<button className="primary sm" onClick=\{onClose\}>\s*Close/);
+    expect(screen.slice(0, 6000)).toMatch(/\{switchedAlready \? \(\s*<button className="primary sm" onClick=\{onClose\}>\s*Close/);
   });
 });

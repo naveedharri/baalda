@@ -13,7 +13,8 @@ import {
   plusPerMonth,
   plusPlanIncludes,
   perSeatPerMonth,
-  switchToTeamCopy,
+  checkoutPlanLine,
+  planPriceText,
   LEGACY_PRO_BENEFITS,
   legacyFreePlanExplanation,
   TEAM_BENEFITS,
@@ -652,15 +653,55 @@ export function UpgradeDialog({
         )}
 
         {phase === "switch" && (
-          <div className="upgrade-waiting">
-            <div className="subhead">Switch to Team?</div>
-            <div className="muted">
-              {switchToTeamCopy({
-                seats: switchSeats,
-                perSeat: team?.prices.find((p) => p.interval === switchInterval)?.perSeat ?? null,
-                currency,
-                interval: switchInterval,
-              })}
+          <div className="upgrade-switch">
+            <div className="upgrade-pay-title big">Switch to Team?</div>
+            <p className="upgrade-pay-text">Your plan changes right away.</p>
+            <div className="upgrade-switch-plans">
+              <div className="upgrade-switch-tile">
+                <span className="upgrade-switch-tag">Now</span>
+                <span className="upgrade-switch-name">Plus</span>
+                <span className="upgrade-switch-price">
+                  {planPriceText({
+                    plan: "plus",
+                    cents: plus?.prices.find((p) => p.interval === switchInterval)?.amount,
+                    currency: plus?.currency ?? currency,
+                    interval: switchInterval,
+                  })}
+                </span>
+                {plus && (
+                  <span className="upgrade-switch-note">
+                    Up to {plus.people} {plus.people === 1 ? "person" : "people"}
+                  </span>
+                )}
+              </div>
+              <span className="upgrade-switch-arrow" aria-hidden="true">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M3 8h10M9 4l4 4-4 4" />
+                </svg>
+              </span>
+              <div className="upgrade-switch-tile new">
+                <span className="upgrade-switch-tag">New</span>
+                <span className="upgrade-switch-name">Team</span>
+                <span className="upgrade-switch-price">
+                  {planPriceText({
+                    plan: "team",
+                    cents: team?.prices.find((p) => p.interval === switchInterval)?.perSeat,
+                    currency,
+                    interval: switchInterval,
+                  })}
+                </span>
+                <span className="upgrade-switch-note">
+                  {switchSeats} {switchSeats === 1 ? "seat" : "seats"} to start
+                </span>
+              </div>
+            </div>
+            <div className="upgrade-switch-info">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+                <circle cx="10" cy="10" r="7.5" />
+                <path d="M10 9v4.5" />
+                <circle cx="10" cy="6.4" r=".5" fill="currentColor" />
+              </svg>
+              <span>Today you pay only the difference for the rest of this billing period.</span>
             </div>
             {error && <div className="auth-error">{error}</div>}
             <div className="upgrade-waiting-actions">
@@ -685,52 +726,91 @@ export function UpgradeDialog({
                 </>
               )}
             </div>
+            <div className="upgrade-switch-foot">You can cancel anytime.</div>
           </div>
         )}
 
-        {phase === "waiting" && (
-          <div className="upgrade-waiting">
-            <span className="btn-spinner accent" aria-hidden="true" />
-            <div className="subhead">Waiting for payment…</div>
-            <div className="muted">
-              Complete the checkout in your browser. This unlocks automatically once
-              your payment is confirmed. You can leave this open.
+        {(phase === "waiting" || phase === "timeout") && (
+          <div className="upgrade-pay">
+            <div className="upgrade-steps">
+              <div className="upgrade-step done">
+                <span className="upgrade-step-dot">
+                  <CheckIcon size={14} />
+                </span>
+                Pick a plan
+              </div>
+              <span className="upgrade-step-line done" aria-hidden="true" />
+              <div className="upgrade-step now" aria-current="step">
+                <span className="upgrade-step-dot">
+                  <span className="btn-spinner accent" aria-hidden="true" />
+                </span>
+                Pay in your browser
+              </div>
+              <span className="upgrade-step-line" aria-hidden="true" />
+              <div className="upgrade-step">
+                <span className="upgrade-step-dot">3</span>
+                All set
+              </div>
             </div>
-            {error && <div className="auth-error">{error}</div>}
-            <div className="upgrade-waiting-actions">
-              {checkoutUrl && (
-                <button className="primary sm" onClick={() => void reopenCheckout()}>
-                  Open checkout again
-                </button>
+            <div className="upgrade-pay-card">
+              <span className="upgrade-pay-chip">
+                {checkoutPlanLine(
+                  !teamMode
+                    ? { plan: "pro", cents: selected?.amount, currency: selected?.currency ?? currency, interval }
+                    : bought === "plus"
+                      ? {
+                          plan: "plus",
+                          cents: plus?.prices.find((p) => p.interval === interval)?.amount,
+                          currency: plus?.currency ?? currency,
+                          interval,
+                        }
+                      : { plan: "team", cents: selected?.amount, currency, interval },
+                )}
+              </span>
+              <div className="upgrade-pay-title">
+                {phase === "waiting" ? "Waiting for your payment" : "Still waiting on payment"}
+              </div>
+              <p className="upgrade-pay-text">
+                {phase === "waiting"
+                  ? "Finish the checkout in your browser. You can leave this window open: it moves on by itself when the payment goes through."
+                  : "We haven't seen the payment yet. If you finished the checkout, it can take a moment. Check again below."}
+              </p>
+              {phase === "waiting" && (
+                <div className="upgrade-pay-status">
+                  <span className="btn-spinner accent" aria-hidden="true" />
+                  Looking for your payment…
+                </div>
               )}
-              <button className="ghost-pill sm" onClick={backToPlans}>
-                Cancel
-              </button>
-            </div>
-          </div>
-        )}
-
-        {phase === "timeout" && (
-          <div className="upgrade-waiting">
-            <div className="subhead">Still waiting on payment</div>
-            <div className="muted">
-              We haven't seen the payment confirmed yet. If you finished checkout, it
-              can take a moment. Check again below.
-            </div>
-            {error && <div className="auth-error">{error}</div>}
-            <div className="upgrade-waiting-actions">
-              <button
-                className="primary sm"
-                disabled={checking}
-                aria-busy={checking}
-                onClick={() => void checkAgain()}
-              >
-                {checking && <span className="btn-spinner" aria-hidden="true" />}
-                <span>Check again</span>
-              </button>
-              <button className="ghost-pill sm" onClick={backToPlans}>
-                Back
-              </button>
+              {error && <div className="auth-error">{error}</div>}
+              <div className="upgrade-pay-actions">
+                {phase === "waiting" ? (
+                  <>
+                    <button className="ghost-pill sm" onClick={backToPlans}>
+                      Cancel
+                    </button>
+                    {checkoutUrl && (
+                      <button className="primary sm" onClick={() => void reopenCheckout()}>
+                        Open checkout again
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <button className="ghost-pill sm" onClick={backToPlans}>
+                      Back
+                    </button>
+                    <button
+                      className="primary sm"
+                      disabled={checking}
+                      aria-busy={checking}
+                      onClick={() => void checkAgain()}
+                    >
+                      {checking && <span className="btn-spinner" aria-hidden="true" />}
+                      <span>Check again</span>
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
           </div>
         )}

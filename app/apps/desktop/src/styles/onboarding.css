@@ -247,9 +247,10 @@ html[data-theme="dark"] .sq-chip svg { color: var(--accent); }
 
 /* ---- Getting started ---- */
 /* The pill in the top bar that opens the list. */
-.gs-pill { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 10px 0 7px; border: 0; border-radius: var(--radius-pill, 999px); background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent); font: 600 var(--fs-sm) var(--font-body); white-space: nowrap; cursor: pointer; transition: background var(--t-fast) var(--ease); }
+/* As slim as the Synced pill beside it (decided 2026-12-19): its text size and padding. */
+.gs-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 12px 3px 8px; border: 0; border-radius: var(--radius-pill, 999px); background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent); font: 600 var(--fs-xs) var(--font-body); white-space: nowrap; cursor: pointer; transition: background var(--t-fast) var(--ease); }
 .gs-pill:hover, .gs-pill.active { background: color-mix(in srgb, var(--accent) 18%, transparent); }
-.gs-pill-ring { width: 14px; height: 14px; border-radius: 50%; background: conic-gradient(var(--accent) var(--p), color-mix(in srgb, var(--accent) 22%, transparent) 0); -webkit-mask: radial-gradient(circle, transparent 3.5px, #000 4px); mask: radial-gradient(circle, transparent 3.5px, #000 4px); }
+.gs-pill-ring { width: 12px; height: 12px; border-radius: 50%; background: conic-gradient(var(--accent) var(--p), color-mix(in srgb, var(--accent) 22%, transparent) 0); -webkit-mask: radial-gradient(circle, transparent 3px, #000 3.5px); mask: radial-gradient(circle, transparent 3px, #000 3.5px); }
 .gs-pill-count { font-weight: 500; opacity: 0.75; }
 /* The list, at the bottom right: the app's popover surface. */
 .gsp { position: fixed; right: 16px; bottom: 16px; width: min(348px, calc(100vw - 24px)); max-height: calc(100vh - 80px); z-index: 150; display: flex; flex-direction: column; overflow: hidden; background: var(--bg-surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-lg); color: var(--text-primary); font-size: var(--fs-sm); outline: none; }

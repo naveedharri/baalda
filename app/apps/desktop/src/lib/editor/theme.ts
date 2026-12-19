@@ -916,15 +916,17 @@ export const editorThemeSpec: Record<string, Record<string, string>> = {
     padding: "0 8px",
     border: "0",
     borderRadius: "7px",
-    background: "var(--bg-subtle)",
+    // White at rest, the lavender fill on hover (decided 2026-12-19; it was
+    // the other way round).
+    background: "var(--bg-hover)",
     cursor: "pointer",
     fontSize: "12px",
-    color: "var(--text-tertiary)",
+    color: "var(--text-primary)",
     transition: "background 120ms ease, color 120ms ease",
   },
   ".inline-title-add svg": { width: "12px", height: "12px", flex: "none" },
   ".inline-title-add:hover, .inline-title-add:focus-visible": {
-    background: "var(--bg-hover)",
+    background: "var(--bg-subtle)",
     color: "var(--text-primary)",
   },
 

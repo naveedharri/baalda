@@ -130,22 +130,29 @@ export function plusPerMonth(
   return interval === "year" ? Math.round(price.amount / 12) : price.amount;
 }
 
-/**
- * The words before a move from Plus to Team: it happens at once, today costs
- * only the difference for the rest of the period, then Team's own price.
- */
-export function switchToTeamCopy(input: {
-  seats: number;
-  perSeat: number | null;
+/** The plan line on the Upgrade window's waiting screen and Switch to Team
+ *  tiles: "Plus · $72 a year", "Team · $96 per seat a year"; just the name
+ *  when the price is unknown. */
+export function checkoutPlanLine(input: {
+  plan: "plus" | "team" | "pro";
+  cents: number | null | undefined;
   currency: string;
   interval: "month" | "year";
 }): string {
-  const seats = countLabel(input.seats, "seat", "seats");
-  const then =
-    input.perSeat != null
-      ? ` After that, Team costs ${formatMoney(input.perSeat, input.currency)} per seat each ${input.interval}.`
-      : "";
-  return `Your plan changes to Team right away, with ${seats}. Today you pay only the difference for the rest of this billing period.${then} You can cancel anytime.`;
+  const name = input.plan === "plus" ? "Plus" : input.plan === "team" ? "Team" : "Pro";
+  if (input.cents == null) return name;
+  return `${name} · ${planPriceText(input)}`;
+}
+
+/** "$72 a year" (Plus, Pro) or "$96 per seat a year" (Team). */
+export function planPriceText(input: {
+  plan: "plus" | "team" | "pro";
+  cents: number | null | undefined;
+  currency: string;
+  interval: "month" | "year";
+}): string {
+  if (input.cents == null) return "";
+  return `${formatMoney(input.cents, input.currency)} ${input.plan === "team" ? "per seat " : ""}a ${input.interval}`;
 }
 
 /** What one seat costs per month on the chosen interval (a yearly price spread over 12 months). */
