@@ -135,6 +135,13 @@ button.primary.skills-btn-sm {
   font-weight: 500;
   white-space: nowrap;
 }
+/* "Claude plugin" / "Codex plugin" beside a group's name: the app's violet, no fill (2026-12-19). */
+.skills-group-head .skills-tag {
+  height: auto;
+  padding: 0;
+  background: none;
+  color: var(--accent);
+}
 .skills-tag.is-good {
   background: var(--access-edit-bg);
   color: var(--access-edit-fg);
@@ -2118,6 +2125,13 @@ button.secondary.skills-fix-btn {
   flex: 1;
   justify-content: center;
   padding-bottom: calc(var(--sp-8) * 2);
+}
+/* The settings page lets its content hug what it holds (`.settings-main >
+   .settings-content`), which left the empty Team tab's drop frame short with
+   bare page under it. An empty Skills page takes the whole height instead, so
+   the frame reaches down to the tips at the bottom. */
+.settings-main > .settings-content:has(> .skills-scroll > .skills-empty.is-page) {
+  flex: 1 1 auto;
 }
 /* An admin's empty Team grid takes a dropped .zip or .skill: the empty area
    wears the same dashed light-blue frame the drop overlay uses, quieter. */

@@ -3,7 +3,7 @@
 // (`prelayoutWorker.ts`) for vaults too big to slice.
 
 import type { Graph } from "./buildGraph";
-import { beginBloom, bloomStep, seedByCluster } from "./formation";
+import { beginBloom, bloomStep, seedByFolder } from "./formation";
 import type { GraphSettings } from "./graphSettings";
 import {
   centerWeight,
@@ -43,9 +43,9 @@ export async function computeLayout(
     fy: null,
   }));
   markHubs(all);
-  seedByCluster(all, graph);
   const nodes = all.filter((n) => !(s.hideOrphans && n.linkCount === 0) && n.linkCount >= s.minDegree);
   if (nodes.length === 0) return null;
+  seedByFolder(nodes);
   const visible = new Set(nodes.map((n) => n.id));
   const links: SimLink[] = graph.edges
     .filter((e) => visible.has(e.source) && visible.has(e.target))

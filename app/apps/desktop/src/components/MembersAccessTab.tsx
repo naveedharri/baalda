@@ -128,13 +128,19 @@ export function prefetchRoster(orgId: string | null, canManage: boolean): void {
   });
 }
 
-export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetToken = 0, startAddAgent = false, onAddAgentStarted }: {
+export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetToken = 0, startAddAgent = false, onAddAgentStarted, startInvite = false, onInviteStarted, roleKnown = true }: {
   canManage: boolean;
   /** Bumped when the active nav item is clicked again: back to the roster (#308). */
   resetToken?: number;
   /** Open Add agent at once (MCP's agent tip); `onAddAgentStarted` clears it. */
   startAddAgent?: boolean;
   onAddAgentStarted?: () => void;
+  /** Open Invite people at once (Getting started); `onInviteStarted` clears it. */
+  startInvite?: boolean;
+  onInviteStarted?: () => void;
+  /** Whether this person's role in the vault is known yet (`canManage` reads
+   *  false until it is): a request to invite waits for it. */
+  roleKnown?: boolean;
   /** Switch the settings dialog to another page (the MCP hint uses it). */
   onOpenTab?: (tab: SettingsTab) => void;
   /** Close the settings dialog, so a note opened from a profile is visible. */
@@ -169,6 +175,14 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
     if (canManage) setAddAgentOpen(true);
     onAddAgentStarted?.();
   }, [startAddAgent, canManage, onAddAgentStarted]);
+  useEffect(() => {
+    if (!startInvite) return;
+    if (canManage) setInviteOpen(true);
+    // Role not loaded yet: keep the request until it is.
+    else if (!roleKnown) return;
+    else toast("Only the vault owner or an admin can invite people.", "neutral");
+    onInviteStarted?.();
+  }, [startInvite, canManage, roleKnown, onInviteStarted]);
   const [profile, setProfile] = useState<{ userId: string; tab: ProfileTab } | null>(null);
   const loadGen = useRef(0);
 

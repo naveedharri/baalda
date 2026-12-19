@@ -7,6 +7,14 @@ import {
   abuseMaxNotes,
   abuseMaxStorageBytes,
   teamMaxAgents,
+  freeAgents,
+  freePeople as freePeopleLimit,
+  freeSyncedVaults,
+  plusAgents,
+  plusNotes,
+  plusPeople,
+  plusStorageBytes,
+  plusSyncedVaults,
 } from "../config.js";
 import { requiresCloudPlan } from "../deployment-policy.js";
 import { ACCOUNT_READ_ONLY_BODY } from "../permissions/http-gates.js";
@@ -32,7 +40,7 @@ import {
 
 type Queryable = Pick<pg.Pool, "query">;
 
-export type PlanName = "free" | "team";
+export type PlanName = "free" | "plus" | "team";
 export type PlanStatus = "none" | "active" | "past_due" | "canceled";
 
 export interface PlanLimits {
@@ -42,6 +50,10 @@ export interface PlanLimits {
   vaults: number | null;
   /** Attachment bytes per vault; null = no cap. */
   storageBytes: number | null;
+  /** Attachment bytes across every vault of the account (Plus); null = no cap. */
+  accountStorageBytes: number | null;
+  /** Live notes across every vault of the account (Plus); null = no cap. */
+  accountNotes: number | null;
   /** Live notes per vault; null = no cap. */
   notesPerVault: number | null;
   fileSync: boolean;
@@ -70,10 +82,10 @@ export type PlanTarget = { orgId: string } | { accountId: string } | { userId: s
 
 const ACTIVE = ["active", "past_due"];
 const MIB = 1024 * 1024;
-const FREE_PEOPLE_DEFAULT = 2;
-const FREE_VAULTS_DEFAULT = 1;
-/** Free includes one agent account on top of its people (decided 2026-12-03). */
-export const FREE_AGENTS = 1;
+// Plan limits come from the server's settings (FREE_*, PLUS_*, ABUSE_MAX_*,
+// TEAM_*; config.ts), so they can change without a release. Plus (decided
+// 2026-12-18): one price for the account, more room, not more people;
+// attachments are counted across the account.
 /** Today's hardcoded Free note cap (vault mode only). */
 const LEGACY_FREE_NOTE_LIMIT = 20_000;
 
@@ -97,6 +109,8 @@ const UNLIMITED: PlanLimits = {
   people: null,
   vaults: null,
   storageBytes: null,
+  accountStorageBytes: null,
+  accountNotes: null,
   notesPerVault: null,
   fileSync: true,
   agents: null,
@@ -137,6 +151,9 @@ interface AccountRow {
   sub_status: string | null;
   sub_seats: number | null;
   sub_period_end: Date | null;
+  /** The subscription's plan as stored ("plus" for the Plus products, else a
+   *  Team or legacy subscription); absent in older test rows = Team. */
+  sub_plan?: string | null;
 }
 
 /**
@@ -166,10 +183,11 @@ async function loadAccount(db: Queryable, accountId: string): Promise<AccountRow
                FROM invitation i JOIN orgs o ON o.organization_id = i."organizationId"
               WHERE i.status = 'pending' AND i."expiresAt" > now()
                 AND lower(i.email) NOT IN (SELECT email FROM people)) AS reserved,
-            s.status AS sub_status, s.seats AS sub_seats, s.current_period_end AS sub_period_end
+            s.status AS sub_status, s.seats AS sub_seats, s.current_period_end AS sub_period_end,
+            s.plan AS sub_plan
        FROM billing_accounts ba
        LEFT JOIN LATERAL (
-         SELECT status, seats, current_period_end FROM subscriptions
+         SELECT status, seats, current_period_end, plan FROM subscriptions
           WHERE billing_account_id = ba.id
           ORDER BY (status = ANY($2::text[])) DESC, current_period_end DESC NULLS LAST
           LIMIT 1
@@ -200,32 +218,48 @@ export function planFromRow(
   const complimentary =
     row?.plan_override === "team" &&
     (row.complimentary_until === null || new Date(row.complimentary_until) > now);
-  const plan: PlanName = subscribed || complimentary ? "team" : "free";
+  // A live subscription is Team unless it was bought on a Plus product; every
+  // older (legacy, Team) row keeps Team. Complimentary Team wins over Plus.
+  const plusSub = subscribed && row?.sub_plan === "plus";
+  const plan: PlanName = complimentary ? "team" : subscribed ? (plusSub ? "plus" : "team") : "free";
   // Agents are counted on their own, never in a person's seat (#435): Free
   // includes one, Team up to a hidden ceiling (decided 2026-12-05).
   const seatsUsed = people;
-  const seatsPurchased = subscribed && row?.sub_seats != null ? Number(row.sub_seats) : null;
-  const freePeople = row?.free_people_limit ?? FREE_PEOPLE_DEFAULT;
-  const freeVaults = row?.free_synced_vaults ?? FREE_VAULTS_DEFAULT;
+  const seatsPurchased = subscribed && !plusSub && row?.sub_seats != null ? Number(row.sub_seats) : null;
+  const freePeople = row?.free_people_limit ?? freePeopleLimit();
+  const freeVaults = row?.free_synced_vaults ?? freeSyncedVaults();
 
   const lapsed =
     enforced &&
     plan === "free" &&
     row?.sub_status != null &&
-    (seatsUsed > freePeople || agentsUsed > FREE_AGENTS || vaultsAttached > freeVaults);
+    (seatsUsed > freePeople || agentsUsed > freeAgents() || vaultsAttached > freeVaults);
 
   let limits: PlanLimits;
   if (!enforced) limits = UNLIMITED;
   else if (plan === "team") {
     limits = { ...UNLIMITED, people: seatsPurchased, agents: teamMaxAgents() };
+  } else if (plan === "plus") {
+    limits = {
+      people: plusPeople(),
+      vaults: plusSyncedVaults(),
+      storageBytes: null,
+      accountStorageBytes: plusStorageBytes(),
+      accountNotes: plusNotes(),
+      notesPerVault: null,
+      fileSync: true,
+      agents: plusAgents(),
+    };
   } else {
     limits = {
       people: freePeople,
       vaults: freeVaults,
       storageBytes: abuseMaxStorageBytes(),
+      accountStorageBytes: null,
+      accountNotes: null,
       notesPerVault: abuseMaxNotes(),
       fileSync: false,
-      agents: FREE_AGENTS,
+      agents: freeAgents(),
     };
   }
   return { accountId, plan, status, seatsPurchased, seatsUsed, seatsReserved, agentsUsed, vaultsAttached, lapsed, limits };
@@ -260,6 +294,8 @@ async function legacyPlan(db: Queryable, target: PlanTarget): Promise<AccountPla
         people: active ? null : config.freeMaxMembers,
         vaults: active ? null : config.freeMaxVaults,
         storageBytes: orgId ? await legacyStorageLimitBytes(orgId, db) : null,
+        accountStorageBytes: null,
+        accountNotes: null,
         notesPerVault: requiresCloudPlan() && !active ? LEGACY_FREE_NOTE_LIMIT : null,
         fileSync: orgId ? await legacyCanSyncAttachments(orgId, db) : false,
         agents: null,
@@ -307,7 +343,7 @@ export async function resolveAccountPlan(
       row = {
         free_people_limit: null, free_synced_vaults: null, plan_override: null, complimentary_until: null,
         vaults: 1, people: rows[0]?.people ?? 0, agents: rows[0]?.agents ?? 0, reserved: rows[0]?.reserved ?? 0,
-        sub_status: null, sub_seats: null, sub_period_end: null,
+        sub_status: null, sub_seats: null, sub_period_end: null, sub_plan: null,
       };
     }
     return planFromRow(null, row, enforced);
@@ -322,7 +358,7 @@ export async function resolveAccountPlan(
 
 export type SeatRefusal =
   | { code: "account_read_only" }
-  | { code: "member_limit_reached"; limit: number; scope: "account" }
+  | { code: "member_limit_reached"; limit: number; scope: "account"; plan: "free" | "plus" }
   | { code: "seat_limit_reached"; seats: number; used: number; pending: number; message: string };
 
 export function seatLimitMessage(seats: number): string {
@@ -369,7 +405,7 @@ function refusal(plan: AccountPlan, cap: number): SeatRefusal {
   if (plan.plan === "team") {
     return { code: "seat_limit_reached", seats: cap, used: plan.seatsUsed, pending: plan.seatsReserved, message: seatLimitMessage(cap) };
   }
-  return { code: "member_limit_reached", limit: cap, scope: "account" };
+  return { code: "member_limit_reached", limit: cap, scope: "account", plan: plan.plan === "plus" ? "plus" : "free" };
 }
 
 /**
@@ -490,7 +526,10 @@ export async function undoJoinOverSeatCap(
  * the per-vault ceiling, so older apps word it too). Lapsed: read-only.
  * Unenforced/legacy: no cap.
  */
-export type AgentRefusal = SeatRefusal | { code: "agent_limit_reached"; limit: number } | { code: "too_many_agents" };
+export type AgentRefusal =
+  | SeatRefusal
+  | { code: "agent_limit_reached"; limit: number; plan?: PlanName }
+  | { code: "too_many_agents" };
 
 export async function checkAgentSeat(
   db: Queryable,
@@ -502,7 +541,7 @@ export async function checkAgentSeat(
   const cap = p.limits.agents;
   if (cap === null) return null;
   if (p.agentsUsed + 1 <= cap) return null;
-  return p.plan === "team" ? { code: "too_many_agents" } : { code: "agent_limit_reached", limit: cap };
+  return p.plan === "team" ? { code: "too_many_agents" } : { code: "agent_limit_reached", limit: cap, plan: p.plan };
 }
 
 /** HTTP status for an agent refusal: the hidden Team ceiling is a 409 like
@@ -521,7 +560,7 @@ export function agentRefusalBody(r: AgentRefusal): Record<string, unknown> {
       error: "agent_limit_reached",
       code: "agent_limit_reached",
       limit: r.limit,
-      message: `Free includes ${r.limit} agent. Upgrade to Team to add more.`,
+      message: `${r.plan === "plus" ? "Plus" : "Free"} includes ${r.limit} agent${r.limit === 1 ? "" : "s"}. Upgrade to Team to add more.`,
     };
   }
   return seatRefusalBody(r);
@@ -532,5 +571,5 @@ export function seatRefusalBody(r: SeatRefusal): Record<string, unknown> {
   if (r.code === "account_read_only") return { ...ACCOUNT_READ_ONLY_BODY };
   return r.code === "seat_limit_reached"
     ? { error: "seat_limit_reached", code: "seat_limit_reached", message: r.message, seats: r.seats, used: r.used, pending: r.pending }
-    : { error: "member_limit_reached", code: "member_limit_reached", message: "member_limit_reached", limit: r.limit, scope: r.scope };
+    : { error: "member_limit_reached", code: "member_limit_reached", message: "member_limit_reached", limit: r.limit, scope: r.scope, plan: r.plan };
 }

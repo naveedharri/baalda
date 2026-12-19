@@ -16,6 +16,7 @@ import {
   legacyPlanLine,
   peopleTableCopy,
   PLAN_LOAD_ERROR_COPY,
+  planName,
   planStatusPill,
   planPriceLine,
   seatUsageLines,
@@ -169,6 +170,9 @@ export function AccountPlanTab() {
 
   const ownsVaults = account.vaults.length > 0;
   const isTeam = account.plan === "team";
+  // Plus: one price for the account, no seats; limits count across the account.
+  const isPlus = account.plan === "plus";
+  const isPaid = isTeam || isPlus;
   const statusPill = planStatusPill(account, formatDate);
   const discount = discountLine({ ...account, currency: config.team?.currency ?? "usd" });
 
@@ -251,6 +255,15 @@ export function AccountPlanTab() {
       ]
         .filter(Boolean)
         .join(" · ")
+    : isPlus
+    ? [
+        planPriceLine("plus", account.interval, config.team, config.plus),
+        account.currentPeriodEnd
+          ? `${account.cancelAtPeriodEnd ? "cancels on" : "renews"} ${formatDate(account.currentPeriodEnd)}`
+          : null,
+      ]
+        .filter(Boolean)
+        .join(" · ")
     : "For you and one teammate · $0";
 
   // ---- Usage tiles: meters against the Free ceilings, plain counts on Team ----
@@ -259,6 +272,11 @@ export function AccountPlanTab() {
   const peopleLimit = isTeam ? null : (usage?.limits.people ?? account.limits.people);
   const freeBase = config.free?.syncedVaults ?? null;
   const [bytesValue, bytesUnit] = formatBytes(usage?.totals.storageBytes ?? 0).split(" ");
+  // Plus counts notes and attachments across the whole account.
+  const noteLimit = isPlus ? (usage?.limits.accountNotes ?? account.limits.accountNotes ?? null) : null;
+  const storageLimit = isPlus
+    ? (usage?.limits.accountStorageBytes ?? account.limits.accountStorageBytes ?? null)
+    : null;
   const tiles: {
     key: string;
     caption: string;
@@ -293,15 +311,15 @@ export function AccountPlanTab() {
           key: "notes",
           caption: "Notes",
           value: String(usage.totals.notes),
-          sub: "across your vaults",
-          meter: null,
+          sub: noteLimit != null ? `of ${noteLimit.toLocaleString("en-US")} across your vaults` : "across your vaults",
+          meter: noteLimit != null ? { used: usage.totals.notes, limit: noteLimit } : null,
         },
         {
           key: "attachments",
           caption: "Attachments",
           value: bytesValue ?? "0",
-          sub: bytesUnit ?? "B",
-          meter: null,
+          sub: storageLimit != null ? `${bytesUnit ?? "B"} of ${formatBytes(storageLimit)}` : (bytesUnit ?? "B"),
+          meter: storageLimit != null ? { used: usage.totals.storageBytes ?? 0, limit: storageLimit } : null,
         },
       ]
     : [];
@@ -402,10 +420,10 @@ export function AccountPlanTab() {
           </div>
         </div>
       ) : (
-      <div className={`billing-card${isTeam ? " plan-pro" : ""}`}>
+      <div className={`billing-card${isPaid ? " plan-pro" : ""}`}>
         <div className="plan-page-head">
           <div className="plan-page-summary">
-            <PlanHeader name={isTeam ? "Team" : "Free"} pill={statusPill} />
+            <PlanHeader name={planName(account.plan)} pill={statusPill} />
             <div className="billing-section-note">{summary}</div>
             {discount && <div className="billing-section-note muted">{discount}</div>}
             {account.complimentaryUntil && (
@@ -416,9 +434,9 @@ export function AccountPlanTab() {
           </div>
           {account.canManage && (
             <div className="plan-page-actions">
-              {!isTeam ? (
+              {!isPaid ? (
                 <button className="primary" onClick={() => setUpgrading(true)}>
-                  Upgrade to Team
+                  {config.plus ? "Upgrade" : "Upgrade to Team"}
                 </button>
               ) : (
                 <>
@@ -444,10 +462,16 @@ export function AccountPlanTab() {
                       Cancel plan
                     </AsyncButton>
                   )}
-                  {!legacy && (
-                    <AsyncButton className="primary" onClick={() => setManagingSeats(true)}>
-                      Add or change seats
-                    </AsyncButton>
+                  {isPlus ? (
+                    <button className="primary" onClick={() => setUpgrading(true)}>
+                      Switch to Team
+                    </button>
+                  ) : (
+                    !legacy && (
+                      <AsyncButton className="primary" onClick={() => setManagingSeats(true)}>
+                        Add or change seats
+                      </AsyncButton>
+                    )
                   )}
                 </>
               )}
@@ -559,7 +583,7 @@ export function AccountPlanTab() {
       )}
       {confirmCancel && (
         <ConfirmDialog
-          title="Cancel the Team plan?"
+          title={isPlus ? "Cancel the Plus plan?" : "Cancel the Team plan?"}
           confirmLabel="Cancel plan"
           cancelLabel="Keep it"
           onCancel={() => setConfirmCancel(false)}
@@ -572,9 +596,9 @@ export function AccountPlanTab() {
           }}
         >
           <p>
-            {account.currentPeriodEnd
-              ? `Team stays on until ${formatDate(account.currentPeriodEnd)}. After that, sync becomes read-only for vaults with more than 2 people until you resume.`
-              : "Team stays on until the end of the current period. After that, sync becomes read-only for vaults with more than 2 people until you resume."}
+            {isPlus
+              ? `Plus stays on until ${account.currentPeriodEnd ? formatDate(account.currentPeriodEnd) : "the end of the current period"}. After that, if your account has more people, agents or synced vaults than Free includes, sync becomes read-only for your vaults until you resume.`
+              : `Team stays on until ${account.currentPeriodEnd ? formatDate(account.currentPeriodEnd) : "the end of the current period"}. After that, if your account has more people, agents or synced vaults than Free includes, sync becomes read-only for your vaults until you resume.`}
           </p>
           {actionError && <div className="auth-error">{actionError}</div>}
         </ConfirmDialog>

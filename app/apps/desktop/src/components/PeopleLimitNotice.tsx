@@ -5,6 +5,8 @@ import {
   freePeopleIncluded,
   limitFromError,
   peopleLimitReason,
+  peoplePlanFromError,
+  type PeoplePlan,
   seatLimitFromError,
   seatsFullCopy,
 } from "../lib/billing";
@@ -29,30 +31,33 @@ export function peopleLimitKind(e: unknown): "member_limit" | "seat_limit" | nul
 }
 
 /**
- * Inline notice for a refused invite or join. Free accounts hold two people;
+ * Inline notice for a refused invite or join. Free and Plus accounts hold a set number of people;
  * Team vaults are capped by seats. Only the owner can add seats.
  */
-export function PeopleLimitNotice({ error, canManageBilling, ownerName = null, freeLimit = null }: {
+export function PeopleLimitNotice({ error, canManageBilling, ownerName = null, freeLimit = null, plan = null }: {
   error: unknown;
   canManageBilling: boolean;
   /** The vault owner's name, so an admin's line says whom to ask. */
   ownerName?: string | null;
   /** The account's Free people limit, when the error itself carries none. */
   freeLimit?: number | null;
+  /** The account's plan as the app knows it, when the refusal doesn't say. */
+  plan?: PeoplePlan | null;
 }) {
   const kind = peopleLimitKind(error);
   if (!kind) return null;
   if (kind === "member_limit") {
     const cap = limitFromError(error) ?? freeLimit ?? 2;
+    const on = peoplePlanFromError(error) ?? plan ?? "free";
     return (
       <div className="limit-nudge">
         <span>
-          {canManageBilling ? freePeopleCopy(cap) : `${freePeopleIncluded(cap)} ${askOwnerTo(ownerName, "upgrade to Team")}`}
+          {canManageBilling ? freePeopleCopy(cap, on) : `${freePeopleIncluded(cap, on)} ${askOwnerTo(ownerName, "upgrade to Team")}`}
         </span>
         {canManageBilling && (
           <button
             className="link-btn"
-            onClick={() => useStore.getState().requestUpgradeDialog({ reason: peopleLimitReason(cap) })}
+            onClick={() => useStore.getState().requestUpgradeDialog({ reason: peopleLimitReason(cap, on) })}
           >
             Upgrade →
           </button>

@@ -76,7 +76,7 @@ tags: [meta, routing, guide]
 You are working in a Baalda vault: a folder of plain Markdown files that people and AI assistants read and edit together. Everything durable lives in these files, so whatever you write here becomes context for the next session, yours or a teammate's.
 
 Core context:
-- Where to start: \`Welcome.md\`
+- Where to start: \`Welcome.md\` ([[Welcome]])
 - How Baalda works: \`Getting Started/How Baalda works.md\`
 
 ## Session Startup
@@ -158,6 +158,8 @@ How to use Baalda: the essentials, shortcuts, connecting an AI and working with 
 | \`Keyboard shortcuts.md\` | The shortcuts worth learning first |
 | \`Working with your AI.md\` | Connecting an assistant over MCP or a coding tool |
 | \`Collaborating with your team.md\` | Sync, live co-editing and per-folder sharing |
+
+Open: [[How Baalda works]] · [[Keyboard shortcuts]] · [[Working with your AI]] · [[Collaborating with your team]]
 
 ## Rules
 
@@ -265,6 +267,8 @@ Short explanations of one idea each: how notes, links and the graph fit together
 | \`Daily notes.md\` | One page per day as a log and landing spot |
 | \`The graph view.md\` | Seeing every note and link as a map |
 
+Open: [[Local-first notes]] · [[Wikilinks and backlinks]] · [[Maps of Content]] · [[Atomic notes]] · [[Daily notes]] · [[The graph view]]
+
 ## Rules
 
 - New concept → one idea per note, titled as the idea itself, plus a row in the table above.
@@ -337,6 +341,8 @@ Sample working notes that show how real work lives in a vault: reading, a book, 
 | \`Meeting notes.md\` | Attendees, decisions and action items |
 | \`Ideas inbox.md\` | One place to capture raw thoughts fast |
 | \`Weekly review.md\` | A short checklist to keep the vault tidy |
+
+Open: [[Reading list]] · [[How to Take Smart Notes]] · [[Website launch]] · [[Meeting notes]] · [[Ideas inbox]] · [[Weekly review]]
 
 ## Rules
 
@@ -428,6 +434,16 @@ Start from [[Welcome]] and follow the links.
   },
 ];
 
+let startChoiceHandler: (() => Promise<boolean>) | null = null;
+/**
+ * Let the app ask "How do you want to start?" about a new vault first. The
+ * handler answers true when it took the vault over (its first one); false seeds
+ * the starter notes straight away (a signed-in person's next vault).
+ */
+export function setStartChoiceHandler(fn: (() => Promise<boolean>) | null): void {
+  startChoiceHandler = fn;
+}
+
 /** True when a vault has no notes and no folders (a brand-new, empty vault). */
 export function vaultIsEmpty(tree: TreeNode): boolean {
   return (tree.children ?? []).length === 0;
@@ -445,9 +461,18 @@ export function vaultIsEmpty(tree: TreeNode): boolean {
 export async function seedWelcomeContent(
   expectedEpoch?: ipc.VaultEpoch,
 ): Promise<string | null> {
+  if (startChoiceHandler && (await startChoiceHandler())) return null;
+  return writeStarterNotes(expectedEpoch);
+}
+
+/** The starter notes themselves, with no question asked first. */
+export async function writeStarterNotes(
+  expectedEpoch?: ipc.VaultEpoch,
+): Promise<string | null> {
   try {
     for (const note of STARTER_NOTES) {
-      await ipc.writeNote(note.path, note.body, expectedEpoch);
+      // Create-only: an AI or another app writing here meanwhile keeps its file.
+      await ipc.writeNoteIfMissing(note.path, note.body, expectedEpoch);
     }
     return WELCOME_NOTE_PATH;
   } catch (e) {

@@ -177,6 +177,34 @@ export async function flushMcpTokenUsage(db: Queryable = defaultPool): Promise<v
   }
 }
 
+/** An AI app connected by signing in from the app itself (a connector, OAuth),
+ *  not with a token copied from Baalda. */
+export type McpConnectorRow = { name: string; connectedAt: string };
+
+/**
+ * The connectors acting on this vault for this person: each one the person
+ * signed in to that was issued an access token, whose chosen vault is this one
+ * (or who chose none and has only this vault, as `grantOrg` resolves it). No
+ * token or secret is read, only that one was issued.
+ */
+export async function listMcpConnectors(auth: McpAuth, db: Queryable = defaultPool): Promise<McpConnectorRow[]> {
+  const { rows } = await db.query<{ name: string; connected_at: string }>(
+    `SELECT a.name, min(t."createdAt") AS connected_at
+       FROM "oauthAccessToken" t
+       JOIN "oauthApplication" a ON a."clientId" = t."clientId"
+       LEFT JOIN mcp_oauth_vault b ON b.client_id = t."clientId" AND b.user_id = t."userId"
+      WHERE t."userId" = $1
+        AND (b.organization_id = $2
+             OR (b.client_id IS NULL
+                 AND (SELECT count(*) FROM member m WHERE m."userId" = $1) = 1
+                 AND EXISTS (SELECT 1 FROM member m WHERE m."userId" = $1 AND m."organizationId" = $2)))
+      GROUP BY a."clientId", a.name
+      ORDER BY min(t."createdAt")`,
+    [auth.userId, auth.organizationId],
+  );
+  return rows.map((r) => ({ name: r.name, connectedAt: new Date(r.connected_at).toISOString() }));
+}
+
 /** List a user's tokens for one vault (never returns hashes). */
 export async function listMcpTokens(
   auth: McpAuth,

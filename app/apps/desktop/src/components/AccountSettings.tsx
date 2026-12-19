@@ -43,10 +43,11 @@ import { YourComputers } from "./YourComputers";
 import { DeleteAccount } from "./DeleteAccount";
 import { Switch } from "./Switch";
 import { AppearanceRows } from "./AppearanceRows";
+import { useStartGuidesOff } from "./onboarding/GettingStarted";
+import { setStartGuidesOff } from "../lib/gettingStarted";
 import { MenuSelect } from "./MenuSelect";
 import { useShallow } from "zustand/react/shallow";
 import {
-  appearanceSource,
   type AppearanceKey,
   type AppearanceSettings,
 } from "../lib/appearanceSettings";
@@ -634,12 +635,8 @@ function StatusTab() {
 
 function AppearanceTab() {
   const editorFont = useStore((s) => s.editorFont);
+  const guidesOff = useStartGuidesOff();
   const homeSectionHidden = useStore((s) => s.homeSectionHidden);
-  const overrides = useStore((s) => s.appearanceOverrides);
-  const vaultAppearance = useStore((s) => s.vaultAppearance);
-  const orgId = useStore((s) =>
-    s.vault && s.syncEnabled ? (s.session?.activeOrganizationId ?? null) : null,
-  );
   const values = useStore(
     useShallow((s) => ({
       theme: s.themeMode,
@@ -650,9 +647,6 @@ function AppearanceTab() {
       properties: s.propertiesMode,
     })),
   );
-  // A synced vault always has a value for every row (a key it never saved is
-  // the app default), so treat it as present even before its row has loaded.
-  const vault = orgId ? (vaultAppearance[orgId] ?? {}) : null;
   const set = <K extends AppearanceKey>(key: K, value: AppearanceSettings[K] | undefined) => {
     const st = useStore.getState();
     // The legacy setters also keep the old per-key storage current.
@@ -672,29 +666,17 @@ function AppearanceTab() {
       <Switch checked={!homeSectionHidden} ariaLabel="Show Home section"
         onChange={(show) => useStore.getState().setHomeSectionHidden(!show)} />
     </label>
+    <label className="menu-row toggle-row">
+      <span className="menu-row-label">Help when making a vault
+        <span className="field-hint">Asks how you want to start and shows the Getting started list. Turn it off and new vaults start empty, with nothing to go through. You can turn it back on any time.</span>
+      </span>
+      <Switch checked={!guidesOff} ariaLabel="Help when making a vault"
+        onChange={(show) => setStartGuidesOff(!show)} />
+    </label>
     <AppearanceRows
       mode="personal"
       values={values}
       onChange={set}
-      trailing={(key) => {
-        const source = appearanceSource(key, overrides, vault);
-        if (source === "vault") return <span className="appearance-tag">Vault default</span>;
-        if (source === "personal" && vault) {
-          return (
-            <button
-              type="button"
-              className="link-btn appearance-clear"
-              onClick={(e) => {
-                e.preventDefault();
-                useStore.getState().setAppearanceOverride(key, undefined);
-              }}
-            >
-              Reset to vault default
-            </button>
-          );
-        }
-        return null;
-      }}
     />
     <div className="menu-row">
       <span className="menu-row-label">

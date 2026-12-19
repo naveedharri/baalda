@@ -83,6 +83,9 @@ button.secondary.mcp-directory-btn:hover:not(:disabled) {
   border-radius: var(--radius-md);
   background: var(--bg-subtle);
 }
+/* The server address on the settings page: plain, no coloured fill. */
+.profile-row-control > .mcp-field { background: transparent; }
+html:not(.rd-off) .profile-row-control > .mcp-field .mcp-copy-btn:not(:hover):not(.is-copied) { background: transparent; }
 .mcp-field-value {
   flex: 1;
   min-width: 0;
@@ -223,20 +226,17 @@ button.secondary.mcp-directory-btn:hover:not(:disabled) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Coloured words only, no fill behind them (2026-12-19). */
 .mcp-status {
   flex: none;
   font-size: var(--fs-xs);
   font-weight: 600;
-  border-radius: var(--radius-pill);
-  padding: 1px var(--sp-2);
 }
 .mcp-status.on {
   color: var(--access-edit-fg);
-  background: var(--success-soft);
 }
 .mcp-status.off {
   color: var(--text-secondary);
-  background: var(--bg-hover);
 }
 .mcp-conn-sub {
   font-size: var(--fs-xs);
@@ -503,3 +503,19 @@ html .mcp-conn-list.is-static .mcp-conn:hover {
 .mcp-token-copy-label { flex: none; color: var(--text-secondary); font-weight: 500; }
 .mcp-token-copy-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-tertiary); font-family: var(--font-mono); }
 .mcp-token-copy-btn { flex: none; height: 28px; padding: 0 12px; font-size: 12.5px; }
+
+/* The Claude row: its line of text fits on one line (the usual label column is narrower). */
+.mcp-claude-row .profile-row-label {
+  width: auto;
+  flex: 1;
+  min-width: 0;
+}
+/* Only the button: the line takes the rest of the row. */
+.mcp-claude-row .profile-row-control {
+  flex: none;
+}
+.mcp-claude-row .profile-row-hint {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

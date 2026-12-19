@@ -23,11 +23,11 @@ describe("AttachmentLocalOnlyNoticeView", () => {
       }),
     );
 
-    expect(html).toContain("Standalone files require Team to sync");
-    expect(html).toContain("Notes and their embedded attachments still sync");
-    expect(html).toContain("embedded attachments");
-    expect(html).toContain("remain available to preview locally");
-    expect(html).toContain("Upgrade to Team");
+    expect(html).toContain("Only on this computer");
+    expect(html).toContain("files you keep beside your notes stay on this computer");
+    expect(html).toContain("the pictures and files inside them, still reach your team");
+    expect(html).not.toMatch(/device|sync to|Team to/);
+    expect(html).toContain("Get file syncing");
     expect(html).not.toContain("Health");
   });
 
@@ -40,8 +40,8 @@ describe("AttachmentLocalOnlyNoticeView", () => {
       }),
     );
 
-    expect(html).toContain("Standalone files require Team to sync");
-    expect(html).not.toContain("Upgrade");
+    expect(html).toContain("Only on this computer");
+    expect(html).not.toContain("Get file syncing");
   });
 
   it("renders nothing until the server explicitly refuses attachment sync", () => {

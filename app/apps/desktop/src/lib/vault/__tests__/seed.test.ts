@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // Replace the ipc module so importing seed.ts doesn't pull in `@tauri-apps/api`
-// (unavailable in the Node test env). We only need writeNote here.
-vi.mock("../../ipc", () => ({ writeNote: vi.fn(async () => {}) }));
+// (unavailable in the Node test env). We only need writeNoteIfMissing here.
+vi.mock("../../ipc", () => ({ writeNoteIfMissing: vi.fn(async () => true) }));
 
 import * as ipc from "../../ipc";
 import type { TreeNode } from "../../ipc";
@@ -13,7 +13,7 @@ import {
   vaultIsEmpty,
 } from "../seed";
 
-const writeNote = vi.mocked(ipc.writeNote);
+const writeNote = vi.mocked(ipc.writeNoteIfMissing);
 
 function dir(children: TreeNode[]): TreeNode {
   return { id: "root", name: "", path: "", isDir: true, children };

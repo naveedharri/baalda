@@ -146,6 +146,8 @@ class FakeServer {
   uploads: Array<{ device: string; sha: string; baseSha: string | null }> = [];
   /** Docs whose edits the server refuses (403): view-only for every device. */
   viewOnly = new Set<string>();
+  /** Docs whose new version the server refuses: the vault's storage is full. */
+  storageFull = new Set<string>();
   private next = 1;
 
   seed(docId: string, relPath: string, content: string) {
@@ -233,6 +235,13 @@ function device(name: string, server: FakeServer, seed: Record<string, string>, 
       }
       if (cur && shaOf(cur.bytes) === input.sha256) {
         return { deduped: true as const, blob: { ...server.meta(docId) } as never };
+      }
+      if (server.storageFull.has(docId)) {
+        throw Object.assign(new Error("full"), {
+          status: 402,
+          code: "storage_limit_reached",
+          body: { code: "storage_limit_reached" },
+        });
       }
       if (cur && input.baseSha && shaOf(cur.bytes) !== input.baseSha) {
         throw Object.assign(new Error("stale"), {
@@ -584,3 +593,55 @@ describe("identical bytes in two folders", () => {
   });
 });
 
+
+describe("a file version refused for storage", () => {
+  it("waits on its own: the vault's other files still come down", async () => {
+    const server = new FakeServer();
+    server.seed("D", "Team/mine.docx", "V1");
+    server.seed("E", "Team/theirs.docx", "T1");
+    const a = device("A", server, { "Team/mine.docx": "V1", "Team/theirs.docx": "T1" }, {
+      "Team/mine.docx": "D",
+      "Team/theirs.docx": "E",
+    });
+    await a.sync.reconcile();
+
+    // A teammate's edit of one file lands on the server while this computer's
+    // edit of the other grows past the vault's storage.
+    server.rows.get("E")!.bytes = enc("T2");
+    a.files.set("Team/mine.docx", enc("V1 and a lot more"));
+    server.storageFull.add("D");
+    await a.sync.reconcile();
+
+    expect(dec(a.files.get("Team/theirs.docx")!)).toBe("T2");
+    expect(server.current("D")).toBe("V1");
+    expect(dec(a.files.get("Team/mine.docx")!)).toBe("V1 and a lot more");
+    expect(a.notices.filter((n) => /storage/.test(n))).toHaveLength(1);
+
+    // Room again: the edit goes up by itself on a later pass.
+    server.storageFull.delete("D");
+    await a.sync.reconcile();
+    expect(server.current("D")).toBe("V1 and a lot more");
+  });
+
+  it("shows as not on the server yet, and asks again by itself with no further edit", async () => {
+    vi.useFakeTimers();
+    try {
+      const server = new FakeServer();
+      server.seed("D", "Team/mine.docx", "V1");
+      const a = device("A", server, { "Team/mine.docx": "V1" }, { "Team/mine.docx": "D" });
+      await a.sync.reconcile();
+      a.files.set("Team/mine.docx", enc("V1 and a lot more"));
+      server.storageFull.add("D");
+      const sync = a.sync as unknown as { scheduleReconcile: () => void };
+      const again = vi.spyOn(sync, "scheduleReconcile").mockImplementation(() => {});
+      await a.sync.reconcile();
+      expect(server.current("D")).toBe("V1");
+      // Hollow, never the green of a file the server has.
+      expect(a.sync.localOnlyPaths()).toContainEqual(["Team/mine.docx", "unsynced"]);
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(again).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

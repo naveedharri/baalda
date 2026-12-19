@@ -27,6 +27,8 @@ export interface ServerHealth {
    * out on every platform. Absent while the server does not know (or predates it).
    */
   desktopRelease?: { version: string; complete: boolean };
+  /** The guide "Set up with your AI" points the AI at (server AI_SETUP_URL). */
+  aiSetupUrl?: string;
 }
 
 export interface BackendStatus {
@@ -58,6 +60,9 @@ export function parseHealth(body: unknown): ServerHealth | null {
   const dr = b.desktopRelease as { version?: unknown; complete?: unknown } | null | undefined;
   if (dr && typeof dr === "object" && typeof dr.version === "string" && dr.version && typeof dr.complete === "boolean") {
     out.desktopRelease = { version: dr.version, complete: dr.complete };
+  }
+  if (typeof b.aiSetupUrl === "string" && /^https?:\/\/\S+$/i.test(b.aiSetupUrl)) {
+    out.aiSetupUrl = b.aiSetupUrl;
   }
   return out;
 }

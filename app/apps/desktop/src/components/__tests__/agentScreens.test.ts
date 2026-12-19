@@ -281,7 +281,7 @@ describe("Add an agent (#435): two steps, like a new group", () => {
     await settle();
     await click(button("Add agent")!);
     await settle();
-    expect(document.body.textContent).toContain("Free includes one agent. Upgrade to Team to add more.");
+    expect(document.body.textContent).toContain("Your plan's agents are all in use. Upgrade to Team to add more.");
     await click(document.querySelector('[aria-label="Close"]')!);
     expect(api.removeAgent).toHaveBeenCalledWith("org-1", "a2");
     expect(onClose).toHaveBeenCalled();
@@ -345,7 +345,7 @@ describe("Add an agent (#435): two steps, like a new group", () => {
     await type(nameInput(), "Second");
     await click(button("Next")!);
     await settle();
-    expect(document.body.textContent).toContain("Free includes one agent. Upgrade to Team to add more.");
+    expect(document.body.textContent).toContain("Your plan's agents are all in use. Upgrade to Team to add more.");
     expect(document.body.textContent).not.toContain("Board for");
   });
 });

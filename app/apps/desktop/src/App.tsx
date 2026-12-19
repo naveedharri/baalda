@@ -3,8 +3,11 @@ import { EditorView } from "@codemirror/view";
 import "./App.css";
 import "./styles/redesign.css";
 import "./styles/narrow.css";
+import "./styles/onboarding.css";
+import "./styles/start.css";
 import { AccountMenu } from "./components/AccountMenu";
 import { BackendBehindNotice } from "./components/BackendBehindNotice";
+import { VaultFullCard } from "./components/VaultFullCard";
 import { AsyncButton } from "./components/AsyncButton";
 import { Banner } from "./components/Banner";
 import { Avatar } from "./components/Avatar";
@@ -19,7 +22,6 @@ import { useLiveInvitations } from "./components/useLiveInvitations";
 import { NotSyncingBannerView, notSyncingReason } from "./components/NotSyncingBanner";
 import { SyncPausedBannerView } from "./components/SyncPausedBanner";
 import { VaultUnsyncedBannerView } from "./components/VaultUnsyncedBanner";
-import { NoteLimitBannerView, noteLimitBanner } from "./components/NoteLimitBanner";
 import { CreateRefusalBannerView, createRefusalBanner } from "./components/CreateRefusalBanner";
 import {
   LOCATE_FOLDER,
@@ -31,6 +33,9 @@ import { ActivityBadge, ActivityHost } from "./components/activitySource";
 import { SilentBoundary } from "./components/SilentBoundary";
 import { BacklinksPanel } from "./components/BacklinksPanel";
 import { EditorEmpty, EditorSkeleton } from "./components/EditorPlaceholders";
+import { StartScreen } from "./components/onboarding/StartScreen";
+import { SignupQuestions } from "./components/onboarding/SignupQuestions";
+import { GettingStarted } from "./components/onboarding/GettingStarted";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { HomeDashboardDialog } from "./components/HomeDashboardDialog";
 import { DashboardHeaderActionsContext } from "./components/DashboardHeaderActions";
@@ -113,7 +118,7 @@ import { AccountLapsedNotice } from "./components/AccountLapsedNotice";
 import { listenForNoteLinks } from "./lib/deepLink";
 import { useSidebarWidth } from "./lib/useSidebarWidth";
 import { readSidebarHidden, writeSidebarHidden } from "./lib/prefs";
-import { requestOpenVault, useStore } from "./store";
+import { requestOpenVault, requestTurnOnSyncAfterAuth, useStore } from "./store";
 import { clearPendingNoteLink } from "./lib/noteLinkFlow";
 import { prefetchAfterPaint } from "./lib/prefetch";
 import { revealWindowOnce } from "./lib/windowReveal";
@@ -352,40 +357,9 @@ function MembershipLostBanner() {
 }
 
 /**
- * The Free note-limit upgrade strip (the only part of the old "N notes didn't
- * sync" banner that survives — see `noteLimitBanner`).
- *
- * The dismissal is local state on purpose: it is a view preference about ONE
- * run, and keying it on the store's `failedRunToken` means the next failing run
- * raises the strip again by itself.
- */
-function NoteLimitBanner() {
-  const syncEnabled = useStore((s) => s.syncEnabled);
-  const progress = useStore((s) => s.syncProgress);
-  const runToken = useStore((s) => s.failedRunToken);
-  const [dismissedRunToken, setDismissedRunToken] = useState<number | null>(null);
-  const show = noteLimitBanner({
-    syncEnabled,
-    progress,
-    noteLimit: syncManager.registry.limitCode() === "note_limit_reached",
-    runToken,
-    dismissedRunToken,
-  });
-  // A pending choice (Upgrade): never fades.
-  const visible = useNoticeSlot("note-limit", show);
-  return (
-    <NoteLimitBannerView
-      show={visible}
-      onUpgrade={() => useStore.getState().requestSettings("billing")}
-      onDismiss={() => setDismissedRunToken(runToken)}
-    />
-  );
-}
-
-/**
  * New notes the server refused to create for access (`no_write_access`,
- * `root_frozen`). Read on the same re-render triggers as `NoteLimitBanner`
- * (every run's progress), since the refusals are recorded by those runs.
+ * `root_frozen`). Read on every run's progress, since the refusals are
+ * recorded by those runs.
  */
 function CreateRefusalBanner() {
   const syncEnabled = useStore((s) => s.syncEnabled);
@@ -1054,6 +1028,7 @@ function PromptedAuthDialog() {
         onClose={() => {
           clearPendingNoteLink();
           requestOpenVault(null);
+          requestTurnOnSyncAfterAuth(false);
           useStore.getState().clearServerLink();
           // Dismissing the card declines for now: drop the queued invitation too,
           // or the next unrelated sign-in would surprise-join a vault.
@@ -1741,6 +1716,7 @@ export default function App() {
         </Suspense>
         <VaultFolderPrompt />
         <PromptedAuthDialog />
+        <SignupQuestions />
       </div>
     );
   }
@@ -1751,9 +1727,11 @@ export default function App() {
           visible the moment the poll finds it, whatever is on screen. */}
       <UpdateGate launchVersion={launchUpdating} />
       <VaultSwitchOverlay />
+      <StartScreen />
       <HomePicker />
       <HomeDashboardDialog />
       <PromptedAuthDialog />
+      <SignupQuestions />
       <div
         className={`app${effectiveSidebarHidden ? " sidebar-hidden" : ""}`}
         style={{ "--sidebar-w": `${sidebarWidth}px` } as React.CSSProperties}
@@ -1806,6 +1784,9 @@ export default function App() {
             <ErrorBoundary label="Backend status">
               <BackendBehindNotice />
             </ErrorBoundary>
+            <ErrorBoundary label="Vault note limit">
+              <VaultFullCard />
+            </ErrorBoundary>
             {/* Boundary so a crash here degrades to a visible fallback instead of
                 silently emptying the corner — the identity bar must never just
                 vanish. */}
@@ -1843,6 +1824,7 @@ export default function App() {
             <div ref={setDashboardHeaderActionsHost} id="dashboard-header-actions" className="dashboard-header-actions" />
             {/* The right-hand controls float as one pill over the white row. */}
             <div className="header-actions">
+              <GettingStarted />
               <SyncIndicator
                 noteOpen={openNote != null && !isPreview}
                 attachmentLocalOnly={attachmentLocalOnly}
@@ -1938,7 +1920,6 @@ export default function App() {
           <ClosedAppChangesBanner />
           <NotSyncingBanner />
           <SyncPausedBanner />
-          <NoteLimitBanner />
           <CreateRefusalBanner />
           <RemovedBanner />
           {attachmentLocalOnly && <AttachmentSyncNotice />}

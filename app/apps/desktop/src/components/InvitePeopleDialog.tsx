@@ -1,4 +1,5 @@
 import { createPortal } from "react-dom";
+import { announceInvited } from "../lib/gettingStarted";
 import { useEffect, useState } from "react";
 import type { AccessGroup, InviteManyResult, TeamAccessMode, TeamAccessPosture } from "../lib/api";
 import { GROUP_OPTION, groupOptionId, isGroupOption } from "../lib/groups";
@@ -340,6 +341,8 @@ export function InvitePeopleDialog({ orgId, vaultName = "this vault", newMembers
       setResults(out);
       setChips(out.filter((r) => r.error).map((r) => r.email));
       onInvited(out, { role, access: sentAccess, ...(groupIds.length ? { groupIds } : {}) });
+      // Getting started ticks "Invite a teammate" once one invite went out.
+      if (out.some((r) => !r.error)) announceInvited(orgId);
       void useStore.getState().refreshVault();
     } catch (e) {
       const kind = classifyLimitError(e);
@@ -542,14 +545,14 @@ export function InvitePeopleDialog({ orgId, vaultName = "this vault", newMembers
               <button
                 type="button"
                 className="invite-seats-btn"
-                onClick={() => useStore.getState().requestUpgradeDialog({ reason: peopleLimitReason(seatAccount ? freeLimitOf(seatAccount) : null) })}
+                onClick={() => useStore.getState().requestUpgradeDialog({ reason: peopleLimitReason(seatAccount ? freeLimitOf(seatAccount) : null, seatAccount?.plan === "plus" ? "plus" : "free") })}
               >
                 Upgrade
               </button>
             )}
           </div>
         )}
-        {peopleNotice != null && <PeopleLimitNotice error={peopleNotice} canManageBilling={canManageBilling} ownerName={ownerName} freeLimit={seatAccount ? freeLimitOf(seatAccount) : null} />}
+        {peopleNotice != null && <PeopleLimitNotice error={peopleNotice} canManageBilling={canManageBilling} ownerName={ownerName} freeLimit={seatAccount ? freeLimitOf(seatAccount) : null} plan={seatAccount?.plan === "plus" ? "plus" : null} />}
         {limit && <LimitNudge kind={limit.kind} limit={limit.limit} onUpgrade={() => setUpgradeOpen(true)} />}
         {results?.map((r) => {
           const link = r.invitationId ? buildInviteLink(serverUrl, r.invitationId) : null;

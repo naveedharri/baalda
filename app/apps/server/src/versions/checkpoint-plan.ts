@@ -57,7 +57,7 @@ export async function checkpointSchedule(
   // An unknown vault has nothing to checkpoint; answer the full cadence rather
   // than invent a limit for it.
   const schedule = orgId
-    ? (await resolveAccountPlan(db, { orgId })).plan === "team"
+    ? (await resolveAccountPlan(db, { orgId })).plan !== "free"
       ? FULL
       : FREE
     : FULL;

@@ -52,14 +52,23 @@ function codeOf(body: unknown): string | null {
   return typeof b.code === "string" ? b.code : typeof b.error === "string" ? b.error : null;
 }
 
+/** The Upgrade window's reason line when the plan's agents are all used (Free
+ *  or Plus: the refusal is the same, so the words name neither). */
+export const AGENT_LIMIT_REASON = "Your plan's agents are all in use. Team has no limit.";
+
+/** Was adding an agent refused because the Free plan's agent is already used? */
+export function isAgentLimitError(e: unknown): boolean {
+  return e instanceof ApiError && codeOf(e.body) === "agent_limit_reached";
+}
+
 /** What to tell the person when adding an agent fails. */
 export function agentErrorMessage(e: unknown, canManageBilling: boolean): string {
   if (e instanceof ApiError) {
     const code = codeOf(e.body);
     if (code === "agent_limit_reached") {
       return canManageBilling
-        ? "Free includes one agent. Upgrade to Team to add more."
-        : "Free includes one agent. Ask the vault owner to upgrade to Team to add more.";
+        ? "Your plan's agents are all in use. Upgrade to Team to add more."
+        : "This vault's plan has no more agents. Ask the vault owner to upgrade to Team to add more.";
     }
     if (code === "seat_limit_reached") {
       return canManageBilling

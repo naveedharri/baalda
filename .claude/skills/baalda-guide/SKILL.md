@@ -90,9 +90,11 @@ That is about 110 words. It names every format asked about, says what does not w
 - "Does it sync my images?" Only through the note (the `attachments/` folder). An image copied
   into a sub-folder stays local. See `file-formats.md`.
 - "How much does it cost? Can my team start now?" Yes, now. Free locally and self-hosted with no
-  limits; the managed service is free for up to 2 people and 1 synced vault (MCP included), then
-  Team at $10 per seat per month or $110 per seat per year, minimum 3 seats, bought in-app under
-  Account Settings → Plan & Billing. Do not say "early access" or "contact us for pricing".
+  limits; the managed service is free for up to 2 people and 1 synced vault (MCP included). For
+  more room with up to 2 people there is Plus at $8 a month or $72 a year (one price for the
+  account); for more people, Team at $10 per seat per month or $96 per seat per year, minimum 3
+  seats. Both are bought in-app under Account Settings → Plan & Billing, and Plus moves to Team
+  at once, paying only the difference. Do not say "early access" or "contact us for pricing".
 - "What if the payment stops?" After the paid period ends, the account's vaults sync read-only
   until the owner renews; local notes stay editable and nothing is deleted.
   One vault holds at most one subscription. See `faq.md`.

@@ -781,6 +781,18 @@ function staleBaseCurrent(e: unknown): ServerBlob | null {
   };
 }
 
+/**
+ * The server holds this file, and its new, bigger version would take the vault
+ * past its attachment storage. Only this file waits: the vault's other files,
+ * and teammates' files coming down, carry on.
+ */
+class VersionOverStorage extends Error {
+  constructor() {
+    super("version over storage");
+    this.name = "VersionOverStorage";
+  }
+}
+
 class AbortPass extends Error {
   constructor(public readonly reason: string) {
     super(reason);
@@ -2363,6 +2375,17 @@ export class AttachmentSync {
             console.info(`[attachments] ${a.relPath} is view-only here — putting the team's version back`);
             return;
           }
+          if (e instanceof VersionOverStorage) {
+            // Its newest bytes are only here: hollow, never the green of a file
+            // the server has. Asked again on the slow retry, so room made by a
+            // delete or an upgrade lets it go without another edit.
+            this.fileStates.delete(a.relPath);
+            this.localOnlyFiles.set(a.relPath, "unsynced");
+            this.publishFileStates();
+            this.transientFailed = true;
+            console.info(`[attachments] ${a.relPath} grew past the vault's storage — waiting`);
+            return;
+          }
           if (e instanceof StaleBase) {
             // A teammate's newer version landed first. Ours goes to the trash
             // copy and theirs comes down — never a retry that retires theirs.
@@ -2821,6 +2844,8 @@ export class AttachmentSync {
           throw new AbortPass("attachment_sync_requires_pro");
         }
         this.notifyStorageLimit();
+        // An edit of a file the server holds: only this one waits.
+        if (baseSha && errCode(e) === "storage_limit_reached") throw new VersionOverStorage();
         throw new AbortPass(errCode(e) ?? "storage_limit_reached");
       }
       if (
@@ -3146,7 +3171,7 @@ export class AttachmentSync {
     if (this.storageLimitNotified) return;
     this.storageLimitNotified = true;
     this.deps.notify?.(
-      "This vault is out of attachment storage. New files won't sync until you free space or upgrade.",
+      "This vault is out of attachment storage. New or bigger files won't sync until you free space or upgrade.",
       "error",
     );
   }

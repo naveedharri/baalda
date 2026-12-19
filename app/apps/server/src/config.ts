@@ -81,6 +81,22 @@ function optional(name: string): string | undefined {
   return v === undefined || v === "" ? undefined : v;
 }
 
+/** Where "Set up with your AI" sends the AI (the desktop reads it from
+ *  `GET /health`). Only an http(s) address is used; anything else falls back. */
+export const DEFAULT_AI_SETUP_URL = "https://baalda.com/skills/setup.md";
+function aiSetupUrl(): string {
+  const v = optional("AI_SETUP_URL")?.trim();
+  if (!v) return DEFAULT_AI_SETUP_URL;
+  try {
+    const u = new URL(v);
+    if (u.protocol === "https:" || u.protocol === "http:") return u.toString();
+  } catch {
+    /* fall through */
+  }
+  console.warn("[config] AI_SETUP_URL is not an http(s) address; using the default");
+  return DEFAULT_AI_SETUP_URL;
+}
+
 export const config = {
   databaseUrl: required(
     "DATABASE_URL",
@@ -230,12 +246,36 @@ export const config = {
   /** Team list price per seat, minor units (display + preview math only:
    *  Polar's product price is what is actually charged). */
   teamPriceMonthlyCents: int("TEAM_PRICE_MONTHLY_CENTS", 1000),
-  teamPriceYearlyCents: int("TEAM_PRICE_YEARLY_CENTS", 11000),
+  teamPriceYearlyCents: int("TEAM_PRICE_YEARLY_CENTS", 9600),
   /** Fewest seats a Team subscription may hold. */
   teamMinSeats: int("TEAM_MIN_SEATS", 3),
+  /** Polar fixed-price Plus products (one per interval): one price for the
+   *  account, up to PLUS people. Unset = no Plus plan, everything as before. */
+  polarProductPlusMonthlyId: optional("POLAR_PRODUCT_PLUS_MONTHLY_ID"),
+  polarProductPlusYearlyId: optional("POLAR_PRODUCT_PLUS_YEARLY_ID"),
+  /** Plus list price, minor units (display only: Polar's price is charged). */
+  plusPriceMonthlyCents: int("PLUS_PRICE_MONTHLY_CENTS", 800),
+  plusPriceYearlyCents: int("PLUS_PRICE_YEARLY_CENTS", 7200),
+  /** Plus limits; the app shows whatever these say. Vaults and notes: 0 = no
+   *  limit. Notes and storage count across the whole account. */
+  plusPeople: int("PLUS_PEOPLE", 2),
+  plusSyncedVaults: int("PLUS_SYNCED_VAULTS", 0),
+  plusAgents: int("PLUS_AGENTS", 10),
+  plusStorageMb: int("PLUS_STORAGE_MB", 10240),
+  plusNotes: int("PLUS_NOTES", 100000),
+  /** Free limits (team model); a billing account's own recorded limit wins. */
+  freePeople: int("FREE_PEOPLE", 2),
+  freeSyncedVaults: int("FREE_SYNCED_VAULTS", 1),
+  freeAgents: int("FREE_AGENTS", 1),
   /** Abuse ceilings that apply even to paid Team accounts. */
-  abuseMaxNotes: int("ABUSE_MAX_NOTES", 100000),
-  abuseMaxStorageMb: int("ABUSE_MAX_STORAGE_MB", 10240),
+  abuseMaxNotes: int("ABUSE_MAX_NOTES", 1000),
+  abuseMaxStorageMb: int("ABUSE_MAX_STORAGE_MB", 500),
+  // Free plan: vaults that existed when the note limit arrived keep their notes
+  // plus this many more (their count is stored by migration 126).
+  freeNotesExistingExtra: int("FREE_NOTES_EXISTING_EXTRA", 1000),
+  upgradeReminderHours: int("UPGRADE_REMINDER_HOURS", 168),
+  aiSetupUrl: aiSetupUrl(),
+  freeStorageExistingExtraMb: int("FREE_STORAGE_EXISTING_EXTRA_MB", 500),
   /** Most agent accounts one Team account may have (#435). Agents take no
    *  seat on Team; this ceiling is never shown in the app. */
   teamMaxAgents: int("TEAM_MAX_AGENTS", 20),
@@ -339,8 +379,30 @@ export const teamProductId = (interval: "month" | "year"): string | undefined =>
 export const teamPricePerSeatCents = (interval: "month" | "year"): number =>
   interval === "year" ? config.teamPriceYearlyCents : config.teamPriceMonthlyCents;
 export const teamMinSeats = (): number => config.teamMinSeats;
+/** The Plus product for an interval (undefined when Plus is not set up). */
+export const plusProductId = (interval: "month" | "year"): string | undefined =>
+  interval === "year" ? config.polarProductPlusYearlyId : config.polarProductPlusMonthlyId;
+export const plusPriceCents = (interval: "month" | "year"): number =>
+  interval === "year" ? config.plusPriceYearlyCents : config.plusPriceMonthlyCents;
+export const plusPeople = (): number => config.plusPeople;
+/** Synced vaults on Plus; null = no limit (PLUS_SYNCED_VAULTS 0). */
+export const plusSyncedVaults = (): number | null => (config.plusSyncedVaults > 0 ? config.plusSyncedVaults : null);
+export const plusAgents = (): number => config.plusAgents;
+export const plusStorageBytes = (): number => config.plusStorageMb * 1024 * 1024;
+/** Notes across the whole account on Plus; null = no limit (PLUS_NOTES 0). */
+export const plusNotes = (): number | null => (config.plusNotes > 0 ? config.plusNotes : null);
+export const freePeople = (): number => config.freePeople;
+export const freeSyncedVaults = (): number => config.freeSyncedVaults;
+export const freeAgents = (): number => config.freeAgents;
+/** Plus is offered only when both of its products are set. */
+export const plusEnabled = (): boolean => !!config.polarProductPlusMonthlyId && !!config.polarProductPlusYearlyId;
+/** Is this provider product one of the Plus products? */
+export const isPlusProduct = (productId: string | null | undefined): boolean =>
+  !!productId && (productId === config.polarProductPlusMonthlyId || productId === config.polarProductPlusYearlyId);
 export const abuseMaxNotes = (): number => config.abuseMaxNotes;
 export const abuseMaxStorageBytes = (): number => config.abuseMaxStorageMb * 1024 * 1024;
+export const freeNotesExistingExtra = (): number => config.freeNotesExistingExtra;
+export const freeStorageExistingExtraBytes = (): number => config.freeStorageExistingExtraMb * 1024 * 1024;
 export const teamMaxAgents = (): number => config.teamMaxAgents;
 /** Legacy per-vault product ids, used only to classify existing subscriptions. */
 export const legacyProductIds = (): string[] =>

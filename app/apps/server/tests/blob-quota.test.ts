@@ -153,3 +153,83 @@ describe("storage quota", () => {
     });
   });
 });
+
+
+describe("attachment allowance of vaults made before the Free limit", () => {
+  beforeEach(async () => {
+    await resetDb();
+    owner = await signUp(`owner-${randomUUID().slice(0, 8)}@grace.com`);
+    orgId = await seedOrg("Grace Co", `grace-${randomUUID().slice(0, 8)}`);
+    await seedMember(orgId, owner.userId, "owner");
+    vaultId = await seedVault(orgId);
+    await seedVaultGrant(orgId, "edit");
+    process.env.POLAR_ACCESS_TOKEN = "test-token";
+  });
+
+  afterEach(() => {
+    delete process.env.POLAR_ACCESS_TOKEN;
+  });
+
+  const extra = config.freeStorageExistingExtraMb * 1024 * 1024;
+  const setBaseline = (bytes: number | null) =>
+    pool.query(`UPDATE vaults SET free_storage_baseline_bytes = $2 WHERE id = $1`, [vaultId, bytes]);
+
+  it("a vault made after the limit meets the plain limit", async () => {
+    await occupy(LIMIT_BYTES);
+    const res = await intent(owner, newUpload());
+    expect(res.status).toBe(402);
+  });
+
+  it("a vault already over the limit keeps adding up to its own allowance", async () => {
+    const had = LIMIT_BYTES * 2;
+    await occupy(had);
+    await setBaseline(had);
+    expect((await intent(owner, newUpload())).status).toBe(200);
+    await occupy(extra - PNG.byteLength);
+    const res = await intent(owner, newUpload());
+    expect(res.status).toBe(402);
+    expect(await res.json()).toMatchObject({ code: "storage_limit_reached" });
+  });
+
+  it("a small vault gets the plain limit, not its usage plus the extra", async () => {
+    await setBaseline(1024);
+    await occupy(LIMIT_BYTES);
+    expect((await intent(owner, newUpload())).status).toBe(402);
+  });
+
+  it("a held empty file can't be swapped for a big one past the limit", async () => {
+    await occupy(LIMIT_BYTES);
+    const empty = await occupy(0);
+    const { rows } = await pool.query<{ rel_path: string }>(`SELECT rel_path FROM blobs WHERE id = $1`, [empty]);
+    const res = await intent(owner, { ...newUpload(), size: 1024 * 1024, relPath: rows[0].rel_path });
+    expect(res.status).toBe(402);
+  });
+
+  it("an empty placeholder can't be filled past the limit: only what a version grows by counts", async () => {
+    await occupy(LIMIT_BYTES);
+    const placeholder = await occupy(PNG.byteLength);
+    const { rows } = await pool.query<{ rel_path: string }>(`SELECT rel_path FROM blobs WHERE id = $1`, [placeholder]);
+    // Same size as held: fine.
+    expect((await intent(owner, { ...newUpload(), relPath: rows[0].rel_path })).status).toBe(200);
+    // Growing it past the limit: refused like a new file.
+    const res = await intent(owner, { ...newUpload(), size: 1024 * 1024, relPath: rows[0].rel_path });
+    expect(res.status).toBe(402);
+    expect(await res.json()).toMatchObject({ code: "storage_limit_reached" });
+  });
+
+  it("the storage figure shows an older vault's own allowance", async () => {
+    const had = LIMIT_BYTES * 2;
+    await occupy(had);
+    await setBaseline(had);
+    const body = (await (await storage(owner)).json()) as { limitBytes: number };
+    expect(body.limitBytes).toBe(had + extra);
+  });
+
+  it("a new version of an attachment the server holds is never held back", async () => {
+    const id = await occupy(LIMIT_BYTES * 3);
+    const { rows } = await pool.query<{ rel_path: string }>(`SELECT rel_path FROM blobs WHERE id = $1`, [id]);
+    const res = await intent(owner, { ...newUpload(), relPath: rows[0].rel_path });
+    expect(res.status).toBe(200);
+    expect((await intent(owner, newUpload())).status).toBe(402);
+  });
+});

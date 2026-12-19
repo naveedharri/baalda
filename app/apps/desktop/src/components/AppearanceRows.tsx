@@ -16,7 +16,7 @@ import {
   EDITOR_FONT_SIZE_STEP,
   PROPERTIES_MODES,
 } from "../lib/prefs";
-import type { ThemeMode } from "../lib/theme";
+import { DARK_MODE_ENABLED, type ThemeMode } from "../lib/theme";
 import { ContentWidthPreview } from "./ContentWidthPreview";
 import { MenuSelect } from "./MenuSelect";
 import { Switch } from "./Switch";
@@ -85,7 +85,7 @@ export function AppearanceRows(props: {
 
   return (
     <>
-      <div className="menu-row">
+      {DARK_MODE_ENABLED && <div className="menu-row">
         <span className="menu-row-label">Theme</span>
         {tail("theme")}
         {vault ? (
@@ -100,7 +100,7 @@ export function AppearanceRows(props: {
         ) : (
           <ThemeToggle />
         )}
-      </div>
+      </div>}
       {/* This computer's own: a vault can't set it for everyone. */}
       {!vault && <ZoomRow />}
       <label className="menu-row toggle-row">

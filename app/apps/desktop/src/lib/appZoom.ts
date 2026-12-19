@@ -7,7 +7,7 @@
 // to 100%); the range is narrower (below). Image previews keep their own
 // Cmd/Ctrl +/-/0 because they stop the event before it reaches window.
 
-import { setWebviewZoom, webviewWidthPx } from "./ipc";
+import { setWebviewZoom, webviewWidthPx, windowScaleFactor } from "./ipc";
 import { dismissToast, toast } from "./toast";
 
 const KEY = "context.appZoom";
@@ -113,27 +113,40 @@ export function wheelZoomStep(
 }
 
 /**
- * Physical px per page (CSS) px, measured. The OS reports a file drop in
- * physical px. macOS (WebKit) leaves devicePixelRatio alone when the app is
- * zoomed (2 at 150% on a Retina screen, seen in the log), while WebView2 folds
- * the zoom into it, so dividing by devicePixelRatio alone put a drop on the
- * wrong row at any zoom but 100% on a Mac. Measuring the webview against the
- * page width is right everywhere.
+ * How many units of an OS file-drop position make one page (CSS) px. Tauri
+ * labels the position physical, but only Windows (WebView2) reports physical
+ * px; macOS and Linux report the view's own points (logical px). Treated as
+ * physical on a Mac, every drop read at half its height and width on a Retina
+ * screen: no folder lit up while dragging and the files landed in whatever row
+ * sat at that wrong spot. The page zoom is measured too (the webview's width
+ * against the page's), since WebKit leaves devicePixelRatio alone when zoomed.
  */
+export function dropUnitsPerCss(
+  physicalWidth: number,
+  scaleFactor: number,
+  pageWidth: number,
+  windows: boolean,
+): number | null {
+  if (!(physicalWidth > 0) || !(pageWidth > 0)) return null;
+  const units = windows ? physicalWidth : physicalWidth / (scaleFactor > 0 ? scaleFactor : 1);
+  return units / pageWidth;
+}
+
 let physicalPerCss: number | null = null;
+const onWindows = (): boolean => typeof navigator !== "undefined" && /Windows/.test(navigator.userAgent);
 
 export async function measurePhysicalPerCss(): Promise<void> {
   try {
-    const width = await webviewWidthPx();
-    physicalPerCss = width > 0 && window.innerWidth > 0 ? width / window.innerWidth : null;
+    const [width, scale] = await Promise.all([webviewWidthPx(), windowScaleFactor()]);
+    physicalPerCss = dropUnitsPerCss(width, scale, window.innerWidth, onWindows());
   } catch {
     physicalPerCss = null; // not in Tauri
   }
 }
 
-/** A physical-px position (an OS file drop) in page px. */
+/** An OS file-drop position in page px. */
 export function physicalToCss(px: number): number {
-  return px / (physicalPerCss ?? (window.devicePixelRatio || 1));
+  return px / (physicalPerCss ?? (onWindows() ? window.devicePixelRatio || 1 : level));
 }
 
 let shownToast: number | null = null;

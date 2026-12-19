@@ -110,6 +110,12 @@ describe("acceptInviteFailureMessage: people limits at acceptance", () => {
       "Free includes 3 people. This vault is full. Ask the person who invited you to upgrade to Team, then accept again.",
     );
   });
+  it("a full Plus vault says Plus, not Free", () => {
+    const e = new ApiError(402, "member_limit_reached", { error: "member_limit_reached", limit: 2, scope: "account", plan: "plus" });
+    expect(acceptInviteFailureMessage(e, ctx)).toBe(
+      "Plus includes 2 people. This vault is full. Ask the person who invited you to upgrade to Team, then accept again.",
+    );
+  });
   it("a lapsed account says it cannot take new people", () => {
     const e = new ApiError(402, "x", { error: "account_read_only" });
     expect(acceptInviteFailureMessage(e, ctx)).toMatch(/can't take new people/);

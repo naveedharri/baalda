@@ -40,7 +40,6 @@ export const NOTICE_PRIORITY = [
   // Someone wants to give this person a vault (#452); a choice is waiting, so
   // it sits below the notices about this computer's own sync.
   "vault-transfer",
-  "note-limit",
   "create-refusal",
   "removed-on-disk",
   // A server-driven message shown as a banner (lib/messages).

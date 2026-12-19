@@ -99,7 +99,7 @@ describe("team model, billing not enforced", () => {
     const org = await vaultOn(acct, owner);
     const plan = await resolveAccountPlan(pool, { orgId: org });
     // A self-hosted server has no agent cap either (#435).
-    expect(plan.limits).toEqual({ people: null, vaults: null, storageBytes: null, notesPerVault: null, fileSync: true, agents: null });
+    expect(plan.limits).toEqual({ people: null, vaults: null, storageBytes: null, accountStorageBytes: null, accountNotes: null, notesPerVault: null, fileSync: true, agents: null });
     expect(await checkInviteSeat(pool, org, "a@x.com")).toBeNull();
     expect(await canSyncAttachments(org)).toBe(true);
   });
@@ -144,7 +144,7 @@ describe("team model, enforced", () => {
     expect(plan.limits.notesPerVault).toBe(config.abuseMaxNotes);
     expect(plan.limits.storageBytes).toBe(config.abuseMaxStorageMb * 1024 * 1024);
     // Vault a is at the account cap even though only the owner is in it.
-    expect(await checkInviteSeat(pool, a, "new@x.com")).toEqual({ code: "member_limit_reached", limit: 2, scope: "account" });
+    expect(await checkInviteSeat(pool, a, "new@x.com")).toEqual({ code: "member_limit_reached", limit: 2, scope: "account", plan: "free" });
     // The friend is already on the account: adding them to vault a takes no seat.
     expect(await checkInviteSeat(pool, a, "friend@x.com")).toBeNull();
     expect(await checkJoinSeat(pool, a, { userId: friend })).toBeNull();

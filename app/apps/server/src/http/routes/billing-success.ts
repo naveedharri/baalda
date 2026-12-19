@@ -42,9 +42,18 @@ const text = (v: string): string =>
  * and is null when the provider could not be read (or the checkout had not
  * produced a subscription yet), which falls back to a line without a count.
  */
-export type SuccessPlan = { kind: "vault" } | { kind: "team"; seats: number | null };
+export type SuccessPlan = { kind: "vault" } | { kind: "plus" } | { kind: "team"; seats: number | null };
 
 function planCopy(plan: SuccessPlan): { title: string; heading: string; sub: string; foot: string } {
+  if (plan.kind === "plus") {
+    return {
+      title: "You're on Plus | Baalda",
+      heading: "You&rsquo;re on Plus",
+      // No numbers here: Plus's limits come from the server's settings.
+      sub: "Your vaults now sync standalone files, with more room for notes and attachments.",
+      foot: "your Plus plan is already active",
+    };
+  }
   if (plan.kind === "team") {
     const seats = plan.seats;
     const sub =

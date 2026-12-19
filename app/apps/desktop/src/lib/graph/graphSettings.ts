@@ -6,10 +6,11 @@
 // physics/visual preferences survive app restarts.
 
 /**
- * How the whole graph is shaped: wrapped on a sphere, laid flat, folders as
- * slices of a disc, or every note on one ring.
+ * How the whole graph is shaped: folders on orbits around the best-linked notes,
+ * wrapped on a sphere, laid flat, folders as slices of a disc, or every note on
+ * one ring.
  */
-export type GraphShape = "globe" | "flat" | "radial" | "ring";
+export type GraphShape = "orbit" | "globe" | "flat" | "radial" | "ring";
 
 /** How node fill colors are derived. */
 export type ColorMode = "folder" | "degree" | "uniform";
@@ -51,7 +52,7 @@ export interface GraphSettings {
   labelScale: number;
   /** Node fill color strategy. */
   colorMode: ColorMode;
-  /** Ring is the default (2026-12-01); a globe of a small vault draws flat. */
+  /** Orbit is the default; a globe of a small vault draws flat. */
   shape: GraphShape;
 
   // ---- Filter ----
@@ -63,22 +64,19 @@ export interface GraphSettings {
   hideOrphans: boolean;
 }
 
-// The values the redesign's starburst layout is designed to look right at
-// (tuned by eye on a 5k-note vault, 2026-10-30). Repulsion is at its strongest,
-// but simulation.ts scales its ceiling with vault size, so small vaults stay
-// calm; gravity 0 leaves centring to the small built-in floor.
+// The forces sit mid-range, so every slider has an effect both ways.
 export const DEFAULT_SETTINGS: GraphSettings = {
   scope: "global",
   localDepth: 1, // vestigial; `scope` is pinned to global
-  charge: -1500,
-  linkDistance: 400,
-  linkStrength: 0.44,
-  gravity: 0,
+  charge: -60,
+  linkDistance: 60,
+  linkStrength: 0.4,
+  gravity: 0.2,
   nodeSize: 0.4,
   edgeThickness: 2.7,
   labelScale: 0.4,
   colorMode: "folder",
-  shape: "ring",
+  shape: "orbit",
   search: "",
   minDegree: 0,
   hideOrphans: true,
@@ -86,38 +84,69 @@ export const DEFAULT_SETTINGS: GraphSettings = {
 
 /** Inclusive slider ranges + step for the numeric controls, keyed by setting. */
 export const SETTING_RANGES = {
-  charge: { min: -1500, max: -1, step: 0.2 },
-  linkDistance: { min: 1, max: 400, step: 0.5 },
+  charge: { min: -300, max: 0, step: 5 },
+  linkDistance: { min: 10, max: 250, step: 5 },
   linkStrength: { min: 0, max: 1, step: 0.02 },
   gravity: { min: 0, max: 1, step: 0.01 },
-  nodeSize: { min: 0.05, max: 4, step: 0.05 },
+  nodeSize: { min: 0.1, max: 1.2, step: 0.05 },
   edgeThickness: { min: 0.1, max: 4, step: 0.05 },
   labelScale: { min: 0, max: 2, step: 0.05 },
   minDegree: { min: 0, max: 20, step: 1 },
 } as const;
 
-// Bumped to v6 (was v5) so the new physics/appearance defaults take effect over any saved
-// values — a persisted v4 blob would otherwise pin every existing install to the
-// old look, which is precisely what re-tuning the defaults is meant to fix.
-// v7 (2026-12-01) makes Ring the default shape: a saved v6 blob keeps every
-// tuned value but moves to Ring once, since saving wrote the old default
-// `globe` even for people who never picked a shape.
-export const SETTINGS_STORAGE_KEY = "context.graph.settings.v7";
-const PREVIOUS_STORAGE_KEY = "context.graph.settings.v6";
+// v10: Orbit is the default shape again. A v9 blob's Globe may be one nobody
+// picked (it was v9's default), so only Globe takes Orbit once; any other v9
+// shape was picked and stays, like everything else in the blob; a v8 blob (Orbit
+// was already the default then) keeps its shape too, since that one was picked
+// or was Orbit anyway.
+// v9: Globe became the default shape. A saved blob holds a shape even when its
+// owner never picked one (every change saves the whole blob), so a v8 blob takes
+// the new default once and keeps everything else; from then on the shape they
+// pick is the one the graph opens on.
+// v8: Orbit became the default shape and the forces were rescaled. A v6/v7 blob
+// keeps how the graph looks (sizes, labels, colours, filters) but takes the new
+// shape once, and the new forces, since its numbers mean something else now.
+/** The shapes the picker offers. "flat" stays only as the view a globe of a
+ *  small vault, or a graph without WebGL, falls back to. */
+export const PICKABLE_SHAPES: readonly GraphShape[] = ["orbit", "globe", "radial", "ring"];
+
+export const SETTINGS_STORAGE_KEY = "context.graph.settings.v10";
+/** Older keys, newest first, and what each must not carry over. */
+const PREVIOUS_STORAGE_KEYS: {
+  key: string;
+  drop: readonly (keyof GraphSettings)[];
+  /** The shape that version gave everyone: only a saved shape equal to it is dropped. */
+  givenShape?: GraphShape;
+}[] = [
+  { key: "context.graph.settings.v9", drop: [], givenShape: "globe" },
+  { key: "context.graph.settings.v8", drop: [] },
+  { key: "context.graph.settings.v7", drop: ["charge", "linkDistance", "linkStrength", "gravity", "shape"] },
+  { key: "context.graph.settings.v6", drop: ["charge", "linkDistance", "linkStrength", "gravity", "shape"] },
+];
 
 /** Load persisted settings, merged over defaults (tolerant of missing/old keys). */
 export function loadSettings(): GraphSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
-    const previous = raw ? null : localStorage.getItem(PREVIOUS_STORAGE_KEY);
-    if (!raw && !previous) return { ...DEFAULT_SETTINGS };
-    const parsed = raw
-      ? (JSON.parse(raw) as Partial<GraphSettings>)
-      : { ...(JSON.parse(previous!) as Partial<GraphSettings>), shape: DEFAULT_SETTINGS.shape };
+    const old = raw
+      ? null
+      : PREVIOUS_STORAGE_KEYS.map((o) => ({ ...o, blob: localStorage.getItem(o.key) })).find((o) => o.blob);
+    const saved = JSON.parse(raw ?? old?.blob ?? "{}") as Partial<GraphSettings>;
+    for (const key of old?.drop ?? []) delete saved[key];
+    if (old?.givenShape && saved.shape === old.givenShape) delete saved.shape;
     // `scope` is forced regardless of what was stored: local mode no longer has
     // a control, so a saved `"local"` would strand someone in a scope they can't
-    // see the toggle for and can't get out of.
-    return { ...DEFAULT_SETTINGS, ...parsed, scope: "global" };
+    // see the toggle for and can't get out of. A title filter is for now, not
+    // for next time: reopening to a half-dimmed graph looks broken.
+    const merged: GraphSettings = { ...DEFAULT_SETTINGS, ...saved, scope: "global", search: "" };
+    // Flat is no longer offered: someone who had picked it gets the default.
+    if (!PICKABLE_SHAPES.includes(merged.shape)) merged.shape = DEFAULT_SETTINGS.shape;
+    for (const key of Object.keys(SETTING_RANGES) as (keyof typeof SETTING_RANGES)[]) {
+      const { min, max } = SETTING_RANGES[key];
+      const value = merged[key];
+      merged[key] = Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : DEFAULT_SETTINGS[key];
+    }
+    return merged;
   } catch {
     return { ...DEFAULT_SETTINGS };
   }

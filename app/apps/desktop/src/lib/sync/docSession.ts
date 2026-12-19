@@ -2453,6 +2453,13 @@ export class SyncManager implements InboundHost {
     if (this.registry.retryHeldRefusals()) this.handleRegistryChanged("reauth");
   }
 
+  /** The server says the vault has room for notes again: send the held-back ones. */
+  retryNoteLimitHolds(): void {
+    const scope = this.scope;
+    if (!this.enabled || !scope || !scope.isCurrent()) return;
+    if (this.registry.retryNoteLimitRefusals()) this.handleRegistryChanged("reauth");
+  }
+
   /**
    * The `reauth` frame: the server says access in this vault moved.
    *

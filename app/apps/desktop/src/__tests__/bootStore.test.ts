@@ -14,7 +14,7 @@
 // `authManager`, `docSession` and the Tauri IPC are faked, as in
 // `versionStore.test.ts`.
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
   listOrganizations: vi.fn(async () => [] as unknown[]),
@@ -28,6 +28,8 @@ const api = vi.hoisted(() => ({
   listVaults: vi.fn(async () => [] as unknown[]),
   listVaultLocks: vi.fn(async () => [] as unknown[]),
   getAuthMethods: vi.fn(async () => ({ passwordReset: false })),
+  getOnboardingSeen: vi.fn(async () => false as boolean | null),
+  markOnboardingSeen: vi.fn(async () => {}),
 }));
 
 const authManager = vi.hoisted(() => ({
@@ -126,12 +128,14 @@ vi.mock("../lib/ipc", () => ({
   listNoteTitles: vi.fn(async () => []),
   clearLastVault: vi.fn(async () => {}),
   getVaultEpoch: vi.fn(async () => 1),
+  getRecentVaults: vi.fn(async () => [] as { path: string }[]),
 }));
 
 import type { VaultInfo } from "../lib/ipc";
 import { ApiError } from "../lib/api";
 import { knownMemberships } from "../lib/vault/membershipLost";
-import { REGISTRY_REFRESH_GAP_MS, REGISTRY_SERVER_QUIET_MS, REGISTRY_SERVER_MAX_WAIT_MS, requestJoinWithCode, useStore } from "../store";
+import * as ipcMod from "../lib/ipc";
+import { REGISTRY_REFRESH_GAP_MS, REGISTRY_SERVER_QUIET_MS, REGISTRY_SERVER_MAX_WAIT_MS, offerStartChoice, ONBOARDING_SEEN_KEY, rememberOnboardingSeen, requestJoinWithCode, useStore } from "../store";
 
 const ORG = "org-a";
 
@@ -757,5 +761,57 @@ describe("turnOnSyncNow — one click, with feedback", () => {
     held.open();
     expect(await first).toBe(true);
     expect(turnOn).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Every vault made here asks how to start (decided 2026-12-19; it was once per
+// account, once per computer signed out). Going through it is still recorded.
+describe("offerStartChoice: every new vault asks how to start", () => {
+  const mem = new Map<string, string>();
+  beforeEach(() => {
+    mem.clear();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => void mem.set(k, v),
+      removeItem: (k: string) => void mem.delete(k),
+    });
+    vi.mocked(ipcMod.getRecentVaults).mockResolvedValue([{ path: "/vaults/older" }] as never);
+    useStore.setState({ vault: vault(), startChoice: false, organizations: [], syncEnabled: false, turningOnSync: false } as never);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+  const signedIn = (createdAt = new Date(Date.now() - 86_400_000).toISOString()) =>
+    useStore.setState({
+      authStatus: "signed-in",
+      session: { user: { id: "u-x", name: "X", email: "x@example.com", createdAt }, activeOrganizationId: null },
+    } as never);
+
+  it("signed in, with other vaults and the pop-up gone through before, a new vault still asks", async () => {
+    signedIn();
+    useStore.setState({ organizations: [{ id: "org-old", name: "Old" }] } as never);
+    mem.set(ONBOARDING_SEEN_KEY, "1");
+    api.getOnboardingSeen.mockResolvedValue(true);
+    expect(await offerStartChoice()).toBe(true);
+    expect(useStore.getState().startChoice).toBe(true);
+    // Nothing about the account is asked to decide it.
+    expect(api.getOnboardingSeen).not.toHaveBeenCalled();
+  });
+
+  it("signed out, every new vault asks, gone through before or not", async () => {
+    useStore.setState({ authStatus: "signed-out", session: null } as never);
+    expect(await offerStartChoice()).toBe(true);
+    rememberOnboardingSeen();
+    useStore.setState({ startChoice: false } as never);
+    expect(await offerStartChoice()).toBe(true);
+    expect(api.markOnboardingSeen).not.toHaveBeenCalled();
+  });
+
+  it("going through it is still recorded for the account, only once it is gone through", async () => {
+    signedIn(new Date().toISOString());
+    expect(await offerStartChoice()).toBe(true);
+    expect(api.markOnboardingSeen).not.toHaveBeenCalled();
+    expect(mem.get(ONBOARDING_SEEN_KEY)).toBeUndefined();
+    rememberOnboardingSeen();
+    expect(api.markOnboardingSeen).toHaveBeenCalledTimes(1);
+    expect(mem.get(ONBOARDING_SEEN_KEY)).toBe("1");
   });
 });
