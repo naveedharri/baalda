@@ -4414,6 +4414,11 @@ button.secondary.about-update-btn:disabled {
   color: var(--accent);
   background: var(--accent-soft);
 }
+/* The welcome screen's vault list: the state is plain coloured text, no fill. */
+.recent-card .ws-badge {
+  background: none;
+  padding: 0;
+}
 .menu-item.subtle {
   color: var(--text-secondary);
 }
