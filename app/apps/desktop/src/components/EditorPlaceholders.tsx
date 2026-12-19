@@ -7,7 +7,7 @@
 import { useEffect } from "react";
 import { useStore } from "../store";
 import { EmptyVaultStart } from "./onboarding/EmptyVaultStart";
-import { openStartAgain } from "./onboarding/StartScreen";
+import { openStartAgain, startShownFor } from "./onboarding/StartScreen";
 import { madeHere, startDone } from "../lib/gettingStarted";
 import { vaultIsEmpty } from "../lib/vault/seed";
 import {
@@ -87,19 +87,23 @@ export function EditorEmpty() {
   const vaultEmpty = useStore((s) => s.tree !== null && (s.tree.children ?? []).length === 0);
   const knownEmpty = useStore((s) => s.openFolderIsSynced === false) || view.state === "empty-vault";
   const vaultPath = useStore((s) => s.vault?.path ?? null);
+  const vaultEpoch = useStore((s) => s.vault?.epoch);
   const startChoice = useStore((s) => s.startChoice);
   const canStart = vaultEmpty && knownEmpty && view.canCreateRoot !== false;
   // A vault this app made that never got a way to start (the app was quit while
   // its pop-up showed) asks again: every new vault goes through it once.
   useEffect(() => {
-    if (!canStart || startChoice || !vaultPath || !madeHere(vaultPath) || startDone(vaultPath)) return;
+    // Once per opening: never again right after Back (the vault is on its way
+    // out) or after the pop-up from the cards was closed.
+    if (!canStart || startChoice || !vaultPath || !madeHere(vaultPath) || startDone(vaultPath) || startShownFor(vaultEpoch)) return;
     const t = setTimeout(() => {
       const st = useStore.getState();
       if (st.vault?.path !== vaultPath || st.startChoice || !st.tree || !vaultIsEmpty(st.tree) || startDone(vaultPath)) return;
+      if (startShownFor(st.vault?.epoch)) return;
       openStartAgain();
     }, ASK_START_AGAIN_MS);
     return () => clearTimeout(t);
-  }, [canStart, startChoice, vaultPath]);
+  }, [canStart, startChoice, vaultPath, vaultEpoch]);
   if (canStart) {
     return (
       <div className="editor-empty">

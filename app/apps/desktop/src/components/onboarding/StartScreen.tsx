@@ -81,6 +81,13 @@ async function noteLeftover(epoch: VaultEpoch, key: string): Promise<void> {
 let nextStep: StartStep = "choose";
 let openedFromEmpty = false;
 let openedAgain = false;
+// The vault opening the pop-up last showed over: an empty new vault asks again
+// at most once per opening, never right after Back or a close.
+let shownForEpoch: VaultEpoch | undefined;
+/** Has the start pop-up already shown since this vault opened? */
+export function startShownFor(epoch: VaultEpoch | undefined): boolean {
+  return epoch !== undefined && shownForEpoch === epoch;
+}
 /** A new vault that never got a way to start (the app was quit while the
  *  pop-up showed) asks again when it opens empty. The same pop-up, except that
  *  Back only closes the vault: it was not made just now. */
@@ -107,6 +114,7 @@ export function StartScreen() {
   // it is on screen in the very frame its vault is.
   const [ctx, setCtx] = useState<{ initial: StartStep; fromEmpty: boolean; again: boolean } | null>(null);
   if (open && !ctx) {
+    shownForEpoch = useStore.getState().vault?.epoch;
     setCtx({ initial: nextStep, fromEmpty: openedFromEmpty, again: openedAgain });
     nextStep = "choose";
     openedFromEmpty = false;
@@ -217,16 +225,21 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
     setScreen(to);
   };
 
-  // A new vault's pop-up can't be closed: a way has to be picked (decided
-  // 2026-12-19; Back still takes the empty vault away). Opened from the empty
-  // vault's own cards it closes, and those cards stay there to pick from.
+  // A new vault's pop-up can't be closed while the vault is empty: a way has to
+  // be picked (decided 2026-12-19; Back still takes the empty vault away). Once
+  // something is in it (an AI writing, files dragged in) none of the ways can
+  // write there any more, so it closes into the vault. Opened from the empty
+  // vault's own cards it always closes: those cards stay there to pick from.
+  const filled = useStore((s) => s.tree !== null && !vaultIsEmpty(s.tree));
+  const closable = fromEmpty || filled;
   function dismiss() {
     if (busy) return;
-    // Closed while an AI builds the vault: the same list as Continue gives, so
-    // the AI's notes never tick "Write your first note".
-    if (build.reached && useStore.getState().vault?.epoch === openedEpoch.current) {
+    const here = useStore.getState().vault?.epoch === openedEpoch.current;
+    // A new vault closed into, or one an AI builds: it has started. An AI's
+    // list keeps its notes from ticking "Write your first note".
+    if (here && (build.reached || !fromEmpty)) {
       if (path) markStartDone(path);
-      startGettingStarted({ ai: true });
+      startGettingStarted(build.reached ? { ai: true } : undefined);
     }
     onDone();
   }
@@ -265,9 +278,9 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
       total={2}
       back={canBack && !(screen === "copy" && build.reached) ? { label: "Back", run: () => (screen === "choose" ? void leave() : goTo("choose")) } : null}
       next={nextFor[screen]}
-      onClose={fromEmpty ? dismiss : undefined}
-      closeLabel="Close"
-      onEscape={fromEmpty ? dismiss : undefined}
+      onClose={closable ? dismiss : undefined}
+      closeLabel={fromEmpty ? "Close" : "Close and open my vault"}
+      onEscape={closable ? dismiss : undefined}
       busy={busy}
       pane={
         <>

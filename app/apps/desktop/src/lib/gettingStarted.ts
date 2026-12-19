@@ -124,6 +124,7 @@ export function forgetGettingStarted(vaultPath: string): void {
   try {
     localStorage.removeItem(key(vaultPath));
     localStorage.removeItem(madeHereKey(vaultPath));
+    localStorage.removeItem(startDoneKey(vaultPath));
   } catch {
     /* nothing saved, nothing to forget */
   }

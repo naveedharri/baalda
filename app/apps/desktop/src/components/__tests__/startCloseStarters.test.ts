@@ -9,9 +9,10 @@ import { describe, expect, it } from "vitest";
 const src = readFileSync(join(__dirname, "..", "onboarding", "StartScreen.tsx"), "utf8");
 
 describe("closing the start pop-up", () => {
-  it("only the pop-up opened from the empty vault's cards has the X and Escape", () => {
-    expect(src).toMatch(/onClose=\{fromEmpty \? dismiss : undefined\}/);
-    expect(src).toMatch(/onEscape=\{fromEmpty \? dismiss : undefined\}/);
+  it("the X and Escape show only from the empty vault's cards, or once something is in the vault", () => {
+    expect(src).toMatch(/const closable = fromEmpty \|\| filled;/);
+    expect(src).toMatch(/onClose=\{closable \? dismiss : undefined\}/);
+    expect(src).toMatch(/onEscape=\{closable \? dismiss : undefined\}/);
   });
   it("closing never writes starter notes any more (nothing closes a new vault's pop-up)", () => {
     const dismiss = src.slice(src.indexOf("function dismiss"), src.indexOf("// Opened from an empty vault, its first screen"));

@@ -414,7 +414,8 @@ it("a new vault that never got a way to start asks again when it opens empty; Ba
   try {
     const deleteLocalVault = vi.fn(async () => {});
     const closeLocalVault = vi.fn(async () => {});
-    set({ deleteLocalVault, closeLocalVault, refreshTree: vi.fn(async () => {}) });
+    // A fresh opening of the vault (each opening has its own epoch).
+    set({ deleteLocalVault, closeLocalVault, refreshTree: vi.fn(async () => {}), vault: { ...vault("/a"), epoch: "/a#reopened" } });
     markMadeHere("/a");
     await act(async () => root.render(createElement("div", null, createElement(EditorEmpty), createElement(StartScreen))));
     expect(useStore.getState().startChoice).toBe(false);
@@ -425,9 +426,51 @@ it("a new vault that never got a way to start asks again when it opens empty; Ba
     await settle();
     expect(deleteLocalVault).not.toHaveBeenCalled();
     expect(closeLocalVault).toHaveBeenCalled();
+    // The vault is still on screen while it closes: it never asks a second time.
+    await act(async () => { vi.advanceTimersByTime(ASK_START_AGAIN_MS * 3); });
+    expect(useStore.getState().startChoice).toBe(false);
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("closing the pop-up opened from the empty vault's cards never brings the other one up", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    set({ vault: { ...vault("/a"), epoch: "/a#cards" } });
+    markMadeHere("/a");
+    await act(async () => root.render(createElement("div", null, createElement(EditorEmpty), createElement(StartScreen))));
+    await act(async () => openStart("template"));
+    await click($(".st-card .ad-close"));
+    expect(useStore.getState().startChoice).toBe(false);
+    await act(async () => { vi.advanceTimersByTime(ASK_START_AGAIN_MS * 3); });
+    expect(useStore.getState().startChoice).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("a new vault's pop-up closes into the vault once something else is in it, with its list", async () => {
+  await render(StartScreen);
+  await change({ startChoice: true });
+  expect($(".st-card .ad-close")).toBeNull();
+  // Files dragged in from outside: none of the ways can write here any more.
+  await change({ tree: { ...empty, children: [{ id: "x.md", name: "x.md", path: "x.md", isDir: false }] }, titles: notes(1) });
+  expect($(".st-card .ad-close")?.getAttribute("aria-label")).toBe("Close and open my vault");
+  await click($(".st-card .ad-close"));
+  await settle();
+  expect(useStore.getState().startChoice).toBe(false);
+  expect(startDone("/a")).toBe(true);
+  // Its own notes count as already there.
+  expect(readGettingStarted("/a")).toMatchObject({ open: true, ai: false, done: {} });
+  expect(disk.files).toEqual([]);
+});
+
+it("forgetting a deleted vault forgets that it chose a way, so a new one in its folder asks", () => {
+  markMadeHere("/gone");
+  markStartDone("/gone");
+  forgetGettingStarted("/gone");
+  expect(startDone("/gone")).toBe(false);
 });
 
 it("never asks again in a vault that chose a way, one it did not make, or one with notes", async () => {
