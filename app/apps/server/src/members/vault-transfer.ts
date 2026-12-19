@@ -265,7 +265,11 @@ export async function checkAccountTotals(
   plan: { limits: { accountNotes: number | null; accountStorageBytes: number | null } },
   toAccount: string,
   orgId: string,
+  /** Taking a vault someone offered ("accept") or moving one onto this account
+   *  ("move", where there is nothing to accept): only the last words differ. */
+  when: "accept" | "move" = "accept",
 ): Promise<void> {
+  const then = when === "accept" ? "Upgrade to Team, then accept." : "Upgrade to Team first.";
   const noteCap = plan.limits.accountNotes;
   const byteCap = plan.limits.accountStorageBytes;
   if (noteCap === null && byteCap === null) return;
@@ -282,10 +286,10 @@ export async function checkAccountTotals(
   const notes = rows[0]?.notes ?? 0;
   const bytes = Number(rows[0]?.bytes ?? 0);
   if (noteCap !== null && notes > noteCap) {
-    throw new TransferError(402, "note_limit_reached", "This vault would take you past the notes your plan includes. Upgrade to Team, then accept.", { limit: noteCap });
+    throw new TransferError(402, "note_limit_reached", `This vault would take you past the notes your plan includes. ${then}`, { limit: noteCap });
   }
   if (byteCap !== null && bytes > byteCap) {
-    throw new TransferError(402, "storage_limit_reached", "This vault would take you past the attachment storage your plan includes. Upgrade to Team, then accept.", { limitBytes: byteCap });
+    throw new TransferError(402, "storage_limit_reached", `This vault would take you past the attachment storage your plan includes. ${then}`, { limitBytes: byteCap });
   }
 }
 

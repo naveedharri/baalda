@@ -1652,7 +1652,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       );
     }
     try {
-      await checkAccountTotals(pool, dest, toAccountId, orgId);
+      await checkAccountTotals(pool, dest, toAccountId, orgId, "move");
     } catch (err) {
       if (err instanceof TransferError) return c.json({ error: err.code, code: err.code, message: err.message, ...err.extra }, 409);
       throw err;

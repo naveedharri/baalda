@@ -360,6 +360,16 @@ describe("Plus plan", () => {
     await expect(checkAccountTotals(pool, plan, accountId, theirs)).resolves.toBeUndefined();
     await addNotes(theirs, 1);
     await expect(checkAccountTotals(pool, plan, accountId, theirs)).rejects.toMatchObject({ code: "note_limit_reached" });
+    // Accepting an offered vault says "then accept"; moving one onto the account
+    // has nothing to accept and says so.
+    await expect(checkAccountTotals(pool, plan, accountId, theirs)).rejects.toMatchObject({ message: expect.stringMatching(/Upgrade to Team, then accept\.$/) });
+    const moved = await checkAccountTotals(pool, plan, accountId, theirs, "move").catch((e) => e);
+    expect(moved.message).toMatch(/Upgrade to Team first\.$/);
+    expect(moved.message).not.toMatch(/accept/);
+    const { readFileSync } = await import("node:fs");
+    expect(readFileSync(new URL("../src/http/routes/billing.ts", import.meta.url), "utf8")).toContain(
+      'await checkAccountTotals(pool, dest, toAccountId, orgId, "move");',
+    );
     cfg.plusNotes = 0;
     await blob(theirs, 2 * 1024 * 1024);
     const err = await checkAccountTotals(pool, await resolveAccountPlan(pool, { accountId }), accountId, theirs).catch((e) => e);

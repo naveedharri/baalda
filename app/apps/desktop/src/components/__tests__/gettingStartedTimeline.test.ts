@@ -39,6 +39,10 @@ describe("Getting started timeline", () => {
     expect(tsx).toMatch(/const shownId = openId !== null && steps\.some\(\(s\) => s\.id === openId\) && !isDone\(openId\) \? openId : nextId;/);
   });
 
+  it("the step that is open carries the mark and the filled button", () => {
+    expect(tsx).toMatch(/const now = st\.id === shownId;/);
+  });
+
   it("the top button folds the list with a minus", () => {
     expect(tsx).toMatch(/className="icon-btn gsp-icon" onClick=\{fold\} aria-label="Minimize" title="Minimize"/);
     expect(tsx).toMatch(/<path d="M6 12h12" \/>/);

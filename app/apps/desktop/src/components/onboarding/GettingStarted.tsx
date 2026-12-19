@@ -389,7 +389,8 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
                 <ol className="gsp-steps">
                   {steps.map((st) => {
                     const d = isDone(st.id);
-                    const now = st.id === nextId;
+                    // The step showing its words is the one marked, with the filled button.
+                    const now = st.id === shownId;
                     return (
                       <li key={st.id} className={`gsp-step${d ? " is-done" : ""}${now ? " is-next" : ""}`}>
                         <span className="gsp-dot" {...(d ? { role: "img", "aria-label": "Done" } : { "aria-hidden": true })} />
