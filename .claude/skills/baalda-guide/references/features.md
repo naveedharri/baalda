@@ -397,7 +397,9 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
     Upgrade window shows the current numbers. A vault that was already in use before the note
     limit came in keeps all its notes and can add a set number more on top. When a vault is
     full, every note already synced keeps syncing; new notes stay on that computer only, with a
-    notice on the note and in the sidebar, until the owner upgrades. When the attachment
+    notice on the note and in the sidebar, until there is room again. The app stops asking
+    for each new note once the vault is full: it checks again now and then with a single
+    note, and sends them all as soon as the owner upgrades or notes are deleted. When the attachment
     storage is full, a new file, or a new version that makes a file bigger, waits on that
     computer; every other file keeps syncing both ways. The AI connection point (MCP) is included,
     and so is one agent account (on top of the 2 people).
