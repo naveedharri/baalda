@@ -356,7 +356,7 @@ html[data-theme="dark"] .gsp-step.is-next .gsp-tile { background: color-mix(in s
 .gsp-words b { font-size: 12.5px; }
 .gsp-text { font-size: 11.5px; line-height: 1.4; }
 .gsp-go { margin-top: 6px; }
-html .gsp button.gsp-go { height: auto; min-height: 0; padding: 4px 11px; font-size: 12px; line-height: 16px; }
+html .gsp button.gsp-go { height: auto; min-height: 0; padding: 4px 11px; font-size: 12px; line-height: 16px; border-radius: var(--radius-sm); }
 .gsp-note, .gsp-foot { font-size: 11.5px; }
 .gsp-foot { margin-top: 10px; }
 html:has(.version-panel) .gsp { right: calc(min(320px, 85vw) + 16px); }
