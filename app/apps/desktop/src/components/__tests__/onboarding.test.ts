@@ -792,3 +792,41 @@ it("start help switched off: a new vault that never chose a way is not asked aga
     vi.useRealTimers();
   }
 });
+
+it("a template prompt handed out keeps the folder even after swapping to another template, then Back out", async () => {
+  Object.assign(navigator, { clipboard: { writeText: vi.fn(async () => {}) } });
+  const deleteLocalVault = vi.fn(async () => {});
+  set({ deleteLocalVault, closeLocalVault: vi.fn(async () => {}) });
+  await toTemplateStep3(1);
+  await click($(".st-copy"));
+  await settle();
+  await click(backBtn());
+  await settle();
+  await click(all(".st-tpl")[2]);
+  await click($(".st-next"));
+  await settle();
+  expect(title()).toContain("Personalize");
+  await click(backBtn());
+  await click(backBtn());
+  await click(backBtn());
+  await settle();
+  expect(deleteLocalVault).not.toHaveBeenCalled();
+});
+
+it("a template prompt handed out keeps the folder after switching to the AI way without copying there, then Back", async () => {
+  Object.assign(navigator, { clipboard: { writeText: vi.fn(async () => {}) } });
+  const deleteLocalVault = vi.fn(async () => {});
+  set({ deleteLocalVault, closeLocalVault: vi.fn(async () => {}) });
+  await toTemplateStep3(1);
+  await click($(".st-copy"));
+  await settle();
+  await click(backBtn());
+  await click(backBtn());
+  await settle();
+  await click(all(".st-way")[0]);
+  await settle();
+  await click(backBtn());
+  await click(backBtn());
+  await settle();
+  expect(deleteLocalVault).not.toHaveBeenCalled();
+});

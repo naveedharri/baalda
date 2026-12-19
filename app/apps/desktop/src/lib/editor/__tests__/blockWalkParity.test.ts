@@ -220,6 +220,12 @@ describe("block walks skip inline-only blocks without changing results", () => {
         let tables = 0;
         full.iterate({ enter: (n) => { if (n.name === "Table") tables++; } });
         expect(tables).toBeGreaterThan(0);
+        // And on a state holding the whole parse (a no-op update takes it in; the
+        // field recomputes on an edit, and one at the very end reuses the rest).
+        const edited = state.update({}).state.update({ changes: { from: doc.length, insert: " " } }).state;
+        const editedRef = spans(referenceTableRanges(edited), edited.doc.length);
+        expect(editedRef).toHaveLength(tables);
+        expect(spans(edited.field(tableAtomicRanges[0] as never) as RangeSet<RangeValue>, edited.doc.length)).toEqual(editedRef);
 
         // Block widgets: the live field vs the old full walk.
         const expected = referenceBlockWidgets(state, full).sort((a, b) => a[0] - b[0] || a[1] - b[1]);

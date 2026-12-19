@@ -34,7 +34,8 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   Someone who used Baalda before this list existed, and has only vaults on their own computer that
   never synced, gets the same list as **Next steps** (their first step already ticked, sync next).
   The start question has to be answered: it can't be closed, only gone back from (which removes
-  the empty vault). "Hide for good" hides the list in that vault only; the X only folds it away
+  the empty vault, unless a prompt naming it was already copied to an AI: then the folder stays).
+  Closing a template's last step opens the vault, like "Open my vault". "Hide for good" hides the list in that vault only; the X only folds it away
   into the top bar. Don't want any of this? Account Settings → Appearance → "Help when making a vault"
   turns it off on that computer: new vaults then start empty, with no start question and no list.
 - Default location for new vaults: `~/Documents/Baalda Vaults/<vault name>` (under Documents so it

@@ -193,6 +193,10 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
   // The template written, and the note to open once they are done here.
   const [builtNote, setBuiltNote] = useState<string | null>(null);
   const [tplCopied, setTplCopied] = useState(false);
+  // A template's prompt went to an AI at least once: unlike `tplCopied` (the
+  // tick for the template shown now), a swap never clears it, since that AI
+  // still holds this folder's path.
+  const [tplGiven, setTplGiven] = useState(false);
   // The template already in the vault, when they went back from its last step.
   const [written, setWritten] = useState<VaultTemplate | null>(null);
   /**
@@ -259,14 +263,14 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
     // Back past a template it added: take that out first, so an untouched new
     // vault still goes away as if nothing was picked.
     // Not once its prompt was copied: an AI may be about to personalize it.
-    if (written && !empty && !tplCopied && (await undoTemplate())) {
+    if (written && !empty && !tplGiven && (await undoTemplate())) {
       const after = useStore.getState().tree;
       empty = after !== null && vaultIsEmpty(after);
     }
     st.setStartChoice(false);
     // Once the prompt was copied an AI may be about to write here: keep the
     // folder (only closed), or the AI recreates one the app has forgotten.
-    if (!empty || st.syncEnabled || armed || tplCopied || again) return st.closeLocalVault();
+    if (!empty || st.syncEnabled || armed || tplGiven || again) return st.closeLocalVault();
     try {
       await st.deleteLocalVault(v.path);
     } catch (e) {
@@ -434,7 +438,10 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
                     <PromptField
                       prompt={personalizePrompt(path, picked?.title ?? "", guideUrl)}
                       copied={tplCopied}
-                      onCopied={() => setTplCopied(true)}
+                      onCopied={() => {
+                        setTplCopied(true);
+                        setTplGiven(true);
+                      }}
                     />
                   </div>
                 </li>
