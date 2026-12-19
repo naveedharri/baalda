@@ -25,6 +25,7 @@ import {
   billingErrorText,
 } from "../lib/billing";
 import { CheckIcon } from "./CheckIcon";
+import { toast } from "../lib/toast";
 import { LazyAvatar } from "./Face";
 
 /** Poll budget while waiting for the checkout to be paid (cadence: `checkoutPollDelay`). */
@@ -176,6 +177,18 @@ export function UpgradeDialog({
   useEffect(() => {
     if (phase === "success") syncManager.retryNoteLimitHolds();
   }, [phase]);
+
+  // A plan for the whole account leaves no screen to dismiss: the window
+  // closes into Account Settings → Plan & Billing, which shows the new plan,
+  // and a toast names it. Per-vault Pro (older servers) keeps its own screen.
+  const landedRef = useRef(false);
+  useEffect(() => {
+    if (phase !== "success" || !teamMode || landedRef.current) return;
+    landedRef.current = true;
+    toast(bought === "plus" ? "You're on Plus." : "You're on Team.");
+    onClose();
+    useStore.getState().requestAccountSettings("plan");
+  }, [phase, teamMode, bought, onClose]);
 
   // Stop any in-flight poll when the dialog unmounts.
   useEffect(() => {

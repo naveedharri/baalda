@@ -43,6 +43,14 @@ describe("Upgrade window with Plus", () => {
   it("names the plan bought on the success screen", () => {
     expect(src).toContain('bought === "plus" ? "You\'re on Plus" : "You\'re on Team"');
   });
+  it("after paying, closes into Plan & Billing instead of staying on a success screen", () => {
+    const land = src.slice(src.indexOf("const landedRef = useRef(false);"));
+    expect(land.slice(0, 500)).toMatch(/if \(phase !== "success" \|\| !teamMode \|\| landedRef\.current\) return;/);
+    expect(land.slice(0, 500)).toContain("onClose();");
+    expect(land.slice(0, 500)).toContain('useStore.getState().requestAccountSettings("plan");');
+    expect(land.slice(0, 500)).toContain("toast(bought === \"plus\" ? \"You're on Plus.\" : \"You're on Team.\");");
+  });
+
 
   it("Plan & Billing offers Switch to Team on Plus, never seats", () => {
     expect(plan).toMatch(/\{isPlus \? \(\s*<button className="primary" onClick=\{\(\) => setUpgrading\(true\)\}>\s*Switch to Team/);
