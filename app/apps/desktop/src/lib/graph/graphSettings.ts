@@ -76,7 +76,7 @@ export const DEFAULT_SETTINGS: GraphSettings = {
   edgeThickness: 2.7,
   labelScale: 0.4,
   colorMode: "folder",
-  shape: "orbit",
+  shape: "globe",
   search: "",
   minDegree: 0,
   hideOrphans: true,
@@ -94,27 +94,34 @@ export const SETTING_RANGES = {
   minDegree: { min: 0, max: 20, step: 1 },
 } as const;
 
-// v8: Orbit became the default shape and the forces were rescaled. An older blob
+// v9: Globe became the default shape. A saved blob holds a shape even when its
+// owner never picked one (every change saves the whole blob), so a v8 blob takes
+// the new default once and keeps everything else; from then on the shape they
+// pick is the one the graph opens on.
+// v8: Orbit became the default shape and the forces were rescaled. A v6/v7 blob
 // keeps how the graph looks (sizes, labels, colours, filters) but takes the new
 // shape once, and the new forces, since its numbers mean something else now.
 /** The shapes the picker offers. "flat" stays only as the view a globe of a
  *  small vault, or a graph without WebGL, falls back to. */
 export const PICKABLE_SHAPES: readonly GraphShape[] = ["orbit", "globe", "radial", "ring"];
 
-export const SETTINGS_STORAGE_KEY = "context.graph.settings.v8";
-const PREVIOUS_STORAGE_KEYS = ["context.graph.settings.v7", "context.graph.settings.v6"];
+export const SETTINGS_STORAGE_KEY = "context.graph.settings.v9";
+/** Older keys, newest first, and what each must not carry over. */
+const PREVIOUS_STORAGE_KEYS: { key: string; drop: readonly (keyof GraphSettings)[] }[] = [
+  { key: "context.graph.settings.v8", drop: ["shape"] },
+  { key: "context.graph.settings.v7", drop: ["charge", "linkDistance", "linkStrength", "gravity", "shape"] },
+  { key: "context.graph.settings.v6", drop: ["charge", "linkDistance", "linkStrength", "gravity", "shape"] },
+];
 
 /** Load persisted settings, merged over defaults (tolerant of missing/old keys). */
 export function loadSettings(): GraphSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
-    const old = raw ? null : PREVIOUS_STORAGE_KEYS.map((key) => localStorage.getItem(key)).find(Boolean);
-    const saved = JSON.parse(raw ?? old ?? "{}") as Partial<GraphSettings>;
-    if (old) {
-      for (const key of ["charge", "linkDistance", "linkStrength", "gravity", "shape"] as const) {
-        delete saved[key];
-      }
-    }
+    const old = raw
+      ? null
+      : PREVIOUS_STORAGE_KEYS.map(({ key, drop }) => ({ blob: localStorage.getItem(key), drop })).find((o) => o.blob);
+    const saved = JSON.parse(raw ?? old?.blob ?? "{}") as Partial<GraphSettings>;
+    for (const key of old?.drop ?? []) delete saved[key];
     // `scope` is forced regardless of what was stored: local mode no longer has
     // a control, so a saved `"local"` would strand someone in a scope they can't
     // see the toggle for and can't get out of. A title filter is for now, not
