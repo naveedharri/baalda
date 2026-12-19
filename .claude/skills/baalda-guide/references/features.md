@@ -27,7 +27,10 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
 - Your first vault asks how you want to start: **With your AI** (copy one prompt into Claude Code,
   Codex, Cursor or the Claude desktop app, and it builds the vault with you), **From a template**
   (8 ready-made setups) or **With starter notes**. A small **Get started** list in the top bar then
-  walks through a first note, sync, connecting an AI and inviting someone.
+  walks through a first note, sync, connecting an AI and inviting someone. Someone who used Baalda
+  before this list existed, and has only vaults on their own computer that never synced, gets the same
+  list as **Next steps** (their first step already ticked, sync next); it shows once per vault and
+  "Hide for good" hides it in all of them.
 - Default location for new vaults: `~/Documents/Baalda Vaults/<vault name>` (under Documents so it
   shows in the Finder/Explorer sidebar). Change the root in settings; existing vaults stay put.
   A `current` shortcut inside that root always points at the vault you have open, handy for

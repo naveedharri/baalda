@@ -121,7 +121,7 @@ import type { PropertiesMode } from "./lib/editor/frontmatter";
 import { renameInFolderSorts, type FolderSorts, type TreeSort } from "./lib/tree/sort";
 import type { AccountSettingsTab, SettingsTab } from "./lib/settingsTabs";
 import type { BackendStatus } from "./lib/serverFeatures";
-import { forgetGettingStarted, INVITED } from "./lib/gettingStarted";
+import { forgetGettingStarted, INVITED, markMadeHere } from "./lib/gettingStarted";
 import { isNewAccount } from "./lib/signupQuestions";
 import { seedWelcomeContent, setStartChoiceHandler, vaultIsEmpty, WELCOME_NOTE_PATH } from "./lib/vault/seed";
 import { planLanding } from "./lib/vault/landing";
@@ -6305,7 +6305,11 @@ export async function prepareStartChoice(parent: string, name: string): Promise<
 export async function createVaultWithStart(parent: string, name: string): Promise<ipc.VaultInfo> {
   await prepareStartChoice(parent, name);
   try {
-    return await ipc.createVault(parent, name);
+    const made = await ipc.createVault(parent, name);
+    // New, whatever it holds once seeded: never offered the list for vaults
+    // used before it existed.
+    markMadeHere(made.path);
+    return made;
   } catch (e) {
     pendingStart = null;
     throw e;

@@ -10,6 +10,7 @@ import {
   AI_CONNECT,
   existingListsOff,
   GETTING_STARTED_CHANGED,
+  madeHere,
   INVITED,
   readGettingStarted,
   turnOffExistingLists,
@@ -49,7 +50,7 @@ export const EXISTING_OFFER_DELAY_MS = 5000;
 export async function offerExistingVaultList(path: string): Promise<boolean> {
   const st = useStore.getState();
   const v = st.vault;
-  if (!v || v.path !== path || readGettingStarted(path) || existingListsOff()) return false;
+  if (!v || v.path !== path || readGettingStarted(path) || existingListsOff() || madeHere(path)) return false;
   if (st.openFolderIsSynced !== false || st.syncEnabled || st.turningOnSync || st.startChoice) return false;
   if (st.authStatus !== "signed-in" && st.authStatus !== "signed-out") return false;
   if (!st.tree || vaultIsEmpty(st.tree) || st.titles.length === 0) return false;
@@ -138,7 +139,7 @@ export function GettingStarted() {
   const auth = useStore((s) => s.authStatus);
   useEffect(() => {
     if (!vaultPath || !local || !hasItems || auth === "unknown") return;
-    if (readGettingStarted(vaultPath) || existingListsOff()) return;
+    if (readGettingStarted(vaultPath) || existingListsOff() || madeHere(vaultPath)) return;
     const t = setTimeout(() => void offerExistingVaultList(vaultPath), EXISTING_OFFER_DELAY_MS);
     return () => clearTimeout(t);
   }, [vaultPath, local, hasItems, auth]);

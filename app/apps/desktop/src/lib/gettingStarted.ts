@@ -78,10 +78,31 @@ export function turnOffExistingLists(): void {
   }
 }
 
+const madeHereKey = (vaultPath: string) => `baalda.gettingStarted.madeHere:${vaultPath}`;
+
+/** This app made the vault (New vault): it is new whatever is in it (the
+ *  starter notes it was given), never one someone used before the list existed. */
+export function markMadeHere(vaultPath: string): void {
+  try {
+    localStorage.setItem(madeHereKey(vaultPath), "1");
+  } catch {
+    /* blocked storage: the start pop-up's own list still works */
+  }
+}
+
+export function madeHere(vaultPath: string): boolean {
+  try {
+    return localStorage.getItem(madeHereKey(vaultPath)) === "1";
+  } catch {
+    return false;
+  }
+}
+
 /** The vault was deleted: a new one in the same folder starts its own list. */
 export function forgetGettingStarted(vaultPath: string): void {
   try {
     localStorage.removeItem(key(vaultPath));
+    localStorage.removeItem(madeHereKey(vaultPath));
   } catch {
     /* nothing saved, nothing to forget */
   }

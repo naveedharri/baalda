@@ -14,6 +14,8 @@ const env = vi.hoisted(() => ({
 }));
 vi.mock("../../lib/ipc", async (orig) => ({
   ...((await orig()) as Record<string, unknown>),
+  createVault: async (parent: string, name: string) => ({ path: parent + "/" + name, name, epoch: parent + "/" + name }),
+  getRecentVaults: async () => [],
   getVaultConfig: async () => {
     if (env.config instanceof Error) throw env.config;
     return env.config;
@@ -47,7 +49,7 @@ vi.mock("../../store", async (orig) => ({
 
 import { EXISTING_OFFER_DELAY_MS, GettingStarted, offerExistingVaultList, startGettingStarted } from "../onboarding/GettingStarted";
 import { existingListsOff, readGettingStarted, updateGettingStarted } from "../../lib/gettingStarted";
-import { useStore } from "../../store";
+import { createVaultWithStart, ONBOARDING_SEEN_KEY, useStore } from "../../store";
 
 const real = useStore.getState();
 const vault = (path: string) => ({ path, name: path.slice(1), epoch: path });
@@ -193,4 +195,24 @@ it("offered on its own a few seconds after the vault is on screen, not for a vau
   expect(list()).toBeNull();
   expect(list("/next")).toMatchObject({ kind: "existing" });
   expect(document.querySelector(".gsp-title")?.textContent).toBe("Get more from Baalda");
+});
+
+it("a vault this app just made never gets it, even when it skipped the start pop-up and holds starter notes", async () => {
+  // Signed out, the start already gone through on this computer, no vault known:
+  // a second New vault gets the starter notes straight away.
+  localStorage.setItem(ONBOARDING_SEEN_KEY, "1");
+  const made = await createVaultWithStart("/root", "Second");
+  expect(made.path).toBe("/root/Second");
+  vi.useFakeTimers();
+  await act(async () => root.render(createElement(GettingStarted)));
+  await act(async () => set({ vault: vault("/root/Second"), tree: withNotes, titles: [{ path: "Welcome.md", title: "Welcome" }], startChoice: false }));
+  await act(async () => { vi.advanceTimersByTime(EXISTING_OFFER_DELAY_MS + 1000); });
+  vi.useRealTimers();
+  await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+  expect(list("/root/Second")).toBeNull();
+  expect(await offerExistingVaultList("/root/Second")).toBe(false);
+  expect(document.querySelector(".gs-pill")).toBeNull();
+  // A folder that was there before (opened, not made) still gets it.
+  set({ vault: vault("/old") });
+  expect(await offerExistingVaultList("/old")).toBe(true);
 });
