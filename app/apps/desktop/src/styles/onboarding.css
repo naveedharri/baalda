@@ -164,6 +164,22 @@ html[data-theme="dark"] .ad-error { background: rgba(217, 45, 32, 0.16); color: 
 .ad-reset-done { margin-top: 16px; font-size: 13.5px; line-height: 20px; color: var(--text-secondary); text-align: center; }
 .ad-code { display: block; margin-top: 16px; padding: 10px 12px; border-radius: 10px; background: #f7f6f9; font: 13px "JetBrains Mono", monospace; word-break: break-all; }
 html[data-theme="dark"] .ad-code { background: rgba(255, 248, 236, 0.07); }
+/* "Connect to …?" from a link: the address once, on the lavender fill, and two
+   equal buttons with the app's 10px corners. */
+.ad-tile.is-lg { width: 48px; height: 48px; border-radius: 14px; }
+.ad-addr {
+  display: flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%; box-sizing: border-box;
+  height: 34px; margin: 16px auto 0; padding: 0 14px; border-radius: 10px;
+  background: var(--rd-fill, #ece8fb); color: var(--text-primary); font: 500 13.5px var(--font-body);
+}
+.ad-addr svg { flex: none; color: #5b3fd6; }
+.ad-addr span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html[data-theme="dark"] .ad-addr { background: rgba(165, 151, 255, 0.14); }
+html[data-theme="dark"] .ad-addr svg { color: #a597ff; }
+.ad-row.is-confirm { margin-top: 22px; }
+.ad-row.is-confirm > .ad-secondary, .ad-row.is-confirm > button.ad-primary {
+  flex: 1 1 0; width: auto; height: 42px; margin-top: 0; border-radius: 10px;
+}
 .ad-foot { margin: 14px -28px 0; padding: 12px 28px 0; border-top: 1px solid rgba(var(--rd-ink, 11, 10, 16), 0.08); }
 .ad-foot p { margin: 0; font-size: 12px; line-height: 16px; color: var(--text-tertiary); text-align: center; }
 .ad-host { color: var(--text-secondary); font-weight: 500; }

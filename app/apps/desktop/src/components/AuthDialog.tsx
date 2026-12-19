@@ -2,7 +2,7 @@ import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { SmoothHeight } from "./onboarding/SmoothHeight";
-import { DEFAULT_SERVER_URL, type SocialProvider } from "../lib/api";
+import { DEFAULT_SERVER_URL, PRODUCTION_SERVER_URL, type SocialProvider } from "../lib/api";
 import { authManager } from "../lib/auth/authManager";
 import {
   type AuthStep,
@@ -93,6 +93,22 @@ function EnterBadge() {
   return (
     <svg {...G} width="12" height="12" strokeWidth="2.4">
       <path d="M5 12h12M12 6l6 6-6 6" />
+    </svg>
+  );
+}
+function LockGlyph() {
+  return (
+    <svg {...G} width="14" height="14" strokeWidth="2">
+      <rect x="5" y="11" width="14" height="9" rx="2" />
+      <path d="M8 11V8a4 4 0 0 1 8 0v3" />
+    </svg>
+  );
+}
+function GlobeGlyph() {
+  return (
+    <svg {...G} width="14" height="14" strokeWidth="1.9">
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M3.5 12h17M12 3.5c2.4 2.4 3.5 5.2 3.5 8.5s-1.1 6.1-3.5 8.5c-2.4-2.4-3.5-5.2-3.5-8.5s1.1-6.1 3.5-8.5Z" />
     </svg>
   );
 }
@@ -374,6 +390,16 @@ export function AuthDialog({
    * difference between "wrong URL" being one inline sentence here and being a
    * `TypeError: Load failed` on the sign-in button three screens later.
    */
+  // The address a connect link offers, as the confirm step shows it.
+  const linkUrl = pendingServerLink ? normalizeServerUrl(pendingServerLink) : null;
+  const linkIsOurs =
+    linkUrl != null &&
+    (linkUrl === normalizeServerUrl(PRODUCTION_SERVER_URL) || linkUrl === normalizeServerUrl(DEFAULT_SERVER_URL));
+  const linkAddress = {
+    secure: (linkUrl ?? "").startsWith("https://"),
+    text: (linkUrl ?? pendingServerLink ?? "").replace(/^https:\/\//, ""),
+  };
+
   const connectTo = async (raw: string) => {
     const url = normalizeServerUrl(raw);
     if (!url) {
@@ -762,21 +788,34 @@ export function AuthDialog({
             <button type="button" className="ad-close" onClick={onClose} aria-label="Close">
               <CloseGlyph />
             </button>
+            {/* One icon, the address once, two equal buttons (2026-12-20): Baalda's
+                own icon for our server, a server tile for anyone else's. */}
             <div className="ad-head">
-              <span className="ad-tile" aria-hidden="true">
-                <ServerGlyph />
-              </span>
-              <h2 id="ad-title">Connect to {serverHost(pendingServerLink ?? serverUrl)}?</h2>
-              <p>Your account and notes will live there.</p>
+              {linkIsOurs ? (
+                <span className="ad-brand" aria-hidden="true">
+                  <img src={appIcon} alt="" draggable={false} />
+                </span>
+              ) : (
+                <span className="ad-tile is-lg" aria-hidden="true">
+                  <ServerGlyph size={22} />
+                </span>
+              )}
+              <h2 id="ad-title">Connect to {linkIsOurs ? "Baalda" : serverHost(pendingServerLink ?? serverUrl)}?</h2>
+              <p>Your account and notes will be kept there.</p>
             </div>
-            <code className="ad-code">{pendingServerLink}</code>
+            {(linkIsOurs || linkAddress.text !== serverHost(pendingServerLink ?? "")) && (
+              <div className="ad-addr" title={pendingServerLink ?? ""}>
+                {linkAddress.secure ? <LockGlyph /> : <GlobeGlyph />}
+                <span>{linkAddress.text}</span>
+              </div>
+            )}
             {serverError && (
               <div className="ad-field-error" role="alert">
                 <AlertGlyph />
                 <span>{serverError}</span>
               </div>
             )}
-            <div className="ad-row">
+            <div className="ad-row is-confirm">
               <button
                 type="button"
                 className="ad-secondary"
