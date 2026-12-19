@@ -94,8 +94,9 @@ export const SETTING_RANGES = {
   minDegree: { min: 0, max: 20, step: 1 },
 } as const;
 
-// v10: Orbit is the default shape again. A v9 blob took Globe without anyone
-// picking it, so it takes Orbit once and keeps everything else; a v8 blob (Orbit
+// v10: Orbit is the default shape again. A v9 blob's Globe may be one nobody
+// picked (it was v9's default), so only Globe takes Orbit once; any other v9
+// shape was picked and stays, like everything else in the blob; a v8 blob (Orbit
 // was already the default then) keeps its shape too, since that one was picked
 // or was Orbit anyway.
 // v9: Globe became the default shape. A saved blob holds a shape even when its
@@ -111,8 +112,13 @@ export const PICKABLE_SHAPES: readonly GraphShape[] = ["orbit", "globe", "radial
 
 export const SETTINGS_STORAGE_KEY = "context.graph.settings.v10";
 /** Older keys, newest first, and what each must not carry over. */
-const PREVIOUS_STORAGE_KEYS: { key: string; drop: readonly (keyof GraphSettings)[] }[] = [
-  { key: "context.graph.settings.v9", drop: ["shape"] },
+const PREVIOUS_STORAGE_KEYS: {
+  key: string;
+  drop: readonly (keyof GraphSettings)[];
+  /** The shape that version gave everyone: only a saved shape equal to it is dropped. */
+  givenShape?: GraphShape;
+}[] = [
+  { key: "context.graph.settings.v9", drop: [], givenShape: "globe" },
   { key: "context.graph.settings.v8", drop: [] },
   { key: "context.graph.settings.v7", drop: ["charge", "linkDistance", "linkStrength", "gravity", "shape"] },
   { key: "context.graph.settings.v6", drop: ["charge", "linkDistance", "linkStrength", "gravity", "shape"] },
@@ -124,9 +130,10 @@ export function loadSettings(): GraphSettings {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
     const old = raw
       ? null
-      : PREVIOUS_STORAGE_KEYS.map(({ key, drop }) => ({ blob: localStorage.getItem(key), drop })).find((o) => o.blob);
+      : PREVIOUS_STORAGE_KEYS.map((o) => ({ ...o, blob: localStorage.getItem(o.key) })).find((o) => o.blob);
     const saved = JSON.parse(raw ?? old?.blob ?? "{}") as Partial<GraphSettings>;
     for (const key of old?.drop ?? []) delete saved[key];
+    if (old?.givenShape && saved.shape === old.givenShape) delete saved.shape;
     // `scope` is forced regardless of what was stored: local mode no longer has
     // a control, so a saved `"local"` would strand someone in a scope they can't
     // see the toggle for and can't get out of. A title filter is for now, not

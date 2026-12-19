@@ -45,6 +45,16 @@ describe("graph settings", () => {
     expect(loaded.charge).toBe(-120);
   });
 
+  it("keeps a shape someone picked under v9: only Globe, the shape it gave everyone, moves", () => {
+    for (const shape of ["radial", "ring", "orbit"] as const) {
+      localStorage.clear();
+      localStorage.setItem("context.graph.settings.v9", JSON.stringify({ ...DEFAULT_SETTINGS, shape, labelScale: 0.9 }));
+      const loaded = loadSettings();
+      expect(loaded.shape).toBe(shape);
+      expect(loaded.labelScale).toBe(0.9);
+    }
+  });
+
   it("keeps the shape someone picked under v8, when Orbit was already the default", () => {
     localStorage.setItem(
       "context.graph.settings.v8",
