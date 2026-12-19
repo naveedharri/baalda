@@ -762,6 +762,9 @@ export interface McpToolInfo {
 /** The MCP connections view for a vault: each token plus the shared tool catalog. */
 export interface McpConnections {
   tokens: McpTokenRow[];
+  /** AI apps that signed in themselves (a connector, no token). Empty from an
+   *  older server, which doesn't say. */
+  connectors: Array<{ name: string; connectedAt: string }>;
   tools: McpToolInfo[];
 }
 
@@ -3138,7 +3141,7 @@ export class ApiClient {
    */
   async listMcpConnections(): Promise<McpConnections> {
     const { data } = await this.request<McpConnections>("GET", "/api/mcp/tokens");
-    return { tokens: data.tokens ?? [], tools: data.tools ?? [] };
+    return { tokens: data.tokens ?? [], connectors: data.connectors ?? [], tools: data.tools ?? [] };
   }
 
   /** Mint a new MCP token. The `token` field is the plaintext — shown once. */
