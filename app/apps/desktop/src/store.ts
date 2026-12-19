@@ -3835,7 +3835,6 @@ export const useStore = create<AppStore>((set, get) => ({
       await consumeQueuedNoteLink(get);
       await consumeTurnOnSyncAfterAuth(get, joined);
       // One button signs in and signs up here, so a new account is told by age.
-      if (isNewAccount(session.user.createdAt)) newAccountUserId = session.user.id;
       if (!joined && !joiningWithCode && isNewAccount(session.user.createdAt)) {
         set({ signupQuestions: true });
       }
@@ -3884,7 +3883,6 @@ export const useStore = create<AppStore>((set, get) => ({
         if (!joined && !joiningWithCode && !get().vault && get().organizations.length === 0) {
           set({ newVaultPrompt: true });
         }
-        newAccountUserId = session.user.id;
         if (!joined && !joiningWithCode) set({ signupQuestions: true });
         // The dialog closes the instant the session lands, so this is the only
         // place the person hears that a confirmation email went out. Raised
@@ -6187,68 +6185,12 @@ vaultVisibility.subscribe((v) => useStore.setState({ vaultVisibility: v }));
 // A timed status set before a restart still clears on time.
 scheduleStatusClear(useStore.getState().activityStatusUntil);
 
-/** The account made on this computer in this run (signed up, or a first
- *  Google/Microsoft sign-in): its first vault gets the onboarding whatever
- *  other vaults this computer has opened before. */
-let newAccountUserId: string | null = null;
-
-/**
- * Is the open vault one more vault for someone who is signed in and already has
- * one? Then they know Baalda: no onboarding, just the starter notes. Signed
- * out, every new vault gets it. A just-made account counts only its own vaults:
- * the folders this computer opened before may be someone else's.
- */
-export async function isExtraVault(forPath?: string): Promise<boolean> {
-  const { vault, authStatus, organizations, session, syncEnabled, turningOnSync } = useStore.getState();
-  const vaultPath = forPath ?? vault?.path;
-  if (!vaultPath || authStatus !== "signed-in") return false;
-  // Asked for a vault not open yet (a new local one): the open one's sync says nothing about it.
-  const syncing = forPath === undefined && (syncEnabled || turningOnSync);
-  const bound = Object.entries(readOrgVaults()).find(([, path]) => path === vaultPath)?.[0];
-  // Turning on sync makes this vault's own org before its folder is bound.
-  const own = bound ?? (syncing ? session?.activeOrganizationId : null);
-  if (organizations.some((o) => o.id !== own)) return true;
-  if (session && (session.user.id === newAccountUserId || isNewAccount(session.user.createdAt))) return false;
-  try {
-    return (await ipc.getRecentVaults()).some((r) => r.path !== vaultPath);
-  } catch {
-    return false;
-  }
-}
-
-/** Signed out, "shown once" is kept on this computer. */
+/** The start pop-up was gone through on this computer (a record only: every
+ *  new vault asks again since 2026-12-19). */
 export const ONBOARDING_SEEN_KEY = "baalda.onboardingSeen";
-
-function seenOnThisComputer(): boolean {
-  try {
-    return localStorage.getItem(ONBOARDING_SEEN_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Has this person been shown the first-vault onboarding already? Signed in, the
- * account says (once on any computer is enough); a server too old to say
- * falls back to this computer. Signed out, this computer says.
- */
-export async function onboardingAlreadySeen(): Promise<boolean> {
-  if (useStore.getState().authStatus !== "signed-in") return seenOnThisComputer();
-  // A mark that never reached the account (sent offline) goes again now.
-  if (markOwed()) sendSeenMark();
-  const seen = await authManager.api.getOnboardingSeen();
-  return seen ?? seenOnThisComputer();
-}
 
 // Per account: another account signing in here must not inherit the mark.
 const markOwedKey = () => `context.onboarding.markOwed.${useStore.getState().session?.user.id ?? ""}`;
-function markOwed(): boolean {
-  try {
-    return localStorage.getItem(markOwedKey()) === "1";
-  } catch {
-    return false;
-  }
-}
 function sendSeenMark(): void {
   const key = markOwedKey();
   void authManager.api.markOnboardingSeen().then(
@@ -6257,9 +6199,9 @@ function sendSeenMark(): void {
   );
 }
 
-/** It was gone through (a way chosen, or the pop-up closed): never again for
- *  this account, nor on this computer. Not when it is only shown: Back on its
- *  first screen takes the empty vault away, and the next vault offers it again. */
+/** It was gone through (a way chosen, or the pop-up closed): recorded for the
+ *  account and on this computer. Nothing reads it to hide the pop-up any more:
+ *  each new vault asks how to start. */
 export function rememberOnboardingSeen(): void {
   try {
     localStorage.setItem(ONBOARDING_SEEN_KEY, "1");
@@ -6269,15 +6211,8 @@ export function rememberOnboardingSeen(): void {
   if (useStore.getState().authStatus === "signed-in") sendSeenMark();
 }
 
-/** Should a new vault at `path` get the start pop-up? Asked before it opens. */
-export async function startChoiceFor(path: string): Promise<boolean> {
-  // The local answer first: a second vault never waits on the server.
-  if (await isExtraVault(path)) return false;
-  return !(await onboardingAlreadySeen());
-}
 
 let startDecision: { epoch: ipc.VaultEpoch; offer: boolean } | null = null;
-const START_DECISION_WAIT_MS = 1500;
 /** The answer for a vault just opened, so seeding doesn't ask the account again. */
 export function rememberStartDecision(epoch: ipc.VaultEpoch, offer: boolean): void {
   startDecision = { epoch, offer };
@@ -6288,19 +6223,14 @@ export function rememberStartDecision(epoch: ipc.VaultEpoch, offer: boolean): vo
  * it and announces it at once (`vault-opened` → `setVault`), so a decision
  * taken afterwards let its page show first, the pop-up a moment later. The
  * answer is used by the first vault opened in the next 15 s (path from
- * `createVault`); past `START_DECISION_WAIT_MS` it is left unknown and asked
- * after the vault is open, as before.
+ * `createVault`).
  */
 let pendingStart: { offer: boolean; at: number; path: string | null } | null = null;
 const PENDING_START_MS = 15_000;
-export async function prepareStartChoice(parent: string, name: string): Promise<void> {
-  pendingStart = null;
-  const target = `${parent.replace(/[\\/]+$/, "")}/${name}`;
-  const offer = await Promise.race([
-    startChoiceFor(target).catch(() => null),
-    new Promise<null>((r) => setTimeout(() => r(null), START_DECISION_WAIT_MS)),
-  ]);
-  if (offer !== null) pendingStart = { offer, at: Date.now(), path: null };
+export async function prepareStartChoice(_parent: string, _name: string): Promise<void> {
+  // Every vault made here asks how to start (decided 2026-12-19), so there is
+  // nothing to wait for.
+  pendingStart = { offer: true, at: Date.now(), path: null };
 }
 /**
  * Make a new vault's folder (Rust opens it as it makes it) with its start
@@ -6329,9 +6259,10 @@ function preparedStartFor(path: string): boolean | null {
 }
 
 /**
- * A new, empty vault: show "How do you want to start?" (then Getting started)
- * only to someone who has never been shown it and has no other vault. True when
- * it is shown; false seeds the starter notes straight away (lib/vault/seed.ts).
+ * A new, empty vault: show "How do you want to start?" (then Getting started).
+ * Every vault made here gets it, signed in or out, whatever other vaults the
+ * person has (decided 2026-12-19; it was once per account). True when it is
+ * shown; false seeds the starter notes straight away (lib/vault/seed.ts).
  */
 export async function offerStartChoice(): Promise<boolean> {
   const epoch = useStore.getState().vault?.epoch;
@@ -6341,8 +6272,6 @@ export async function offerStartChoice(): Promise<boolean> {
     startDecision = null;
     return offered;
   }
-  if (await onboardingAlreadySeen()) return false;
-  if (await isExtraVault()) return false;
   if (!sameVault(useStore.getState, epoch)) return true;
   useStore.getState().setStartChoice(true);
   return true;

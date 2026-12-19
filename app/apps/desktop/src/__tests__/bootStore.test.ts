@@ -135,7 +135,7 @@ import type { VaultInfo } from "../lib/ipc";
 import { ApiError } from "../lib/api";
 import { knownMemberships } from "../lib/vault/membershipLost";
 import * as ipcMod from "../lib/ipc";
-import { REGISTRY_REFRESH_GAP_MS, REGISTRY_SERVER_QUIET_MS, REGISTRY_SERVER_MAX_WAIT_MS, isExtraVault, offerStartChoice, ONBOARDING_SEEN_KEY, rememberOnboardingSeen, requestJoinWithCode, useStore } from "../store";
+import { REGISTRY_REFRESH_GAP_MS, REGISTRY_SERVER_QUIET_MS, REGISTRY_SERVER_MAX_WAIT_MS, offerStartChoice, ONBOARDING_SEEN_KEY, rememberOnboardingSeen, requestJoinWithCode, useStore } from "../store";
 
 const ORG = "org-a";
 
@@ -764,51 +764,9 @@ describe("turnOnSyncNow — one click, with feedback", () => {
   });
 });
 
-// His onboarding (start pop-up + Getting started) is for a person's FIRST vault.
-// "First" used to count every folder this computer had opened, so a brand-new
-// account on a computer that had seen other vaults never got it.
-describe("isExtraVault: who gets the first-vault onboarding", () => {
-  const user = (createdAt?: string) =>
-    ({ user: { id: "u-new", name: "N", email: "n@example.com", createdAt }, activeOrganizationId: null }) as never;
-  const setUp = (createdAt: string | undefined, orgs: string[] = []) => {
-    useStore.setState({
-      vault: vault(),
-      authStatus: "signed-in",
-      session: user(createdAt),
-      organizations: orgs.map((id) => ({ id, name: id })) as never,
-      syncEnabled: false,
-      turningOnSync: false,
-    });
-    vi.mocked(ipcMod.getRecentVaults).mockResolvedValue([{ path: "/vaults/someone-elses" }, { path: "/vaults/a" }] as never);
-  };
-
-  it("an older account that opened other folders here gets the starter notes", async () => {
-    setUp(undefined);
-    expect(await isExtraVault()).toBe(true);
-    setUp(new Date(Date.now() - 3_600_000).toISOString());
-    expect(await isExtraVault()).toBe(true);
-  });
-
-  it("a just-made account gets the onboarding whatever this computer opened before", async () => {
-    setUp(new Date().toISOString());
-    expect(await isExtraVault()).toBe(false);
-  });
-
-  it("a just-made account that already joined a vault does not", async () => {
-    setUp(new Date().toISOString(), ["org-joined"]);
-    expect(await isExtraVault()).toBe(true);
-  });
-
-  it("signed out, every new vault gets it", async () => {
-    setUp(undefined);
-    useStore.setState({ authStatus: "signed-out", session: null });
-    expect(await isExtraVault()).toBe(false);
-  });
-});
-
-// The first-vault onboarding is shown once per account (kept on the server, so
-// no other computer shows it again), and signed out once per computer.
-describe("offerStartChoice: the onboarding is shown once", () => {
+// Every vault made here asks how to start (decided 2026-12-19; it was once per
+// account, once per computer signed out). Going through it is still recorded.
+describe("offerStartChoice: every new vault asks how to start", () => {
   const mem = new Map<string, string>();
   beforeEach(() => {
     mem.clear();
@@ -817,65 +775,43 @@ describe("offerStartChoice: the onboarding is shown once", () => {
       setItem: (k: string, v: string) => void mem.set(k, v),
       removeItem: (k: string) => void mem.delete(k),
     });
-    vi.mocked(ipcMod.getRecentVaults).mockResolvedValue([] as never);
+    vi.mocked(ipcMod.getRecentVaults).mockResolvedValue([{ path: "/vaults/older" }] as never);
     useStore.setState({ vault: vault(), startChoice: false, organizations: [], syncEnabled: false, turningOnSync: false } as never);
   });
   afterEach(() => vi.unstubAllGlobals());
-  const signedIn = (createdAt = new Date().toISOString()) =>
+  const signedIn = (createdAt = new Date(Date.now() - 86_400_000).toISOString()) =>
     useStore.setState({
       authStatus: "signed-in",
       session: { user: { id: "u-x", name: "X", email: "x@example.com", createdAt }, activeOrganizationId: null },
     } as never);
 
-  it("a new account that never saw it gets it; the account is marked only once it is gone through", async () => {
+  it("signed in, with other vaults and the pop-up gone through before, a new vault still asks", async () => {
     signedIn();
-    api.getOnboardingSeen.mockResolvedValueOnce(false);
+    useStore.setState({ organizations: [{ id: "org-old", name: "Old" }] } as never);
+    mem.set(ONBOARDING_SEEN_KEY, "1");
+    api.getOnboardingSeen.mockResolvedValue(true);
     expect(await offerStartChoice()).toBe(true);
     expect(useStore.getState().startChoice).toBe(true);
-    // Only shown: Back may still take the empty vault away, and the next vault offers it again.
+    // Nothing about the account is asked to decide it.
+    expect(api.getOnboardingSeen).not.toHaveBeenCalled();
+  });
+
+  it("signed out, every new vault asks, gone through before or not", async () => {
+    useStore.setState({ authStatus: "signed-out", session: null } as never);
+    expect(await offerStartChoice()).toBe(true);
+    rememberOnboardingSeen();
+    useStore.setState({ startChoice: false } as never);
+    expect(await offerStartChoice()).toBe(true);
+    expect(api.markOnboardingSeen).not.toHaveBeenCalled();
+  });
+
+  it("going through it is still recorded for the account, only once it is gone through", async () => {
+    signedIn(new Date().toISOString());
+    expect(await offerStartChoice()).toBe(true);
     expect(api.markOnboardingSeen).not.toHaveBeenCalled();
     expect(mem.get(ONBOARDING_SEEN_KEY)).toBeUndefined();
     rememberOnboardingSeen();
     expect(api.markOnboardingSeen).toHaveBeenCalledTimes(1);
     expect(mem.get(ONBOARDING_SEEN_KEY)).toBe("1");
-  });
-
-  it("an account that saw it anywhere never gets it again, even brand new on this computer", async () => {
-    signedIn();
-    api.getOnboardingSeen.mockResolvedValueOnce(true);
-    expect(await offerStartChoice()).toBe(false);
-    expect(useStore.getState().startChoice).toBe(false);
-    expect(api.markOnboardingSeen).not.toHaveBeenCalled();
-  });
-
-  it("a server too old to say falls back to this computer", async () => {
-    signedIn();
-    mem.set(ONBOARDING_SEEN_KEY, "1");
-    api.getOnboardingSeen.mockResolvedValueOnce(null);
-    expect(await offerStartChoice()).toBe(false);
-    mem.clear();
-    api.getOnboardingSeen.mockResolvedValueOnce(null);
-    expect(await offerStartChoice()).toBe(true);
-  });
-
-  it("signed out: once per computer, and the server is not asked", async () => {
-    useStore.setState({ authStatus: "signed-out", session: null } as never);
-    expect(await offerStartChoice()).toBe(true);
-    // Back on the first screen: nothing was gone through, so it is offered again.
-    useStore.setState({ startChoice: false } as never);
-    expect(await offerStartChoice()).toBe(true);
-    rememberOnboardingSeen();
-    useStore.setState({ startChoice: false } as never);
-    expect(await offerStartChoice()).toBe(false);
-    expect(api.getOnboardingSeen).not.toHaveBeenCalled();
-    expect(api.markOnboardingSeen).not.toHaveBeenCalled();
-  });
-
-  it("someone who already has a vault is not shown it, and nothing is marked", async () => {
-    signedIn(new Date(Date.now() - 86_400_000).toISOString());
-    useStore.setState({ organizations: [{ id: "org-old", name: "Old" }] } as never);
-    api.getOnboardingSeen.mockResolvedValueOnce(false);
-    expect(await offerStartChoice()).toBe(false);
-    expect(api.markOnboardingSeen).not.toHaveBeenCalled();
   });
 });

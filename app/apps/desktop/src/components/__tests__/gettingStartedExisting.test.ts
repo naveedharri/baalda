@@ -221,11 +221,14 @@ it("offered on its own a few seconds after the vault is on screen, not for a vau
   expect(document.querySelector(".gsp-title")?.textContent).toBe("Get more from Baalda");
 });
 
-it("a vault this app just made gets the new-vault list, never the old-vault one, even when it skipped the start pop-up", async () => {
-  // Signed out, the start already gone through on this computer, no vault known:
-  // a second New vault gets the starter notes straight away.
+it("a vault this app just made gets the new-vault list, never the old-vault one, even when its start pop-up was closed", async () => {
+  // Signed out, the start already gone through on this computer: a new vault
+  // still asks how to start, and once its pop-up is closed its notes are there.
   localStorage.setItem(ONBOARDING_SEEN_KEY, "1");
   const made = await createVaultWithStart("/root", "Second");
+  // The pop-up comes with the vault as it opens.
+  await act(async () => useStore.getState().setVault(vault("/root/Second") as never));
+  expect(useStore.getState().startChoice).toBe(true);
   expect(made.path).toBe("/root/Second");
   vi.useFakeTimers();
   await act(async () => root.render(createElement(GettingStarted)));
@@ -240,7 +243,7 @@ it("a vault this app just made gets the new-vault list, never the old-vault one,
   expect(document.querySelector(".gs-pill")?.textContent).toContain("Get started");
   expect(document.querySelector(".gs-pill-count")?.textContent).toBe("0/4");
   // A folder that was there before (opened, not made) still gets the old-vault one.
-  set({ vault: vault("/old") });
+  set({ vault: vault("/old"), openFolderIsSynced: false });
   expect(await offerExistingVaultList("/old")).toBe(true);
 });
 

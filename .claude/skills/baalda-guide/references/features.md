@@ -24,7 +24,7 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   that Baalda downloads to your machine).
 - Create a new vault, open any existing folder, or type a path (even a whole drive) on the
   welcome screen. Recent vaults are listed for quick switching.
-- Your first vault asks how you want to start: **With your AI** (copy one prompt into Claude Code,
+- Every new vault you make asks how you want to start: **With your AI** (copy one prompt into Claude Code,
   Codex, Cursor or the Claude desktop app, and it builds the vault with you), **From a template**
   (8 ready-made setups) or **With starter notes**. A small **Get started** list in the top bar then
   walks through a first note, sync, connecting an AI and inviting someone. Every new vault you make
