@@ -258,14 +258,15 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
     let empty = tree !== null && vaultIsEmpty(tree);
     // Back past a template it added: take that out first, so an untouched new
     // vault still goes away as if nothing was picked.
-    if (written && !empty && (await undoTemplate())) {
+    // Not once its prompt was copied: an AI may be about to personalize it.
+    if (written && !empty && !tplCopied && (await undoTemplate())) {
       const after = useStore.getState().tree;
       empty = after !== null && vaultIsEmpty(after);
     }
     st.setStartChoice(false);
     // Once the prompt was copied an AI may be about to write here: keep the
     // folder (only closed), or the AI recreates one the app has forgotten.
-    if (!empty || st.syncEnabled || armed || again) return st.closeLocalVault();
+    if (!empty || st.syncEnabled || armed || tplCopied || again) return st.closeLocalVault();
     try {
       await st.deleteLocalVault(v.path);
     } catch (e) {
@@ -289,6 +290,8 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
   const closable = fromEmpty || filled;
   function dismiss() {
     if (busy) return;
+    // The template is in: closing its last step is "Open my vault".
+    if (screen === "personalize") return void openTemplateVault();
     const here = useStore.getState().vault?.epoch === openedEpoch.current;
     // A new vault closed into, or one an AI builds: it has started.
     if (here && (build.reached || !fromEmpty)) {
@@ -362,7 +365,12 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
               <StepHead id="st-title" title="How do you want to start?" sub="Pick one. You can change everything later." />
               <div className="st-ways">
                 <Way
-                  onPick={() => void undoTemplate().then((ok) => ok && goTo("copy"))}
+                  onPick={() => {
+                    setBusy(true);
+                    void undoTemplate()
+                      .then((ok) => ok && goTo("copy"))
+                      .finally(() => setBusy(false));
+                  }}
                   disabled={busy}
                   icon={<span className="st-opt-icon ob-tile-green"><BrainCircuitIcon size={22} /></span>}
                   title="With your AI"

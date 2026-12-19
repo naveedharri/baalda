@@ -712,3 +712,48 @@ it("Back, then starter notes instead: the template comes out first", async () =>
   expect(disk.files.some((p) => p.startsWith(`${VAULT_TEMPLATES[1].folders[0].name}/`))).toBe(false);
   expect(disk.files.length).toBeGreaterThan(0);
 });
+
+it("closing the template's last step (X or Escape) opens the vault and starts its list, also from the empty vault's cards", async () => {
+  set({ refreshTree: vi.fn(async () => set({ tree: diskTree() })) });
+  await render(StartScreen);
+  await act(async () => openStart("template"));
+  await settle();
+  await click(all(".st-tpl")[1]);
+  await click($(".st-next"));
+  await settle();
+  expect(title()).toContain("Personalize");
+  await act(async () => void all(".st-card").slice(-1)[0]?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  await settle();
+  expect(useStore.getState().startChoice).toBe(false);
+  expect(useStore.getState().openNoteByPath).toHaveBeenCalledWith("Welcome.md");
+  expect(readGettingStarted("/a")).toMatchObject({ open: true });
+});
+
+it("Back out of a new vault after the personalize prompt was copied keeps the folder and its template", async () => {
+  Object.assign(navigator, { clipboard: { writeText: vi.fn(async () => {}) } });
+  const deleteLocalVault = vi.fn(async () => {});
+  const closeLocalVault = vi.fn(async () => {});
+  set({ deleteLocalVault, closeLocalVault });
+  await toTemplateStep3(1);
+  await click($(".st-copy"));
+  await settle();
+  await click(backBtn());
+  await click(backBtn());
+  await click(backBtn());
+  await settle();
+  expect(deleteLocalVault).not.toHaveBeenCalled();
+  expect(closeLocalVault).toHaveBeenCalled();
+  expect(disk.files).toContain("Welcome.md");
+});
+
+it("Back out of a new vault before copying takes the template out and the empty vault away", async () => {
+  const deleteLocalVault = vi.fn(async () => {});
+  set({ deleteLocalVault, closeLocalVault: vi.fn(async () => {}) });
+  await toTemplateStep3(1);
+  await click(backBtn());
+  await click(backBtn());
+  await click(backBtn());
+  await settle();
+  expect(disk.files).toEqual([]);
+  expect(deleteLocalVault).toHaveBeenCalledWith("/a");
+});
