@@ -220,8 +220,14 @@ const syncedVaults = (n: number) => `${n} synced vault${n === 1 ? "" : "s"}`;
  * Team-model nudge for a refused vault (`vault_limit_reached`). `n` is the
  * server's `limit`, which is above the default for a grandfathered account.
  */
-export function teamVaultLimitCopy(n: number): string {
-  return `Free includes ${syncedVaults(n)} on your account. Upgrade to Team for unlimited synced vaults.`;
+export function teamVaultLimitCopy(n: number, plus?: { syncedVaults: number | null } | null): string {
+  return `Free includes ${syncedVaults(n)} on your account. Upgrade to ${vaultUpgradeTarget(n, plus)} to sync more vaults.`;
+}
+
+/** Which plans sync more vaults than Free's n: Plus only when it is offered and
+ *  syncs more (it is the cheaper way to more synced vaults), always Team. */
+export function vaultUpgradeTarget(n: number, plus?: { syncedVaults: number | null } | null): "Plus or Team" | "Team" {
+  return plus && (plus.syncedVaults == null || plus.syncedVaults > n) ? "Plus or Team" : "Team";
 }
 
 /**
@@ -230,8 +236,7 @@ export function teamVaultLimitCopy(n: number): string {
  * syncs more than Free.
  */
 export function vaultLimitReason(n: number, plus?: { syncedVaults: number | null } | null): string {
-  const more = plus && (plus.syncedVaults == null || plus.syncedVaults > n) ? "Plus or Team" : "Team";
-  return `Free includes ${syncedVaults(n)}. To sync another vault, upgrade to ${more}.`;
+  return `Free includes ${syncedVaults(n)}. To sync another vault, upgrade to ${vaultUpgradeTarget(n, plus)}.`;
 }
 
 /**

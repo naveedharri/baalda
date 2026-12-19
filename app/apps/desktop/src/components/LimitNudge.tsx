@@ -1,4 +1,4 @@
-import { teamVaultLimitCopy, vaultLimitReason, type LimitKind } from "../lib/billing";
+import { teamVaultLimitCopy, vaultLimitReason, vaultUpgradeTarget, type LimitKind } from "../lib/billing";
 import { useStore } from "../store";
 
 /**
@@ -17,6 +17,7 @@ export function LimitNudge({
 }) {
   const freeLimits = useStore((s) => s.billingConfig?.freeLimits);
   const teamMode = useStore((s) => s.billingConfig?.model === "team");
+  const plus = useStore((s) => s.billingConfig?.plus ?? null);
   // The server is the authority (the 402 carries `limit`, and billingConfig
   // reports both caps); these are last-resort defaults for a nudge rendered
   // before either arrived. Kept separate per kind so the two caps can move
@@ -30,7 +31,7 @@ export function LimitNudge({
   // the button opens the plan comparison right here rather than a settings tab.
   const teamVault = teamMode && kind === "vault_limit";
   const message = teamVault
-    ? teamVaultLimitCopy(n)
+    ? teamVaultLimitCopy(n, plus)
     : kind === "note_limit" ? (teamMode ? "This vault's plan has reached its note limit. Upgrade to add more notes." : `This Free vault has reached ${n.toLocaleString()} synced notes. Upgrade to Team to sync more; additional notes stay on this device.`) : kind === "member_limit"
       ? `Free plan limit reached: this vault allows ${n} member${n === 1 ? "" : "s"}.`
       : // The cap counts FREE vaults only: a Team vault leaves the count, so
@@ -42,9 +43,9 @@ export function LimitNudge({
       {teamVault ? (
         <button
           className="link-btn"
-          onClick={() => useStore.getState().requestUpgradeDialog({ reason: vaultLimitReason(n, useStore.getState().billingConfig?.plus) })}
+          onClick={() => useStore.getState().requestUpgradeDialog({ reason: vaultLimitReason(n, plus) })}
         >
-          Upgrade to Team
+          {vaultUpgradeTarget(n, plus) === "Team" ? "Upgrade to Team" : "Upgrade"}
         </button>
       ) : (
         <button className="link-btn" onClick={onUpgrade}>

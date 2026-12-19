@@ -677,11 +677,11 @@ describe("team-model vault limit copy", () => {
   it("names the account's synced-vault allowance and the Team upgrade", async () => {
     const { teamVaultLimitCopy, vaultLimitReason, PEOPLE_LIMIT_REASON } = await import("./billing");
     expect(teamVaultLimitCopy(1)).toBe(
-      "Free includes 1 synced vault on your account. Upgrade to Team for unlimited synced vaults.",
+      "Free includes 1 synced vault on your account. Upgrade to Team to sync more vaults.",
     );
     // A grandfathered account's server limit is above the default.
     expect(teamVaultLimitCopy(3)).toBe(
-      "Free includes 3 synced vaults on your account. Upgrade to Team for unlimited synced vaults.",
+      "Free includes 3 synced vaults on your account. Upgrade to Team to sync more vaults.",
     );
     expect(vaultLimitReason(1)).toBe("Free includes 1 synced vault. To sync another vault, upgrade to Team.");
     // Plus is named when it is offered and syncs more than Free.
@@ -689,6 +689,11 @@ describe("team-model vault limit copy", () => {
     expect(vaultLimitReason(1, { syncedVaults: 5 })).toContain("Plus or Team");
     expect(vaultLimitReason(1, { syncedVaults: 1 })).toContain("upgrade to Team.");
     expect(vaultLimitReason(1, null)).toContain("upgrade to Team.");
+    // The nudge that opens the window says the same as the window's line.
+    expect(teamVaultLimitCopy(1, { syncedVaults: null })).toBe(
+      "Free includes 1 synced vault on your account. Upgrade to Plus or Team to sync more vaults.",
+    );
+    expect(teamVaultLimitCopy(1, { syncedVaults: 1 })).toContain("Upgrade to Team to");
     expect(PEOPLE_LIMIT_REASON).toBe("Free includes 2 people. Team has no limit.");
   });
 });
