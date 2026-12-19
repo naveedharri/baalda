@@ -734,6 +734,9 @@ export const HELD_TRANSIENT_MAX_MS = 60 * 60_000;
  * built Yjs state) on every pass. Unlike `isHeldCreateCode` these are not about
  * access: they never reach the create-refusal banner.
  */
+/** Why a note held for a full vault is not on the server (its hover). */
+const NOTE_LIMIT_HELD_REASON = "This vault's plan has reached its note limit. It stays on this computer until there is room.";
+
 const BACKOFF_CREATE_CODES = new Set([
   "path_folder_mismatch",
   "note_limit_reached",
@@ -1466,6 +1469,16 @@ export class VaultRegistry {
   private onColors: ((colors: Record<string, string>) => void) | null = null;
   /** Notified per recorded failure, in order (see {@link setFailureListener}). */
   private onFailure: ((failure: RegistryFailure) => void) | null = null;
+  /**
+   * The vault is full for new notes: the server answered `note_limit_reached`.
+   * Every other new note would get the same answer, so while this is set new
+   * notes are held on this computer without asking, and no note is reported on
+   * its own (the vault-full card says it once). When the hold is due ONE note
+   * goes as a probe; accepted, everything held goes. Room made here (an upgrade,
+   * notes deleted) asks at once. Before, every new note was sent and refused,
+   * each one a "didn't sync" row.
+   */
+  private noteLimitFull: { at: number; attempts: number; probing: boolean } | null = null;
 
   constructor(
     private readonly api: ApiClient,
@@ -2671,6 +2684,7 @@ export class VaultRegistry {
    */
   retryHeldRefusals(): boolean {
     for (const e of this.heldRefused.values()) e.at = 0;
+    if (this.noteLimitFull) this.noteLimitFull.at = 0;
     return this.heldRefused.size > 0;
   }
 
@@ -2681,7 +2695,8 @@ export class VaultRegistry {
    * upgrade changes no one's access. Returns whether any were held.
    */
   retryNoteLimitRefusals(): boolean {
-    let any = false;
+    let any = this.noteLimitFull != null;
+    this.noteLimitFull = null;
     for (const e of this.heldRefused.values()) {
       if (e.failure.kind === "note" && e.failure.code === "note_limit_reached") {
         e.at = 0;
@@ -2689,6 +2704,49 @@ export class VaultRegistry {
       }
     }
     return any;
+  }
+
+  /** Is the vault full for new notes, as far as this computer knows? */
+  isNoteLimitFull(): boolean {
+    return this.noteLimitFull != null;
+  }
+
+  /**
+   * Room MAY have been made (this computer deleted notes, or Sync now): one
+   * probe note goes on the next pass instead of waiting out the hold.
+   */
+  probeNoteLimitSoon(): void {
+    if (!this.noteLimitFull) return;
+    this.noteLimitFull.at = 0;
+    this.noteLimitFull.probing = false;
+    // Past their own holds, so the probe has a note to send; the latch still
+    // lets only one go.
+    for (const e of this.heldRefused.values()) {
+      if (e.failure.kind === "note" && e.failure.code === "note_limit_reached") e.at = 0;
+    }
+    try {
+      this.host?.pullAfter?.(500);
+    } catch (e) {
+      console.warn("[registry] couldn't book the note-limit probe", e);
+    }
+  }
+
+  /** Held for the note limit: listed as not on the server, never its own row. */
+  private holdForNoteLimit(f: RegistryFailure): void {
+    const key = pathKey(f.path);
+    const prev = this.heldRefused.get(key);
+    this.heldRefused.set(key, { failure: f, at: Date.now(), attempts: (prev?.attempts ?? 0) + 1, baseMs: HELD_REFUSAL_RETRY_MS });
+  }
+
+  /** A probe note was taken: the vault has room, so every held note goes. */
+  private noteLimitLifted(): void {
+    if (!this.noteLimitFull) return;
+    this.retryNoteLimitRefusals();
+    try {
+      this.host?.pullAfter?.(500);
+    } catch (e) {
+      console.warn("[registry] couldn't book the pass after the note-limit probe", e);
+    }
   }
 
   /**
@@ -2790,6 +2848,15 @@ export class VaultRegistry {
         ...f,
         reason: "deleted on the server by another member. Kept on this device, no longer synced",
       };
+    }
+    if (f.kind === "note" && f.code === "note_limit_reached") {
+      // Once per answer to the vault, not per note: a batch of 100 refusals is
+      // one "full", and only a refused probe doubles the wait.
+      const full = this.noteLimitFull;
+      if (!full) this.noteLimitFull = { at: Date.now(), attempts: 1, probing: false };
+      else if (full.probing) this.noteLimitFull = { at: Date.now(), attempts: full.attempts + 1, probing: false };
+      this.holdForNoteLimit(f);
+      return "failed";
     }
     const holdBase =
       f.kind !== "note" && f.kind !== "folder"
@@ -6068,6 +6135,28 @@ export class VaultRegistry {
       missingNotes = missingNotes.filter((n) => !this.isHeldRefusal(n.path));
       for (let i = missingNotes.length; i < before; i++) this.sink.item("failed");
     }
+    // A full vault: new notes stay here, and at most one asks (see `noteLimitFull`).
+    if (this.noteLimitFull && missingNotes.length > 0) {
+      const full = this.noteLimitFull;
+      const due = Date.now() - full.at >= heldRefusalDelayMs(full.attempts, HELD_REFUSAL_RETRY_MS);
+      const probe = due ? missingNotes.slice(0, 1) : [];
+      for (const n of missingNotes.slice(probe.length)) {
+        this.holdForNoteLimit({
+          kind: "note",
+          path: n.path,
+          docId: idByPath.get(n.path) ?? null,
+          reason: NOTE_LIMIT_HELD_REASON,
+          code: "note_limit_reached",
+        });
+        this.sink.item("failed");
+      }
+      // A probe that never comes back must not ask again at once.
+      if (due) {
+        full.at = Date.now();
+        full.probing = true;
+      }
+      missingNotes = probe;
+    }
 
     // ---- notes ----
     // Above the threshold: the same work, batched. Identical accounting —
@@ -6076,6 +6165,7 @@ export class VaultRegistry {
     // `stopRun()` — so the two paths cannot report a vault differently.
     // Filled by the per-note path below; the batch path announces per chunk.
     const createdNow: string[] = [];
+    const probeSent = this.noteLimitFull?.probing === true;
     // One-step creates: a server that takes state with the registration gets
     // EVERY new note through the batch route, whatever the count — 1 note is
     // one request of one item, and no note opens a socket to upload.
@@ -6101,6 +6191,12 @@ export class VaultRegistry {
       async (note) => {
         const rp = note.path;
         const docId = idByPath.get(rp) ?? null;
+        // Refused for the note limit by another note of this pass: this one would be too.
+        if (this.noteLimitFull && !this.noteLimitFull.probing) {
+          this.holdForNoteLimit({ kind: "note", path: rp, docId, reason: NOTE_LIMIT_HELD_REASON, code: "note_limit_reached" });
+          this.sink.item("failed");
+          return;
+        }
         if (docId) this.sink.doc(docId, "queued");
         const folderId = this.folderByPath.get(parentDir(rp)) ?? null;
         const out = await withRetry(
@@ -6191,6 +6287,7 @@ export class VaultRegistry {
     );
     // After the mappings, so a handler can resolve every id it is given.
     this.announceCreated(createdNow);
+    if (createdNow.length > 0 && probeSent) this.noteLimitLifted();
     if (this.stale()) return mutated;
 
     // A held folder that a re-ask just registered is answered too (notes leave
@@ -6689,6 +6786,13 @@ export class VaultRegistry {
     await runPool(
       outer,
       async (outerGroup) => {
+        if (this.noteLimitFull && !this.noteLimitFull.probing) {
+          for (const n of outerGroup) {
+            this.holdForNoteLimit({ kind: "note", path: n.path, docId: ctx.idByPath.get(n.path) ?? null, reason: NOTE_LIMIT_HELD_REASON, code: "note_limit_reached" });
+            this.sink.item("failed");
+          }
+          return;
+        }
         // States are built per outer group, so memory stays at
         // REGISTRY_CONCURRENCY × 100 notes rather than the whole import.
         const gone = new Set<string>();
@@ -6707,6 +6811,14 @@ export class VaultRegistry {
           : [live];
         for (const group of groups) {
           if (this.stopRun()) return;
+          // Refused for the note limit by an earlier group: the rest would be too.
+          if (this.noteLimitFull && !this.noteLimitFull.probing) {
+            for (const n of group) {
+              this.holdForNoteLimit({ kind: "note", path: n.path, docId: ctx.idByPath.get(n.path) ?? null, reason: NOTE_LIMIT_HELD_REASON, code: "note_limit_reached" });
+              this.sink.item("failed");
+            }
+            continue;
+          }
           if (await this.sendNoteGroup(vaultId, group, seeds, ctx)) mutated = true;
         }
       },
@@ -6802,6 +6914,9 @@ export class VaultRegistry {
           const docId = ctx.idByPath.get(n.path);
           if (docId) this.sink.doc(docId, "queued");
         }
+        // Only an answer to a probe says the vault has room again: a request sent
+        // before the vault filled can come back "created" after another was refused.
+        const probe = this.noteLimitFull?.probing === true;
         const out = await withRetry(() => this.api.batchCreateNotes(vaultId, items), {
           isTerminal: isTerminalApiError,
           shouldStop: () => this.stopRun(),
@@ -6922,6 +7037,7 @@ export class VaultRegistry {
             ctx.checkpoint.touch();
             mutated = true;
             this.sink.item("ok");
+            if (res.status === "created" && probe) this.noteLimitLifted();
             continue;
           }
           if (res.code === "path_folder_mismatch") this.folderByPath.delete(parentDir(rp));
@@ -7643,6 +7759,12 @@ export class VaultRegistry {
     // Deleted on the server (see `deletedPaths`): opening the local copy must
     // not ask again — the answer is known, and it stays a local-only note.
     if ((docId && this.deletedDocIds.has(docId)) || this.deletedPaths.has(pathKey(relPath))) {
+      return null;
+    }
+    // The vault is full: a note made now waits with the others, unasked; the
+    // pass sends it once there is room.
+    if (this.noteLimitFull && !this.noteLimitFull.probing) {
+      this.holdForNoteLimit({ kind: "note", path: relPath, docId: docId ?? null, reason: NOTE_LIMIT_HELD_REASON, code: "note_limit_reached" });
       return null;
     }
     try {
@@ -8464,6 +8586,8 @@ export class VaultRegistry {
       this.unmarkOwnDelete(path);
       throw e;
     }
+    // A note gone may have made room in a full vault.
+    this.probeNoteLimitSoon();
   }
 
   /** Every registered folder path (the sidebar's dot on an empty folder). */
@@ -8654,6 +8778,7 @@ export class VaultRegistry {
     this.markOwnDeletes(unique);
     const result = await this.deletePathsOnServer(unique, vaultId, out, fail, answer);
     for (const o of result) if (o.status !== "deleted") this.unmarkOwnDelete(o.path);
+    if (result.some((o) => o.status === "deleted")) this.probeNoteLimitSoon();
     return result;
   }
 
