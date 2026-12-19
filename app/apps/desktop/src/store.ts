@@ -122,6 +122,7 @@ import { renameInFolderSorts, type FolderSorts, type TreeSort } from "./lib/tree
 import type { AccountSettingsTab, SettingsTab } from "./lib/settingsTabs";
 import type { BackendStatus } from "./lib/serverFeatures";
 import { announceInvited, forgetGettingStarted, markMadeHere, startGuidesOff } from "./lib/gettingStarted";
+import { profileUpdateBody } from "./lib/profileAvatar";
 import { isNewAccount } from "./lib/signupQuestions";
 import { seedWelcomeContent, setStartChoiceHandler, vaultIsEmpty, WELCOME_NOTE_PATH } from "./lib/vault/seed";
 import { planLanding } from "./lib/vault/landing";
@@ -4084,8 +4085,8 @@ export const useStore = create<AppStore>((set, get) => ({
     }
   },
 
-  updateProfile: async ({ name, image }) => {
-    await authManager.api.updateUser({ name, image });
+  updateProfile: async (patch) => {
+    await authManager.api.updateUser(profileUpdateBody(patch, get().session?.user.name));
     // Better Auth's update-user returns a status flag, not the user — re-fetch
     // the session so the store (and every avatar/name in the UI) updates.
     const session = await authManager.currentSession();
@@ -4471,7 +4472,7 @@ export const useStore = create<AppStore>((set, get) => ({
         get().requestUpgradeDialog({
           reason:
             kind === "vault_limit"
-              ? vaultLimitReason(limit ?? get().billingConfig?.freeLimits?.vaultsPerUser ?? 1)
+              ? vaultLimitReason(limit ?? get().billingConfig?.freeLimits?.vaultsPerUser ?? 1, get().billingConfig?.plus)
               : undefined,
         });
       } else {

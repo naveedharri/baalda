@@ -8632,6 +8632,39 @@ button.secondary:active:not(:disabled),
   height: 32px;
   border-radius: var(--radius-sm);
 }
+/* A recent upload's ✕: shown on hover or keyboard focus, takes it off this
+   computer's list only. */
+.vault-icon-recent-item {
+  position: relative;
+  display: inline-flex;
+}
+.vault-icon-recent-remove {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-sm);
+  color: var(--text-secondary);
+  font-size: 8px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.vault-icon-recent-item:hover .vault-icon-recent-remove,
+.vault-icon-recent-remove:focus-visible {
+  opacity: 1;
+}
+.vault-icon-recent-remove:hover {
+  color: var(--text-primary);
+}
 .vault-icon-colors {
   display: flex;
   flex-wrap: wrap;

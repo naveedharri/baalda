@@ -8,6 +8,7 @@ import {
   NO_COLOR,
   onLocalVaultIconChange,
   parseVaultIcon,
+  forgetRecentUpload,
   readRecentUploads,
   rememberRecentUpload,
   resolveVaultIcon,
@@ -24,6 +25,7 @@ import { Spinner } from "./Spinner";
 // Static on purpose: this module only loads inside the lazy settings dialog.
 import VaultIconSvg from "./VaultIconSvg";
 import { useVaultIconRaw, VaultTile } from "./VaultSwitcher";
+import { vaultIconSaveError } from "../lib/profileAvatar";
 
 /** How many of the remembered uploads the picker offers. */
 const RECENT_SHOWN = 6;
@@ -82,7 +84,7 @@ export function VaultIconSettings({
     try {
       await persist(value);
     } catch (e) {
-      toast(`Couldn't change the vault icon: ${e instanceof Error ? e.message : String(e)}`, "error");
+      toast(vaultIconSaveError(e), "error");
     } finally {
       setPending(null);
     }
@@ -190,22 +192,33 @@ export function VaultIconSettings({
               {shownRecent.map((src) => {
                 const selected = current.kind === "image" && current.src === src;
                 return (
-                  <button
-                    key={src}
-                    className={`vault-icon-thumb${selected ? " active" : ""}`}
-                    role="radio"
-                    aria-checked={selected}
-                    title="Use this image"
-                    disabled={!canEdit || busy}
-                    onClick={() => {
-                      rememberRecentUpload(src);
-                      void save(serializeVaultIcon({ kind: "image", src }), "image");
-                    }}
-                  >
-                    <span className="vault-tile image">
-                      <img src={src} alt="" draggable={false} />
-                    </span>
-                  </button>
+                  <span key={src} className="vault-icon-recent-item">
+                    <button
+                      className={`vault-icon-thumb${selected ? " active" : ""}`}
+                      role="radio"
+                      aria-checked={selected}
+                      title="Use this image"
+                      disabled={!canEdit || busy}
+                      onClick={() => {
+                        rememberRecentUpload(src);
+                        void save(serializeVaultIcon({ kind: "image", src }), "image");
+                      }}
+                    >
+                      <span className="vault-tile image">
+                        <img src={src} alt="" draggable={false} />
+                      </span>
+                    </button>
+                    {/* Only this computer's list: the vault keeps its icon. */}
+                    <button
+                      type="button"
+                      className="vault-icon-recent-remove"
+                      aria-label="Remove from recent uploads"
+                      title="Remove from this list"
+                      onClick={() => forgetRecentUpload(src)}
+                    >
+                      ✕
+                    </button>
+                  </span>
                 );
               })}
             </div>

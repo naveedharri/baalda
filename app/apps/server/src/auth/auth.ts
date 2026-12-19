@@ -373,7 +373,10 @@ export const auth = betterAuth({
               error: "invalid_profile_image",
             });
           }
-          if ("name" in user && !isValidName(user.name)) {
+          // Better Auth passes every field it knows, the ones not sent as
+          // undefined: a picture-only save (Account Settings) has no name to
+          // check, and was refused as invalid_name (#462).
+          if (user.name !== undefined && !isValidName(user.name)) {
             throw new APIError("BAD_REQUEST", { message: "invalid_name", error: "invalid_name" });
           }
         },

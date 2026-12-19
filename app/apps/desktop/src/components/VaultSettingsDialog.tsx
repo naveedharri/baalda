@@ -539,7 +539,7 @@ function GeneralTab({
         const st = useStore.getState();
         if (kind === "vault_limit" && st.billingConfig?.model === "team") {
           st.requestUpgradeDialog({
-            reason: vaultLimitReason(limit ?? st.billingConfig.freeLimits?.vaultsPerUser ?? 1),
+            reason: vaultLimitReason(limit ?? st.billingConfig.freeLimits?.vaultsPerUser ?? 1, st.billingConfig.plus),
           });
         }
       } else {

@@ -224,9 +224,27 @@ export function teamVaultLimitCopy(n: number): string {
   return `Free includes ${syncedVaults(n)} on your account. Upgrade to Team for unlimited synced vaults.`;
 }
 
-/** The Upgrade dialog's reason line for a refused vault. */
-export function vaultLimitReason(n: number): string {
-  return `Free includes ${syncedVaults(n)}. Team has no limit.`;
+/**
+ * Why the Upgrade window opened for a refused vault: someone on Free already
+ * syncs as many vaults as it includes. Plus is named only when it is offered and
+ * syncs more than Free.
+ */
+export function vaultLimitReason(n: number, plus?: { syncedVaults: number | null } | null): string {
+  const more = plus && (plus.syncedVaults == null || plus.syncedVaults > n) ? "Plus or Team" : "Team";
+  return `Free includes ${syncedVaults(n)}. To sync another vault, upgrade to ${more}.`;
+}
+
+/**
+ * The Upgrade window's heading when a limit opened it: the reason's first
+ * sentence is the heading (why they see the window) and the rest goes under it.
+ * No reason (opened from Settings → Upgrade) keeps the usual heading.
+ */
+export function upgradeHeadline(reason: string | null | undefined): { heading: string | null; line: string | null } {
+  const text = reason?.trim();
+  if (!text) return { heading: null, line: null };
+  const m = /^(.+?[.!?])\s+(\S[\s\S]*)$/.exec(text);
+  const first = m ? m[1] : text;
+  return { heading: first.replace(/\.$/, ""), line: m ? m[2] : null };
 }
 export const ASK_OWNER_SEATS_COPY = "Ask the vault owner to add seats.";
 

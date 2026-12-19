@@ -7,6 +7,7 @@ import { useStore } from "../store";
 import { syncManager } from "../lib/sync/docSession";
 import type { MyBillingAccount } from "../lib/api";
 import {
+  upgradeHeadline,
   freeControlsLine,
   freePlanIncludes,
   plusPerMonth,
@@ -138,6 +139,7 @@ export function UpgradeDialog({
 
   const [interval, setInterval] = useState<"month" | "year">(yearly || !monthly ? "year" : "month");
   const [phase, setPhase] = useState<"plan" | "waiting" | "success" | "timeout" | "switch">("plan");
+  const headline = upgradeHeadline(reason);
   const [busyPlan, setBusyPlan] = useState<"plus" | "team" | null>(null);
   const [busy, setBusy] = useState(false);
   const [switchedAlready, setSwitchedAlready] = useState(false);
@@ -372,8 +374,9 @@ export function UpgradeDialog({
 
         {phase === "plan" && teamMode && (
           <>
-            <h2 className="upgrade-tiers-heading">Get your whole team on the same page</h2>
-            {reason && <p className="upgrade-reason muted">{reason}</p>}
+            {/* Opened by a limit: say why they are here. From Settings: the usual heading. */}
+            <h2 className="upgrade-tiers-heading">{headline.heading ?? "Get your whole team on the same page"}</h2>
+            {headline.line && <p className="upgrade-reason muted">{headline.line}</p>}
             {(monthly && yearly) || (plus?.prices.length ?? 0) > 1 ? (
               <div className="upgrade-interval">
                 <div className="segmented upgrade-tier-toggle" role="radiogroup" aria-label="Billing interval">

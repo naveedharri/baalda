@@ -23,6 +23,7 @@ import { useStore } from "../store";
 import { updateView } from "../lib/updateView";
 import appIcon from "../assets/brand/app-icon.png";
 import {
+  profileSaveError,
   CHARACTER_PREFIX,
   PROFILE_CHARACTER_SEEDS,
   PROFILE_IMAGE_MAX_CHARS,
@@ -301,7 +302,7 @@ export function ProfileTab() {
     } catch (e) {
       // A failed name save may be retried with the same text.
       if (patch.name !== undefined) lastSentName.current = null;
-      setError(e instanceof Error ? e.message : String(e));
+      setError(profileSaveError(e));
     } finally {
       setSaving(false);
     }
@@ -395,6 +396,7 @@ export function ProfileTab() {
           <div className="profile-row-control">
             <input
               id="profile-display-name"
+              maxLength={255}
               value={name}
               onChange={(e) => setName(e.target.value)}
               onFocus={() => {

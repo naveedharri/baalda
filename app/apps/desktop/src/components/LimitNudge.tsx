@@ -42,7 +42,7 @@ export function LimitNudge({
       {teamVault ? (
         <button
           className="link-btn"
-          onClick={() => useStore.getState().requestUpgradeDialog({ reason: vaultLimitReason(n) })}
+          onClick={() => useStore.getState().requestUpgradeDialog({ reason: vaultLimitReason(n, useStore.getState().billingConfig?.plus) })}
         >
           Upgrade to Team
         </button>

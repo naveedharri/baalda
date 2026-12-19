@@ -466,7 +466,6 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
                   </div>
                 </li>
               </ol>
-              <p className="st-help-note st-tpl-note">No need to wait for it. Open your vault whenever you like.</p>
             </>
           )}
 

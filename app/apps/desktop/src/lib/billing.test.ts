@@ -683,7 +683,12 @@ describe("team-model vault limit copy", () => {
     expect(teamVaultLimitCopy(3)).toBe(
       "Free includes 3 synced vaults on your account. Upgrade to Team for unlimited synced vaults.",
     );
-    expect(vaultLimitReason(1)).toBe("Free includes 1 synced vault. Team has no limit.");
+    expect(vaultLimitReason(1)).toBe("Free includes 1 synced vault. To sync another vault, upgrade to Team.");
+    // Plus is named when it is offered and syncs more than Free.
+    expect(vaultLimitReason(1, { syncedVaults: null })).toBe("Free includes 1 synced vault. To sync another vault, upgrade to Plus or Team.");
+    expect(vaultLimitReason(1, { syncedVaults: 5 })).toContain("Plus or Team");
+    expect(vaultLimitReason(1, { syncedVaults: 1 })).toContain("upgrade to Team.");
+    expect(vaultLimitReason(1, null)).toContain("upgrade to Team.");
     expect(PEOPLE_LIMIT_REASON).toBe("Free includes 2 people. Team has no limit.");
   });
 });
@@ -1023,5 +1028,23 @@ describe("billingErrorText", () => {
     expect(billingErrorText(new TypeError("Failed to fetch"))).toMatch(/internet connection/);
     expect(billingErrorText(apiErr(502, { code: "provider_unavailable" }))).toMatch(/Nothing was charged/);
     expect(billingErrorText(new Error("x"), "browser")).toMatch(/web browser/);
+  });
+});
+
+describe("upgradeHeadline: the Upgrade window says why it opened", () => {
+  it("opened from Settings: no reason, the usual heading", async () => {
+    const { upgradeHeadline } = await import("./billing");
+    expect(upgradeHeadline(undefined)).toEqual({ heading: null, line: null });
+    expect(upgradeHeadline("  ")).toEqual({ heading: null, line: null });
+  });
+  it("opened by a limit: the first sentence says why, the rest goes under it", async () => {
+    const { upgradeHeadline, vaultLimitReason, PEOPLE_LIMIT_REASON } = await import("./billing");
+    expect(upgradeHeadline(vaultLimitReason(1, { syncedVaults: null }))).toEqual({
+      heading: "Free includes 1 synced vault",
+      line: "To sync another vault, upgrade to Plus or Team.",
+    });
+    expect(upgradeHeadline(PEOPLE_LIMIT_REASON)).toEqual({ heading: "Free includes 2 people", line: "Team has no limit." });
+    expect(upgradeHeadline("Free includes 1,000 notes per vault. Team has no limit.").heading).toBe("Free includes 1,000 notes per vault");
+    expect(upgradeHeadline("Team has no note limit.")).toEqual({ heading: "Team has no note limit", line: null });
   });
 });
