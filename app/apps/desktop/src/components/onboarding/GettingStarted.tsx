@@ -52,16 +52,25 @@ export async function offerExistingVaultList(path: string): Promise<boolean> {
   if (!v || v.path !== path || readGettingStarted(path) || existingListsOff()) return false;
   if (st.openFolderIsSynced !== false || st.syncEnabled || st.turningOnSync || st.startChoice) return false;
   if (st.authStatus !== "signed-in" && st.authStatus !== "signed-out") return false;
-  if (!st.tree || vaultIsEmpty(st.tree)) return false;
+  if (!st.tree || vaultIsEmpty(st.tree) || st.titles.length === 0) return false;
   // Never synced: a folder made local only still names the vault it left, and
   // an unreadable config says nothing, so it waits for the next launch.
   const config = await ipc.getVaultConfig(v.epoch).catch(() => undefined);
   if (config === undefined) return false;
   if (config && /"(organizationId|serverVaultId|unsyncedFrom)"/.test(config)) return false;
+  // Someone with a vault on Baalda is settled for good on this computer, so it
+  // is never asked again (an unanswered question asks again next time).
   if (st.authStatus === "signed-in") {
     const vaults = await authManager.api.listOrganizations().catch(() => null);
-    if (vaults === null || vaults.length > 0) return false;
-  } else if (readKnownVaults().length > 0) return false;
+    if (vaults === null) return false;
+    if (vaults.length > 0) {
+      turnOffExistingLists();
+      return false;
+    }
+  } else if (readKnownVaults().length > 0) {
+    turnOffExistingLists();
+    return false;
+  }
   const now = useStore.getState();
   if (now.vault?.path !== path || readGettingStarted(path) || existingListsOff()) return false;
   if (now.syncEnabled || now.turningOnSync || now.startChoice || now.openFolderIsSynced !== false) return false;
@@ -125,7 +134,7 @@ export function GettingStarted() {
   const vaultPath = useStore((s) => s.vault?.path ?? null);
   // A vault used before the list existed: offered once things have settled.
   const local = useStore((s) => s.openFolderIsSynced === false && !s.syncEnabled && !s.turningOnSync && !s.startChoice);
-  const hasItems = useStore((s) => !!s.tree && !vaultIsEmpty(s.tree));
+  const hasItems = useStore((s) => !!s.tree && !vaultIsEmpty(s.tree) && s.titles.length > 0);
   const auth = useStore((s) => s.authStatus);
   useEffect(() => {
     if (!vaultPath || !local || !hasItems || auth === "unknown") return;

@@ -118,28 +118,38 @@ it("never in a synced vault, one made local only, or one synced under an older v
   expect(await offerExistingVaultList("/old")).toBe(true);
 });
 
-it("never for someone who already has a vault on Baalda, alone or with a team", async () => {
+it("never for someone who already has a vault on Baalda, alone or with a team, and never asks again", async () => {
   set({ authStatus: "signed-in" });
-  env.vaults = [{ id: "o1", name: "Team", slug: "team" }];
-  expect(await offerExistingVaultList("/old")).toBe(false);
   env.vaults = new Error("offline");
   expect(await offerExistingVaultList("/old")).toBe(false);
-  expect(list()).toBeNull();
+  expect(existingListsOff()).toBe(false);
   env.vaults = [];
-  expect(await offerExistingVaultList("/old")).toBe(true);
+  set({ vault: vault("/solo") });
+  expect(await offerExistingVaultList("/solo")).toBe(true);
+  set({ vault: vault("/old") });
+  env.vaults = [{ id: "o1", name: "Team", slug: "team" }];
+  expect(await offerExistingVaultList("/old")).toBe(false);
+  expect(list()).toBeNull();
+  expect(existingListsOff()).toBe(true);
+  const asked = env.orgCalls;
+  expect(await offerExistingVaultList("/old")).toBe(false);
+  expect(env.orgCalls).toBe(asked);
 });
 
 it("signed out: never on a computer that knows a vault of theirs on Baalda", async () => {
   env.known = [{ id: "o1", name: "Team" }];
   expect(await offerExistingVaultList("/old")).toBe(false);
   expect(env.orgCalls).toBe(0);
-  env.known = [];
-  expect(await offerExistingVaultList("/old")).toBe(true);
+  expect(existingListsOff()).toBe(true);
 });
 
 it("never in an empty vault, while the start pop-up is up, or where a list already is", async () => {
   set({ tree: empty });
   expect(await offerExistingVaultList("/old")).toBe(false);
+  // Folders or files but no note: nothing says a note was ever written.
+  set({ tree: withNotes, titles: [] });
+  expect(await offerExistingVaultList("/old")).toBe(false);
+  set({ titles: [{ path: "Plan.md", title: "Plan" }] });
   set({ tree: withNotes, startChoice: true });
   expect(await offerExistingVaultList("/old")).toBe(false);
   set({ startChoice: false, authStatus: "unknown" });
