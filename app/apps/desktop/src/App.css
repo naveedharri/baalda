@@ -7650,6 +7650,50 @@ button.is-done:disabled {
   color: var(--text-primary);
   font-weight: 600;
 }
+/* The card's sentences never overflow; the updater's raw text (long paths)
+   waits behind "Show details" and wraps anywhere. */
+.update-gate-card p {
+  overflow-wrap: anywhere;
+}
+.update-gate-details {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  min-width: 0;
+}
+.update-gate-details-toggle {
+  border: 0;
+  background: none;
+  padding: 2px 6px;
+  font-size: var(--fs-sm);
+  color: var(--text-tertiary);
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+.update-gate-details-toggle:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+.update-gate-details-text {
+  box-sizing: border-box;
+  width: 100%;
+  max-height: 120px;
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  overflow: auto;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  background: var(--bg-hover);
+  border-radius: var(--radius-sm);
+  user-select: text;
+}
 /* Download · Install · Restart, ticking over as they finish. */
 .update-gate-steps {
   display: flex;

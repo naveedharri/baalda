@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { UpdateGateView, updateGateProgress } from "../UpdateGateView";
+import { UpdateGateView, updateFailureText, updateGateProgress } from "../UpdateGateView";
 import { WhatsNewDialog } from "../WhatsNewDialog";
 import * as ipc from "../../lib/ipc";
 
@@ -55,6 +55,56 @@ describe("update card", () => {
     expect(host.querySelector(".update-gate-version")?.textContent).toBe("v0.1.115");
     const steps = [...host.querySelectorAll(".update-gate-steps li")].map((li) => li.className);
     expect(steps).toEqual(["is-done", "is-now", ""]);
+  });
+});
+
+describe("update card when the install stops", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  const UNPACK =
+    "failed to unpack `Baalda.app/Contents/Resources/icon.icns` into `/var/folders/7d/8h4zmglj7mb6z_70yj3b4vzm0000gn/T/tauri_updated_appVIpeu/Contents/Resources/icon.icns`";
+
+  const failedCard = (update: Parameters<typeof UpdateGateView>[0]["update"]) =>
+    createElement(UpdateGateView, {
+      update,
+      version: "0.1.115",
+      launching: false,
+      required: "0.1.115",
+      working: false,
+      onRetry: async () => {},
+      onDownloadManually: () => {},
+      onReload: () => {},
+    });
+
+  it("names the real reason, and blames the connection only for network failures", () => {
+    expect(updateFailureText(UNPACK)).toMatch(/couldn\u2019t be unpacked on this computer/);
+    expect(updateFailureText(UNPACK)).not.toMatch(/connection/);
+    expect(updateFailureText("error sending request for url (https://github.com/…)")).toMatch(/internet connection/);
+    expect(updateFailureText("None of the fallback platforms were found")).toMatch(/still being published/);
+    expect(updateFailureText("signature verification failed")).toMatch(/safety check/);
+    expect(updateFailureText("Permission denied (os error 13)")).toMatch(/didn\u2019t allow it/);
+    expect(updateFailureText("")).toMatch(/Something went wrong/);
+  });
+
+  it("keeps the raw error and its long path behind Show details", async () => {
+    const host = await mount(failedCard({ phase: "failed", version: "0.1.115", message: UNPACK }));
+    const text = host.querySelector(".update-gate-card p")!.textContent!;
+    expect(text).not.toContain("/var/folders");
+    expect(text).toContain("couldn\u2019t be unpacked");
+    expect(host.querySelector(".update-gate-details-text")).toBeNull();
+    const toggle = host.querySelector<HTMLButtonElement>(".update-gate-details-toggle")!;
+    expect(toggle.textContent).toBe("Show details");
+    await act(async () => toggle.click());
+    expect(host.querySelector(".update-gate-details-text")?.textContent).toBe(UNPACK);
+    expect(toggle.textContent).toBe("Hide details");
+  });
+
+  it("says the update is still being published while a retry waits for it", async () => {
+    const host = await mount(failedCard({ phase: "pending", version: "0.1.115" }));
+    expect(host.querySelector(".update-gate-card p")!.textContent).toContain("still being published");
+    expect(host.querySelector(".update-gate-details-toggle")).toBeNull();
   });
 });
 
