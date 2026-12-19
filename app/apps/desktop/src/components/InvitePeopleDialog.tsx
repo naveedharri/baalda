@@ -545,14 +545,14 @@ export function InvitePeopleDialog({ orgId, vaultName = "this vault", newMembers
               <button
                 type="button"
                 className="invite-seats-btn"
-                onClick={() => useStore.getState().requestUpgradeDialog({ reason: peopleLimitReason(seatAccount ? freeLimitOf(seatAccount) : null) })}
+                onClick={() => useStore.getState().requestUpgradeDialog({ reason: peopleLimitReason(seatAccount ? freeLimitOf(seatAccount) : null, seatAccount?.plan === "plus" ? "plus" : "free") })}
               >
                 Upgrade
               </button>
             )}
           </div>
         )}
-        {peopleNotice != null && <PeopleLimitNotice error={peopleNotice} canManageBilling={canManageBilling} ownerName={ownerName} freeLimit={seatAccount ? freeLimitOf(seatAccount) : null} />}
+        {peopleNotice != null && <PeopleLimitNotice error={peopleNotice} canManageBilling={canManageBilling} ownerName={ownerName} freeLimit={seatAccount ? freeLimitOf(seatAccount) : null} plan={seatAccount?.plan === "plus" ? "plus" : null} />}
         {limit && <LimitNudge kind={limit.kind} limit={limit.limit} onUpgrade={() => setUpgradeOpen(true)} />}
         {results?.map((r) => {
           const link = r.invitationId ? buildInviteLink(serverUrl, r.invitationId) : null;

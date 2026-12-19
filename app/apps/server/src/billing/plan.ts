@@ -358,7 +358,7 @@ export async function resolveAccountPlan(
 
 export type SeatRefusal =
   | { code: "account_read_only" }
-  | { code: "member_limit_reached"; limit: number; scope: "account" }
+  | { code: "member_limit_reached"; limit: number; scope: "account"; plan: "free" | "plus" }
   | { code: "seat_limit_reached"; seats: number; used: number; pending: number; message: string };
 
 export function seatLimitMessage(seats: number): string {
@@ -405,7 +405,7 @@ function refusal(plan: AccountPlan, cap: number): SeatRefusal {
   if (plan.plan === "team") {
     return { code: "seat_limit_reached", seats: cap, used: plan.seatsUsed, pending: plan.seatsReserved, message: seatLimitMessage(cap) };
   }
-  return { code: "member_limit_reached", limit: cap, scope: "account" };
+  return { code: "member_limit_reached", limit: cap, scope: "account", plan: plan.plan === "plus" ? "plus" : "free" };
 }
 
 /**
@@ -571,5 +571,5 @@ export function seatRefusalBody(r: SeatRefusal): Record<string, unknown> {
   if (r.code === "account_read_only") return { ...ACCOUNT_READ_ONLY_BODY };
   return r.code === "seat_limit_reached"
     ? { error: "seat_limit_reached", code: "seat_limit_reached", message: r.message, seats: r.seats, used: r.used, pending: r.pending }
-    : { error: "member_limit_reached", code: "member_limit_reached", message: "member_limit_reached", limit: r.limit, scope: r.scope };
+    : { error: "member_limit_reached", code: "member_limit_reached", message: "member_limit_reached", limit: r.limit, scope: r.scope, plan: r.plan };
 }

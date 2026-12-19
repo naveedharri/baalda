@@ -7,7 +7,7 @@ import { pool } from "../src/db/pool.js";
 import { resetDb } from "./helpers/db.js";
 import { createOrg, signUp, type TestUser } from "./helpers/auth.js";
 import { ensureAccountForOrg, ensureAccountForUser } from "../src/billing/accounts.js";
-import { checkInviteSeat, resolveAccountPlan } from "../src/billing/plan.js";
+import { seatRefusalBody, checkInviteSeat, resolveAccountPlan } from "../src/billing/plan.js";
 import { accountStorageLimitBytes, accountStorageUsed, storageLimitBytes } from "../src/billing/entitlements.js";
 import { plusTooSmallFor, stateFromSnapshot } from "../src/http/routes/billing.js";
 
@@ -161,7 +161,9 @@ describe("Plus plan", () => {
     await addMember(org, friend);
     const accountId = (await ensureAccountForUser(pool, owner.userId))!;
     await subscribe(accountId, org, "plus", null);
-    expect(await checkInviteSeat(pool, org, "third@b.com")).toEqual({ code: "member_limit_reached", limit: 2, scope: "account" });
+    expect(await checkInviteSeat(pool, org, "third@b.com")).toEqual({ code: "member_limit_reached", limit: 2, scope: "account", plan: "plus" });
+    // The refusal the app reads says which plan, so it says Plus, not Free.
+    expect(seatRefusalBody((await checkInviteSeat(pool, org, "third@b.com"))!)).toMatchObject({ error: "member_limit_reached", limit: 2, plan: "plus" });
   });
 
   it("checkout buys the Plus product with no seats; an account past Plus is told to take Team", async () => {

@@ -48,4 +48,11 @@ describe("Upgrade window with Plus", () => {
     expect(plan).toMatch(/\{isPlus \? \(\s*<button className="primary" onClick=\{\(\) => setUpgrading\(true\)\}>\s*Switch to Team/);
     expect(plan).toContain("planName(account.plan)");
   });
+
+  it("once on Team (only the seats failed, or another computer moved it), the switch screen offers Close, never Switch again", () => {
+    expect(src).toMatch(/if \(code === "seats_after_switch_failed" \|\| code === "not_on_plus"\) setSwitchedAlready\(true\);/);
+    expect(src).toContain("if (busy || switchedAlready) return;");
+    const screen = src.slice(src.indexOf('phase === "switch" && ('));
+    expect(screen.slice(0, 2000)).toMatch(/\{switchedAlready \? \(\s*<button className="primary sm" onClick=\{onClose\}>\s*Close/);
+  });
 });

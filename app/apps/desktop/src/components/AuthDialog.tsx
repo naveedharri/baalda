@@ -195,6 +195,13 @@ export function AuthDialog({
     // sign-up whatever the caller asked for.
     invitePrompt ? "sign-up" : initialMode,
   );
+  const emailInput = useRef<HTMLInputElement | null>(null);
+  const focusEmailNext = useRef(false);
+  useEffect(() => {
+    if (!focusEmailNext.current || mode !== "sign-in") return;
+    focusEmailNext.current = false;
+    emailInput.current?.focus();
+  }, [mode]);
   const [name, setName] = useState("");
   // Invitation, then whatever this device was asked to remember, then the
   // dev-only test account; production builds with nothing remembered ship an
@@ -421,13 +428,26 @@ export function AuthDialog({
     };
   }, [serverUrl]);
 
+  // Escape takes one step back, like the back arrow, and closes the card only
+  // from its first screen: on the server step or the reset form it used to
+  // throw away the whole sign-in.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key !== "Escape" || e.isComposing) return;
+      if (step === "choose-server") {
+        checkGen.current++;
+        setServerError(null);
+        setChecking(null);
+        setStep(stepAfterServer());
+      } else if (step === "form" && mode === "reset") {
+        backToSignIn();
+      } else {
+        onClose();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  });
 
   const toggleRememberPassword = async (next: boolean) => {
     setRememberError(null);
@@ -924,6 +944,7 @@ export function AuthDialog({
                       onChange={(e) => setEmail(e.target.value)}
                       autoComplete="email"
                       autoFocus={mode === "sign-in"}
+                      ref={emailInput}
                       required
                     />
                   </div>
@@ -1072,6 +1093,9 @@ export function AuthDialog({
                   className="ad-link ad-strong"
                   onClick={() => {
                     useStore.setState({ authError: null });
+                    // The email box is already there when it flips to sign in,
+                    // so its autoFocus doesn't run again: focus stayed on this link.
+                    if (mode === "sign-up") focusEmailNext.current = true;
                     setMode(mode === "sign-in" ? "sign-up" : "sign-in");
                   }}
                 >

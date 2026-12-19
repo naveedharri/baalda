@@ -140,6 +140,7 @@ export function UpgradeDialog({
   const [phase, setPhase] = useState<"plan" | "waiting" | "success" | "timeout" | "switch">("plan");
   const [busyPlan, setBusyPlan] = useState<"plus" | "team" | null>(null);
   const [busy, setBusy] = useState(false);
+  const [switchedAlready, setSwitchedAlready] = useState(false);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The checkout URL the waiting screen's "Open checkout again" reopens.
@@ -284,7 +285,7 @@ export function UpgradeDialog({
 
   /** Plus → Team on the same subscription (after the "switch" screen). */
   const switchToTeam = async () => {
-    if (busy) return;
+    if (busy || switchedAlready) return;
     setBusy(true);
     setError(null);
     setBought("team");
@@ -293,6 +294,10 @@ export function UpgradeDialog({
       setPhase("success");
     } catch (e) {
       setError(billingErrorText(e, "switch"));
+      // Already on Team (only the seat count failed, or another computer moved
+      // it): asking again would only be refused, so the screen stops offering it.
+      const code = (e as { body?: { code?: unknown } })?.body?.code;
+      if (code === "seats_after_switch_failed" || code === "not_on_plus") setSwitchedAlready(true);
     } finally {
       setBusy(false);
       // Either way the plan may have moved: every screen reads it again.
@@ -643,18 +648,26 @@ export function UpgradeDialog({
             </div>
             {error && <div className="auth-error">{error}</div>}
             <div className="upgrade-waiting-actions">
-              <button
-                className="primary sm"
-                disabled={busy}
-                aria-busy={busy}
-                onClick={() => void switchToTeam()}
-              >
-                {busy && <span className="btn-spinner" aria-hidden="true" />}
-                <span>Switch to Team</span>
-              </button>
-              <button className="ghost-pill sm" disabled={busy} onClick={backToPlans}>
-                Back
-              </button>
+              {switchedAlready ? (
+                <button className="primary sm" onClick={onClose}>
+                  Close
+                </button>
+              ) : (
+                <>
+                  <button
+                    className="primary sm"
+                    disabled={busy}
+                    aria-busy={busy}
+                    onClick={() => void switchToTeam()}
+                  >
+                    {busy && <span className="btn-spinner" aria-hidden="true" />}
+                    <span>Switch to Team</span>
+                  </button>
+                  <button className="ghost-pill sm" disabled={busy} onClick={backToPlans}>
+                    Back
+                  </button>
+                </>
+              )}
             </div>
           </div>
         )}

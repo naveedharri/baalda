@@ -7,7 +7,7 @@
  */
 
 import type { InviteDeepLink } from "./inviteLink";
-import { classifyLimitError, freePeopleIncluded, limitFromError, seatLimitFromError, seatsFullCopy } from "./billing";
+import { classifyLimitError, freePeopleIncluded, limitFromError, peoplePlanFromError, seatLimitFromError, seatsFullCopy } from "./billing";
 
 // ---- Pending invite queue --------------------------------------------------
 // Module state, not store state — a handoff between two moments of one flow
@@ -78,7 +78,7 @@ export function acceptInviteFailureMessage(err: unknown, ctx: AcceptInviteContex
     return `${seatsFullCopy(seatLimitFromError(err)?.seats ?? null)} Ask the person who invited you to add a seat, then accept again.`;
   }
   if (limit === "member_limit") {
-    return `${freePeopleIncluded(limitFromError(err) ?? 2)} This vault is full. Ask the person who invited you to upgrade to Team, then accept again.`;
+    return `${freePeopleIncluded(limitFromError(err) ?? 2, peoplePlanFromError(err) ?? "free")} This vault is full. Ask the person who invited you to upgrade to Team, then accept again.`;
   }
   if (limit === "read_only") {
     return "This vault's subscription ended, so it can't take new people right now. Ask the person who invited you to resume it.";

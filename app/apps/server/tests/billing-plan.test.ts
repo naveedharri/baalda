@@ -144,7 +144,7 @@ describe("team model, enforced", () => {
     expect(plan.limits.notesPerVault).toBe(config.abuseMaxNotes);
     expect(plan.limits.storageBytes).toBe(config.abuseMaxStorageMb * 1024 * 1024);
     // Vault a is at the account cap even though only the owner is in it.
-    expect(await checkInviteSeat(pool, a, "new@x.com")).toEqual({ code: "member_limit_reached", limit: 2, scope: "account" });
+    expect(await checkInviteSeat(pool, a, "new@x.com")).toEqual({ code: "member_limit_reached", limit: 2, scope: "account", plan: "free" });
     // The friend is already on the account: adding them to vault a takes no seat.
     expect(await checkInviteSeat(pool, a, "friend@x.com")).toBeNull();
     expect(await checkJoinSeat(pool, a, { userId: friend })).toBeNull();

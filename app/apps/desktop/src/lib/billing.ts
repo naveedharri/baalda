@@ -191,14 +191,22 @@ export const FREE_PLAN_EXPLANATION =
 
 /** "Free includes N people": N is the account's own Free limit (grandfathered
  *  accounts hold more than the default 2). */
-export const freePeopleIncluded = (n: number): string => `Free includes ${n} ${n === 1 ? "person" : "people"}.`;
-export function freePeopleCopy(n: number | null = null): string {
-  return `${freePeopleIncluded(n ?? 2)} Upgrade to Team to add more.`;
+export type PeoplePlan = "free" | "plus";
+export const freePeopleIncluded = (n: number, plan: PeoplePlan = "free"): string =>
+  `${plan === "plus" ? "Plus" : "Free"} includes ${n} ${n === 1 ? "person" : "people"}.`;
+/** Which plan a people-limit refusal came from, when the server says (newer servers). */
+export function peoplePlanFromError(e: unknown): PeoplePlan | null {
+  if (!(e instanceof ApiError)) return null;
+  const v = e.body && typeof e.body === "object" ? (e.body as { plan?: unknown }).plan : undefined;
+  return v === "plus" || v === "free" ? v : null;
+}
+export function freePeopleCopy(n: number | null = null, plan: PeoplePlan = "free"): string {
+  return `${freePeopleIncluded(n ?? 2, plan)} Upgrade to Team to add more.`;
 }
 export const FREE_PEOPLE_COPY = freePeopleCopy(2);
 /** The Upgrade dialog's reason line when a people limit sent the user there. */
-export function peopleLimitReason(n: number | null = null): string {
-  return `${freePeopleIncluded(n ?? 2)} Team has no limit.`;
+export function peopleLimitReason(n: number | null = null, plan: PeoplePlan = "free"): string {
+  return `${freePeopleIncluded(n ?? 2, plan)} Team has no limit.`;
 }
 export const PEOPLE_LIMIT_REASON = peopleLimitReason(2);
 /** An admin's line: whom to ask to add seats (or upgrade). */
@@ -896,7 +904,7 @@ export function invitePrewarning(
   }
   const cap = freeLimitOf(account);
   if ((account.plan === "free" || account.plan === "plus") && account.seats.used + account.seats.reserved >= cap) {
-    const title = freePeopleIncluded(cap).replace(/\.$/, "").replace(/^Free/, account.plan === "plus" ? "Plus" : "Free");
+    const title = freePeopleIncluded(cap, account.plan === "plus" ? "plus" : "free").replace(/\.$/, "");
     return viewerIsOwner
       ? { title, text: "Upgrade to Team to invite more people.", action: "upgrade" }
       : { title, text: askOwnerTo(ownerName, "upgrade to Team"), action: null };
