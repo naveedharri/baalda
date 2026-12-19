@@ -83,22 +83,22 @@ html[data-theme="dark"] .st-progress li.is-done .st-progress-dot { background: #
 .st-progress-sub { font-size: 12.5px; line-height: 17px; color: var(--text-secondary); }
 
 /* Three ways to start, each card is the button. */
-.st-ways { flex: 1; max-height: 344px; margin-top: 22px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
-.st-way { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; min-height: 220px; padding: 20px 20px 18px; border: 0; border-radius: 16px; background: var(--rd-surface, #fff); color: inherit; font: inherit; text-align: left; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(var(--rd-ink, 11, 10, 16), 0.12); transition: box-shadow .16s ease, background-color .16s ease, transform .16s ease; }
+.st-ways { flex: 1; margin-top: 26px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.st-way { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; min-height: 220px; padding: 26px 26px 24px; border: 0; border-radius: 18px; background: var(--rd-surface, #fff); color: inherit; font: inherit; text-align: left; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(var(--rd-ink, 11, 10, 16), 0.12); transition: box-shadow .16s ease, background-color .16s ease, transform .16s ease; }
 .st-way:hover:not(:disabled) { box-shadow: inset 0 0 0 1.5px var(--accent, #7c5cff); background: rgba(124, 92, 255, 0.04); }
 .st-way:active:not(:disabled) { transform: scale(0.985); }
 .st-way:disabled { cursor: default; opacity: 0.6; }
 .st-way:focus-visible { outline: 2px solid rgba(124, 92, 255, 0.6); outline-offset: 2px; }
 .st-way-top { width: 100%; display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
-.st-way .st-opt-icon { width: 46px; height: 46px; border-radius: 12px; }
-.st-way .st-opt-title { font-size: 16px; }
-.st-way .st-opt-text { font-size: 13.5px; line-height: 20px; }
-.st-way .st-opt-icon svg { width: 21px; height: 21px; }
+.st-way .st-opt-icon { width: 54px; height: 54px; border-radius: 14px; }
+.st-way .st-opt-title { font-size: 18px; line-height: 24px; }
+.st-way .st-opt-text { font-size: 14.5px; line-height: 22px; }
+.st-way .st-opt-icon svg { width: 25px; height: 25px; }
 .st-way .ob-pill { height: 20px; padding: 0 8px; font-size: 11px; }
 .st-way .st-opt-text { margin-top: 0; }
 /* The button drawn in each card (the whole card is the real one). */
 .st-way-points + .st-way-btn { margin-top: auto; }
-.st-way-btn { margin-top: 10px; align-self: stretch; box-sizing: border-box; height: 38px; padding: 0 14px; display: flex; align-items: center; justify-content: center; gap: 7px; border-radius: 11px; font-size: 13.5px; line-height: 18px; font-weight: 600; color: var(--text-primary); background: var(--rd-surface, #fff); box-shadow: inset 0 0 0 1px rgba(var(--rd-ink, 11, 10, 16), 0.16); transition: background-color .16s ease, box-shadow .16s ease, color .16s ease; }
+.st-way-btn { margin-top: 10px; align-self: stretch; box-sizing: border-box; height: 44px; padding: 0 16px; display: flex; align-items: center; justify-content: center; gap: 7px; border-radius: 12px; font-size: 14.5px; line-height: 18px; font-weight: 600; color: var(--text-primary); background: var(--rd-surface, #fff); box-shadow: inset 0 0 0 1px rgba(var(--rd-ink, 11, 10, 16), 0.16); transition: background-color .16s ease, box-shadow .16s ease, color .16s ease; }
 .st-way-btn svg { flex: none; transition: transform .16s ease; }
 .st-way-btn.is-main { background: var(--accent, #7c5cff); color: #fff; box-shadow: none; }
 html[data-theme="dark"] .st-way-btn.is-main { background: #5f50c4; color: #ece8ff; }
@@ -129,11 +129,11 @@ html[data-theme="dark"] .st-tpl-icon { filter: saturate(0.8) brightness(0.85); }
 .st-tpl-words b { font-size: 15px; line-height: 20px; font-weight: 600; }
 .st-tpl-words .st-tpl-blurb { color: var(--text-primary); opacity: 0.78; }
 .st-tpl-words span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; line-height: 18px; color: var(--text-secondary); }
-.st-way-points { margin-top: 2px; padding-top: 16px; display: flex; flex-direction: column; gap: 7px; width: 100%; border-top: 1px solid rgba(var(--rd-ink, 11, 10, 16), 0.08); font-size: 13px; line-height: 18px; color: var(--text-secondary); }
+.st-way-points { margin-top: 4px; padding-top: 20px; display: flex; flex-direction: column; gap: 11px; width: 100%; border-top: 1px solid rgba(var(--rd-ink, 11, 10, 16), 0.08); font-size: 14px; line-height: 20px; color: var(--text-secondary); }
 .st-way-points > span { display: flex; align-items: flex-start; gap: 8px; }
 .st-way-points svg { flex: none; margin-top: 3px; color: var(--accent, #7c5cff); }
 .st-way-top + .st-opt-title { margin-top: 2px; }
-.st-way .st-opt-text { margin-bottom: 16px; }
+.st-way .st-opt-text { margin-bottom: 20px; }
 .st-progress-sub { font-size: 13.5px; line-height: 19px; }
 html[data-theme="dark"] .st-way .ob-tile-green { background: rgba(80, 190, 120, 0.16); color: #8fdcaa; }
 html[data-theme="dark"] .st-way .ob-tile-blue { background: rgba(110, 150, 240, 0.16); color: #a9c1f5; }
@@ -142,3 +142,26 @@ html[data-theme="dark"] .ob-empty-card .ob-tile-green { background: rgba(80, 190
 html[data-theme="dark"] .ob-empty-card .ob-tile-blue { background: rgba(110, 150, 240, 0.16); color: #a9c1f5; }
 html[data-theme="dark"] :is(.st-way, .ob-empty-card) :is(.st-opt-icon, .ob-start-icon) svg [stroke] { stroke: currentColor; }
 html[data-theme="dark"] :is(.st-way, .ob-empty-card) :is(.st-opt-icon, .ob-start-icon) svg [fill]:not([fill="none"]) { fill: currentColor; }
+
+/* "Set up with your AI": the three steps as one card, each opening to say how. */
+.st-progress.st-guide { gap: 0; margin-top: 20px; border: 1px solid var(--border); border-radius: 16px; background: var(--bg-surface, #fff); overflow: hidden; }
+.st-guide > li { display: block; border-top: 1px solid var(--border); }
+.st-guide > li:first-child { border-top: 0; }
+.st-guide > li.is-open { background: rgba(124, 92, 255, 0.045); }
+html[data-theme="dark"] .st-guide > li.is-open { background: rgba(124, 92, 255, 0.09); }
+.st-guide-head { all: unset; box-sizing: border-box; width: 100%; display: flex; align-items: flex-start; gap: 14px; padding: 14px 20px; cursor: pointer; font-size: 15px; line-height: 22px; color: inherit; }
+.st-guide-head:focus-visible { outline: 2px solid var(--accent, #7c5cff); outline-offset: -2px; border-radius: 12px; }
+.st-guide-head .st-progress-words { flex: 1; }
+.st-guide-head .st-progress-dot { margin-top: 1px; }
+.st-guide-more { flex: none; align-self: center; font-size: 13px; font-weight: 500; color: var(--accent, #7c5cff); }
+.st-guide-chev { flex: none; align-self: center; color: var(--accent, #7c5cff); transition: transform .15s ease; }
+.st-guide > li.is-open .st-guide-chev { transform: rotate(180deg); }
+.st-guide-head:hover .st-guide-more { text-decoration: underline; }
+.st-guide-help { padding: 0 20px 16px 54px; font-size: 14px; line-height: 21px; color: var(--text-secondary); }
+.st-guide-help p { margin: 0 0 8px; }
+.st-guide-help p:last-child { margin-bottom: 0; }
+.st-guide-help b { color: var(--text-primary); font-weight: 600; }
+.st-help-steps { margin: 0 0 10px; padding-left: 20px; list-style: decimal; display: flex; flex-direction: column; gap: 5px; }
+.st-guide .st-help-steps li { display: list-item; padding-left: 4px; font-size: 14px; line-height: 21px; color: var(--text-secondary); }
+.st-guide .st-help-steps li::marker { color: var(--accent, #7c5cff); font-weight: 600; }
+.st-help-note { font-size: 13px; color: var(--text-tertiary); }

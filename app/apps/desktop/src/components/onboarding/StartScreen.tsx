@@ -5,7 +5,7 @@ import { AnimatePresence } from "motion/react";
 import { rememberOnboardingSeen, useStore } from "../../store";
 import { copyText } from "../../lib/clipboard";
 import { toast } from "../../lib/toast";
-import type { VaultEpoch } from "../../lib/ipc";
+import type { TreeNode, VaultEpoch } from "../../lib/ipc";
 import { vaultIsEmpty, writeStarterNotes } from "../../lib/vault/seed";
 import { useAiSetupUrl } from "../../lib/aiSetupUrl";
 import { setupPrompt, VAULT_TEMPLATES, writeTemplate, type VaultTemplate } from "../../lib/vault/templates";
@@ -19,8 +19,24 @@ import cursorLogo from "../../assets/agents/cursor.svg";
 // Where the start pop-up can open.
 export type StartStep = "choose" | "ai" | "template";
 
-/** Run a start choice against the open vault, then open the note it returns. */
-export async function applyStart(write: (epoch: VaultEpoch | undefined) => Promise<string | null>): Promise<void> {
+/** What a start choice that failed part-way left in a vault: the same choice
+ *  may finish there, since its writes only add missing files. */
+let leftover: { epoch: VaultEpoch; key: string; shape: string } | null = null;
+const treeShape = (tree: TreeNode | null | undefined): string => {
+  const out: string[] = [];
+  const walk = (n: TreeNode) => {
+    for (const c of n.children ?? []) {
+      out.push(`${c.isDir ? "d" : "f"}:${c.path}`);
+      if (c.isDir) walk(c);
+    }
+  };
+  if (tree) walk(tree);
+  return out.sort().join("\n");
+};
+
+/** Run a start choice against the open vault, then open the note it returns.
+ *  `key` names the choice, so a retry after a part-way failure can finish it. */
+export async function applyStart(write: (epoch: VaultEpoch | undefined) => Promise<string | null>, key = "starters"): Promise<void> {
   const vault = useStore.getState().vault;
   if (!vault) return;
   // Templates and starter notes are for an empty vault. An AI, sync or another
@@ -28,16 +44,33 @@ export async function applyStart(write: (epoch: VaultEpoch | undefined) => Promi
   await useStore.getState().refreshTree();
   const now = useStore.getState();
   if (now.vault?.epoch !== vault.epoch) return;
-  if (now.tree && !vaultIsEmpty(now.tree)) {
+  const ours = leftover && leftover.epoch === vault.epoch && leftover.key === key && leftover.shape === treeShape(now.tree);
+  if (now.tree && !vaultIsEmpty(now.tree) && !ours) {
     throw new Error("This vault already has something in it, so nothing was added.");
   }
-  const notePath = await write(vault.epoch);
-  if (!notePath) throw new Error("Couldn't write the notes. Check that you can save files in this vault's folder.");
+  let notePath: string | null;
+  try {
+    notePath = await write(vault.epoch);
+  } catch (e) {
+    await noteLeftover(vault.epoch, key);
+    throw e;
+  }
+  if (!notePath) {
+    await noteLeftover(vault.epoch, key);
+    throw new Error("Couldn't write the notes. Check that you can save files in this vault's folder.");
+  }
+  leftover = null;
   await now.refreshTree();
   await now.refreshTitles();
   now.setStartChoice(false);
   await now.openNoteByPath(notePath);
   startGettingStarted();
+}
+
+async function noteLeftover(epoch: VaultEpoch, key: string): Promise<void> {
+  await useStore.getState().refreshTree().catch(() => {});
+  const st = useStore.getState();
+  leftover = st.vault?.epoch === epoch ? { epoch, key, shape: treeShape(st.tree) } : null;
 }
 
 // One pop-up for the whole app. Opening it from an empty vault picks the step
@@ -57,16 +90,16 @@ export function openStart(step: StartStep): void {
  */
 export function StartScreen() {
   const open = useStore((s) => s.startChoice);
+  // Taken in the same render the pop-up opens in (not an effect after it), so
+  // it is on screen in the very frame its vault is.
   const [ctx, setCtx] = useState<{ initial: StartStep; fromEmpty: boolean } | null>(null);
-  useEffect(() => {
-    if (!open) {
-      setCtx(null);
-      return;
-    }
+  if (open && !ctx) {
     setCtx({ initial: nextStep, fromEmpty: openedFromEmpty });
     nextStep = "choose";
     openedFromEmpty = false;
-  }, [open]);
+  } else if (!open && ctx) {
+    setCtx(null);
+  }
   return (
     <AnimatePresence>
       {open && ctx && (
@@ -124,12 +157,12 @@ function StartModal({ initial, fromEmpty, onDone }: { initial: StartStep; fromEm
     setArmed(true);
   };
 
-  async function start(write: Parameters<typeof applyStart>[0]) {
+  async function start(write: Parameters<typeof applyStart>[0], key?: string) {
     if (useStore.getState().vault?.epoch !== openedEpoch.current) return useStore.getState().setStartChoice(false);
     setBusy(true);
     setError(null);
     try {
-      await applyStart(write);
+      await applyStart(write, key);
       onDone();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -169,10 +202,12 @@ function StartModal({ initial, fromEmpty, onDone }: { initial: StartStep; fromEm
   };
 
   // Closing the pop-up of a just-created vault is a choice too: it gets the
-  // starter notes, never an empty vault with nothing to show. Not once an AI
-  // was given the prompt (it is building the vault), and not when opened from
-  // the empty vault's own cards, which stay there to pick from.
-  const startersOnClose = !fromEmpty && !armed;
+  // starter notes, never an empty vault with nothing to show. Copying the AI
+  // prompt alone doesn't change that (it may never be pasted); only an AI that
+  // has started writing here does, and `applyStart` never writes into a vault
+  // that has anything in it. Not when opened from the empty vault's own cards,
+  // which stay there to pick from.
+  const startersOnClose = !fromEmpty && !build.reached;
   async function dismiss() {
     if (busy) return;
     if (startersOnClose && useStore.getState().vault?.epoch === openedEpoch.current) {
@@ -199,7 +234,7 @@ function StartModal({ initial, fromEmpty, onDone }: { initial: StartStep; fromEm
       label: busy ? "Adding…" : "Use this template",
       off: !picked,
       busy,
-      run: () => picked && void start((epoch) => writeTemplate(picked, name, epoch)),
+      run: () => picked && void start((epoch) => writeTemplate(picked, name, epoch), `template:${picked.title}`),
     },
     // Once the AI has started writing, the last step is ticked and Continue is the only way on.
     copy: { label: "Continue", off: !build.reached, run: () => void openBuilt(onDone) },
@@ -208,6 +243,8 @@ function StartModal({ initial, fromEmpty, onDone }: { initial: StartStep; fromEm
   return createPortal(
     <StepCard
       labelledBy="st-title"
+      // A new vault opens with it: already there, no fade over its page.
+      instant={!fromEmpty}
       paneKey={screen}
       dir={dir}
       step={screen === "choose" ? 1 : 2}
@@ -462,7 +499,36 @@ async function openBuilt(close: () => void) {
   toast("Your AI is still building this vault. New notes appear as it writes them.", "neutral");
 }
 
-/** Three steps, each ticked only when it has really happened. */
+/** What each step means, in plain words, for someone who has never used an AI app this way. */
+const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent || "");
+const STEP_HELP: Record<string, ReactNode> = {
+  copy: (
+    <>
+      <p>A prompt is a short message you give your AI. This one tells it where your new vault is on this computer, and how to set it up for you.</p>
+      <p>It was copied when this screen opened. If you have copied something else since, press <b>Copy again</b>.</p>
+    </>
+  ),
+  paste: (
+    <>
+      <ol className="st-help-steps">
+        <li>Open an AI app on this computer: the <b>Claude</b> desktop app, the <b>Codex</b> app or <b>Cursor</b>.</li>
+        <li>Start a new chat. In the Claude app, use <b>Cowork</b> or <b>Code</b>: they can work with files on this computer.</li>
+        <li>Click in the message box, paste with <b>{isMac ? "⌘V" : "Ctrl+V"}</b> and press <b>Enter</b>.</li>
+        <li>If your AI asks to use this folder, say yes.</li>
+      </ol>
+      <p className="st-help-note">The Claude or ChatGPT website can't reach the files on your computer, so use one of the apps.</p>
+    </>
+  ),
+  build: (
+    <>
+      <p>Your AI asks a few questions about your work. Answer them in the chat, the way you would answer a person.</p>
+      <p>Then it makes your folders and notes. They show up here, on the left, as it writes them.</p>
+      <p>When the first ones appear, press <b>Continue</b>. You can keep chatting with your AI to change anything later.</p>
+    </>
+  ),
+};
+
+/** Three steps, each ticked only when it has really happened. Each opens to say how. */
 function AiSteps({ copied, build, paste }: { copied: boolean; build: Build; paste: ReactNode }) {
   const steps: { key: string; label: ReactNode; state: "done" | "now" | "todo"; sub?: string }[] = [
     { key: "copy", label: "Copy the prompt", state: copied || build.reached ? "done" : "now", sub: "It tells your AI which vault to use." },
@@ -481,19 +547,43 @@ function AiSteps({ copied, build, paste }: { copied: boolean; build: Build; past
         : "It asks about your work, then writes the folders and notes. They appear here as it goes.",
     },
   ];
+  // The step to do now starts open; a step the person opened stays theirs.
+  const current = steps.find((x) => x.state === "now")?.key ?? (build.reached ? "build" : "copy");
+  const [chosen, setChosen] = useState<string | null | undefined>(undefined);
+  const open = chosen === undefined ? current : chosen;
   return (
-    <ol className="st-progress" aria-live="polite">
-      {steps.map((x) => (
-        <li key={x.key} className={`is-${x.state}${x.state === "now" && x.key !== "copy" ? " is-wait" : ""}`}>
-          <span className="st-progress-dot" aria-hidden="true">
-            {x.state === "done" && <CheckMark size={10} />}
-          </span>
-          <span className="st-progress-words">
-            <span className="st-progress-label">{x.label}</span>
-            {x.sub && <span className="st-progress-sub">{x.sub}</span>}
-          </span>
-        </li>
-      ))}
+    <ol className="st-progress st-guide" aria-live="polite">
+      {steps.map((x) => {
+        const isOpen = open === x.key;
+        return (
+          <li key={x.key} className={`is-${x.state}${x.state === "now" && x.key !== "copy" ? " is-wait" : ""}${isOpen ? " is-open" : ""}`}>
+            <button
+              type="button"
+              className="st-guide-head"
+              aria-expanded={isOpen}
+              aria-controls={`st-help-${x.key}`}
+              onClick={() => setChosen(isOpen ? null : x.key)}
+            >
+              <span className="st-progress-dot" aria-hidden="true">
+                {x.state === "done" && <CheckMark size={10} />}
+              </span>
+              <span className="st-progress-words">
+                <span className="st-progress-label">{x.label}</span>
+                {x.sub && <span className="st-progress-sub">{x.sub}</span>}
+              </span>
+              <span className="st-guide-more">{isOpen ? "Hide" : "How?"}</span>
+              <svg className="st-guide-chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </button>
+            {isOpen && (
+              <div className="st-guide-help" id={`st-help-${x.key}`}>
+                {STEP_HELP[x.key]}
+              </div>
+            )}
+          </li>
+        );
+      })}
     </ol>
   );
 }

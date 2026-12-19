@@ -62,7 +62,29 @@ it("members (no Add agent) don't see it", async () => {
   await act(async () => root.render(createElement(McpTab, {})));
   await settle();
   expect(tip()).toBeNull();
-  expect(host.textContent).toContain("Access tokens");
+  expect(host.textContent).toContain("Server address");
+});
+
+it("no tokens yet: no Access tokens section at all; one token shows it", async () => {
+  health.features = [];
+  health.connections = { tokens: [], tools: [] };
+  await act(async () => root.render(createElement(McpTab, {})));
+  await settle();
+  expect(host.querySelector(".mcp-tokens")).toBeNull();
+  expect(host.textContent).not.toContain("Access tokens");
+  expect(host.textContent).not.toContain("No tokens yet");
+  expect([...host.querySelectorAll("button")].some((b) => b.textContent === "New token")).toBe(true);
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  health.connections = {
+    tokens: [{ id: "t1", name: "My token", tokenPrefix: "mcp_ab", createdAt: new Date().toISOString(), lastUsedAt: null }],
+    tools: [],
+  };
+  await act(async () => root.render(createElement(McpTab, {})));
+  await settle();
+  expect(host.querySelector(".mcp-tokens")?.textContent).toContain("Access tokens");
+  expect(host.textContent).toContain("My token");
+  health.connections = { tokens: [], tools: [] };
 });
 
 it("a server without agent accounts doesn't show it", async () => {

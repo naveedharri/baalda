@@ -283,6 +283,9 @@ html[data-theme="dark"] .gsp-tile { background: color-mix(in srgb, var(--tile-in
 .gsp-step.is-done .gsp-words b { font-weight: 500; color: var(--text-tertiary, var(--text-secondary)); }
 .gsp-text { color: var(--text-secondary); line-height: 1.45; font-size: var(--fs-xs, 12px); }
 .gsp-go { margin-top: var(--sp-2); }
+/* Turning on sync: the button says so and stays in its colour, not a grey "off". */
+.gsp-go[aria-busy="true"] { display: inline-flex; align-items: center; gap: 6px; cursor: default; }
+html button.primary.gsp-go[aria-busy="true"]:disabled { background: var(--accent, #7c5cff); color: #fff; opacity: 0.9; }
 .gsp-go.ghost-pill { padding: var(--sp-1) var(--sp-3); font-size: var(--fs-sm); box-shadow: none; }
 .gsp-foot { margin: var(--sp-3) 0 0; color: var(--text-tertiary, var(--text-secondary)); font-size: var(--fs-xs, 12px); }
 .gsp-done { margin-top: var(--sp-3); }
@@ -306,12 +309,13 @@ html:not([data-theme="dark"]) .gsp { border-color: color-mix(in srgb, var(--acce
   animation: gsp-shine 3.2s linear infinite;
 }
 @keyframes gsp-shine { to { background-position: -200% 0; } }
+/* A finished step: a thin ring in the step's colour around the tick (chosen 2026-12-19). */
 .gsp-step.is-done .gsp-tile, html[data-theme="dark"] .gsp-step.is-done .gsp-tile {
-  border-radius: 50%; color: #fff;
-  background: linear-gradient(140deg, color-mix(in srgb, var(--tile-ink) 62%, #fff), var(--tile-ink));
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--tile-fill) 42%, transparent), 0 4px 10px color-mix(in srgb, var(--tile-ink) 32%, transparent);
+  box-sizing: border-box; border-radius: 50%;
+  border: 2px solid var(--tile-ink); background: var(--bg-surface, #fff); color: var(--tile-ink); box-shadow: none;
   animation: gsp-pop 0.5s cubic-bezier(0.34, 1.56, 0.64, 1) both;
 }
+html[data-theme="dark"] .gsp-step.is-done .gsp-tile { border-color: var(--tile-fill); color: var(--tile-fill); background: transparent; }
 .gsp-step.is-done .gsp-tile svg path { stroke-dasharray: 24; stroke-dashoffset: 24; animation: gsp-draw 0.38s 0.2s ease-out forwards; }
 .gsp-step:nth-child(2).is-done .gsp-tile, .gsp-step:nth-child(2).is-done .gsp-tile svg path { animation-delay: 0.08s, 0.28s; }
 .gsp-step:nth-child(3).is-done .gsp-tile, .gsp-step:nth-child(3).is-done .gsp-tile svg path { animation-delay: 0.16s, 0.36s; }

@@ -26,7 +26,7 @@ import { GettingStarted, startGettingStarted } from "../onboarding/GettingStarte
 import { StartScreen } from "../onboarding/StartScreen";
 import { forgetGettingStarted, readGettingStarted, updateGettingStarted } from "../../lib/gettingStarted";
 import { VAULT_TEMPLATES } from "../../lib/vault/templates";
-import { useStore } from "../../store";
+import { createVaultWithStart, useStore } from "../../store";
 
 const real = useStore.getState();
 const vault = (path: string) => ({ path, name: path.slice(1), epoch: path });
@@ -115,6 +115,19 @@ it("Turn on sync while signed out asks for this folder, or it would never run", 
   expect(setAuthPrompt).toHaveBeenCalledWith("sign-in");
 });
 
+it("while sync turns on, the Turn on sync step says so and can't be pressed again", async () => {
+  startGettingStarted();
+  set({ authStatus: "signed-in" });
+  await render(GettingStarted);
+  const btn = () => all(".gsp-go").find((b) => /Turn on sync|Turning on/.test(b.textContent ?? "")) as HTMLButtonElement | undefined;
+  expect(btn()?.textContent).toBe("Turn on sync");
+  await change({ turningOnSync: true });
+  expect(btn()?.textContent).toContain("Turning on…");
+  expect(btn()?.disabled).toBe(true);
+  await change({ turningOnSync: false });
+  expect(btn()?.textContent).toBe("Turn on sync");
+});
+
 it("Write a note ticks only when a note was made, and keeps what else was ticked", async () => {
   startGettingStarted();
   const createNoteIn = vi.fn(async (): Promise<string | null> => null);
@@ -194,6 +207,104 @@ for (const before of [null, "/old"]) {
   });
 }
 
+it("a new vault that gets the start pop-up opens with it: its page never shows first", async () => {
+  const seen: Array<{ path?: string; start: boolean }> = [];
+  const ipcMod = await import("../../lib/ipc");
+  // No early open signal this time: the vault first shows from adopting it.
+  const spy = vi.spyOn(ipcMod, "createVault").mockResolvedValue(vault("/new") as never);
+  const stop = useStore.subscribe((s) => seen.push({ path: s.vault?.path, start: s.startChoice }));
+  try {
+    const v = await createVaultWithStart("/root", "new");
+    await act(async () => {
+      await useStore.getState().adoptOpenedVault(v, { seed: true });
+    });
+  } finally {
+    stop();
+    spy.mockRestore();
+  }
+  expect(seen.find((s) => s.path === "/new")?.start).toBe(true);
+});
+
+it("Rust's open signal, arriving before the create returns, shows the new vault with its pop-up", async () => {
+  const ipcMod = await import("../../lib/ipc");
+  const seen: Array<{ path?: string; start: boolean }> = [];
+  const spy = vi.spyOn(ipcMod, "createVault").mockImplementation(async () => {
+    // Rust announces the vault while making it.
+    useStore.getState().setVault(vault("/made") as never);
+    return vault("/made") as never;
+  });
+  const stop = useStore.subscribe((s) => seen.push({ path: s.vault?.path, start: s.startChoice }));
+  try {
+    const v = await createVaultWithStart("/root", "made");
+    await act(async () => {
+      await useStore.getState().adoptOpenedVault(v, { seed: true });
+    });
+  } finally {
+    stop();
+    spy.mockRestore();
+  }
+  expect(seen.find((s) => s.path === "/made")?.start).toBe(true);
+  expect(useStore.getState().startChoice).toBe(true);
+});
+
+it("a create that fails leaves nothing behind for the next folder opened", async () => {
+  const ipcMod = await import("../../lib/ipc");
+  const spy = vi.spyOn(ipcMod, "createVault").mockRejectedValue(new Error("name taken"));
+  await expect(createVaultWithStart("/root", "taken")).rejects.toThrow("name taken");
+  spy.mockRestore();
+  // An existing folder opened next (Open existing): no pop-up over it.
+  useStore.getState().setVault(vault("/existing") as never);
+  expect(useStore.getState().startChoice).toBe(false);
+});
+
+it("a template that failed part-way can be finished, writing only what is missing", async () => {
+  await openTemplates();
+  await click(all(".st-tpl")[1]);
+  // The disk fails after the first file.
+  const ipcMod = await import("../../lib/ipc");
+  let writes = 0;
+  const spy = vi.spyOn(ipcMod, "writeNoteIfMissing").mockImplementation(async (path: string) => {
+    if (++writes > 1) throw new Error("disk full");
+    disk.files.push(path);
+    return true;
+  });
+  const tree = () => ({ ...empty, children: disk.files.map((p) => ({ id: p, name: p, path: p, isDir: false })) });
+  set({ refreshTree: vi.fn(async () => set({ tree: tree() })) });
+  await click($(".st-next"));
+  await settle();
+  expect(disk.files).toHaveLength(1);
+  expect($(".st-card")).not.toBeNull();
+  // Again, with the disk fine: the same template finishes, writing only what's missing.
+  spy.mockRestore();
+  await click($(".st-next"));
+  await settle();
+  expect(disk.files.length).toBeGreaterThan(1);
+  expect(new Set(disk.files).size).toBe(disk.files.length);
+  expect(useStore.getState().startChoice).toBe(false);
+});
+
+it("after a part-way failure, a file another app wrote meanwhile still stops the template", async () => {
+  await openTemplates();
+  await click(all(".st-tpl")[1]);
+  const ipcMod = await import("../../lib/ipc");
+  let writes = 0;
+  const spy = vi.spyOn(ipcMod, "writeNoteIfMissing").mockImplementation(async (path: string) => {
+    if (++writes > 1) throw new Error("disk full");
+    disk.files.push(path);
+    return true;
+  });
+  const tree = () => ({ ...empty, children: disk.files.map((p) => ({ id: p, name: p, path: p, isDir: false })) });
+  set({ refreshTree: vi.fn(async () => set({ tree: tree() })) });
+  await click($(".st-next"));
+  await settle();
+  spy.mockRestore();
+  disk.files.push("From my AI.md");
+  await click($(".st-next"));
+  await settle();
+  expect(disk.files).toHaveLength(2);
+  expect($(".st-card")?.textContent).toMatch(/already has something in it/);
+});
+
 it("the same vault signalled again (its open event) keeps the pop-up", async () => {
   await render(StartScreen);
   await change({ startChoice: true });
@@ -222,6 +333,46 @@ it("Back after the AI prompt was copied keeps the folder", async () => {
   await settle();
   expect(deleteLocalVault).not.toHaveBeenCalled();
   expect(closeLocalVault).toHaveBeenCalled();
+});
+
+it("closing after copying the AI prompt, with nothing written yet, adds the starter notes", async () => {
+  Object.assign(navigator, { clipboard: { writeText: vi.fn(async () => {}) } });
+  set({ refreshTree: vi.fn(async () => set({ tree: { ...empty, children: disk.files.map((p) => ({ id: p, name: p, path: p, isDir: false })) } })) });
+  await render(StartScreen);
+  await change({ startChoice: true });
+  await click(all(".st-way")[0]);
+  await settle();
+  await click($(".st-copy"));
+  await settle();
+  expect(disk.files).toEqual([]);
+  await click($(".st-card .ad-close"));
+  await settle();
+  expect(disk.files.length).toBeGreaterThan(0);
+  expect(useStore.getState().startChoice).toBe(false);
+});
+
+it("the AI steps each open to say how; the step to do now starts open", async () => {
+  Object.assign(navigator, { clipboard: { writeText: vi.fn(async () => {}) } });
+  await render(StartScreen);
+  await change({ startChoice: true });
+  await click(all(".st-way")[0]);
+  await settle();
+  await click($(".st-copy"));
+  await settle();
+  // Copied: pasting is the step to do, open with its how-to.
+  const open = () => all(".st-guide > li.is-open");
+  expect(open()).toHaveLength(1);
+  expect(open()[0].textContent).toMatch(/Paste it into your AI app/);
+  expect($(".st-guide-help")?.textContent).toMatch(/Claude.*desktop app.*Codex.*Cursor/);
+  expect($(".st-guide-help")?.textContent).toMatch(/Cowork/);
+  // Another step opens instead; pressing it again closes it.
+  const heads = all(".st-guide-head");
+  await click(heads[2]);
+  expect(open()).toHaveLength(1);
+  expect($(".st-guide-help")?.textContent).toMatch(/Answer them in the chat/);
+  await click(heads[2]);
+  expect(open()).toHaveLength(0);
+  expect(heads[2].getAttribute("aria-expanded")).toBe("false");
 });
 
 it("Escape closes the start pop-up", async () => {

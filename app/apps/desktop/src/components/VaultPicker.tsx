@@ -3,6 +3,7 @@ import { motion, AnimatePresence, useReducedMotion } from "motion/react";
 import type { VaultInfo, RecentVault } from "../lib/ipc";
 import * as ipc from "../lib/ipc";
 import {
+  createVaultWithStart,
   readOrgVaults,
   requestJoinWithCode,
   requestOpenVault,
@@ -305,7 +306,7 @@ export function VaultPicker() {
     setBusy(true);
     setError(null);
     try {
-      const vault = await ipc.createVault(newParent, newName.trim());
+      const vault = await createVaultWithStart(newParent, newName.trim());
       // Creating a vault is the one flow that seeds starter content; "Open
       // existing" above adopts the picked folder untouched.
       await openVault(vault, { seed: true });

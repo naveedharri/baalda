@@ -12,8 +12,9 @@ describe("closing the start pop-up", () => {
     expect(src).toMatch(/onClose=\{\(\) => void dismiss\(\)\}/);
     expect(src).toMatch(/onEscape=\{\(\) => void dismiss\(\)\}/);
   });
-  it("dismiss adds the starter notes, except from the empty vault's cards or once an AI has the prompt", () => {
-    expect(src).toMatch(/const startersOnClose = !fromEmpty && !armed;/);
+  it("dismiss adds the starter notes, except from the empty vault's cards or once an AI has started writing", () => {
+    // Copying the prompt alone doesn't count: it may never be pasted.
+    expect(src).toMatch(/const startersOnClose = !fromEmpty && !build\.reached;/);
     expect(src).toMatch(/if \(startersOnClose[\s\S]*?\) \{[\s\S]*?await applyStart\(writeStarterNotes\)/);
   });
   it("the account is marked when the pop-up is gone through, not when it shows (Back gives it another go)", () => {

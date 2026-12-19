@@ -14,6 +14,7 @@ import {
   type StepId,
 } from "../../lib/gettingStarted";
 import { CheckMark } from "./icons";
+import { Spinner } from "../Spinner";
 
 /** Called when a start path finishes: open the list for this vault. */
 export function startGettingStarted(opts: { ai?: boolean } = {}): void {
@@ -93,6 +94,7 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
   const pendingInvites = useStore((s) => s.pendingInvitations.length);
   const syncEnabled = useStore((s) => s.syncEnabled);
   const signedIn = useStore((s) => s.authStatus === "signed-in");
+  const turningOn = useStore((s) => s.turningOnSync);
   const folderSynced = useStore((s) => s.openFolderIsSynced);
   const [saved, setSaved] = useState(() => readGettingStarted(vaultPath));
   const needsSync = saved?.needsSync ?? (folderSynced === false && !syncEnabled);
@@ -254,8 +256,21 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
                           <b>{st.title}</b>
                           {!d && <span className="gsp-text">{st.text}</span>}
                           {!d && (
-                            <button type="button" className={now ? "primary sm gsp-go" : "ghost-pill gsp-go"} onClick={() => act(st.id)}>
-                              {actionLabel(st)}
+                            <button
+                              type="button"
+                              className={now ? "primary sm gsp-go" : "ghost-pill gsp-go"}
+                              onClick={() => act(st.id)}
+                              // Turning on sync takes a moment: say so here too, not only in the sidebar.
+                              disabled={st.id === "sync" && turningOn}
+                              aria-busy={st.id === "sync" && turningOn ? true : undefined}
+                            >
+                              {st.id === "sync" && turningOn ? (
+                                <>
+                                  <Spinner size="xs" tone={now ? "on-accent" : "inherit"} /> Turning on…
+                                </>
+                              ) : (
+                                actionLabel(st)
+                              )}
                             </button>
                           )}
                         </span>

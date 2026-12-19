@@ -13,7 +13,7 @@ import { folderErrorText } from "../lib/vault/folderErrors";
 import { authManager } from "../lib/auth/authManager";
 import { classifyLimitError, type LimitKind, limitFromError } from "../lib/billing";
 import * as ipc from "../lib/ipc";
-import { readOrgVaults, requestTurnOnSyncAfterAuth, useStore } from "../store";
+import { createVaultWithStart, readOrgVaults, requestTurnOnSyncAfterAuth, useStore } from "../store";
 import { AsyncButton } from "./AsyncButton";
 import { InvitationRows, useFreshInvitations } from "./InvitationRows";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -420,7 +420,7 @@ export function AccountVaultsTab({ onRequestSignIn }: { onRequestSignIn?: () => 
       // switched to, with the first-run notes. Syncing it is a separate,
       // explicit step (Turn on sync), never a side effect of creating it.
       const parent = await ipc.getVaultsRoot();
-      const v = await ipc.createVault(parent, orgName.trim());
+      const v = await createVaultWithStart(parent, orgName.trim());
       await useStore.getState().adoptOpenedVault(v, { seed: true });
       setOrgName("");
       setCreating(false);

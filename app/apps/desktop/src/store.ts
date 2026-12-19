@@ -2598,7 +2598,12 @@ export const useStore = create<AppStore>((set, get) => ({
     if (switched) armSyncGate();
     // The last vault's "nothing shared with you" answer is not this one's.
     if (switched) vaultVisibility.publish(null);
+    // A vault just created whose start pop-up was decided beforehand: it
+    // appears WITH the pop-up, never its page first (see `prepareStartChoice`).
+    const startNow = switched && v ? preparedStartFor(v.path) : null;
+    if (startNow !== null && v) rememberStartDecision(v.epoch, startNow);
     set({
+      ...(startNow ? { startChoice: true } : {}),
       vault: v,
       personalPins: readPersonalPins(v?.path),
       personalHomeDocId: readPersonalHome(v?.path, get().homeSectionHidden),
@@ -5284,7 +5289,14 @@ export const useStore = create<AppStore>((set, get) => ({
     // so without this a new local vault kept the previous vault's answer and
     // every note open waited out the sync gate.
     armSyncGate();
+    // Decided before the folder was made (`createVaultWithStart`), so the new
+    // vault appears with its start pop-up, never its empty page first. With no
+    // answer ready it is asked once the vault is open, as before.
+    const decided = opts.seed && !opts.resync ? preparedStartFor(info.path) : null;
+    const offerStart = decided === true;
+    if (decided !== null) rememberStartDecision(info.epoch, decided);
     set({
+      ...(offerStart ? { startChoice: true } : {}),
       vault: info,
       personalPins: readPersonalPins(info.path),
       personalHomeDocId: readPersonalHome(info.path, get().homeSectionHidden),
@@ -5304,6 +5316,9 @@ export const useStore = create<AppStore>((set, get) => ({
     if (opts.resync && get().session?.activeOrganizationId) {
       await get().enableSyncForVault();
     } else if (opts.seed) {
+      // Not empty after all: the pop-up is only for an empty vault.
+      const tree = get().tree;
+      if (offerStart && tree && !vaultIsEmpty(tree)) get().setStartChoice(false);
       // Give a brand-new empty folder its first-run welcome content. Only the
       // "New vault" flows pass `seed` — a folder the user picked via "Open
       // existing" is theirs as-is, even when it's empty.
@@ -6178,16 +6193,19 @@ let newAccountUserId: string | null = null;
  * out, every new vault gets it. A just-made account counts only its own vaults:
  * the folders this computer opened before may be someone else's.
  */
-export async function isExtraVault(): Promise<boolean> {
+export async function isExtraVault(forPath?: string): Promise<boolean> {
   const { vault, authStatus, organizations, session, syncEnabled, turningOnSync } = useStore.getState();
-  if (!vault || authStatus !== "signed-in") return false;
-  const bound = Object.entries(readOrgVaults()).find(([, path]) => path === vault.path)?.[0];
+  const vaultPath = forPath ?? vault?.path;
+  if (!vaultPath || authStatus !== "signed-in") return false;
+  // Asked for a vault not open yet (a new local one): the open one's sync says nothing about it.
+  const syncing = forPath === undefined && (syncEnabled || turningOnSync);
+  const bound = Object.entries(readOrgVaults()).find(([, path]) => path === vaultPath)?.[0];
   // Turning on sync makes this vault's own org before its folder is bound.
-  const own = bound ?? (syncEnabled || turningOnSync ? session?.activeOrganizationId : null);
+  const own = bound ?? (syncing ? session?.activeOrganizationId : null);
   if (organizations.some((o) => o.id !== own)) return true;
   if (session && (session.user.id === newAccountUserId || isNewAccount(session.user.createdAt))) return false;
   try {
-    return (await ipc.getRecentVaults()).some((r) => r.path !== vault.path);
+    return (await ipc.getRecentVaults()).some((r) => r.path !== vaultPath);
   } catch {
     return false;
   }
@@ -6246,6 +6264,61 @@ export function rememberOnboardingSeen(): void {
   if (useStore.getState().authStatus === "signed-in") sendSeenMark();
 }
 
+/** Should a new vault at `path` get the start pop-up? Asked before it opens. */
+export async function startChoiceFor(path: string): Promise<boolean> {
+  // The local answer first: a second vault never waits on the server.
+  if (await isExtraVault(path)) return false;
+  return !(await onboardingAlreadySeen());
+}
+
+let startDecision: { epoch: ipc.VaultEpoch; offer: boolean } | null = null;
+const START_DECISION_WAIT_MS = 1500;
+/** The answer for a vault just opened, so seeding doesn't ask the account again. */
+export function rememberStartDecision(epoch: ipc.VaultEpoch, offer: boolean): void {
+  startDecision = { epoch, offer };
+}
+
+/**
+ * Asked BEFORE a new vault's folder is made: Rust opens it as part of creating
+ * it and announces it at once (`vault-opened` → `setVault`), so a decision
+ * taken afterwards let its page show first, the pop-up a moment later. The
+ * answer is used by the first vault opened in the next 15 s (path from
+ * `createVault`); past `START_DECISION_WAIT_MS` it is left unknown and asked
+ * after the vault is open, as before.
+ */
+let pendingStart: { offer: boolean; at: number; path: string | null } | null = null;
+const PENDING_START_MS = 15_000;
+export async function prepareStartChoice(parent: string, name: string): Promise<void> {
+  pendingStart = null;
+  const target = `${parent.replace(/[\\/]+$/, "")}/${name}`;
+  const offer = await Promise.race([
+    startChoiceFor(target).catch(() => null),
+    new Promise<null>((r) => setTimeout(() => r(null), START_DECISION_WAIT_MS)),
+  ]);
+  if (offer !== null) pendingStart = { offer, at: Date.now(), path: null };
+}
+/**
+ * Make a new vault's folder (Rust opens it as it makes it) with its start
+ * pop-up decided first. A failed create leaves nothing prepared, or the next
+ * vault opened (an existing folder) could claim it.
+ */
+export async function createVaultWithStart(parent: string, name: string): Promise<ipc.VaultInfo> {
+  await prepareStartChoice(parent, name);
+  try {
+    return await ipc.createVault(parent, name);
+  } catch (e) {
+    pendingStart = null;
+    throw e;
+  }
+}
+/** The answer prepared for this vault, if any (the first vault opened claims it). */
+function preparedStartFor(path: string): boolean | null {
+  const p = pendingStart;
+  if (!p || Date.now() - p.at > PENDING_START_MS) return null;
+  if (p.path === null) p.path = path;
+  return p.path === path ? p.offer : null;
+}
+
 /**
  * A new, empty vault: show "How do you want to start?" (then Getting started)
  * only to someone who has never been shown it and has no other vault. True when
@@ -6253,6 +6326,12 @@ export function rememberOnboardingSeen(): void {
  */
 export async function offerStartChoice(): Promise<boolean> {
   const epoch = useStore.getState().vault?.epoch;
+  // Decided as the vault opened (and shown with it, when offered).
+  if (startDecision && epoch !== undefined && startDecision.epoch === epoch) {
+    const offered = startDecision.offer;
+    startDecision = null;
+    return offered;
+  }
   if (await onboardingAlreadySeen()) return false;
   if (await isExtraVault()) return false;
   if (!sameVault(useStore.getState, epoch)) return true;

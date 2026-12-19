@@ -83,6 +83,9 @@ button.secondary.mcp-directory-btn:hover:not(:disabled) {
   border-radius: var(--radius-md);
   background: var(--bg-subtle);
 }
+/* The server address on the settings page: plain, no coloured fill. */
+.profile-row-control > .mcp-field { background: transparent; }
+html:not(.rd-off) .profile-row-control > .mcp-field .mcp-copy-btn:not(:hover):not(.is-copied) { background: transparent; }
 .mcp-field-value {
   flex: 1;
   min-width: 0;

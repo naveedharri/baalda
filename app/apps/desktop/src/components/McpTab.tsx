@@ -170,18 +170,11 @@ export function McpTab({ onAddAgent, manager = true }: { onAddAgent?: () => void
         )}
       </div>
 
+      {/* No tokens yet: no section at all. "New token" at the top makes the first one. */}
+      {!loading && tokens.length > 0 && (
       <section className="mcp-tokens" aria-label="Access tokens">
         <h3 className="mcp-section-title">Access tokens</h3>
-        {loading ? (
-          <div className="mcp-empty">Loading…</div>
-        ) : tokens.length === 0 ? (
-          <div className="mcp-empty mcp-empty-start">
-            <span>No tokens yet. Make one to connect an AI app to this vault.</span>
-            <button type="button" className="primary members-invite-btn" onClick={() => setCreating(true)}>
-              Connect an AI app
-            </button>
-          </div>
-        ) : (
+        {(
           <ul className="mcp-conn-list">
             {tokens.map((t) => {
               const live = isConnected(t.lastUsedAt);
@@ -256,6 +249,7 @@ export function McpTab({ onAddAgent, manager = true }: { onAddAgent?: () => void
           </ul>
         )}
       </section>
+      )}
 
       {creating && (
         <NewMcpTokenDialog

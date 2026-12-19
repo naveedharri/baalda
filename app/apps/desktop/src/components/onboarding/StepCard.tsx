@@ -27,6 +27,7 @@ export function StepCard({
   backdropClass = "",
   cardClass = "",
   over,
+  instant = false,
 }: {
   labelledBy: string;
   pane: ReactNode;
@@ -49,6 +50,8 @@ export function StepCard({
   cardClass?: string;
   /** Drawn over the card, e.g. the sign in card. */
   over?: ReactNode;
+  /** On screen from its first frame (it opens together with what it covers). */
+  instant?: boolean;
 }) {
   const reduce = useReducedMotion();
   const card = useRef<HTMLElement | null>(null);
@@ -60,7 +63,7 @@ export function StepCard({
   return (
     <motion.div
       className={`ob-backdrop ${backdropClass}`}
-      initial={reduce ? false : { opacity: 0 }}
+      initial={reduce || instant ? false : { opacity: 0 }}
       animate={{ opacity: 1, transition: { duration: 0.2 } }}
       exit={reduce ? undefined : { opacity: 0, transition: { duration: 0.16 } }}
     >
@@ -79,7 +82,7 @@ export function StepCard({
             onEscape();
           })
         }
-        initial={reduce ? false : { opacity: 0, y: 14, scale: 0.98 }}
+        initial={reduce || instant ? false : { opacity: 0, y: 14, scale: 0.98 }}
         animate={{ opacity: 1, y: 0, scale: 1, transition: { duration: 0.3, ease: [0.22, 1, 0.36, 1] } }}
         exit={reduce ? undefined : { opacity: 0, y: 8, scale: 0.98, transition: { duration: 0.16 } }}
       >
