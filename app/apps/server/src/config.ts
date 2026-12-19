@@ -83,7 +83,7 @@ function optional(name: string): string | undefined {
 
 /** Where "Set up with your AI" sends the AI (the desktop reads it from
  *  `GET /health`). Only an http(s) address is used; anything else falls back. */
-export const DEFAULT_AI_SETUP_URL = "https://baalda.com/setup.md";
+export const DEFAULT_AI_SETUP_URL = "https://baalda.com/skills/setup.md";
 function aiSetupUrl(): string {
   const v = optional("AI_SETUP_URL")?.trim();
   if (!v) return DEFAULT_AI_SETUP_URL;

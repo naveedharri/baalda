@@ -14,6 +14,6 @@ describe("the setup guide's address", () => {
   });
   it("goes into the prompt, with the default when none is given", () => {
     expect(setupPrompt("/v/Notes", "https://example.com/g.md")).toBe('Read https://example.com/g.md and set up my Baalda vault in "/v/Notes".');
-    expect(setupPrompt("/v/Notes")).toContain("https://baalda.com/setup.md");
+    expect(setupPrompt("/v/Notes")).toContain("https://baalda.com/skills/setup.md");
   });
 });

@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { authManager } from "./auth/authManager";
 import { useStore } from "../store";
 
-export const DEFAULT_AI_SETUP_URL = "https://baalda.com/setup.md";
+export const DEFAULT_AI_SETUP_URL = "https://baalda.com/skills/setup.md";
 
 const known = new Map<string, string>();
 const asking = new Map<string, Promise<string>>();
