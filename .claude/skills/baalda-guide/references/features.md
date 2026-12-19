@@ -31,8 +31,9 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   gets its own list (sync, inviting and AI are set up per vault), not vaults you join or open.
   Someone who used Baalda before this list existed, and has only vaults on their own computer that
   never synced, gets the same list as **Next steps** (their first step already ticked, sync next).
-  "Hide for good" in any list hides it for good on that computer, in every vault; the X only folds
-  it away into the top bar.
+  The start question has to be answered: it can't be closed, only gone back from (which removes
+  the empty vault). "Hide for good" hides the list in that vault only; the X only folds it away
+  into the top bar.
 - Default location for new vaults: `~/Documents/Baalda Vaults/<vault name>` (under Documents so it
   shows in the Finder/Explorer sidebar). Change the root in settings; existing vaults stay put.
   A `current` shortcut inside that root always points at the vault you have open, handy for

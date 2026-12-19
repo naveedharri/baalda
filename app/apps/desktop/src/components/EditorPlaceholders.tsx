@@ -4,8 +4,12 @@
    CodeMirror into the startup bundle. Their styles are in `editor.css`, which
    `cssCodeSplit: false` keeps in the one eager stylesheet. */
 
+import { useEffect } from "react";
 import { useStore } from "../store";
 import { EmptyVaultStart } from "./onboarding/EmptyVaultStart";
+import { openStartAgain } from "./onboarding/StartScreen";
+import { madeHere, startDone } from "../lib/gettingStarted";
+import { vaultIsEmpty } from "../lib/vault/seed";
 import {
   NOTHING_SHARED_TITLE,
   editorEmptyPrompt,
@@ -69,6 +73,10 @@ const SKELETON_PARAGRAPHS: readonly (readonly number[])[] = [
   [90, 58],
 ];
 
+/** How long an empty new vault waits before asking how to start again, so a
+ *  pop-up opening with it (Create vault) is never shown twice. */
+export const ASK_START_AGAIN_MS = 1000;
+
 /** No note open: the editor column's resting state. */
 export function EditorEmpty() {
   const view = useEmptyVaultView();
@@ -78,7 +86,21 @@ export function EditorEmpty() {
   // notes that are still on their way.
   const vaultEmpty = useStore((s) => s.tree !== null && (s.tree.children ?? []).length === 0);
   const knownEmpty = useStore((s) => s.openFolderIsSynced === false) || view.state === "empty-vault";
-  if (vaultEmpty && knownEmpty && view.canCreateRoot !== false) {
+  const vaultPath = useStore((s) => s.vault?.path ?? null);
+  const startChoice = useStore((s) => s.startChoice);
+  const canStart = vaultEmpty && knownEmpty && view.canCreateRoot !== false;
+  // A vault this app made that never got a way to start (the app was quit while
+  // its pop-up showed) asks again: every new vault goes through it once.
+  useEffect(() => {
+    if (!canStart || startChoice || !vaultPath || !madeHere(vaultPath) || startDone(vaultPath)) return;
+    const t = setTimeout(() => {
+      const st = useStore.getState();
+      if (st.vault?.path !== vaultPath || st.startChoice || !st.tree || !vaultIsEmpty(st.tree) || startDone(vaultPath)) return;
+      openStartAgain();
+    }, ASK_START_AGAIN_MS);
+    return () => clearTimeout(t);
+  }, [canStart, startChoice, vaultPath]);
+  if (canStart) {
     return (
       <div className="editor-empty">
         <EmptyVaultStart />

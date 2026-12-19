@@ -21,10 +21,10 @@ vi.mock("../../lib/ipc", async (orig) => ({
 
 vi.mock("../../store", async (orig) => ({ ...((await orig()) as Record<string, unknown>), requestTurnOnSyncAfterAuth: syncAsked }));
 
-import { EditorEmpty } from "../EditorPlaceholders";
+import { ASK_START_AGAIN_MS, EditorEmpty } from "../EditorPlaceholders";
 import { GettingStarted, startGettingStarted } from "../onboarding/GettingStarted";
-import { StartScreen } from "../onboarding/StartScreen";
-import { forgetGettingStarted, readGettingStarted, updateGettingStarted } from "../../lib/gettingStarted";
+import { openStart, StartScreen } from "../onboarding/StartScreen";
+import { forgetGettingStarted, markMadeHere, markStartDone, readGettingStarted, startDone, updateGettingStarted } from "../../lib/gettingStarted";
 import { VAULT_TEMPLATES } from "../../lib/vault/templates";
 import { createVaultWithStart, useStore } from "../../store";
 
@@ -337,28 +337,32 @@ it("Back after the AI prompt was copied keeps the folder", async () => {
   expect(closeLocalVault).toHaveBeenCalled();
 });
 
-it("closing after copying the AI prompt, with nothing written yet, adds the starter notes", async () => {
-  Object.assign(navigator, { clipboard: { writeText: vi.fn(async () => {}) } });
-  set({ refreshTree: vi.fn(async () => set({ tree: { ...empty, children: disk.files.map((p) => ({ id: p, name: p, path: p, isDir: false })) } })) });
+it("a new vault's pop-up has no X and Escape does nothing: a way has to be picked", async () => {
   await render(StartScreen);
   await change({ startChoice: true });
-  await click(all(".st-way")[0]);
+  expect($(".st-card .ad-close")).toBeNull();
+  expect(document.activeElement).toBe($(".st-card"));
+  await act(async () => void $(".st-card")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(useStore.getState().startChoice).toBe(true);
+  // On every screen of it.
+  await click(all(".st-way")[1]);
   await settle();
-  await click($(".st-copy"));
+  expect($(".st-card .ad-close")).toBeNull();
+  // Starter notes: the list for this vault follows, signed out too.
+  await click(all("button").find((b) => b.textContent === "Back"));
   await settle();
-  expect(disk.files).toEqual([]);
-  await click($(".st-card .ad-close"));
+  await click(all(".st-way")[2]);
   await settle();
-  expect(disk.files.length).toBeGreaterThan(0);
   expect(useStore.getState().startChoice).toBe(false);
+  expect(disk.files.length).toBeGreaterThan(0);
+  expect(readGettingStarted("/a")).toMatchObject({ open: true });
 });
 
 it("closing while an AI is building the vault gives the AI's list, so its notes never tick the first step", async () => {
   Object.assign(navigator, { clipboard: { writeText: vi.fn(async () => {}) } });
   await render(StartScreen);
-  await change({ startChoice: true });
-  await click(all(".st-way")[0]);
-  await settle();
+  // From the empty vault's "With your AI" card: that pop-up has an X.
+  await act(async () => openStart("ai"));
   await click($(".st-copy"));
   await settle();
   // The AI reaches the vault: its first file appears.
@@ -369,6 +373,7 @@ it("closing while an AI is building the vault gives the AI's list, so its notes 
   expect(disk.files).toEqual([]);
   expect(readGettingStarted("/a")).toMatchObject({ open: true, ai: true, done: { ai: true } });
   expect(useStore.getState().startChoice).toBe(false);
+  expect(startDone("/a")).toBe(true);
 });
 
 it("the AI steps each open to say how; the step to do now starts open", async () => {
@@ -395,12 +400,66 @@ it("the AI steps each open to say how; the step to do now starts open", async ()
   expect(heads[2].getAttribute("aria-expanded")).toBe("false");
 });
 
-it("Escape closes the start pop-up", async () => {
+it("Escape closes the pop-up opened from the empty vault's cards", async () => {
   await render(StartScreen);
-  await change({ startChoice: true });
+  await act(async () => openStart("template"));
   expect(document.activeElement).toBe($(".st-card"));
+  expect($(".st-card .ad-close")).not.toBeNull();
   await act(async () => void $(".st-card")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   expect(useStore.getState().startChoice).toBe(false);
+});
+
+it("a new vault that never got a way to start asks again when it opens empty; Back then only closes it", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const deleteLocalVault = vi.fn(async () => {});
+    const closeLocalVault = vi.fn(async () => {});
+    set({ deleteLocalVault, closeLocalVault, refreshTree: vi.fn(async () => {}) });
+    markMadeHere("/a");
+    await act(async () => root.render(createElement("div", null, createElement(EditorEmpty), createElement(StartScreen))));
+    expect(useStore.getState().startChoice).toBe(false);
+    await act(async () => { vi.advanceTimersByTime(ASK_START_AGAIN_MS + 50); });
+    expect(useStore.getState().startChoice).toBe(true);
+    expect($(".st-card .ad-close")).toBeNull();
+    await click(all("button").find((b) => b.textContent === "Back"));
+    await settle();
+    expect(deleteLocalVault).not.toHaveBeenCalled();
+    expect(closeLocalVault).toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("never asks again in a vault that chose a way, one it did not make, or one with notes", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    await act(async () => root.render(createElement(EditorEmpty)));
+    // Not made here (opened or joined).
+    await act(async () => { vi.advanceTimersByTime(ASK_START_AGAIN_MS + 50); });
+    expect(useStore.getState().startChoice).toBe(false);
+    // Made here, a way chosen, then emptied by hand.
+    markMadeHere("/b");
+    markStartDone("/b");
+    await change({ vault: vault("/b") });
+    await act(async () => { vi.advanceTimersByTime(ASK_START_AGAIN_MS + 50); });
+    expect(useStore.getState().startChoice).toBe(false);
+    // Made here, never chosen, but someone wrote in it.
+    markMadeHere("/c");
+    await change({ vault: vault("/c"), tree: { ...empty, children: [{ id: "x.md", name: "x.md", path: "x.md", isDir: false }] } });
+    await act(async () => { vi.advanceTimersByTime(ASK_START_AGAIN_MS + 50); });
+    expect(useStore.getState().startChoice).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("picking a way marks the vault, so emptying it later never asks again", async () => {
+  await render(StartScreen);
+  await change({ startChoice: true });
+  expect(startDone("/a")).toBe(false);
+  await click(all(".st-way")[2]);
+  await settle();
+  expect(startDone("/a")).toBe(true);
 });
 
 it("an empty folder offers the ways to start, a team's vault still downloading does not", async () => {

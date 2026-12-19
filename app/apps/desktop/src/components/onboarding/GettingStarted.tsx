@@ -12,9 +12,7 @@ import {
   GETTING_STARTED_CHANGED,
   madeHere,
   INVITED,
-  listsOff,
   readGettingStarted,
-  turnOffLists,
   turnOffExistingLists,
   updateGettingStarted,
   writeGettingStarted,
@@ -27,7 +25,7 @@ import { Spinner } from "../Spinner";
 export function startGettingStarted(opts: { ai?: boolean } = {}): void {
   const st = useStore.getState();
   const v = st.vault;
-  if (!v || readGettingStarted(v.path) || listsOff()) return;
+  if (!v || readGettingStarted(v.path)) return;
   writeGettingStarted(v.path, {
     open: true,
     baseNotes: st.titles.length,
@@ -46,13 +44,12 @@ export const NEW_VAULT_LIST_DELAY_MS = 2000;
 /**
  * Every vault this app made (New vault) gets the list, not only someone's first:
  * sync, invite and AI are set up per vault, so each new one starts from zero.
- * The start pop-up starts its own; this covers the vaults that skip it (a
- * second vault gets the starter notes straight away). Never once "Hide for
- * good" was pressed in any vault, never in a vault someone joined or opened.
+ * The start pop-up starts its own; this is the backstop for a vault that got
+ * its notes another way. Never in a vault someone joined or opened.
  */
 export function offerNewVaultList(path: string): boolean {
   const st = useStore.getState();
-  if (st.vault?.path !== path || readGettingStarted(path) || listsOff() || !madeHere(path)) return false;
+  if (st.vault?.path !== path || readGettingStarted(path) || !madeHere(path)) return false;
   if (st.startChoice || !st.tree || vaultIsEmpty(st.tree) || st.titles.length === 0) return false;
   // Someone else's vault that landed in a folder this app once made (that one
   // deleted outside the app): whoever makes a vault owns it.
@@ -72,12 +69,12 @@ export const EXISTING_OFFER_DELAY_MS = 5000;
  * computer only, with notes in it, never synced, by a person with no vault on
  * Baalda at all (anyone with one, alone or with a team, has had sync and knows
  * the way). Its first step is already done; sync is the next one. Offered once
- * per vault; "Hide for good" there stops it in every other such vault.
+ * per vault; "Hide for good" ends it in that vault only.
  */
 export async function offerExistingVaultList(path: string): Promise<boolean> {
   const st = useStore.getState();
   const v = st.vault;
-  if (!v || v.path !== path || readGettingStarted(path) || existingListsOff() || listsOff() || madeHere(path)) return false;
+  if (!v || v.path !== path || readGettingStarted(path) || existingListsOff() || madeHere(path)) return false;
   if (st.openFolderIsSynced !== false || st.syncEnabled || st.turningOnSync || st.startChoice) return false;
   if (st.authStatus !== "signed-in" && st.authStatus !== "signed-out") return false;
   if (!st.tree || vaultIsEmpty(st.tree) || st.titles.length === 0) return false;
@@ -100,7 +97,7 @@ export async function offerExistingVaultList(path: string): Promise<boolean> {
     return false;
   }
   const now = useStore.getState();
-  if (now.vault?.path !== path || readGettingStarted(path) || existingListsOff() || listsOff()) return false;
+  if (now.vault?.path !== path || readGettingStarted(path) || existingListsOff()) return false;
   if (now.syncEnabled || now.turningOnSync || now.startChoice || now.openFolderIsSynced !== false) return false;
   writeGettingStarted(path, {
     open: true,
@@ -166,7 +163,7 @@ export function GettingStarted() {
   const auth = useStore((s) => s.authStatus);
   useEffect(() => {
     if (!vaultPath || !local || !hasItems || auth === "unknown") return;
-    if (readGettingStarted(vaultPath) || existingListsOff() || listsOff() || madeHere(vaultPath)) return;
+    if (readGettingStarted(vaultPath) || existingListsOff() || madeHere(vaultPath)) return;
     const t = setTimeout(() => void offerExistingVaultList(vaultPath), EXISTING_OFFER_DELAY_MS);
     return () => clearTimeout(t);
   }, [vaultPath, local, hasItems, auth]);
@@ -176,7 +173,7 @@ export function GettingStarted() {
   const noteTotal = useStore((s) => s.titles.length);
   useEffect(() => {
     if (!vaultPath || !hasItems || startChoice) return;
-    if (!madeHere(vaultPath) || readGettingStarted(vaultPath) || listsOff()) return;
+    if (!madeHere(vaultPath) || readGettingStarted(vaultPath)) return;
     const t = setTimeout(() => void offerNewVaultList(vaultPath), NEW_VAULT_LIST_DELAY_MS);
     return () => clearTimeout(t);
   }, [vaultPath, hasItems, startChoice, noteTotal]);
@@ -299,12 +296,9 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
   const count = steps.filter((s) => isDone(s.id)).length;
   const allDone = count === steps.length;
   const existing = saved.kind === "existing";
-  // For good: this list, and every vault's after it, on this computer.
-  const hide = () => {
-    turnOffLists();
-    if (existing) turnOffExistingLists();
-    updateGettingStarted(vaultPath, () => ({ open: false }));
-  };
+  // For good, in this vault only: every vault has its own list (decided
+  // 2026-12-19). The list stays saved, closed, so it never starts again here.
+  const hide = () => updateGettingStarted(vaultPath, () => ({ open: false }));
   const fold = () => updateGettingStarted(vaultPath, (now) => ({ folded: now.folded !== true }));
   const act = (id: StepId) => {
     const st = useStore.getState();

@@ -41,8 +41,9 @@ export function StepCard({
   back?: { label: string; arrow?: boolean; run: () => void } | null;
   /** Left out where picking is the click itself. */
   next?: { label: string; run: () => void; off?: boolean; busy?: boolean } | null;
-  onClose: () => void;
-  closeLabel: string;
+  /** Left out where the card can't be closed (a choice has to be made). */
+  onClose?: () => void;
+  closeLabel?: string;
   /** Escape closes it; the card takes the focus so the key reaches it. */
   onEscape?: () => void;
   busy?: boolean;
@@ -55,7 +56,7 @@ export function StepCard({
 }) {
   const reduce = useReducedMotion();
   const card = useRef<HTMLElement | null>(null);
-  const takesFocus = onEscape !== undefined;
+  const takesFocus = onEscape !== undefined || onClose === undefined;
   useEffect(() => {
     if (takesFocus) card.current?.focus();
   }, [takesFocus, paneKey]);
@@ -90,11 +91,13 @@ export function StepCard({
           <span className="st-count">{step && total ? `Step ${step} of ${total}` : label}</span>
           {step && total && <StepBar step={step} total={total} />}
         </div>
-        <button type="button" className="ad-close" aria-label={closeLabel} title="Close" onClick={onClose} disabled={busy}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-            <path d="M6 6l12 12M18 6 6 18" />
-          </svg>
-        </button>
+        {onClose && (
+          <button type="button" className="ad-close" aria-label={closeLabel ?? "Close"} title="Close" onClick={onClose} disabled={busy}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18" />
+            </svg>
+          </button>
+        )}
 
         <div className="st-scroll ob-swap">
           <AnimatePresence initial={false}>

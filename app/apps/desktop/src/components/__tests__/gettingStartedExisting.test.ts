@@ -2,7 +2,7 @@
 // @vitest-environment jsdom
 // Getting started for every vault this app makes, and for someone who used
 // Baalda before it existed: a local vault with notes, never synced, by a person
-// with no vault on Baalda at all. "Hide for good" ends both on this computer.
+// with no vault on Baalda at all. "Hide for good" ends the list in that vault only.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -50,7 +50,7 @@ vi.mock("../../store", async (orig) => ({
 }));
 
 import { EXISTING_OFFER_DELAY_MS, GettingStarted, NEW_VAULT_LIST_DELAY_MS, offerExistingVaultList, offerNewVaultList, startGettingStarted } from "../onboarding/GettingStarted";
-import { AI_CONNECT, existingListsOff, listsOff, markMadeHere, readGettingStarted, updateGettingStarted } from "../../lib/gettingStarted";
+import { AI_CONNECT, existingListsOff, markMadeHere, readGettingStarted, updateGettingStarted } from "../../lib/gettingStarted";
 import { createVaultWithStart, ONBOARDING_SEEN_KEY, useStore } from "../../store";
 
 const real = useStore.getState();
@@ -168,33 +168,33 @@ it("never in an empty vault, while the start pop-up is up, or where a list alrea
   expect(list()?.kind).toBeUndefined();
 });
 
-it("Hide for good in any list stops lists for good on this computer: new vaults and old local ones", async () => {
+it("Hide for good ends the list in that vault only: every other vault, new or old, still gets its own", async () => {
   set({ vault: vault("/new") });
   startGettingStarted();
   await act(async () => root.render(createElement(GettingStarted)));
   await act(async () => (document.querySelector(".gsp-link") as HTMLElement).click());
   expect(list("/new")?.open).toBe(false);
-  expect(listsOff()).toBe(true);
-  // An old local vault is not offered one any more…
-  await act(async () => set({ vault: vault("/old") }));
-  expect(await offerExistingVaultList("/old")).toBe(false);
-  // …nor a vault made later, nor a start path's own list.
-  markMadeHere("/later");
-  set({ vault: vault("/later") });
-  expect(offerNewVaultList("/later")).toBe(false);
+  // Never again in this vault…
   startGettingStarted();
-  expect(list("/later")).toBeNull();
+  expect(list("/new")?.open).toBe(false);
+  // …while a vault made later gets its own,
+  markMadeHere("/later");
+  await act(async () => set({ vault: vault("/later") }));
+  expect(offerNewVaultList("/later")).toBe(true);
+  // and an old local vault is still offered one.
+  await act(async () => set({ vault: vault("/old") }));
+  expect(await offerExistingVaultList("/old")).toBe(true);
 });
 
-it("Hide for good in an old local vault's list stops it in every vault too", async () => {
+it("Hide for good in an old local vault's list ends it there only", async () => {
   expect(await offerExistingVaultList("/old")).toBe(true);
   await act(async () => root.render(createElement(GettingStarted)));
   await act(async () => (document.querySelector(".gsp-link") as HTMLElement).click());
   expect(list()?.open).toBe(false);
-  expect(existingListsOff()).toBe(true);
-  expect(listsOff()).toBe(true);
-  set({ vault: vault("/other") });
-  expect(await offerExistingVaultList("/other")).toBe(false);
+  expect(existingListsOff()).toBe(false);
+  expect(await offerExistingVaultList("/old")).toBe(false);
+  await act(async () => set({ vault: vault("/other") }));
+  expect(await offerExistingVaultList("/other")).toBe(true);
 });
 
 it("the X only folds the list away: the pill stays and other vaults still get theirs", async () => {
@@ -204,7 +204,13 @@ it("the X only folds the list away: the pill stays and other vaults still get th
   await act(async () => (document.querySelector(".gs-pill") as HTMLElement).click());
   expect(list("/new")).toMatchObject({ open: true, folded: true });
   expect(document.querySelector(".gs-pill")).not.toBeNull();
-  expect(listsOff()).toBe(false);
+});
+
+it("a computer where Hide for good once ended every list (an earlier test build) gives new vaults theirs again", async () => {
+  localStorage.setItem("baalda.gettingStarted.off", "1");
+  markMadeHere("/fresh");
+  set({ vault: vault("/fresh") });
+  expect(offerNewVaultList("/fresh")).toBe(true);
 });
 
 it("offered on its own a few seconds after the vault is on screen, not for a vault already left", async () => {

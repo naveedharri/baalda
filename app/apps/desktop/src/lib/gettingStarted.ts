@@ -78,24 +78,24 @@ export function turnOffExistingLists(): void {
   }
 }
 
-const LISTS_OFF = "baalda.gettingStarted.off";
+const startDoneKey = (vaultPath: string) => `baalda.start.done:${vaultPath}`;
 
-/** "Hide for good" in any vault's list: that list goes, and no other vault on
- *  this computer starts one again (new vaults included). Per computer, so it
- *  holds for someone who never signs in. */
-export function listsOff(): boolean {
+/** A way to start was chosen in this vault (starter notes, a template, or an AI
+ *  that wrote here). A new vault that never got that far asks again when it
+ *  opens empty; one that did is left alone, even if it is emptied later. */
+export function startDone(vaultPath: string): boolean {
   try {
-    return localStorage.getItem(LISTS_OFF) === "1";
+    return localStorage.getItem(startDoneKey(vaultPath)) === "1";
   } catch {
-    return false;
+    return true;
   }
 }
 
-export function turnOffLists(): void {
+export function markStartDone(vaultPath: string): void {
   try {
-    localStorage.setItem(LISTS_OFF, "1");
+    localStorage.setItem(startDoneKey(vaultPath), "1");
   } catch {
-    /* blocked storage: the vault's own list still stays hidden */
+    /* blocked storage: an emptied vault may offer the start again */
   }
 }
 

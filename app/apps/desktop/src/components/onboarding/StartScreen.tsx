@@ -10,6 +10,7 @@ import { vaultIsEmpty, writeStarterNotes } from "../../lib/vault/seed";
 import { useAiSetupUrl } from "../../lib/aiSetupUrl";
 import { setupPrompt, VAULT_TEMPLATES, writeTemplate, type VaultTemplate } from "../../lib/vault/templates";
 import { startGettingStarted } from "./GettingStarted";
+import { markStartDone } from "../../lib/gettingStarted";
 import { StepCard, StepHead } from "./StepCard";
 import { ArrowRight, BrainCircuitIcon, CheckMark, CopyIcon, ScratchIcon, TEMPLATE_ICONS, TemplateIcon } from "./icons";
 import claudeLogo from "../../assets/agents/claude-color.svg";
@@ -60,6 +61,8 @@ export async function applyStart(write: (epoch: VaultEpoch | undefined) => Promi
     throw new Error("Couldn't write the notes. Check that you can save files in this vault's folder.");
   }
   leftover = null;
+  // A way was chosen here: this vault never asks again, even emptied later.
+  markStartDone(vault.path);
   await now.refreshTree();
   await now.refreshTitles();
   now.setStartChoice(false);
@@ -77,6 +80,16 @@ async function noteLeftover(epoch: VaultEpoch, key: string): Promise<void> {
 // it starts on; a vault just created starts on the choice.
 let nextStep: StartStep = "choose";
 let openedFromEmpty = false;
+let openedAgain = false;
+/** A new vault that never got a way to start (the app was quit while the
+ *  pop-up showed) asks again when it opens empty. The same pop-up, except that
+ *  Back only closes the vault: it was not made just now. */
+export function openStartAgain(): void {
+  nextStep = "choose";
+  openedFromEmpty = false;
+  openedAgain = true;
+  useStore.getState().setStartChoice(true);
+}
 /** Open the start pop-up on a step (the empty vault's cards use this). */
 export function openStart(step: StartStep): void {
   nextStep = step;
@@ -92,11 +105,12 @@ export function StartScreen() {
   const open = useStore((s) => s.startChoice);
   // Taken in the same render the pop-up opens in (not an effect after it), so
   // it is on screen in the very frame its vault is.
-  const [ctx, setCtx] = useState<{ initial: StartStep; fromEmpty: boolean } | null>(null);
+  const [ctx, setCtx] = useState<{ initial: StartStep; fromEmpty: boolean; again: boolean } | null>(null);
   if (open && !ctx) {
-    setCtx({ initial: nextStep, fromEmpty: openedFromEmpty });
+    setCtx({ initial: nextStep, fromEmpty: openedFromEmpty, again: openedAgain });
     nextStep = "choose";
     openedFromEmpty = false;
+    openedAgain = false;
   } else if (!open && ctx) {
     setCtx(null);
   }
@@ -107,8 +121,10 @@ export function StartScreen() {
           key="start"
           initial={ctx.initial}
           fromEmpty={ctx.fromEmpty}
+          again={ctx.again}
           onDone={() => {
-            // Gone through (a way chosen or the pop-up closed): never shown again.
+            // Gone through: recorded for the account (nothing reads it to hide
+            // the pop-up: every new vault asks).
             rememberOnboardingSeen();
             useStore.getState().setStartChoice(false);
           }}
@@ -123,7 +139,7 @@ export function StartScreen() {
 type Screen = "choose" | "template" | "copy";
 const ORDER: Record<Screen, number> = { choose: 0, template: 1, copy: 1 };
 
-function StartModal({ initial, fromEmpty, onDone }: { initial: StartStep; fromEmpty: boolean; onDone: () => void }) {
+function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: StartStep; fromEmpty: boolean; again?: boolean; onDone: () => void }) {
   const first: Screen = initial === "ai" ? "copy" : initial === "template" ? "template" : "choose";
   const [screen, setScreen] = useState<Screen>(first);
   const prev = useRef(screen);
@@ -186,7 +202,7 @@ function StartModal({ initial, fromEmpty, onDone }: { initial: StartStep; fromEm
     st.setStartChoice(false);
     // Once the prompt was copied an AI may be about to write here: keep the
     // folder (only closed), or the AI recreates one the app has forgotten.
-    if (!empty || st.syncEnabled || armed) return st.closeLocalVault();
+    if (!empty || st.syncEnabled || armed || again) return st.closeLocalVault();
     try {
       await st.deleteLocalVault(v.path);
     } catch (e) {
@@ -201,29 +217,17 @@ function StartModal({ initial, fromEmpty, onDone }: { initial: StartStep; fromEm
     setScreen(to);
   };
 
-  // Closing the pop-up of a just-created vault is a choice too: it gets the
-  // starter notes, never an empty vault with nothing to show. Copying the AI
-  // prompt alone doesn't change that (it may never be pasted); only an AI that
-  // has started writing here does, and `applyStart` never writes into a vault
-  // that has anything in it. Not when opened from the empty vault's own cards,
-  // which stay there to pick from.
-  const startersOnClose = !fromEmpty && !build.reached;
-  async function dismiss() {
+  // A new vault's pop-up can't be closed: a way has to be picked (decided
+  // 2026-12-19; Back still takes the empty vault away). Opened from the empty
+  // vault's own cards it closes, and those cards stay there to pick from.
+  function dismiss() {
     if (busy) return;
-    if (startersOnClose && useStore.getState().vault?.epoch === openedEpoch.current) {
-      setBusy(true);
-      try {
-        await applyStart(writeStarterNotes);
-      } catch (e) {
-        // Something is in the vault already (an AI, sync): just close.
-        console.warn("[start] no starter notes on close", e);
-      } finally {
-        setBusy(false);
-      }
-    }
     // Closed while an AI builds the vault: the same list as Continue gives, so
     // the AI's notes never tick "Write your first note".
-    if (build.reached && useStore.getState().vault?.epoch === openedEpoch.current) startGettingStarted({ ai: true });
+    if (build.reached && useStore.getState().vault?.epoch === openedEpoch.current) {
+      if (path) markStartDone(path);
+      startGettingStarted({ ai: true });
+    }
     onDone();
   }
   // Opened from an empty vault, its first screen has nothing behind it.
@@ -240,7 +244,14 @@ function StartModal({ initial, fromEmpty, onDone }: { initial: StartStep; fromEm
       run: () => picked && void start((epoch) => writeTemplate(picked, name, epoch), `template:${picked.title}`),
     },
     // Once the AI has started writing, the last step is ticked and Continue is the only way on.
-    copy: { label: "Continue", off: !build.reached, run: () => void openBuilt(onDone) },
+    copy: {
+      label: "Continue",
+      off: !build.reached,
+      run: () => {
+        if (path) markStartDone(path);
+        void openBuilt(onDone);
+      },
+    },
   };
 
   return createPortal(
@@ -254,9 +265,9 @@ function StartModal({ initial, fromEmpty, onDone }: { initial: StartStep; fromEm
       total={2}
       back={canBack && !(screen === "copy" && build.reached) ? { label: "Back", run: () => (screen === "choose" ? void leave() : goTo("choose")) } : null}
       next={nextFor[screen]}
-      onClose={() => void dismiss()}
-      closeLabel={startersOnClose ? "Close and add starter notes" : "Close and open my vault"}
-      onEscape={() => void dismiss()}
+      onClose={fromEmpty ? dismiss : undefined}
+      closeLabel="Close"
+      onEscape={fromEmpty ? dismiss : undefined}
       busy={busy}
       pane={
         <>
