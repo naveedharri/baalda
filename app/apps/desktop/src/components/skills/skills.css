@@ -135,6 +135,13 @@ button.primary.skills-btn-sm {
   font-weight: 500;
   white-space: nowrap;
 }
+/* "Claude plugin" / "Codex plugin" beside a group's name: the app's violet, no fill (2026-12-19). */
+.skills-group-head .skills-tag {
+  height: auto;
+  padding: 0;
+  background: none;
+  color: var(--accent);
+}
 .skills-tag.is-good {
   background: var(--access-edit-bg);
   color: var(--access-edit-fg);

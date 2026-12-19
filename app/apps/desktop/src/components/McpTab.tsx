@@ -6,6 +6,7 @@ import type { McpToolInfo, McpTokenRow } from "../lib/api";
 import { authManager } from "../lib/auth/authManager";
 import * as ipc from "../lib/ipc";
 import { isManagedServer, serverFeatures } from "../lib/serverFeatures";
+import { APP_CHANNEL } from "../lib/deepLinkScheme";
 import { AGENT_ACCOUNTS_FEATURE } from "../lib/agents";
 import { toast } from "../lib/toast";
 import { copySensitiveText, SENSITIVE_COPIED_MESSAGE } from "../lib/clipboard";
@@ -127,11 +128,11 @@ export function McpTab({ onAddAgent, manager = true }: { onAddAgent?: () => void
       <p className="mcp-lede">Connect an AI app to this vault. It can do everything you can.</p>
 
       <div className="profile-rows mcp-rows">
-        {isManagedServer(serverUrl) && (
-          <div className="profile-row">
+        {(isManagedServer(serverUrl) || APP_CHANNEL === "staging") && (
+          <div className="profile-row mcp-claude-row">
             <div className="profile-row-label">
               <span className="profile-row-title mcp-row-title">
-                <ToolLogo tool="claude" size={15} title="" />
+                <ToolLogo tool="claude" size={20} title="" />
                 Claude
                 <span className="mcp-official">Official connector</span>
               </span>
@@ -274,7 +275,8 @@ export function McpTab({ onAddAgent, manager = true }: { onAddAgent?: () => void
   );
 }
 
-/** The directory listing points at the managed server, so self-hosters never see it. */
+/** The directory listing points at the managed server, so self-hosters never see it.
+ *  The Staging app shows it too, so the row can be seen and tried there. */
 const CLAUDE_DIRECTORY_URL = "https://claude.ai/directory/baalda";
 
 function ClaudeDirectoryButton() {
