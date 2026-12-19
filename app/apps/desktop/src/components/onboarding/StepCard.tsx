@@ -28,6 +28,7 @@ export function StepCard({
   cardClass = "",
   over,
   instant = false,
+  aside,
 }: {
   labelledBy: string;
   pane: ReactNode;
@@ -53,6 +54,8 @@ export function StepCard({
   over?: ReactNode;
   /** On screen from its first frame (it opens together with what it covers). */
   instant?: boolean;
+  /** A quiet link at the footer's right, where a step has no Next button. */
+  aside?: { label: string; title?: string; run: () => void } | null;
 }) {
   const reduce = useReducedMotion();
   const card = useRef<HTMLElement | null>(null);
@@ -118,6 +121,11 @@ export function StepCard({
             <button type="button" className="st-back" onClick={back.run} disabled={busy}>
               {back.arrow !== false && <ArrowLeft size={15} />}
               {back.label}
+            </button>
+          )}
+          {aside && !next && (
+            <button type="button" className="st-aside" title={aside.title} onClick={aside.run} disabled={busy}>
+              {aside.label}
             </button>
           )}
           {next && (

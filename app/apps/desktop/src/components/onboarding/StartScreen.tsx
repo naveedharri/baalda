@@ -311,6 +311,14 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
     if (builtNote) await useStore.getState().openNoteByPath(builtNote);
     startGettingStarted();
   }
+  // "Turn this off": straight to its switch (Account Settings → Appearance →
+  // Help when making a vault). The pop-up goes first, since it sits over every
+  // settings window; the empty vault keeps its start cards if they leave it on.
+  function openGuidesSetting() {
+    if (busy) return;
+    onDone();
+    useStore.getState().requestAccountSettings("appearance");
+  }
   // Opened from an empty vault, its first screen has nothing behind it.
   const canBack = !(fromEmpty && screen === first);
 
@@ -358,6 +366,7 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
           : null
       }
       next={nextFor[screen]}
+      aside={screen === "choose" ? { label: "Turn this off", title: "Stop asking this when you make a vault", run: openGuidesSetting } : null}
       onClose={closable ? dismiss : undefined}
       closeLabel={fromEmpty ? "Close" : "Close and open my vault"}
       onEscape={closable ? dismiss : undefined}

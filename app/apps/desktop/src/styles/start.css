@@ -55,6 +55,8 @@ html[data-theme="dark"] .st-logos img.is-mono { filter: invert(1); }
 .st-foot { flex: none; display: flex; align-items: center; height: 74px; box-sizing: border-box; padding: 0 36px; border-top: 1px solid rgba(var(--rd-ink, 11, 10, 16), 0.08); }
 .st-back { display: inline-flex; align-items: center; gap: 7px; height: 38px; margin-left: -12px; padding: 0 12px; border: 0; border-radius: 10px; background: none; color: var(--text-secondary); font: 500 14px var(--font-body); cursor: pointer; }
 .st-back:hover:not(:disabled) { background: rgba(var(--rd-ink, 11, 10, 16), 0.05); color: var(--text-primary); }
+.st-aside { height: 38px; margin: 0 -12px 0 auto; padding: 0 12px; border: 0; border-radius: 10px; background: none; color: var(--text-secondary); font: 500 14px var(--font-body); cursor: pointer; }
+.st-aside:hover:not(:disabled) { background: var(--rd-fill, #ece8fb); color: var(--accent, #6d5bf5); }
 button.ad-primary.st-next { width: auto; min-width: 124px; height: 40px; margin: 0 0 0 auto; padding: 0 22px; }
 button.ad-primary.st-next:disabled { opacity: 1; background: rgba(var(--rd-ink, 11, 10, 16), 0.07); color: var(--text-tertiary); box-shadow: none; }
 

@@ -23,4 +23,10 @@ describe("closing the start pop-up", () => {
     const leave = src.slice(src.indexOf("async function leave"), src.indexOf("const goTo"));
     expect(leave).not.toMatch(/rememberOnboardingSeen/);
   });
+  it("the first screen links to the switch that turns the pop-up off, closing the pop-up first", () => {
+    expect(src).toContain('aside={screen === "choose" ? { label: "Turn this off"');
+    const fn = src.slice(src.indexOf("function openGuidesSetting"), src.indexOf("// Opened from an empty vault, its first screen"));
+    expect(fn.indexOf("onDone();")).toBeGreaterThan(-1);
+    expect(fn.indexOf("onDone();")).toBeLessThan(fn.indexOf('requestAccountSettings("appearance")'));
+  });
 });
