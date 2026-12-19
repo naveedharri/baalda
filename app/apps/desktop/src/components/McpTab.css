@@ -510,6 +510,10 @@ html .mcp-conn-list.is-static .mcp-conn:hover {
   flex: 1;
   min-width: 0;
 }
+/* Only the button: the line takes the rest of the row. */
+.mcp-claude-row .profile-row-control {
+  flex: none;
+}
 .mcp-claude-row .profile-row-hint {
   white-space: nowrap;
   overflow: hidden;

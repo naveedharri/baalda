@@ -84,6 +84,8 @@ it("a step done in one vault is not ticked in the next", async () => {
 });
 
 it("teammates count only in a synced vault", async () => {
+  // The folder this vault opens with: sync is about THIS vault.
+  localStorage.setItem("context.orgVaults", JSON.stringify({ o1: "/a" }));
   startGettingStarted();
   set({ session: { activeOrganizationId: "o1", user: { id: "me" } } });
   await render(GettingStarted);
@@ -348,6 +350,24 @@ it("closing after copying the AI prompt, with nothing written yet, adds the star
   await click($(".st-card .ad-close"));
   await settle();
   expect(disk.files.length).toBeGreaterThan(0);
+  expect(useStore.getState().startChoice).toBe(false);
+});
+
+it("closing while an AI is building the vault gives the AI's list, so its notes never tick the first step", async () => {
+  Object.assign(navigator, { clipboard: { writeText: vi.fn(async () => {}) } });
+  await render(StartScreen);
+  await change({ startChoice: true });
+  await click(all(".st-way")[0]);
+  await settle();
+  await click($(".st-copy"));
+  await settle();
+  // The AI reaches the vault: its first file appears.
+  await change({ tree: { ...empty, children: [{ id: "AGENTS.md", name: "AGENTS.md", path: "AGENTS.md", isDir: false }] }, titles: notes(1) });
+  await settle();
+  await click($(".st-card .ad-close"));
+  await settle();
+  expect(disk.files).toEqual([]);
+  expect(readGettingStarted("/a")).toMatchObject({ open: true, ai: true, done: { ai: true } });
   expect(useStore.getState().startChoice).toBe(false);
 });
 

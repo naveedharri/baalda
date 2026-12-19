@@ -221,6 +221,9 @@ function StartModal({ initial, fromEmpty, onDone }: { initial: StartStep; fromEm
         setBusy(false);
       }
     }
+    // Closed while an AI builds the vault: the same list as Continue gives, so
+    // the AI's notes never tick "Write your first note".
+    if (build.reached && useStore.getState().vault?.epoch === openedEpoch.current) startGettingStarted({ ai: true });
     onDone();
   }
   // Opened from an empty vault, its first screen has nothing behind it.

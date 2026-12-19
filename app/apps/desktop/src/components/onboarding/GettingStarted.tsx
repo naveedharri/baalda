@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { readKnownVaults, requestTurnOnSyncAfterAuth, useStore } from "../../store";
+import { readKnownVaults, readOrgVaults, requestTurnOnSyncAfterAuth, useStore } from "../../store";
 import * as ipc from "../../lib/ipc";
 import { vaultIsEmpty } from "../../lib/vault/seed";
 import { authManager } from "../../lib/auth/authManager";
@@ -54,6 +54,11 @@ export function offerNewVaultList(path: string): boolean {
   const st = useStore.getState();
   if (st.vault?.path !== path || readGettingStarted(path) || listsOff() || !madeHere(path)) return false;
   if (st.startChoice || !st.tree || vaultIsEmpty(st.tree) || st.titles.length === 0) return false;
+  // Someone else's vault that landed in a folder this app once made (that one
+  // deleted outside the app): whoever makes a vault owns it.
+  const org = st.session?.activeOrganizationId;
+  const me = st.members.find((m) => m.organizationId === org && m.userId === st.session?.user.id);
+  if (st.syncEnabled && org && readOrgVaults()[org] === path && me && me.role !== "owner") return false;
   startGettingStarted();
   return readGettingStarted(path) !== null;
 }
@@ -189,8 +194,17 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
     const me = mine.find((m) => m.userId === s.session?.user.id);
     return me?.role === "owner" || me?.role === "admin" ? mine.length : 0;
   });
-  const pendingInvites = useStore((s) => s.pendingInvitations.length);
+  const pendingInvites = useStore((s) => {
+    const org = s.session?.activeOrganizationId;
+    return s.pendingInvitations.filter((i) => i.organizationId === org).length;
+  });
   const syncEnabled = useStore((s) => s.syncEnabled);
+  // Sync, members and the server's answers belong to THIS vault only when the
+  // vault the server has open for this person is the one bound to this folder.
+  // Right after opening another folder the store still says "syncs" (for the
+  // vault just left) until the switch lands; trusting it ticked steps here.
+  const activeOrg = useStore((s) => s.session?.activeOrganizationId ?? null);
+  const syncsHere = syncEnabled && activeOrg !== null && readOrgVaults()[activeOrg] === vaultPath;
   const signedIn = useStore((s) => s.authStatus === "signed-in");
   const turningOn = useStore((s) => s.turningOnSync);
   const folderSynced = useStore((s) => s.openFolderIsSynced);
@@ -220,7 +234,11 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
   const [invited, setInvited] = useState(false);
   useEffect(() => {
     // A token made for this vault: only one that syncs is the server's vault.
-    const onAi = () => { if (useStore.getState().syncEnabled) setAiConnected(true); };
+    const onAi = () => {
+      const s = useStore.getState();
+      const org = s.session?.activeOrganizationId;
+      if (s.syncEnabled && org && readOrgVaults()[org] === vaultPath) setAiConnected(true);
+    };
     const onInvite = () => setInvited(true);
     window.addEventListener(AI_CONNECT, onAi);
     window.addEventListener(INVITED, onInvite);
@@ -228,11 +246,11 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
       window.removeEventListener(AI_CONNECT, onAi);
       window.removeEventListener(INVITED, onInvite);
     };
-  }, []);
+  }, [vaultPath]);
   // The server answers for the vault it has open for this person, which is this
   // vault only while it syncs: in a vault on this computer only, a token or a
   // connector belongs to another vault of theirs and says nothing here.
-  const watchAi = signedIn && syncEnabled && saved?.open === true && saved.done.ai !== true;
+  const watchAi = signedIn && syncsHere && saved?.open === true && saved.done.ai !== true;
   useEffect(() => {
     if (!watchAi) return;
     let live = true;
@@ -254,13 +272,13 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
     if (!saved) return {};
     return {
       write: !saved.ai && noteCount !== null && noteCount > saved.baseNotes,
-      sync: needsSync && syncEnabled,
+      sync: needsSync && syncsHere,
       ai: aiConnected,
       // A vault on this computer only has no members; the store may still hold
       // another vault's.
-      invite: (syncEnabled && (memberCount > 1 || pendingInvites > 0)) || invited,
+      invite: (syncsHere && (memberCount > 1 || pendingInvites > 0)) || invited,
     };
-  }, [saved, noteCount, needsSync, syncEnabled, memberCount, pendingInvites, aiConnected, invited]);
+  }, [saved, noteCount, needsSync, syncsHere, memberCount, pendingInvites, aiConnected, invited]);
 
   // Keep what was ticked automatically, so it stays ticked.
   useEffect(() => {

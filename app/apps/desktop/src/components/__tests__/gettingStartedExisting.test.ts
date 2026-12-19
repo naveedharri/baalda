@@ -92,7 +92,8 @@ it("a local vault with notes, never synced, gets the list with its first step do
   expect(document.querySelector(".gsp-step.is-next b")?.textContent).toBe("Turn on sync");
   expect(document.querySelector(".gsp-step.is-next .gsp-go")?.textContent).toBe("Sign in to sync");
   // Synced: the line about this computer goes.
-  await act(async () => set({ syncEnabled: true }));
+  localStorage.setItem("context.orgVaults", JSON.stringify({ o1: "/old" }));
+  await act(async () => set({ syncEnabled: true, authStatus: "signed-in", session: { user: { id: "me" }, activeOrganizationId: "o1" } }));
   expect(document.querySelector(".gsp-note")).toBeNull();
 });
 
@@ -301,7 +302,8 @@ it("never in a vault opened or joined (not made here), while the start pop-up is
 });
 
 it("Connect your AI ticks when an AI app signed in to the vault itself (a connector, no token)", async () => {
-  set({ vault: vault("/team"), authStatus: "signed-in", openFolderIsSynced: true, syncEnabled: true });
+  localStorage.setItem("context.orgVaults", JSON.stringify({ oT: "/team" }));
+  set({ vault: vault("/team"), authStatus: "signed-in", openFolderIsSynced: true, syncEnabled: true, session: { user: { id: "me" }, activeOrganizationId: "oT" } });
   startGettingStarted();
   await act(async () => root.render(createElement(GettingStarted)));
   await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
@@ -313,7 +315,8 @@ it("Connect your AI ticks when an AI app signed in to the vault itself (a connec
 });
 
 it("an older server that names no connectors ticks only on a token", async () => {
-  set({ vault: vault("/team2"), authStatus: "signed-in", openFolderIsSynced: true, syncEnabled: true });
+  localStorage.setItem("context.orgVaults", JSON.stringify({ oT2: "/team2" }));
+  set({ vault: vault("/team2"), authStatus: "signed-in", openFolderIsSynced: true, syncEnabled: true, session: { user: { id: "me" }, activeOrganizationId: "oT2" } });
   startGettingStarted();
   env.mcp = { tokens: [] } as never;
   await act(async () => root.render(createElement(GettingStarted)));
@@ -334,6 +337,72 @@ it("in a vault on this computer only, another vault's token or connector never t
   await act(async () => { window.dispatchEvent(new Event(AI_CONNECT)); await new Promise((r) => setTimeout(r, 20)); });
   expect(list("/local")?.done.ai).toBeUndefined();
   // Once it syncs, the server's answer is about this vault.
-  await act(async () => { set({ syncEnabled: true, openFolderIsSynced: true }); await new Promise((r) => setTimeout(r, 20)); });
+  localStorage.setItem("context.orgVaults", JSON.stringify({ oL: "/local" }));
+  await act(async () => { set({ syncEnabled: true, openFolderIsSynced: true, session: { user: { id: "me" }, activeOrganizationId: "oL" } }); await new Promise((r) => setTimeout(r, 20)); });
   expect(list("/local")?.done.ai).toBe(true);
+});
+
+it("right after opening another folder, the last vault's sync, people and AI never tick steps here", async () => {
+  const me = { id: "me" };
+  // Vault B (this computer only) has a list waiting on sync.
+  set({ vault: vault("/b"), authStatus: "signed-in", syncEnabled: false, openFolderIsSynced: false });
+  startGettingStarted();
+  expect(list("/b")?.needsSync).toBe(true);
+  // Vault A syncs, has a teammate and an invite out, and an AI connected.
+  localStorage.setItem("context.orgVaults", JSON.stringify({ orgA: "/a" }));
+  env.mcp = { tokens: [{ id: "tA" }], connectors: [] };
+  set({
+    vault: vault("/a"), syncEnabled: true, openFolderIsSynced: true,
+    session: { user: me, activeOrganizationId: "orgA" },
+    members: [{ organizationId: "orgA", userId: "me", role: "owner" }, { organizationId: "orgA", userId: "sam", role: "member" }],
+    pendingInvitations: [{ id: "i1", organizationId: "orgA", email: "x@y.z", role: "member", status: "pending" }],
+  });
+  await act(async () => root.render(createElement(GettingStarted)));
+  // Opening B: the folder's own announcement lands first; the store still says A syncs.
+  await act(async () => { set({ vault: vault("/b") }); await new Promise((r) => setTimeout(r, 20)); });
+  await act(async () => { window.dispatchEvent(new Event("focus")); window.dispatchEvent(new Event(AI_CONNECT)); await new Promise((r) => setTimeout(r, 20)); });
+  expect(list("/b")?.done).toEqual({});
+  // Then the switch lands: sync off.
+  await act(async () => { set({ syncEnabled: false, openFolderIsSynced: false }); await new Promise((r) => setTimeout(r, 20)); });
+  expect(list("/b")?.done).toEqual({});
+  // B turns on sync as its own vault: only now does the sync step tick; nobody
+  // has been invited to B, and the AI answer is now about B.
+  env.mcp = { tokens: [], connectors: [] };
+  await act(async () => {
+    localStorage.setItem("context.orgVaults", JSON.stringify({ orgA: "/a", orgB: "/b" }));
+    set({ session: { user: me, activeOrganizationId: "orgB" }, members: [{ organizationId: "orgB", userId: "me", role: "owner" }], pendingInvitations: [], syncEnabled: true });
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  expect(list("/b")?.done).toEqual({ sync: true });
+});
+
+it("an invite waiting in another vault never ticks this vault's invite step", async () => {
+  localStorage.setItem("context.orgVaults", JSON.stringify({ orgB: "/b" }));
+  set({
+    vault: vault("/b"), authStatus: "signed-in", syncEnabled: true, openFolderIsSynced: true,
+    session: { user: { id: "me" }, activeOrganizationId: "orgB" },
+    members: [{ organizationId: "orgB", userId: "me", role: "owner" }],
+    // Not yet re-read after the switch: still the last vault's invitations.
+    pendingInvitations: [{ id: "i1", organizationId: "orgA", email: "x@y.z", role: "member", status: "pending" }],
+  });
+  startGettingStarted();
+  await act(async () => root.render(createElement(GettingStarted)));
+  await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+  expect(list("/b")?.done.invite).toBeUndefined();
+  await act(async () => { set({ pendingInvitations: [{ id: "i2", organizationId: "orgB", email: "x@y.z", role: "member", status: "pending" }] }); await new Promise((r) => setTimeout(r, 20)); });
+  expect(list("/b")?.done.invite).toBe(true);
+});
+
+it("a vault someone else owns never gets the new-vault list, even in a folder this app once made", async () => {
+  markMadeHere("/shared");
+  localStorage.setItem("context.orgVaults", JSON.stringify({ oS: "/shared" }));
+  set({
+    vault: vault("/shared"), authStatus: "signed-in", syncEnabled: true, openFolderIsSynced: true,
+    session: { user: { id: "me" }, activeOrganizationId: "oS" },
+    members: [{ organizationId: "oS", userId: "boss", role: "owner" }, { organizationId: "oS", userId: "me", role: "member" }],
+  });
+  expect(offerNewVaultList("/shared")).toBe(false);
+  // Their own new synced vault does.
+  set({ members: [{ organizationId: "oS", userId: "me", role: "owner" }] });
+  expect(offerNewVaultList("/shared")).toBe(true);
 });

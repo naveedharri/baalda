@@ -5957,11 +5957,13 @@ export const useStore = create<AppStore>((set, get) => ({
             if (stale()) return;
             // The vault DOES sync and this device knows its doc ids. Say so
             // now: the badge stops reading "Local", and a click on a mapped
-            // note gets a provider instead of seeding from disk.
-            set({ syncEnabled: true });
-            syncManager.setPresenceStatus(get().activityStatus);
+            // note gets a provider instead of seeding from disk. The folder is
+            // bound first: whatever reacts to `syncEnabled` (Getting started)
+            // asks which folder the vault opens with.
             rememberOrgVault(orgId, vault.path);
             rememberLastVault(orgId);
+            set({ syncEnabled: true });
+            syncManager.setPresenceStatus(get().activityStatus);
             perf.mark("sync-primed");
             resolveSyncGate();
             resolvePrimed();
@@ -5974,6 +5976,12 @@ export const useStore = create<AppStore>((set, get) => ({
       // A newer enable for this same vault replaced this one while it waited
       // on the server: that one owns the state, the gate and any retry.
       if (!result.ok && result.superseded) return;
+      // This folder is now the one this vault opens with (bound before the
+      // store says so, as above).
+      if (result.ok) {
+        rememberOrgVault(orgId, vault.path);
+        rememberLastVault(orgId);
+      }
       set({ syncEnabled: result.ok });
       // Either outcome is an answer: nothing is left for a waiting open to
       // gain by waiting longer.
@@ -5983,9 +5991,6 @@ export const useStore = create<AppStore>((set, get) => ({
         perf.mark("sync-enabled");
         // Broadcast the user's current activity status on this session's presence.
         syncManager.setPresenceStatus(get().activityStatus);
-        // This folder is now the one this vault opens with.
-        rememberOrgVault(orgId, vault.path);
-        rememberLastVault(orgId);
         // Reconcile may have materialized server-only notes onto disk; refresh so
         // the sidebar reflects the full vault, not just what was already local.
         // Independent reads (disk tree, index titles, server locks, server
