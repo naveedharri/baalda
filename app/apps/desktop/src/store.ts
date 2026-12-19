@@ -1218,12 +1218,16 @@ function uniqueFolderSlug(
  * existing copy — so anything still standing in the way belongs to something
  * else.
  */
-async function freeVaultFolder(name: string): Promise<string> {
+export async function freeVaultFolder(name: string): Promise<string> {
   const [root, onDisk] = await Promise.all([
     ipc.getVaultsRoot(),
     ipc.listVaultsRootDirs().catch(() => [] as string[]),
   ]);
-  return `${root}/${uniqueFolderSlug(name, readOrgVaults(), onDisk)}`;
+  const folder = `${root}/${uniqueFolderSlug(name, readOrgVaults(), onDisk)}`;
+  // No folder there now: a Getting started list saved under this path is from
+  // one deleted outside the app, and must not show in the vault that lands here.
+  forgetGettingStarted(folder);
+  return folder;
 }
 
 function rememberOrgVault(orgId: string, vaultPath: string): void {

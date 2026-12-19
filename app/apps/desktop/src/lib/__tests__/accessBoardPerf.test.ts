@@ -63,13 +63,14 @@ function fastestPair(a: number, b: number, runs = 3): [number, number] {
 describe("Access board model at scale", () => {
   it("builds a 15,000-row board well under the bound, and grows linearly", () => {
     buildBoard(2000); // warm the JIT
-    // Four times the rows: linear takes about 4x as long, quadratic about 16x.
+    // Four times the rows: linear takes about 4x as long (about 5 measured, with
+    // the fixed costs), quadratic about 16x.
     // (A 2x step put linear at about 2 and quadratic at 4 with the line at 3,
     // which a busy machine crossed on linear code.)
     const [small, large] = fastestPair(15_000, 60_000);
     // eslint-disable-next-line no-console
     console.log(`[accessBoardPerf] 15k rows ${small.toFixed(1)} ms, 60k rows ${large.toFixed(1)} ms`);
     expect(small).toBeLessThan(400);
-    expect(large / small).toBeLessThan(8);
+    expect(large / small).toBeLessThan(10);
   });
 });

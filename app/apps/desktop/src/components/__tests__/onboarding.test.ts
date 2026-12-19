@@ -36,7 +36,7 @@ import { GettingStarted, startGettingStarted } from "../onboarding/GettingStarte
 import { EXAMPLE_PROMPTS, openStart, StartScreen } from "../onboarding/StartScreen";
 import { announceInvited, forgetGettingStarted, markMadeHere, markStartDone, readGettingStarted, setStartGuidesOff, startDone, updateGettingStarted } from "../../lib/gettingStarted";
 import { VAULT_TEMPLATES } from "../../lib/vault/templates";
-import { createVaultWithStart, useStore } from "../../store";
+import { createVaultWithStart, freeVaultFolder, useStore } from "../../store";
 
 const real = useStore.getState();
 const vault = (path: string) => ({ path, name: path.slice(1), epoch: path });
@@ -857,4 +857,27 @@ it("an invite ticks the list only in the folder of the vault it went to", async 
   expect(done("/a")?.invite).toBeUndefined();
   await act(async () => announceInvited("o1"));
   expect(done("/a")?.invite).toBe(true);
+});
+
+it("a list on screen goes when its path is forgotten (a new vault made in that folder)", async () => {
+  startGettingStarted();
+  await render(GettingStarted);
+  expect($(".gs-pill")).not.toBeNull();
+  await act(async () => forgetGettingStarted("/a"));
+  expect($(".gs-pill")).toBeNull();
+});
+
+it("a joined vault's new folder carries no list left by a folder deleted outside the app", async () => {
+  const ipcMod = await import("../../lib/ipc");
+  const root = vi.spyOn(ipcMod, "getVaultsRoot").mockResolvedValue("/root" as never);
+  const dirs = vi.spyOn(ipcMod, "listVaultsRootDirs").mockResolvedValue([] as never);
+  localStorage.setItem("baalda.gettingStarted:/root/team", JSON.stringify({ open: true, baseNotes: 0, ai: false, done: {} }));
+  markMadeHere("/root/team");
+  try {
+    expect(await freeVaultFolder("Team")).toBe("/root/team");
+  } finally {
+    root.mockRestore();
+    dirs.mockRestore();
+  }
+  expect(readGettingStarted("/root/team")).toBeNull();
 });

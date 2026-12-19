@@ -168,4 +168,7 @@ export function forgetGettingStarted(vaultPath: string): void {
   } catch {
     /* nothing saved, nothing to forget */
   }
+  // A list already on screen for this path reads it again (and goes). Also
+  // called from the store outside any window (its tests run in Node).
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(GETTING_STARTED_CHANGED));
 }
