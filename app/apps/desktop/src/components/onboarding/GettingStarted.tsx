@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { readKnownVaults, readOrgVaults, requestTurnOnSyncAfterAuth, useStore } from "../../store";
@@ -19,7 +19,6 @@ import {
   writeGettingStarted,
   type StepId,
 } from "../../lib/gettingStarted";
-import { CheckMark } from "./icons";
 import { Spinner } from "../Spinner";
 
 /** True while the person has switched the start help off (Account Settings). */
@@ -129,8 +128,7 @@ export async function offerExistingVaultList(path: string): Promise<boolean> {
   return true;
 }
 
-type Step = { id: StepId; title: string; text: string; action: string; tone: string; icon: ReactNode };
-const I = { width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true } as const;
+type Step = { id: StepId; title: string; text: string; action: string };
 
 const STEPS: Step[] = [
   {
@@ -138,32 +136,24 @@ const STEPS: Step[] = [
     title: "Write your first note",
     text: "A plan, a meeting, an idea. Each note is a plain Markdown file.",
     action: "Write a note",
-    tone: "blue",
-    icon: <svg {...I}><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /><path d="M9 13h6M9 17h4" /></svg>,
   },
   {
     id: "sync",
     title: "Turn on sync",
     text: "Back it up and keep it the same on every computer.",
     action: "Turn on sync",
-    tone: "green",
-    icon: <svg {...I}><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16" /><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8" /><path d="M21 3v5h-5M3 21v-5h5" /></svg>,
   },
   {
     id: "ai",
     title: "Connect your AI",
     text: "Let Claude, ChatGPT, Codex or Cursor read and write your notes.",
     action: "Connect AI",
-    tone: "purple",
-    icon: <svg {...I}><path d="M12 3l1.8 4.6L18.5 9l-4.7 1.4L12 15l-1.8-4.6L5.5 9l4.7-1.4z" /><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" /></svg>,
   },
   {
     id: "invite",
     title: "Invite a teammate",
     text: "Work from the same notes, updated live as anyone edits.",
     action: "Invite someone",
-    tone: "amber",
-    icon: <svg {...I}><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M19 8v6M22 11h-6" /></svg>,
   },
 ];
 
@@ -382,16 +372,13 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
                 <span className="gsp-count">
                   {count} of {steps.length}
                 </span>
-                <button type="button" className="icon-btn gsp-icon" onClick={fold} aria-label="Close" title="Close">
+                <button type="button" className="icon-btn gsp-icon" onClick={fold} aria-label="Minimize" title="Minimize">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                    <path d="M6 6l12 12M18 6 6 18" />
+                    <path d="M6 12h12" />
                   </svg>
                 </button>
               </div>
               <div className="gsp-body">
-                <div className="gsp-meter" aria-hidden="true">
-                  <i style={{ width: `${pct}%` }} />
-                </div>
                 {existing && needsSync && !isDone("sync") && (
                   <p className="gsp-note">Right now your notes are only on this computer.</p>
                 )}
@@ -400,8 +387,8 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
                     const d = isDone(st.id);
                     const now = st.id === nextId;
                     return (
-                      <li key={st.id} className={`gsp-step gsp-tone-${st.tone}${d ? " is-done" : ""}${now ? " is-next" : ""}`}>
-                        <span className="gsp-tile">{d ? <CheckMark size={12} /> : st.icon}</span>
+                      <li key={st.id} className={`gsp-step${d ? " is-done" : ""}${now ? " is-next" : ""}`}>
+                        <span className="gsp-dot" {...(d ? { role: "img", "aria-label": "Done" } : { "aria-hidden": true })} />
                         <span className="gsp-words">
                           <b>{st.title}</b>
                           {!d && <span className="gsp-text">{st.text}</span>}

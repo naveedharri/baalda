@@ -95,7 +95,9 @@ describe("red team 3: crafted key requests from the server", () => {
     expect(h.api.postVaultKeyWrap.mock.calls.length).toBeLessThanOrEqual(MAX_KEY_REQUESTS_PER_RUN);
     expect(h.isMember.mock.calls.length).toBeLessThanOrEqual(MAX_KEY_REQUESTS_PER_RUN);
     expect(out.sealed.length + out.refused.length).toBeLessThanOrEqual(MAX_KEY_REQUESTS_PER_RUN);
-  });
+    // It checks counts, not speed: 5000 crafted requests take a few seconds on
+    // a busy machine, past the 5 s default.
+  }, 30_000);
 
   it("junk listed ahead of a real teammate cannot starve them: reached within two runs", async () => {
     const h = harness();

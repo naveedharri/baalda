@@ -264,21 +264,25 @@ html:not([data-theme="dark"]) .gsp { border-color: color-mix(in srgb, var(--acce
 html:not([data-theme="dark"]) .gsp-head { background: var(--rd-fill, color-mix(in srgb, var(--accent) 8%, transparent)); border-bottom-color: color-mix(in srgb, var(--accent) 16%, var(--border)); }
 .gsp-icon:hover { background: var(--bg-hover); color: var(--text-primary); }
 .gsp-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-3) var(--sp-4) var(--sp-4); }
-.gsp .gsp-step { gap: 10px; }
-.gsp-meter { height: 6px; border-radius: 999px; background: var(--rd-fill, color-mix(in srgb, var(--accent) 14%, transparent)); overflow: hidden; }
-.gsp-meter > i { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width .5s cubic-bezier(.22, 1, .36, 1); }
-.gsp-steps { list-style: none; margin: var(--sp-2) 0 0; padding: 0; }
-.gsp-step { display: flex; align-items: flex-start; gap: var(--sp-3); padding: var(--sp-3) 0; border-bottom: 1px solid var(--border); }
-.gsp-step:last-child { border-bottom: 0; }
-/* Tones from What's new (.whats-new-notes li.tone-*). */
-.gsp-tone-purple { --tile-fill: #cbbcf6; --tile-ink: #7c5cff; }
-.gsp-tone-green { --tile-fill: #9bd8a9; --tile-ink: #3f8850; }
-.gsp-tone-amber { --tile-fill: #f7d9be; --tile-ink: #d9773a; }
-.gsp-tone-blue { --tile-fill: #9ed4ef; --tile-ink: #2f86bf; }
-.gsp-tile { flex: none; width: 28px; height: 28px; border: 0; padding: 0; border-radius: 9px; display: grid; place-items: center; background: color-mix(in srgb, var(--tile-fill) 40%, transparent); color: var(--tile-ink); }
-.gsp-tile svg { width: 15px; height: 15px; }
-html[data-theme="dark"] .gsp-tile { background: color-mix(in srgb, var(--tile-ink) 26%, transparent); color: var(--tile-fill); }
-.gsp-step.is-done .gsp-tile, html[data-theme="dark"] .gsp-step.is-done .gsp-tile { background: var(--tile-ink); color: #fff; }
+.gsp-steps { list-style: none; margin: 0; padding: 0; }
+/* Steps as a timeline (2026-12-19): a hollow dot per step on the left. A
+   finished step's dot fills, and the line from it down to the next dot fills
+   after it. */
+.gsp-step { position: relative; display: flex; align-items: flex-start; padding: 9px 0 9px 24px; }
+.gsp-dot {
+  position: absolute; left: 0; top: 13px; width: 12px; height: 12px; box-sizing: border-box;
+  border-radius: 50%; border: 2px solid color-mix(in srgb, var(--accent) 32%, transparent); background: var(--bg-surface, #fff);
+  transition: border-color .2s ease, background-color .2s ease;
+}
+.gsp-step::before, .gsp-step::after {
+  content: ""; position: absolute; left: 5px; width: 2px; top: 29px; bottom: -9px; border-radius: 1px;
+}
+.gsp-step::before { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.gsp-step::after { background: var(--accent); transform: scaleY(0); transform-origin: top; transition: transform .45s cubic-bezier(.22, 1, .36, 1) .15s; }
+.gsp-step.is-done::after { transform: scaleY(1); }
+.gsp-step:last-child::before, .gsp-step:last-child::after { display: none; }
+.gsp-step.is-next .gsp-dot { border-color: var(--accent); }
+.gsp-step.is-done .gsp-dot { border-color: var(--accent); background: var(--accent); animation: gsp-pop 0.45s cubic-bezier(0.34, 1.56, 0.64, 1) both; }
 .gsp-words { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding-top: 4px; }
 .gsp-words b { font-weight: 600; line-height: 1.4; }
 .gsp-step.is-done .gsp-words b { font-weight: 500; color: var(--text-tertiary, var(--text-secondary)); }
@@ -304,39 +308,11 @@ html .gsp > .gsp-head .gsp-count { color: rgba(255, 255, 255, 0.8); font-weight:
 html .gsp > .gsp-head .gsp-icon { color: rgba(255, 255, 255, 0.9); }
 html .gsp > .gsp-head .gsp-icon:hover { background: rgba(255, 255, 255, 0.18); color: #fff; }
 html:not([data-theme="dark"]) .gsp { border-color: color-mix(in srgb, var(--accent) 30%, var(--border)); }
-.gsp-meter { height: 8px; }
-.gsp-meter > i {
-  background: linear-gradient(90deg, #6a4cf0, #9f84ff, #6a4cf0) 0 0 / 200% 100%;
-  animation: gsp-shine 3.2s linear infinite;
-}
-@keyframes gsp-shine { to { background-position: -200% 0; } }
-/* A finished step: a thin ring in the step's colour around the tick (chosen 2026-12-19). */
-.gsp-step.is-done .gsp-tile, html[data-theme="dark"] .gsp-step.is-done .gsp-tile {
-  box-sizing: border-box; border-radius: 50%;
-  border: 2px solid var(--tile-ink); background: var(--bg-surface, #fff); color: var(--tile-ink); box-shadow: none;
-  animation: gsp-pop 0.5s cubic-bezier(0.34, 1.56, 0.64, 1) both;
-}
-html[data-theme="dark"] .gsp-step.is-done .gsp-tile { border-color: var(--tile-fill); color: var(--tile-fill); background: transparent; }
-.gsp-step.is-done .gsp-tile svg path { stroke-dasharray: 24; stroke-dashoffset: 24; animation: gsp-draw 0.38s 0.2s ease-out forwards; }
-.gsp-step:nth-child(2).is-done .gsp-tile, .gsp-step:nth-child(2).is-done .gsp-tile svg path { animation-delay: 0.08s, 0.28s; }
-.gsp-step:nth-child(3).is-done .gsp-tile, .gsp-step:nth-child(3).is-done .gsp-tile svg path { animation-delay: 0.16s, 0.36s; }
-.gsp-step:nth-child(4).is-done .gsp-tile, .gsp-step:nth-child(4).is-done .gsp-tile svg path { animation-delay: 0.24s, 0.44s; }
-@keyframes gsp-pop { 0% { transform: scale(0.4); opacity: 0; } 60% { transform: scale(1.14); opacity: 1; } 100% { transform: scale(1); } }
-@keyframes gsp-draw { to { stroke-dashoffset: 0; } }
-.gsp-step.is-done .gsp-words b {
-  text-decoration: line-through; text-decoration-thickness: 2px;
-  text-decoration-color: color-mix(in srgb, var(--tile-ink) 55%, transparent);
-}
-.gsp-step.is-next {
-  margin: var(--sp-1) calc(-1 * var(--sp-2)); padding: var(--sp-3) var(--sp-2);
-  border-radius: 12px; border-bottom-color: transparent;
-  background: color-mix(in srgb, var(--tile-fill) 22%, transparent);
-}
-.gsp-step.is-next .gsp-tile { background: #fff; box-shadow: 0 1px 3px color-mix(in srgb, var(--tile-ink) 25%, transparent); }
-html[data-theme="dark"] .gsp-step.is-next .gsp-tile { background: color-mix(in srgb, var(--tile-ink) 30%, transparent); box-shadow: none; }
+@keyframes gsp-pop { 0% { transform: scale(0.4); } 60% { transform: scale(1.2); } 100% { transform: scale(1); } }
+.gsp-step.is-done .gsp-words b { text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--text-tertiary, #999) 70%, transparent); }
 @media (prefers-reduced-motion: reduce) {
-  .gsp-meter > i, .gsp-step.is-done .gsp-tile { animation: none; }
-  .gsp-step.is-done .gsp-tile svg path { animation: none; stroke-dashoffset: 0; }
+  .gsp-step.is-done .gsp-dot { animation: none; }
+  .gsp-dot, .gsp-step::after { transition: none; }
 }
 /* With the right panel open the pop-up moves left of it, so it never covers
    Activity or Versions. */
@@ -347,11 +323,6 @@ html[data-theme="dark"] .gsp-step.is-next .gsp-tile { background: color-mix(in s
 .gsp-count { font-size: 11.5px; }
 .gsp-icon { width: 24px; height: 24px; }
 .gsp-body { padding: 10px 14px 12px; }
-.gsp-meter { height: 6px; }
-.gsp-step { gap: 10px; padding: 9px 0; }
-.gsp-step.is-next { padding: 9px 8px; border-radius: 10px; }
-.gsp-tile { width: 24px; height: 24px; border-radius: 7px; }
-.gsp-tile svg { width: 13px; height: 13px; }
 .gsp-words { padding-top: 2px; gap: 1px; }
 .gsp-words b { font-size: 12.5px; }
 .gsp-text { font-size: 11.5px; line-height: 1.4; }
