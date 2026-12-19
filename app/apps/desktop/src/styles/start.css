@@ -82,7 +82,12 @@ html[data-theme="dark"] .st-progress li.is-done .st-progress-dot { background: #
 /* Example prompts to try: the prompt field, smaller. */
 /* The prompt sits inside the step that copies it. */
 .st-guide-help > .st-field { margin: 4px 0 10px; }
-.st-tpl-help { margin-top: 18px; }
+.st-guide-head.is-static { cursor: default; }
+.st-tpl-steps > li.is-open { background: none; }
+.st-tpl-steps > li.is-now { background: rgba(124, 92, 255, 0.045); }
+html[data-theme="dark"] .st-tpl-steps > li.is-now { background: rgba(124, 92, 255, 0.09); }
+.st-tpl-steps .st-guide-help > .st-field { margin: 0; }
+.st-tpl-note { margin: 14px 2px 0; }
 .st-examples { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 .st-field.st-example { margin: 0; height: 46px; gap: 10px; padding: 0 6px 0 14px; border-radius: 12px; background: var(--rd-surface, #fff); }
 html[data-theme="dark"] .st-field.st-example { background: #262421; }

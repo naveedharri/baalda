@@ -361,18 +361,49 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
               <StepHead
                 id="st-title"
                 title="Make it yours with your AI"
-                sub={`Your ${picked?.title ?? "template"} vault is ready. Copy this prompt into an AI app on this computer and it fills the vault in for your work.`}
+                sub={`Your ${picked?.title ?? "template"} vault is ready. Your AI can fill it in for your work. This is optional.`}
               />
-              <PromptField
-                prompt={personalizePrompt(path, picked?.title ?? "", guideUrl)}
-                copied={tplCopied}
-                onCopied={() => setTplCopied(true)}
-              />
-              <ol className="st-help-steps st-tpl-help">
-                <li>Start a new chat in the <b>Claude</b> app (<b>Cowork</b> or <b>Code</b>), <b>Codex</b> or <b>Cursor</b>, and paste it.</li>
-                <li>Answer a few questions. Your notes change here as it writes.</li>
+              <ol className="st-progress st-guide st-tpl-steps">
+                <li className={`is-open is-${tplCopied ? "done" : "now"}`}>
+                  <div className="st-guide-head is-static">
+                    <span className="st-progress-dot" aria-hidden="true">
+                      {tplCopied ? <CheckMark size={10} /> : <span className="st-progress-num">1</span>}
+                    </span>
+                    <span className="st-progress-words">
+                      <span className="st-progress-label">Copy the prompt</span>
+                      <span className="st-progress-sub">It tells your AI which vault and template to use.</span>
+                    </span>
+                  </div>
+                  <div className="st-guide-help">
+                    <PromptField
+                      prompt={personalizePrompt(path, picked?.title ?? "", guideUrl)}
+                      copied={tplCopied}
+                      onCopied={() => setTplCopied(true)}
+                    />
+                  </div>
+                </li>
+                <li className={`is-open is-${tplCopied ? "now" : "todo"}`}>
+                  <div className="st-guide-head is-static">
+                    <span className="st-progress-dot" aria-hidden="true">
+                      <span className="st-progress-num">2</span>
+                    </span>
+                    <span className="st-progress-words">
+                      <span className="st-progress-label">
+                        Paste it into your AI app
+                        <span className="st-logos" aria-hidden="true">
+                          <img src={claudeLogo} alt="" draggable={false} />
+                          <img className="is-mono" src={codexLogo} alt="" draggable={false} />
+                          <img className="is-mono" src={cursorLogo} alt="" draggable={false} />
+                        </span>
+                      </span>
+                      <span className="st-progress-sub">
+                        A new chat in the Claude app (Cowork or Code), Codex or Cursor. Answer its questions: it changes the notes itself, and you see them here.
+                      </span>
+                    </span>
+                  </div>
+                </li>
               </ol>
-              <p className="st-help-note">You can skip this and do it any time. Open your vault to start.</p>
+              <p className="st-help-note st-tpl-note">No need to wait for it. Open your vault whenever you like.</p>
             </>
           )}
 
@@ -583,8 +614,8 @@ const STEP_HELP: Record<string, ReactNode> = {
   paste: (
     <>
       <ol className="st-help-steps">
-        <li>Start a new chat in the <b>Claude</b> app (<b>Cowork</b> or <b>Code</b>), <b>Codex</b> or <b>Cursor</b>. Not the website: it can't reach your files.</li>
-        <li>Paste with <b>{isMac ? "⌘V" : "Ctrl+V"}</b>, press <b>Enter</b> and answer its questions. Your notes show up here as it writes them.</li>
+        <li>Start a new chat in the <b>Claude</b> app (<b>Cowork</b> or <b>Code</b>), <b>Codex</b> or <b>Cursor</b> and paste with <b>{isMac ? "⌘V" : "Ctrl+V"}</b>. Not the website: it can't reach your files.</li>
+        <li>Answer its questions until it says it's done. It makes the folders and notes itself, and Baalda sees them by itself. There is nothing to save or move.</li>
       </ol>
     </>
   ),
@@ -644,7 +675,7 @@ function AiSteps({ copied, build, paste, prompt }: { copied: boolean; build: Bui
       sub: build.reached
         ? `Your AI is building your vault: ${notesSoFar}. It keeps writing after you continue.`
         : copied
-          ? "Waiting for your AI to start on this vault"
+          ? "Baalda moves on by itself when your AI starts writing"
           : "Start a new chat and paste it there.",
     },
     {

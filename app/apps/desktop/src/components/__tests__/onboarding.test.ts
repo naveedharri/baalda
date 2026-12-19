@@ -424,7 +424,8 @@ it("the AI steps each open to say how; the step to do now starts open", async ()
   expect(open()[0].textContent).toMatch(/Paste it into your AI app/);
   expect($(".st-guide-help")?.textContent).toMatch(/Claude.*Codex.*Cursor/);
   expect($(".st-guide-help")?.textContent).toMatch(/Cowork/);
-  expect($(".st-guide-help")?.textContent).toMatch(/answer its questions/);
+  expect($(".st-guide-help")?.textContent).toMatch(/answer its questions until it says it's done/i);
+  expect($(".st-guide-help")?.textContent).toMatch(/Baalda sees them by itself/);
   // Two short steps, no more.
   expect(all(".st-guide-help .st-help-steps > li")).toHaveLength(2);
   // Another step opens instead; pressing it again closes it.
