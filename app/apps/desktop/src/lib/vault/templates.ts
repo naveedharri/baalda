@@ -792,20 +792,57 @@ export const WELCOME_PATH = "Welcome.md";
 export const AGENTS_PATH = "AGENTS.md";
 
 /** Write one template into the (empty) open vault. Returns the note to open. */
+/** Every file a template writes, in the order it writes them. */
+export function templateFiles(t: VaultTemplate, vaultName: string): { path: string; body: string }[] {
+  const out = [{ path: AGENTS_PATH, body: templateAgentsMd(vaultName, t) }];
+  for (const f of t.folders) {
+    const example = exampleFor(t, f.name);
+    out.push({ path: `${f.name}/AGENTS.md`, body: folderAgentsMd(f, example) });
+    out.push({ path: `${f.name}/${f.note.name}.md`, body: f.note.body });
+    if (example) out.push({ path: `${f.name}/${example.name}.md`, body: example.body });
+  }
+  out.push({ path: WELCOME_PATH, body: welcomeMd(vaultName, t) });
+  return out;
+}
+
 export async function writeTemplate(
   t: VaultTemplate,
   vaultName: string,
   epoch?: ipc.VaultEpoch,
 ): Promise<string> {
-  await ipc.writeNoteIfMissing(AGENTS_PATH, templateAgentsMd(vaultName, t), epoch);
-  for (const f of t.folders) {
-    const example = exampleFor(t, f.name);
-    await ipc.writeNoteIfMissing(`${f.name}/AGENTS.md`, folderAgentsMd(f, example), epoch);
-    await ipc.writeNoteIfMissing(`${f.name}/${f.note.name}.md`, f.note.body, epoch);
-    if (example) await ipc.writeNoteIfMissing(`${f.name}/${example.name}.md`, example.body, epoch);
-  }
-  await ipc.writeNoteIfMissing(WELCOME_PATH, welcomeMd(vaultName, t), epoch);
+  for (const f of templateFiles(t, vaultName)) await ipc.writeNoteIfMissing(f.path, f.body, epoch);
   return WELCOME_PATH;
+}
+
+/** Someone went back from a template's last step to pick another one. */
+export class TemplateChanged extends Error {
+  constructor() {
+    super("This vault has changed since the template was added, so it can't be swapped now. Open your vault to keep going.");
+  }
+}
+
+/**
+ * Take a template back out, to put another in its place. Only while the vault
+ * holds exactly what it wrote, every file unchanged: anything an AI or the
+ * person added or edited means it stays, and nothing is removed
+ * (`TemplateChanged`). `present` = every file and folder path in the vault now.
+ */
+export async function removeTemplate(
+  t: VaultTemplate,
+  vaultName: string,
+  present: string[],
+  epoch?: ipc.VaultEpoch,
+): Promise<void> {
+  const files = templateFiles(t, vaultName);
+  const folders = t.folders.map((f) => f.name);
+  const ours = new Set([...files.map((f) => f.path), ...folders]);
+  if (present.length !== ours.size || present.some((p) => !ours.has(p))) throw new TemplateChanged();
+  for (const f of files) {
+    const now = await ipc.readNote(f.path, epoch).catch(() => null);
+    if (now !== f.body) throw new TemplateChanged();
+  }
+  for (const f of files) await ipc.deleteFile(f.path, epoch);
+  for (const name of folders) await ipc.deleteFolderIfEmpty(name, epoch);
 }
 
 /**

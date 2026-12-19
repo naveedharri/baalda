@@ -8,9 +8,9 @@ import { toast } from "../../lib/toast";
 import type { TreeNode, VaultEpoch } from "../../lib/ipc";
 import { vaultIsEmpty, writeStarterNotes } from "../../lib/vault/seed";
 import { useAiSetupUrl } from "../../lib/aiSetupUrl";
-import { personalizePrompt, setupPrompt, VAULT_TEMPLATES, writeTemplate, type VaultTemplate } from "../../lib/vault/templates";
+import { personalizePrompt, removeTemplate, setupPrompt, VAULT_TEMPLATES, writeTemplate, type VaultTemplate } from "../../lib/vault/templates";
 import { startGettingStarted } from "./GettingStarted";
-import { markStartDone } from "../../lib/gettingStarted";
+import { clearStartDone, markStartDone } from "../../lib/gettingStarted";
 import { StepCard, StepHead } from "./StepCard";
 import { ArrowRight, BrainCircuitIcon, CheckMark, CopyIcon, ScratchIcon, TEMPLATE_ICONS, TemplateIcon } from "./icons";
 import claudeLogo from "../../assets/agents/claude-color.svg";
@@ -193,14 +193,46 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
   // The template written, and the note to open once they are done here.
   const [builtNote, setBuiltNote] = useState<string | null>(null);
   const [tplCopied, setTplCopied] = useState(false);
-  async function start(write: Parameters<typeof applyStart>[0], key?: string, stay = false) {
+  // The template already in the vault, when they went back from its last step.
+  const [written, setWritten] = useState<VaultTemplate | null>(null);
+  /**
+   * Going back from a template's last step to another template or way: take
+   * the first one out again, only while the vault holds exactly what it wrote
+   * (`removeTemplate`). Anything changed since keeps it, and says so.
+   */
+  async function undoTemplate(): Promise<boolean> {
+    if (!written) return true;
+    const st = useStore.getState();
+    const v = st.vault;
+    if (!v || v.epoch !== openedEpoch.current) return false;
+    await st.refreshTree().catch(() => {});
+    const present = treeShape(useStore.getState().tree)
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => l.slice(2));
+    try {
+      await removeTemplate(written, name, present, v.epoch);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      return false;
+    }
+    setWritten(null);
+    setBuiltNote(null);
+    setTplCopied(false);
+    clearStartDone(v.path);
+    await st.refreshTree().catch(() => {});
+    return true;
+  }
+  async function start(write: Parameters<typeof applyStart>[0], key?: string, stay = false, tpl: VaultTemplate | null = null) {
     if (useStore.getState().vault?.epoch !== openedEpoch.current) return useStore.getState().setStartChoice(false);
     setBusy(true);
     setError(null);
     try {
+      if (!(await undoTemplate())) return;
       const note = await applyStart(write, key, { stay });
       if (stay && note) {
         setBuiltNote(note);
+        setWritten(tpl);
         goTo("personalize");
         return;
       }
@@ -223,7 +255,13 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
     await st.refreshTree().catch(() => {});
     const { tree, vault: still } = useStore.getState();
     if (still?.epoch !== v.epoch) return;
-    const empty = tree !== null && vaultIsEmpty(tree);
+    let empty = tree !== null && vaultIsEmpty(tree);
+    // Back past a template it added: take that out first, so an untouched new
+    // vault still goes away as if nothing was picked.
+    if (written && !empty && (await undoTemplate())) {
+      const after = useStore.getState().tree;
+      empty = after !== null && vaultIsEmpty(after);
+    }
     st.setStartChoice(false);
     // Once the prompt was copied an AI may be about to write here: keep the
     // folder (only closed), or the AI recreates one the app has forgotten.
@@ -277,7 +315,12 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
       label: busy ? "Adding…" : "Use this template",
       off: !picked,
       busy,
-      run: () => picked && void start((epoch) => writeTemplate(picked, name, epoch), `template:${picked.title}`, true),
+      run: () => {
+        if (!picked) return;
+        // The same one, already in the vault: straight on to its last step.
+        if (written?.id === picked.id) return goTo("personalize");
+        void start((epoch) => writeTemplate(picked, name, epoch), `template:${picked.title}`, true, picked);
+      },
     },
     // Copying is up to them: the vault is ready either way.
     personalize: { label: "Open my vault", run: () => void openTemplateVault() },
@@ -302,7 +345,11 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
       step={ORDER[screen] + 1}
       total={screen === "template" || screen === "personalize" ? 3 : 2}
       // The template is written by then: nothing to go back to.
-      back={canBack && screen !== "personalize" && !(screen === "copy" && build.reached) ? { label: "Back", run: () => (screen === "choose" ? void leave() : goTo("choose")) } : null}
+      back={
+        canBack && !(screen === "copy" && build.reached)
+          ? { label: "Back", run: () => (screen === "choose" ? void leave() : goTo(screen === "personalize" ? "template" : "choose")) }
+          : null
+      }
       next={nextFor[screen]}
       onClose={closable ? dismiss : undefined}
       closeLabel={fromEmpty ? "Close" : "Close and open my vault"}
@@ -315,7 +362,7 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
               <StepHead id="st-title" title="How do you want to start?" sub="Pick one. You can change everything later." />
               <div className="st-ways">
                 <Way
-                  onPick={() => goTo("copy")}
+                  onPick={() => void undoTemplate().then((ok) => ok && goTo("copy"))}
                   disabled={busy}
                   icon={<span className="st-opt-icon ob-tile-green"><BrainCircuitIcon size={22} /></span>}
                   title="With your AI"
@@ -360,8 +407,9 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
             <>
               <StepHead
                 id="st-title"
-                title="Make it yours with your AI"
-                sub={`Your ${picked?.title ?? "template"} vault is ready. Your AI can fill it in for your work. This is optional.`}
+                title={`Personalize your ${written?.title ?? picked?.title ?? ""} template`}
+                pill="Optional"
+                sub="Your vault is ready to use now. If you like, your AI can personalize it for your work: it asks a few questions, then fills in the notes."
               />
               <ol className="st-progress st-guide st-tpl-steps">
                 <li className={`is-open is-${tplCopied ? "done" : "now"}`}>

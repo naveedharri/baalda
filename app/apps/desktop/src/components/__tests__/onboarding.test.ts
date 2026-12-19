@@ -5,16 +5,26 @@ import { act, createElement, type ComponentType } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const disk = vi.hoisted(() => ({ files: [] as string[] }));
+const disk = vi.hoisted(() => ({ files: [] as string[], bodies: new Map<string, string>() }));
 const syncAsked = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/ipc", async (orig) => ({
   ...((await orig()) as Record<string, unknown>),
   writeNote: async (path: string) => void disk.files.push(path),
-  writeNoteIfMissing: async (path: string) => {
+  writeNoteIfMissing: async (path: string, body?: string) => {
     if (disk.files.includes(path)) return false;
     disk.files.push(path);
+    disk.bodies.set(path, body ?? "");
     return true;
   },
+  readNote: async (path: string) => {
+    if (!disk.files.includes(path)) throw new Error("missing");
+    return disk.bodies.get(path) ?? "";
+  },
+  deleteFile: async (path: string) => {
+    disk.files = disk.files.filter((p) => p !== path);
+    disk.bodies.delete(path);
+  },
+  deleteFolderIfEmpty: async () => true,
   listChildren: async () => disk.files.map((p) => ({ name: p, path: p, kind: "file" })),
   getRecentVaults: async () => [],
 }));
@@ -40,6 +50,7 @@ beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   localStorage.clear();
   disk.files = [];
+  disk.bodies = new Map();
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -183,7 +194,8 @@ it("a template is picked first, one at a time, then used", async () => {
   expect($(".st-count")?.textContent).toBe("Step 3 of 3");
   expect($(".st-field span")?.textContent).toContain(`personalize my Baalda vault in "/a"`);
   expect($(".st-field span")?.textContent).toContain(`"${VAULT_TEMPLATES[1].title}" template`);
-  expect(all("button").find((b) => b.textContent?.includes("Back"))).toBeUndefined();
+  // Back returns to the templates (see below).
+  expect(all("button").find((b) => b.textContent?.includes("Back"))).toBeDefined();
   expect(next()?.disabled).toBe(false);
   expect(next()?.textContent).toContain("Open my vault");
   expect(useStore.getState().openNoteByPath).not.toHaveBeenCalled();
@@ -617,4 +629,86 @@ it("every template's first steps name folders it has", () => {
       for (const [, name] of s.matchAll(/\{([^}]+)\}/g)) expect(names, `${t.id}: ${s}`).toContain(name);
     }
   }
+});
+
+// A tree from what is on disk, folders included (a template's folders).
+const diskTree = () => {
+  const dirs = new Set<string>();
+  for (const p of disk.files) if (p.includes("/")) dirs.add(p.split("/")[0]);
+  const kids = [
+    ...[...dirs].map((d) => ({ id: d, name: d, path: d, isDir: true, children: disk.files.filter((p) => p.startsWith(d + "/")).map((p) => ({ id: p, name: p, path: p, isDir: false })) })),
+    ...disk.files.filter((p) => !p.includes("/")).map((p) => ({ id: p, name: p, path: p, isDir: false })),
+  ];
+  return { ...empty, children: kids };
+};
+const toTemplateStep3 = async (i = 1) => {
+  set({ refreshTree: vi.fn(async () => set({ tree: diskTree() })) });
+  await openTemplates();
+  await click(all(".st-tpl")[i]);
+  await click($(".st-next"));
+  await settle();
+};
+// The pane sliding out is still in the page for a moment: the newest title.
+const title = () => all("#st-title").at(-1)?.textContent ?? "";
+const backBtn = () => all("button").find((b) => b.textContent?.trim().endsWith("Back"));
+
+it("the template's last step says it is optional and about personalizing, and Back returns to the templates without writing again", async () => {
+  await toTemplateStep3(1);
+  expect(title()).toContain(`Personalize your ${VAULT_TEMPLATES[1].title} template`);
+  expect(title()).toContain("Optional");
+  const written = [...disk.files];
+  await click(backBtn());
+  expect($(".st-count")?.textContent).toBe("Step 2 of 3");
+  expect(all(".st-tpl[aria-checked=true]")).toHaveLength(1);
+  // The same template again: on to its last step, nothing written twice.
+  await click($(".st-next"));
+  await settle();
+  expect($(".st-count")?.textContent).toBe("Step 3 of 3");
+  expect(disk.files).toEqual(written);
+});
+
+it("Back, then another template: the first one comes out and the new one goes in", async () => {
+  await toTemplateStep3(1);
+  await click(backBtn());
+  await click(all(".st-tpl")[2]);
+  await click($(".st-next"));
+  await settle();
+  expect(disk.files).toContain(`${VAULT_TEMPLATES[2].folders[0].name}/AGENTS.md`);
+  expect(disk.files.some((p) => p.startsWith(`${VAULT_TEMPLATES[1].folders[0].name}/`))).toBe(VAULT_TEMPLATES[2].folders.some((f) => f.name === VAULT_TEMPLATES[1].folders[0].name));
+  expect(title()).toContain(`Personalize your ${VAULT_TEMPLATES[2].title} template`);
+});
+
+it("once anything in the template was changed (an AI started on it), it is never swapped and nothing is removed", async () => {
+  await toTemplateStep3(1);
+  disk.bodies.set("Welcome.md", "Changed by my AI");
+  await click(backBtn());
+  await click(all(".st-tpl")[2]);
+  const before = [...disk.files];
+  await click($(".st-next"));
+  await settle();
+  expect(disk.files).toEqual(before);
+  expect($(".st-error")?.textContent).toMatch(/can't be swapped/);
+});
+
+it("a file added beside the template also keeps it", async () => {
+  await toTemplateStep3(1);
+  disk.files.push("From my AI.md");
+  await click(backBtn());
+  await click(all(".st-tpl")[2]);
+  await click($(".st-next"));
+  await settle();
+  expect(disk.files).toContain("From my AI.md");
+  expect(disk.files).toContain("Welcome.md");
+  expect($(".st-error")?.textContent).toMatch(/can't be swapped/);
+});
+
+it("Back, then starter notes instead: the template comes out first", async () => {
+  await toTemplateStep3(1);
+  await click(backBtn());
+  await click(backBtn());
+  expect($(".st-count")?.textContent).toBe("Step 1 of 2");
+  await click(all(".st-way")[2]);
+  await settle();
+  expect(disk.files.some((p) => p.startsWith(`${VAULT_TEMPLATES[1].folders[0].name}/`))).toBe(false);
+  expect(disk.files.length).toBeGreaterThan(0);
 });

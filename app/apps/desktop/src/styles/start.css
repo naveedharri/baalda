@@ -26,6 +26,7 @@ html[data-theme="dark"] .st-card { box-shadow: 0 0 0 1px rgba(255, 248, 236, 0.0
 .st-scroll { flex: 1; min-height: 0; overflow: hidden auto; align-items: start; }
 .st-pane { box-sizing: border-box; padding: 10px 36px 24px; min-height: 100%; display: flex; flex-direction: column; }
 .st-head h2 { margin: 0; font: 600 22px/28px "Radio Canada Big", var(--font-body); letter-spacing: -0.012em; color: var(--text-primary); }
+.st-head h2 .st-head-pill { margin-left: 10px; height: 22px; padding: 0 9px; font: 500 12px/22px var(--font-body); letter-spacing: 0; vertical-align: 3px; }
 .st-head p { margin: 3px 0 0; font-size: 14px; line-height: 20px; color: var(--text-secondary); }
 .st-opt-icon { flex: none; width: 46px; height: 46px; border-radius: 13px; display: grid; place-items: center; }
 .st-opt-icon svg { width: 25px; height: 25px; }
@@ -83,9 +84,10 @@ html[data-theme="dark"] .st-progress li.is-done .st-progress-dot { background: #
 /* The prompt sits inside the step that copies it. */
 .st-guide-help > .st-field { margin: 4px 0 10px; }
 .st-guide-head.is-static { cursor: default; }
-.st-tpl-steps > li.is-open { background: none; }
-.st-tpl-steps > li.is-now { background: rgba(124, 92, 255, 0.045); }
-html[data-theme="dark"] .st-tpl-steps > li.is-now { background: rgba(124, 92, 255, 0.09); }
+/* Both rows stay open; only the step to do now is tinted, as on the AI screen. */
+.st-progress.st-guide.st-tpl-steps > li.is-open { background: none; }
+.st-progress.st-guide.st-tpl-steps > li.is-now { background: rgba(124, 92, 255, 0.045); }
+html[data-theme="dark"] .st-progress.st-guide.st-tpl-steps > li.is-now { background: rgba(124, 92, 255, 0.09); }
 .st-tpl-steps .st-guide-help > .st-field { margin: 0; }
 .st-tpl-note { margin: 14px 2px 0; }
 .st-examples { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }

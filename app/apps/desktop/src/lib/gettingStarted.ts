@@ -114,6 +114,15 @@ export function startDone(vaultPath: string): boolean {
   }
 }
 
+/** The way chosen was taken back (a template swapped for another way). */
+export function clearStartDone(vaultPath: string): void {
+  try {
+    localStorage.removeItem(startDoneKey(vaultPath));
+  } catch {
+    /* blocked storage */
+  }
+}
+
 export function markStartDone(vaultPath: string): void {
   try {
     localStorage.setItem(startDoneKey(vaultPath), "1");

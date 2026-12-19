@@ -144,10 +144,13 @@ export function StepBar({ step, total }: { step: number; total: number }) {
   );
 }
 
-export function StepHead({ id, title, sub }: { id: string; title: string; sub?: ReactNode }) {
+export function StepHead({ id, title, sub, pill }: { id: string; title: string; sub?: ReactNode; pill?: string }) {
   return (
     <header className="st-head">
-      <h2 id={id}>{title}</h2>
+      <h2 id={id}>
+        {title}
+        {pill && <span className="ob-pill st-head-pill">{pill}</span>}
+      </h2>
       {sub && <p>{sub}</p>}
     </header>
   );
