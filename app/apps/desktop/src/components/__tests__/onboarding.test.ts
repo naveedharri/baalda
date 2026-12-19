@@ -649,7 +649,7 @@ const toTemplateStep3 = async (i = 1) => {
   await settle();
 };
 // The pane sliding out is still in the page for a moment: the newest title.
-const title = () => all("#st-title").at(-1)?.textContent ?? "";
+const title = () => all("#st-title").slice(-1)[0]?.textContent ?? "";
 const backBtn = () => all("button").find((b) => b.textContent?.trim().endsWith("Back"));
 
 it("the template's last step says it is optional and about personalizing, and Back returns to the templates without writing again", async () => {
