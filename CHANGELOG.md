@@ -15,13 +15,11 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   is almost full or full, and a note that stays on this computer because the vault is full says so at its top,
   with a way to upgrade. Notes already in the vault keep syncing. A vault that was in use before the limit came
   in keeps all its notes and gets extra room on top.
-- **A better start for new vaults.** Your first vault asks how you want to start: with your AI (copy one prompt and
+- **A better start for new vaults.** Each new vault asks how you want to start: with your AI (copy one prompt and
   it builds the vault around your work), from one of 8 templates, or with starter notes. An empty vault offers the
-  same three. Someone who already has a vault still gets the starter notes straight away.
+  same three.
 - **Getting started.** A small list, opened from the top bar, for a first note, sync, connecting an AI and inviting
-  someone. Each step ticks itself when you do it, and you can hide the list for good.
-- **New accounts get two optional questions**: how you heard about Baalda and who it is for. The answers stay on your
-  computer.
+  someone. Each step ticks itself when you do it, and you can fold the list or hide it for good.
 - **Comments (#391).** Leave a comment in a note with Cmd/Ctrl+Shift+M or /Comment: it is written as
   `%%Your name: text%%` and shows as a small bubble with your name. Reply by adding one right after it. AI tools
   read and answer comments the same way, by editing the note. Public pages leave comments out.

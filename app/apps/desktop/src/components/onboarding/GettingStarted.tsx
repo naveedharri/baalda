@@ -397,7 +397,7 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
                           {d || st.id === shownId ? (
                             <b>{st.title}</b>
                           ) : (
-                            <button type="button" className="gsp-title" aria-expanded={false} onClick={() => setOpenId(st.id)}>
+                            <button type="button" className="gsp-step-title" aria-expanded={false} onClick={() => setOpenId(st.id)}>
                               {st.title}
                             </button>
                           )}

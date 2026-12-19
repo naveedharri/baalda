@@ -137,7 +137,7 @@ it("Turn on sync while signed out asks for this folder, or it would never run", 
   await render(GettingStarted);
   // Only the next step shows its button: open Turn on sync by its title.
   expect(all(".gsp-go").map((b) => b.textContent)).toEqual(["Write a note"]);
-  await click(all(".gsp-title").find((b) => b.textContent === "Turn on sync"));
+  await click(all(".gsp-step-title").find((b) => b.textContent === "Turn on sync"));
   expect(all(".gsp-text")).toHaveLength(1);
   await click(all(".gsp-go").find((b) => b.textContent === "Sign in to sync"));
   expect(syncAsked).toHaveBeenCalledWith(true, "/a");
@@ -149,7 +149,7 @@ it("while sync turns on, the Turn on sync step says so and can't be pressed agai
   set({ authStatus: "signed-in" });
   await render(GettingStarted);
   const btn = () => all(".gsp-go").find((b) => /Turn on sync|Turning on/.test(b.textContent ?? "")) as HTMLButtonElement | undefined;
-  await click(all(".gsp-title").find((b) => b.textContent === "Turn on sync"));
+  await click(all(".gsp-step-title").find((b) => b.textContent === "Turn on sync"));
   expect(btn()?.textContent).toBe("Turn on sync");
   await change({ turningOnSync: true });
   expect(btn()?.textContent).toContain("Turning on…");

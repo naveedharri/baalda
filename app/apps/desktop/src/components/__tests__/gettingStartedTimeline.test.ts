@@ -31,7 +31,10 @@ describe("Getting started timeline", () => {
   it("only one step shows its words and button; the others show their title, which opens them", () => {
     expect(tsx).toMatch(/!d && st\.id === shownId && <span className="gsp-text">/);
     expect(tsx).toMatch(/!d && st\.id === shownId && \(\s*<button/);
-    expect(tsx).toMatch(/className="gsp-title"[^>]*onClick=\{\(\) => setOpenId\(st\.id\)\}/);
+    expect(tsx).toMatch(/className="gsp-step-title"[^>]*onClick=\{\(\) => setOpenId\(st\.id\)\}/);
+    // Its own class: `gsp-title` is the heading's, and their styles must not mix.
+    expect(tsx.match(/className="gsp-title"/g)).toHaveLength(1);
+    expect(css).not.toMatch(/\.gsp-title[^{]*\{[^}]*cursor/);
     // A step opened and then done hands the place back to the next one to do.
     expect(tsx).toMatch(/const shownId = openId !== null && steps\.some\(\(s\) => s\.id === openId\) && !isDone\(openId\) \? openId : nextId;/);
   });
