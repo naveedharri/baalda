@@ -11,6 +11,8 @@ import { VaultFullCard } from "./components/VaultFullCard";
 import { AsyncButton } from "./components/AsyncButton";
 import { Banner } from "./components/Banner";
 import { Avatar } from "./components/Avatar";
+import { useOnline, useSyncedFolder } from "./lib/syncedFolder";
+import { requestGuidesSettingAfterAuth, takeGuidesSettingAfterAuth } from "./lib/gettingStarted";
 import { forgetLayouts, prewarmGraphLayout } from "./lib/graph/prelayout";
 import { loadSettings as loadGraphSettings } from "./lib/graph/graphSettings";
 import { ReconcileBanner } from "./components/ReconcileBanner";
@@ -946,7 +948,6 @@ function SyncIndicator({
   // has something to report and stays put afterwards ("Synced ✓" — per-note
   // failures are the Health page's), so a fresh hydration is never invisible.
   const status = useStore((s) => s.syncStatus);
-  const syncEnabled = useStore((s) => s.syncEnabled);
   const lastSyncedAt = useStore((s) => s.lastSyncedAt);
   const pending = useStore((s) => s.syncPending);
   const progress = useStore((s) => s.syncProgress);
@@ -954,6 +955,10 @@ function SyncIndicator({
   const rootMissing = useStore((s) => s.structureNotice.rootMissing);
   const syncPause = useStore((s) => s.syncPause);
   const keyLocked = useVaultKeyBlocked();
+  // A synced vault's folder stays a synced vault's while its sync starts again
+  // (`useSyncedFolder`): never "Local only" between two retries.
+  const syncedFolder = useSyncedFolder();
+  const online = useOnline();
   // The folder is gone (#228) or the shrink brake holds our writes (#252):
   // SyncBadge renders both itself (`syncBadgeHold`), and they outrank the
   // attachment notice and the idle-vault hide below.
@@ -968,16 +973,22 @@ function SyncIndicator({
       .some((f) => f.kind === "note" && f.path.toLowerCase() === key);
   });
   const held =
-    syncBadgeHold({ rootMissing, enabled: syncEnabled, pause: syncPause, keyLocked, now: Date.now() }) != null;
+    syncBadgeHold({ rootMissing, enabled: syncedFolder, pause: syncPause, keyLocked, now: Date.now() }) != null;
   if (!held && (attachmentLocalOnly || (noteOpen && openNoteLocalOnly))) {
     return <SyncBadge status="offline" enabled={false} noteOpen />;
+  }
+  // No network at all: one steady word. Inside, sync keeps trying (a socket
+  // that hasn't noticed yet, a start retrying), and showing each attempt made
+  // the pill jump between states every few seconds.
+  if (!held && syncedFolder && !online) {
+    return <SyncBadge status="offline" enabled noteOpen={noteOpen} vaultStatus="offline" />;
   }
   // "idle" is the reporter's pre-start value — nothing to report yet.
   if (!held && !noteOpen && (progress == null || progress.phase === "idle")) return null;
   return (
     <SyncBadge
       status={status}
-      enabled={syncEnabled}
+      enabled={syncedFolder}
       lastSyncedAt={lastSyncedAt}
       pending={pending}
       progress={progress}
@@ -1024,8 +1035,13 @@ function PromptedAuthDialog() {
         // An invitee usually has no account yet — the link is often the first
         // time they hear of us — so the invite card opens on sign-up.
         initialMode={authPrompt === "invite" ? "sign-up" : "sign-in"}
-        onSignedIn={() => useStore.getState().setAuthPrompt(null)}
+        onSignedIn={() => {
+          useStore.getState().setAuthPrompt(null);
+          // Signed in from the start pop-up's "Turn this off?": on to the switch.
+          if (takeGuidesSettingAfterAuth()) useStore.getState().requestAccountSettings("appearance");
+        }}
         onClose={() => {
+          requestGuidesSettingAfterAuth(false);
           clearPendingNoteLink();
           requestOpenVault(null);
           requestTurnOnSyncAfterAuth(false);

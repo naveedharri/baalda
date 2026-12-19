@@ -6285,10 +6285,11 @@ function preparedStartFor(path: string): boolean | null {
  */
 export async function offerStartChoice(): Promise<boolean> {
   const epoch = useStore.getState().vault?.epoch;
-  // Help switched off: the vault starts empty (true = nothing to seed).
+  // Help switched off: nothing to go through, so the vault starts with the
+  // starter notes (false = seed them now), never empty.
   if (startGuidesOff()) {
     startDecision = null;
-    return true;
+    return false;
   }
   // Decided as the vault opened (and shown with it, when offered).
   if (startDecision && epoch !== undefined && startDecision.epoch === epoch) {

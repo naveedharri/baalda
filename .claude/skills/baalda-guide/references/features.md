@@ -37,8 +37,9 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   the empty vault, unless a prompt naming it was already copied to an AI: then the folder stays).
   Closing a template's last step opens the vault, like "Open my vault". "Hide for good" hides the list in that vault only; the X only folds it away
   into the top bar. Don't want any of this? Account Settings → Appearance → "Help when making a vault"
-  turns it off on that computer: new vaults then start empty, with no start question and no list.
-  The start question's first screen has a "Turn this off" link (bottom right) that goes straight there.
+  turns it off on that computer: new vaults then start with the starter notes, with no start question and no list.
+  The start question's first screen has a small "Turn this off?" link (top right) that goes straight
+  there; signed out, it asks them to sign in first. The setting belongs to the computer, not the account.
 - Default location for new vaults: `~/Documents/Baalda Vaults/<vault name>` (under Documents so it
   shows in the Finder/Explorer sidebar). Change the root in settings; existing vaults stay put.
   A `current` shortcut inside that root always points at the vault you have open, handy for

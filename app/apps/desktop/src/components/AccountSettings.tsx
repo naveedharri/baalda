@@ -670,7 +670,7 @@ function AppearanceTab() {
     </label>
     <label className="menu-row toggle-row">
       <span className="menu-row-label">Help when making a vault
-        <span className="field-hint">Asks how you want to start and shows the Getting started list. Turn it off and new vaults start empty, with nothing to go through. You can turn it back on any time.</span>
+        <span className="field-hint">Asks how you want to start and shows the Getting started list. Turn it off and new vaults start with a few starter notes, with nothing to go through. You can turn it back on any time.</span>
       </span>
       <Switch checked={!guidesOff} ariaLabel="Help when making a vault"
         onChange={(show) => setStartGuidesOff(!show)} />

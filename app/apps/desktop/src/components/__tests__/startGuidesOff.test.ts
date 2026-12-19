@@ -1,9 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment jsdom
 // Account Settings → Appearance → "Help when making a vault": off, a new vault
-// starts empty with no start pop-up, no start cards and no Getting started list.
+// starts with the starter notes, no start pop-up, no start cards and no
+// Getting started list.
 import { beforeEach, describe, expect, it, vi } from "vitest";
-vi.mock("../../lib/ipc", async (orig) => ({ ...((await orig()) as Record<string, unknown>), getRecentVaults: async () => [] }));
+const written = vi.hoisted(() => [] as string[]);
+vi.mock("../../lib/ipc", async (orig) => ({
+  ...((await orig()) as Record<string, unknown>),
+  getRecentVaults: async () => [],
+  writeNoteIfMissing: async (path: string) => {
+    written.push(path);
+  },
+}));
+import { seedWelcomeContent, WELCOME_NOTE_PATH } from "../../lib/vault/seed";
 import { setStartGuidesOff, startGuidesOff, writeGettingStarted, markMadeHere } from "../../lib/gettingStarted";
 import { offerStartChoice, prepareStartChoice, useStore } from "../../store";
 import { offerNewVaultList, startGettingStarted } from "../onboarding/GettingStarted";
@@ -24,12 +33,22 @@ describe("start help switched off", () => {
     expect(startGuidesOff()).toBe(false);
   });
 
-  it("a new vault gets no pop-up and no starter notes", async () => {
+  it("a new vault gets no pop-up and starts with the starter notes", async () => {
     setStartGuidesOff(true);
     await prepareStartChoice("/", "v");
-    // true = handled: seedWelcomeContent writes nothing.
-    expect(await offerStartChoice()).toBe(true);
+    // false = not taken over: seedWelcomeContent writes the starter notes.
+    expect(await offerStartChoice()).toBe(false);
     expect(useStore.getState().startChoice).toBe(false);
+    written.length = 0;
+    expect(await seedWelcomeContent()).toBe(WELCOME_NOTE_PATH);
+    expect(written).toContain(WELCOME_NOTE_PATH);
+    expect(useStore.getState().startChoice).toBe(false);
+  });
+
+  it("on, the new vault is left to the pop-up: no starter notes written", async () => {
+    written.length = 0;
+    expect(await seedWelcomeContent()).toBeNull();
+    expect(written).toEqual([]);
   });
 
   it("on, a new vault still asks", async () => {

@@ -1769,7 +1769,11 @@ html:not(.rd-off) .account-popover .menu-hint { display: inline !important; marg
 .rd-status-quick:hover { background: var(--accent-soft); color: var(--accent-hover); }
 /* Synced badge: same breathing room on the left as above and below. */
 html:not(.rd-off) .header-actions { padding-left: 8px !important; }
-html:not(.rd-off) .header-actions .sync-badge { padding-left: 11px; padding-right: 12px; gap: 6px; }
+/* As big as the Get started pill beside it: same height and text size. */
+html:not(.rd-off) .header-actions .sync-badge { box-sizing: border-box; height: 28px; padding: 0 12px 0 10px; gap: 7px; font-size: var(--fs-sm); }
+@container dashboard-header (max-width:600px) {
+  html:not(.rd-off) .header-actions .sync-badge { width: 26px; height: 26px; padding: 0; gap: 0; }
+}
 .rd-status-field.is-set .rd-status-field-main { color: var(--text-primary); }
 .rd-status-field.is-set .rd-status-set-icon { color: var(--accent); }
 .rd-status-set-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

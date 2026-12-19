@@ -69,7 +69,7 @@ export function updateGettingStarted(
 const GUIDES_OFF = "baalda.startGuides.off";
 
 /** Account Settings → Appearance → "Help when making a vault" switched off, on
- *  this computer: a new vault starts empty with no "How do you want to start?"
+ *  this computer: a new vault starts with the starter notes, no "How do you want to start?"
  *  pop-up, no start cards and no Getting started list in any vault. */
 export function startGuidesOff(): boolean {
   try {
@@ -87,6 +87,19 @@ export function setStartGuidesOff(off: boolean): void {
     /* blocked storage: the switch won't stick */
   }
   window.dispatchEvent(new Event(GETTING_STARTED_CHANGED));
+}
+
+/** "Turn this off?" clicked while signed out: the switch is in Account
+ *  Settings, which needs an account, so sign-in opens first and this takes
+ *  them on to it once they are in (cleared when the sign-in card is closed). */
+let guidesSettingAfterAuth = false;
+export function requestGuidesSettingAfterAuth(on: boolean): void {
+  guidesSettingAfterAuth = on;
+}
+export function takeGuidesSettingAfterAuth(): boolean {
+  const was = guidesSettingAfterAuth;
+  guidesSettingAfterAuth = false;
+  return was;
 }
 
 const EXISTING_OFF = "baalda.gettingStarted.existingOff";

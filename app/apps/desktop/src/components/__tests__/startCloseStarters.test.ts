@@ -24,9 +24,18 @@ describe("closing the start pop-up", () => {
     expect(leave).not.toMatch(/rememberOnboardingSeen/);
   });
   it("the first screen links to the switch that turns the pop-up off, closing the pop-up first", () => {
-    expect(src).toContain('aside={screen === "choose" ? { label: "Turn this off"');
+    expect(src).toContain('aside={screen === "choose" ? { label: "Turn this off?"');
     const fn = src.slice(src.indexOf("function openGuidesSetting"), src.indexOf("// Opened from an empty vault, its first screen"));
     expect(fn.indexOf("onDone();")).toBeGreaterThan(-1);
     expect(fn.indexOf("onDone();")).toBeLessThan(fn.indexOf('requestAccountSettings("appearance")'));
+  });
+  it("signed out, the link opens sign-in and then the switch", () => {
+    const fn = src.slice(src.indexOf("function openGuidesSetting"), src.indexOf("// Opened from an empty vault, its first screen"));
+    expect(fn).toContain('if (st.session) return st.requestAccountSettings("appearance");');
+    expect(fn).toContain("requestGuidesSettingAfterAuth(true);");
+    expect(fn).toContain('st.setAuthPrompt("sign-in");');
+    const app = readFileSync(join(__dirname, "..", "..", "App.tsx"), "utf8");
+    expect(app).toContain('if (takeGuidesSettingAfterAuth()) useStore.getState().requestAccountSettings("appearance");');
+    expect(app).toContain("requestGuidesSettingAfterAuth(false);");
   });
 });

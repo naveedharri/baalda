@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { useSyncedFolder } from "../lib/syncedFolder";
 import * as ipc from "../lib/ipc";
 import { requestTurnOnSyncAfterAuth, useStore } from "../store";
 import { authManager } from "../lib/auth/authManager";
@@ -135,6 +136,8 @@ export function AccountMenu() {
   const userInvitations = useStore((s) => s.userInvitations);
   const syncStatus = useStore((s) => s.syncStatus);
   const syncEnabled = useStore((s) => s.syncEnabled);
+  // A synced vault between two sync retries is offline, never "Local only".
+  const syncedFolder = useSyncedFolder();
   const activityStatus = useStore((s) => s.activityStatus);
   const vault = useStore((s) => s.vault);
   // "Open Vault Settings on this page", asked for from anywhere in the app (the
@@ -461,7 +464,7 @@ export function AccountMenu() {
             ? "Idle"
             : presence === "blocked"
               ? "No access"
-              : syncEnabled
+              : syncedFolder
                 ? "Offline"
                 : "Local only";
 

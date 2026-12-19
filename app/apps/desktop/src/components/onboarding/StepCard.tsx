@@ -54,7 +54,7 @@ export function StepCard({
   over?: ReactNode;
   /** On screen from its first frame (it opens together with what it covers). */
   instant?: boolean;
-  /** A quiet link at the footer's right, where a step has no Next button. */
+  /** A quiet link at the top right, beside the step count. */
   aside?: { label: string; title?: string; run: () => void } | null;
 }) {
   const reduce = useReducedMotion();
@@ -90,9 +90,14 @@ export function StepCard({
         animate={{ opacity: 1, y: 0, scale: 1, transition: { duration: 0.3, ease: [0.22, 1, 0.36, 1] } }}
         exit={reduce ? undefined : { opacity: 0, y: 8, scale: 0.98, transition: { duration: 0.16 } }}
       >
-        <div className="st-bar">
+        <div className={`st-bar${onClose ? "" : " no-close"}`}>
           <span className="st-count">{step && total ? `Step ${step} of ${total}` : label}</span>
           {step && total && <StepBar step={step} total={total} />}
+          {aside && (
+            <button type="button" className="st-aside" title={aside.title} onClick={aside.run} disabled={busy}>
+              {aside.label}
+            </button>
+          )}
         </div>
         {onClose && (
           <button type="button" className="ad-close" aria-label={closeLabel ?? "Close"} title="Close" onClick={onClose} disabled={busy}>
@@ -121,11 +126,6 @@ export function StepCard({
             <button type="button" className="st-back" onClick={back.run} disabled={busy}>
               {back.arrow !== false && <ArrowLeft size={15} />}
               {back.label}
-            </button>
-          )}
-          {aside && !next && (
-            <button type="button" className="st-aside" title={aside.title} onClick={aside.run} disabled={busy}>
-              {aside.label}
             </button>
           )}
           {next && (

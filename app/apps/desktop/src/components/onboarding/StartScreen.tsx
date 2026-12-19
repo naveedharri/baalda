@@ -10,7 +10,7 @@ import { vaultIsEmpty, writeStarterNotes } from "../../lib/vault/seed";
 import { useAiSetupUrl } from "../../lib/aiSetupUrl";
 import { personalizePrompt, removeTemplate, setupPrompt, VAULT_TEMPLATES, writeTemplate, type VaultTemplate } from "../../lib/vault/templates";
 import { startGettingStarted } from "./GettingStarted";
-import { clearStartDone, markStartDone } from "../../lib/gettingStarted";
+import { clearStartDone, markStartDone, requestGuidesSettingAfterAuth } from "../../lib/gettingStarted";
 import { StepCard, StepHead } from "./StepCard";
 import { ArrowRight, BrainCircuitIcon, CheckMark, CopyIcon, ScratchIcon, TEMPLATE_ICONS, TemplateIcon } from "./icons";
 import claudeLogo from "../../assets/agents/claude-color.svg";
@@ -314,10 +314,15 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
   // "Turn this off": straight to its switch (Account Settings → Appearance →
   // Help when making a vault). The pop-up goes first, since it sits over every
   // settings window; the empty vault keeps its start cards if they leave it on.
+  // Signed out there is no Account Settings: sign-in opens first, then it
+  // takes them on to the switch (decided 2026-12-19).
   function openGuidesSetting() {
     if (busy) return;
     onDone();
-    useStore.getState().requestAccountSettings("appearance");
+    const st = useStore.getState();
+    if (st.session) return st.requestAccountSettings("appearance");
+    requestGuidesSettingAfterAuth(true);
+    st.setAuthPrompt("sign-in");
   }
   // Opened from an empty vault, its first screen has nothing behind it.
   const canBack = !(fromEmpty && screen === first);
@@ -366,7 +371,7 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
           : null
       }
       next={nextFor[screen]}
-      aside={screen === "choose" ? { label: "Turn this off", title: "Stop asking this when you make a vault", run: openGuidesSetting } : null}
+      aside={screen === "choose" ? { label: "Turn this off?", title: "Stop asking this when you make a vault", run: openGuidesSetting } : null}
       onClose={closable ? dismiss : undefined}
       closeLabel={fromEmpty ? "Close" : "Close and open my vault"}
       onEscape={closable ? dismiss : undefined}
