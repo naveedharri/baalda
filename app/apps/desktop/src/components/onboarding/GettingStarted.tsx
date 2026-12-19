@@ -212,14 +212,15 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
   const [firstTitles] = useState(titles);
   const noteCount = titles === firstTitles ? null : titles.length;
 
-  // An AI is connected once the account has an MCP token (made in Vault
-  // settings, MCP, which also says so at once) or an AI app signed in to this
-  // vault itself (a connector), seen when the window comes back to the front.
+  // An AI is connected once this vault (synced) has an MCP token (made in Vault
+  // settings, MCP, which also says so at once) or an AI app signed in to it
+  // itself (a connector), seen when the window comes back to the front.
   // An invite counts once it is sent.
   const [aiConnected, setAiConnected] = useState(false);
   const [invited, setInvited] = useState(false);
   useEffect(() => {
-    const onAi = () => setAiConnected(true);
+    // A token made for this vault: only one that syncs is the server's vault.
+    const onAi = () => { if (useStore.getState().syncEnabled) setAiConnected(true); };
     const onInvite = () => setInvited(true);
     window.addEventListener(AI_CONNECT, onAi);
     window.addEventListener(INVITED, onInvite);
@@ -228,7 +229,10 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
       window.removeEventListener(INVITED, onInvite);
     };
   }, []);
-  const watchAi = signedIn && saved?.open === true && saved.done.ai !== true;
+  // The server answers for the vault it has open for this person, which is this
+  // vault only while it syncs: in a vault on this computer only, a token or a
+  // connector belongs to another vault of theirs and says nothing here.
+  const watchAi = signedIn && syncEnabled && saved?.open === true && saved.done.ai !== true;
   useEffect(() => {
     if (!watchAi) return;
     let live = true;

@@ -50,7 +50,7 @@ vi.mock("../../store", async (orig) => ({
 }));
 
 import { EXISTING_OFFER_DELAY_MS, GettingStarted, NEW_VAULT_LIST_DELAY_MS, offerExistingVaultList, offerNewVaultList, startGettingStarted } from "../onboarding/GettingStarted";
-import { existingListsOff, listsOff, markMadeHere, readGettingStarted, updateGettingStarted } from "../../lib/gettingStarted";
+import { AI_CONNECT, existingListsOff, listsOff, markMadeHere, readGettingStarted, updateGettingStarted } from "../../lib/gettingStarted";
 import { createVaultWithStart, ONBOARDING_SEEN_KEY, useStore } from "../../store";
 
 const real = useStore.getState();
@@ -322,4 +322,18 @@ it("an older server that names no connectors ticks only on a token", async () =>
   env.mcp = { tokens: [{ id: "t1" }] } as never;
   await act(async () => { window.dispatchEvent(new Event("focus")); await new Promise((r) => setTimeout(r, 20)); });
   expect(list("/team2")?.done.ai).toBe(true);
+});
+
+it("in a vault on this computer only, another vault's token or connector never ticks Connect your AI", async () => {
+  set({ vault: vault("/local"), authStatus: "signed-in", openFolderIsSynced: false, syncEnabled: false });
+  env.mcp = { tokens: [{ id: "t-other" }], connectors: [{ name: "Claude", connectedAt: "2026-12-19T10:00:00.000Z" }] };
+  startGettingStarted();
+  await act(async () => root.render(createElement(GettingStarted)));
+  await act(async () => { window.dispatchEvent(new Event("focus")); await new Promise((r) => setTimeout(r, 20)); });
+  // A token made from settings while this local vault is open is another vault's too.
+  await act(async () => { window.dispatchEvent(new Event(AI_CONNECT)); await new Promise((r) => setTimeout(r, 20)); });
+  expect(list("/local")?.done.ai).toBeUndefined();
+  // Once it syncs, the server's answer is about this vault.
+  await act(async () => { set({ syncEnabled: true, openFolderIsSynced: true }); await new Promise((r) => setTimeout(r, 20)); });
+  expect(list("/local")?.done.ai).toBe(true);
 });
