@@ -348,6 +348,11 @@ export function AuthDialog({
   }, []);
   /** The address field selects its text once per visit to the server step, not on every redraw. */
   const urlSelected = useRef(false);
+  // Reset when the step is left, not when the ref lets go of the field: an inline
+  // ref callback is handed null and the field again on every redraw.
+  useEffect(() => {
+    if (step !== "choose-server") urlSelected.current = false;
+  }, [step]);
 
   const chooseManaged = async () => {
     checkGen.current++;
@@ -692,11 +697,7 @@ export function AuthDialog({
               <input
                 autoFocus
                 ref={(el) => {
-                  if (!el) {
-                    urlSelected.current = false;
-                    return;
-                  }
-                  if (!urlSelected.current && !onManaged && urlDraft === host) {
+                  if (el && !urlSelected.current && !onManaged && urlDraft === host) {
                     urlSelected.current = true;
                     el.select();
                   }

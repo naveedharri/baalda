@@ -94,3 +94,24 @@ it("Join with a code still offers the way to a team's own server", async () => {
   await render({ kind: "join" });
   expect(button("Change") ?? button("Use a self-hosted server")).toBeDefined();
 });
+
+it("the address is selected once when the server step opens, not again on every redraw", async () => {
+  const select = vi.spyOn(HTMLInputElement.prototype, "select");
+  try {
+    await render();
+    await act(async () => button("Change")!.click());
+    expect(select).toHaveBeenCalledTimes(1);
+    // A failed check redraws the step with its message, the address unchanged.
+    await act(async () => document.body.querySelector<HTMLInputElement>('input[aria-label="Server address"]')!.form!.requestSubmit());
+    await act(async () => health.next!.reject(new Error("offline")));
+    patch({ authError: null, invitePrompt: null });
+    await act(async () => patch({ pendingServerLink: null }));
+    expect(select).toHaveBeenCalledTimes(1);
+    // Back, then Change again: a new visit selects it again.
+    await act(async () => document.body.querySelector<HTMLButtonElement>('button[aria-label="Back to sign in"]')!.click());
+    await act(async () => button("Change")!.click());
+    expect(select).toHaveBeenCalledTimes(2);
+  } finally {
+    select.mockRestore();
+  }
+});
