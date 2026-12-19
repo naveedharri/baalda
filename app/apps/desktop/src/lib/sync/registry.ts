@@ -7762,8 +7762,9 @@ export class VaultRegistry {
       return null;
     }
     // The vault is full: a note made now waits with the others, unasked; the
-    // pass sends it once there is room.
-    if (this.noteLimitFull && !this.noteLimitFull.probing) {
+    // pass sends it once there is room. Only the pass's own check asks, so a
+    // check still out (or one whose answer never came) lets nothing else through.
+    if (this.noteLimitFull) {
       this.holdForNoteLimit({ kind: "note", path: relPath, docId: docId ?? null, reason: NOTE_LIMIT_HELD_REASON, code: "note_limit_reached" });
       return null;
     }

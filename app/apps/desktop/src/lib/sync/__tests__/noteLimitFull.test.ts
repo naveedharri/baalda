@@ -195,6 +195,19 @@ describe("VaultRegistry — a vault full for new notes", () => {
     expect(reg.noteLimitRefusalCount()).toBe(21);
   });
 
+  it("while the pass's one check is still out (or its answer never came), a note made in the app still waits", async () => {
+    const { reg, api, sent } = await setup(names(30), 10);
+    // The check went out and nothing came back yet.
+    (reg as unknown as { noteLimitFull: { probing: boolean } }).noteLimitFull.probing = true;
+    const before = sent.length;
+    api.createNote.mockClear();
+    expect(await reg.registerNote("Made now.md", "Made now", "doc-made-now")).toBeNull();
+    expect(await reg.registerNote("Made too.md", "Made too", "doc-made-too")).toBeNull();
+    expect(api.createNote).not.toHaveBeenCalled();
+    expect(sent.length).toBe(before);
+    expect(reg.isNoteLimitFull()).toBe(true);
+  });
+
   it("round after round: exactly one note asks each time the wait is due, re-opening a held note changes nothing", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const { sent, reg, api } = await setup(names(300), 10);
