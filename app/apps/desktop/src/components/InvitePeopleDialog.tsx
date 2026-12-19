@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { INVITED } from "../lib/gettingStarted";
+import { announceInvited } from "../lib/gettingStarted";
 import { useEffect, useState } from "react";
 import type { AccessGroup, InviteManyResult, TeamAccessMode, TeamAccessPosture } from "../lib/api";
 import { GROUP_OPTION, groupOptionId, isGroupOption } from "../lib/groups";
@@ -342,7 +342,7 @@ export function InvitePeopleDialog({ orgId, vaultName = "this vault", newMembers
       setChips(out.filter((r) => r.error).map((r) => r.email));
       onInvited(out, { role, access: sentAccess, ...(groupIds.length ? { groupIds } : {}) });
       // Getting started ticks "Invite a teammate" once one invite went out.
-      if (out.some((r) => !r.error)) window.dispatchEvent(new Event(INVITED));
+      if (out.some((r) => !r.error)) announceInvited(orgId);
       void useStore.getState().refreshVault();
     } catch (e) {
       const kind = classifyLimitError(e);

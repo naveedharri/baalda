@@ -24,8 +24,16 @@ const key = (vaultPath: string) => `baalda.gettingStarted:${vaultPath}`;
 
 /** Fired when the saved list of any vault changes. */
 export const GETTING_STARTED_CHANGED = "baalda:getting-started";
-/** Fired by the store when an invite is sent. */
+/** Fired when an invite is sent (see {@link announceInvited}). */
 export const INVITED = "baalda:invited";
+
+/** An invite went out for this vault (org). Only the list of the folder bound to
+ *  that vault ticks "Invite a teammate": an invite can go to another vault (an
+ *  expired one resent from Activity, or the last synced vault while a folder on
+ *  this computer only is open). */
+export function announceInvited(organizationId: string | null | undefined): void {
+  window.dispatchEvent(new CustomEvent(INVITED, { detail: { organizationId: organizationId ?? null } }));
+}
 /** Fired when an AI app is connected (an MCP token is made, Vault Settings →
  *  MCP): the one trace of an AI app the app can see. */
 export const AI_CONNECT = "baalda:ai-connect";

@@ -34,7 +34,7 @@ vi.mock("../../store", async (orig) => ({ ...((await orig()) as Record<string, u
 import { ASK_START_AGAIN_MS, EditorEmpty } from "../EditorPlaceholders";
 import { GettingStarted, startGettingStarted } from "../onboarding/GettingStarted";
 import { EXAMPLE_PROMPTS, openStart, StartScreen } from "../onboarding/StartScreen";
-import { forgetGettingStarted, markMadeHere, markStartDone, readGettingStarted, setStartGuidesOff, startDone, updateGettingStarted } from "../../lib/gettingStarted";
+import { announceInvited, forgetGettingStarted, markMadeHere, markStartDone, readGettingStarted, setStartGuidesOff, startDone, updateGettingStarted } from "../../lib/gettingStarted";
 import { VAULT_TEMPLATES } from "../../lib/vault/templates";
 import { createVaultWithStart, useStore } from "../../store";
 
@@ -829,4 +829,32 @@ it("a template prompt handed out keeps the folder after switching to the AI way 
   await click(backBtn());
   await settle();
   expect(deleteLocalVault).not.toHaveBeenCalled();
+});
+
+it("a vault made where an earlier one was deleted outside the app starts fresh: its own list, and asks again if no way was picked", async () => {
+  // What the old folder left on this computer: a finished, hidden list and a way picked.
+  localStorage.setItem("baalda.gettingStarted:/again", JSON.stringify({ open: false, baseNotes: 3, ai: false, done: { write: true, sync: true } }));
+  markStartDone("/again");
+  const ipcMod = await import("../../lib/ipc");
+  const spy = vi.spyOn(ipcMod, "createVault").mockResolvedValue(vault("/again") as never);
+  try {
+    await createVaultWithStart("/root", "again");
+  } finally {
+    spy.mockRestore();
+  }
+  expect(readGettingStarted("/again")).toBeNull();
+  expect(startDone("/again")).toBe(false);
+});
+
+it("an invite ticks the list only in the folder of the vault it went to", async () => {
+  localStorage.setItem("context.orgVaults", JSON.stringify({ o1: "/a" }));
+  startGettingStarted();
+  await render(GettingStarted);
+  // Another vault's invite (an expired one resent from Activity).
+  await act(async () => announceInvited("o2"));
+  expect(done("/a")?.invite).toBeUndefined();
+  await act(async () => announceInvited(null));
+  expect(done("/a")?.invite).toBeUndefined();
+  await act(async () => announceInvited("o1"));
+  expect(done("/a")?.invite).toBe(true);
 });

@@ -121,7 +121,7 @@ import type { PropertiesMode } from "./lib/editor/frontmatter";
 import { renameInFolderSorts, type FolderSorts, type TreeSort } from "./lib/tree/sort";
 import type { AccountSettingsTab, SettingsTab } from "./lib/settingsTabs";
 import type { BackendStatus } from "./lib/serverFeatures";
-import { forgetGettingStarted, INVITED, markMadeHere, startGuidesOff } from "./lib/gettingStarted";
+import { announceInvited, forgetGettingStarted, markMadeHere, startGuidesOff } from "./lib/gettingStarted";
 import { isNewAccount } from "./lib/signupQuestions";
 import { seedWelcomeContent, setStartChoiceHandler, vaultIsEmpty, WELCOME_NOTE_PATH } from "./lib/vault/seed";
 import { planLanding } from "./lib/vault/landing";
@@ -4806,8 +4806,8 @@ export const useStore = create<AppStore>((set, get) => ({
       }
     }
     await get().refreshVault();
-    // Getting started ticks "Invite a teammate" on this.
-    window.dispatchEvent(new Event(INVITED));
+    // Getting started ticks "Invite a teammate" on this, in that vault's folder.
+    announceInvited(orgId);
     // Returned, not just refreshed into `pendingInvitations`: the caller needs
     // THIS invitation's id to build its link, and the roster list is keyed by
     // email with no promise about which row is the one just created.
@@ -6241,6 +6241,10 @@ export async function createVaultWithStart(parent: string, name: string): Promis
   await prepareStartChoice(parent, name);
   try {
     const made = await ipc.createVault(parent, name);
+    // Always a folder that didn't exist: anything saved here under its path is
+    // from an earlier vault there, deleted outside the app (a finished or hidden
+    // list, a way already picked), and would leave this one without its list.
+    forgetGettingStarted(made.path);
     // New, whatever it holds once seeded: never offered the list for vaults
     // used before it existed.
     markMadeHere(made.path);

@@ -12,8 +12,8 @@ const src = (p: string) => readFileSync(join(__dirname, "..", p), "utf8");
 describe("Getting started hears its steps", () => {
   it("the invite dialog says an invite went out", () => {
     const s = src("InvitePeopleDialog.tsx");
-    expect(s).toMatch(/import \{ INVITED \} from "..\/lib\/gettingStarted"/);
-    expect(s).toMatch(/if \(out\.some\(\(r\) => !r\.error\)\) window\.dispatchEvent\(new Event\(INVITED\)\)/);
+    expect(s).toMatch(/import \{ announceInvited \} from "..\/lib\/gettingStarted"/);
+    expect(s).toMatch(/if \(out\.some\(\(r\) => !r\.error\)\) announceInvited\(orgId\)/);
   });
 
   it("making an MCP token says an AI can connect", () => {

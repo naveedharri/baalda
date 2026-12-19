@@ -256,7 +256,11 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
       const org = s.session?.activeOrganizationId;
       if (s.syncEnabled && org && readOrgVaults()[org] === vaultPath) setAiConnected(true);
     };
-    const onInvite = () => setInvited(true);
+    // An invite for the vault bound to this folder, not another of theirs.
+    const onInvite = (e: Event) => {
+      const org = (e as CustomEvent<{ organizationId?: string | null }>).detail?.organizationId;
+      if (org && readOrgVaults()[org] === vaultPath) setInvited(true);
+    };
     window.addEventListener(AI_CONNECT, onAi);
     window.addEventListener(INVITED, onInvite);
     return () => {
