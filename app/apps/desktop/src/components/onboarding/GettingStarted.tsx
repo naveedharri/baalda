@@ -239,6 +239,9 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
   // An invite counts once it is sent.
   const [aiConnected, setAiConnected] = useState(false);
   const [invited, setInvited] = useState(false);
+  // The step whose words and button show; the others show their title only.
+  // The next one to do unless another title was clicked.
+  const [openId, setOpenId] = useState<StepId | null>(null);
   useEffect(() => {
     // A token made for this vault: only one that syncs is the server's vault.
     const onAi = () => {
@@ -307,6 +310,7 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
   // leave the list where it is. So a click outside doesn't shut it: only the X,
   // Escape, the pill or "Hide for good" do.
   const isDone = (id: StepId) => saved.done[id] === true;
+  const shownId = openId !== null && steps.some((s) => s.id === openId) && !isDone(openId) ? openId : nextId;
   const count = steps.filter((s) => isDone(s.id)).length;
   const allDone = count === steps.length;
   const existing = saved.kind === "existing";
@@ -390,9 +394,15 @@ function StepsList({ vaultPath }: { vaultPath: string }) {
                       <li key={st.id} className={`gsp-step${d ? " is-done" : ""}${now ? " is-next" : ""}`}>
                         <span className="gsp-dot" {...(d ? { role: "img", "aria-label": "Done" } : { "aria-hidden": true })} />
                         <span className="gsp-words">
-                          <b>{st.title}</b>
-                          {!d && <span className="gsp-text">{st.text}</span>}
-                          {!d && (
+                          {d || st.id === shownId ? (
+                            <b>{st.title}</b>
+                          ) : (
+                            <button type="button" className="gsp-title" aria-expanded={false} onClick={() => setOpenId(st.id)}>
+                              {st.title}
+                            </button>
+                          )}
+                          {!d && st.id === shownId && <span className="gsp-text">{st.text}</span>}
+                          {!d && st.id === shownId && (
                             <button
                               type="button"
                               className={now ? "primary sm gsp-go" : "ghost-pill gsp-go"}

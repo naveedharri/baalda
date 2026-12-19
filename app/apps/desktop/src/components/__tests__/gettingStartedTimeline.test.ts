@@ -28,6 +28,14 @@ describe("Getting started timeline", () => {
     expect(css).toMatch(/\.gsp-step:last-child::before, \.gsp-step:last-child::after \{ display: none; \}/);
   });
 
+  it("only one step shows its words and button; the others show their title, which opens them", () => {
+    expect(tsx).toMatch(/!d && st\.id === shownId && <span className="gsp-text">/);
+    expect(tsx).toMatch(/!d && st\.id === shownId && \(\s*<button/);
+    expect(tsx).toMatch(/className="gsp-title"[^>]*onClick=\{\(\) => setOpenId\(st\.id\)\}/);
+    // A step opened and then done hands the place back to the next one to do.
+    expect(tsx).toMatch(/const shownId = openId !== null && steps\.some\(\(s\) => s\.id === openId\) && !isDone\(openId\) \? openId : nextId;/);
+  });
+
   it("the top button folds the list with a minus", () => {
     expect(tsx).toMatch(/className="icon-btn gsp-icon" onClick=\{fold\} aria-label="Minimize" title="Minimize"/);
     expect(tsx).toMatch(/<path d="M6 12h12" \/>/);
