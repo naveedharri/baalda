@@ -460,6 +460,26 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
     return result;
   };
 
+  // The success page's "What <plan> gives you" list, from this server's own
+  // limits (never hard-coded numbers: Plus's are settings).
+  const successBenefits = (plan: "plus" | "team" | "vault"): string[] => {
+    const files = "Your files sync too, not just notes";
+    if (plan === "vault") return ["Unlimited team members", files];
+    if (plan === "team") {
+      return ["Unlimited people, one seat each", "Unlimited synced vaults", "Unlimited notes and attachments", files];
+    }
+    const people = plusPeople();
+    const notes = plusNotes();
+    const mb = plusStorageBytes() / (1024 * 1024);
+    const storage = mb >= 1024 ? `${+(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
+    return [
+      files,
+      notes === null ? "Unlimited notes" : `Up to ${notes.toLocaleString("en-US")} notes`,
+      `${storage} for attachments`,
+      `Up to ${people} ${people === 1 ? "person" : "people"}`,
+    ];
+  };
+
   billing.get("/billing/success", async (c) => {
     if (!billingEnabled()) return c.json({ error: "Not found" }, 404);
     const checkoutId = c.req.query("checkout_id") ?? "";
@@ -499,7 +519,11 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
         ? null
         : `${scheme}://billing/upgraded` + (orgId ? `?org=${encodeURIComponent(orgId)}` : "");
     return c.html(
-      successPageHtml({ deepLink, plan: plus ? { kind: "plus" } : team ? { kind: "team", seats } : { kind: "vault" } }),
+      successPageHtml({
+        deepLink,
+        plan: plus ? { kind: "plus" } : team ? { kind: "team", seats } : { kind: "vault" },
+        benefits: successBenefits(plus ? "plus" : team ? "team" : "vault"),
+      }),
     );
   });
 
