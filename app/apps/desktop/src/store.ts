@@ -4085,12 +4085,19 @@ export const useStore = create<AppStore>((set, get) => ({
     }
   },
 
-  updateProfile: async (patch) => {
-    await authManager.api.updateUser(profileUpdateBody(patch, get().session?.user.name));
-    // Better Auth's update-user returns a status flag, not the user — re-fetch
-    // the session so the store (and every avatar/name in the UI) updates.
-    const session = await authManager.currentSession();
-    set({ session });
+  updateProfile: (patch) => {
+    // One save at a time: a picture-only save carries the current name (for
+    // older servers, #462), so it is built only after an earlier name save
+    // landed and the session was re-read, or it would undo the rename.
+    const run = profileSaves.then(async () => {
+      await authManager.api.updateUser(profileUpdateBody(patch, get().session?.user.name));
+      // Better Auth's update-user returns a status flag, not the user — re-fetch
+      // the session so the store (and every avatar/name in the UI) updates.
+      const session = await authManager.currentSession();
+      set({ session });
+    });
+    profileSaves = run.catch(() => {});
+    return run;
   },
 
   setActivityStatus: (status, until = null) => {
@@ -6093,6 +6100,9 @@ async function launchPasswordUnlock(serverUrl: string, userId: string, email: st
     unlock: (password) => vaultKeysPasswordUnlock(userId, password),
   });
 }
+
+/** Profile saves, one after another (see updateProfile). */
+let profileSaves: Promise<void> = Promise.resolve();
 
 function errMsg(e: unknown): string {
   if (e instanceof ApiError) return e.message;
