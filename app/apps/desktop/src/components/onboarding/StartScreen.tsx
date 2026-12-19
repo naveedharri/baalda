@@ -538,13 +538,9 @@ const STEP_HELP: Record<string, ReactNode> = {
   paste: (
     <>
       <ol className="st-help-steps">
-        <li>Open an AI app on this computer: the <b>Claude</b> desktop app, the <b>Codex</b> app or <b>Cursor</b>.</li>
-        <li>Start a new chat. In the Claude app, use <b>Cowork</b> or <b>Code</b>: they can work with files on this computer.</li>
-        <li>Click in the message box, paste with <b>{isMac ? "⌘V" : "Ctrl+V"}</b> and press <b>Enter</b>.</li>
-        <li>If your AI asks to use this folder, say yes.</li>
-        <li>It asks a few questions about your work. Answer them in the chat, the way you would answer a person. Then it makes your folders and notes, and they show up here as it writes them.</li>
+        <li>Start a new chat in the <b>Claude</b> app (<b>Cowork</b> or <b>Code</b>), <b>Codex</b> or <b>Cursor</b>. Not the website: it can't reach your files.</li>
+        <li>Paste with <b>{isMac ? "⌘V" : "Ctrl+V"}</b>, press <b>Enter</b> and answer its questions. Your notes show up here as it writes them.</li>
       </ol>
-      <p className="st-help-note">The Claude or ChatGPT website can't reach the files on your computer, so use one of the apps.</p>
     </>
   ),
 };
@@ -560,12 +556,7 @@ export const EXAMPLE_PROMPTS = [
 function DailyHelp({ onCopied }: { onCopied: () => void }) {
   return (
     <>
-      <p>Next time, start your AI in this vault's folder, so it reads and writes your notes:</p>
-      <ol className="st-help-steps">
-        <li>In the <b>Claude</b> desktop app, choose this vault's folder when you start a chat in <b>Cowork</b> or <b>Code</b>.</li>
-        <li>In <b>Codex</b> or <b>Cursor</b>, open this vault's folder.</li>
-      </ol>
-      <p>Then try one of these:</p>
+      <p>Next time, start your AI in this vault's folder. Then try one of these:</p>
       <div className="st-examples">
         {EXAMPLE_PROMPTS.map((p) => (
           <ExamplePrompt key={p} prompt={p} onCopied={onCopied} />
