@@ -73,8 +73,18 @@ html .modal-backdrop:has(> .upgrade-dialog) { z-index: 1100 !important; }
 .st-progress li.is-done .st-progress-dot { border: 0; background: var(--accent, #7c5cff); }
 html[data-theme="dark"] .st-progress li.is-done .st-progress-dot { background: #5f50c4; }
 .st-progress li.is-now .st-progress-dot { border: 2px solid var(--accent, #7c5cff); }
-.st-progress li.is-wait .st-progress-dot { border: 2px solid rgba(124, 92, 255, 0.22); border-top-color: var(--accent, #7c5cff); }
-@media (prefers-reduced-motion: no-preference) { .st-progress li.is-wait .st-progress-dot { animation: st-spin .9s linear infinite; } }
+/* Waiting: a ring turns around the step's number, which stays still. */
+.st-progress li.is-wait .st-progress-dot { position: relative; border: 2px solid rgba(124, 92, 255, 0.22); }
+.st-progress li.is-wait .st-progress-dot::after { content: ""; position: absolute; inset: -2px; border-radius: 50%; border: 2px solid transparent; border-top-color: var(--accent, #7c5cff); }
+@media (prefers-reduced-motion: no-preference) { .st-progress li.is-wait .st-progress-dot::after { animation: st-spin .9s linear infinite; } }
+.st-progress-num { font-size: 11px; line-height: 1; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-tertiary); }
+.st-progress li:is(.is-now, .is-wait) .st-progress-num { color: var(--accent, #7c5cff); }
+/* Example prompts to try: the prompt field, smaller. */
+.st-examples { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.st-field.st-example { margin: 0; height: 46px; gap: 10px; padding: 0 6px 0 14px; border-radius: 12px; background: var(--rd-surface, #fff); }
+html[data-theme="dark"] .st-field.st-example { background: #262421; }
+.st-field.st-example > span { font-size: 13.5px; }
+.st-example button.ad-primary.st-copy { min-width: 86px; height: 34px; padding: 0 12px; border-radius: 9px; font-size: 13px; }
 @keyframes st-spin { to { transform: rotate(360deg); } }
 .st-progress-words { display: flex; flex-direction: column; min-width: 0; }
 .st-progress-label { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; }

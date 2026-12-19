@@ -542,48 +542,95 @@ const STEP_HELP: Record<string, ReactNode> = {
         <li>Start a new chat. In the Claude app, use <b>Cowork</b> or <b>Code</b>: they can work with files on this computer.</li>
         <li>Click in the message box, paste with <b>{isMac ? "⌘V" : "Ctrl+V"}</b> and press <b>Enter</b>.</li>
         <li>If your AI asks to use this folder, say yes.</li>
+        <li>It asks a few questions about your work. Answer them in the chat, the way you would answer a person. Then it makes your folders and notes, and they show up here as it writes them.</li>
       </ol>
       <p className="st-help-note">The Claude or ChatGPT website can't reach the files on your computer, so use one of the apps.</p>
     </>
   ),
-  build: (
-    <>
-      <p>Your AI asks a few questions about your work. Answer them in the chat, the way you would answer a person.</p>
-      <p>Then it makes your folders and notes. They show up here, on the left, as it writes them.</p>
-      <p>When the first ones appear, press <b>Continue</b>. You can keep chatting with your AI to change anything later.</p>
-    </>
-  ),
 };
 
-/** Three steps, each ticked only when it has really happened. Each opens to say how. */
+/** Prompts to try once the vault is set up: they work in any vault. */
+export const EXAMPLE_PROMPTS = [
+  "Look through my Baalda vault and tell me what is on my plate today.",
+  "Save these meeting notes in the right place in my Baalda vault: ",
+  "Find everything in my Baalda vault about this topic and sum it up: ",
+] as const;
+
+/** How to come back to the vault tomorrow, and a first prompt to try. */
+function DailyHelp({ onCopied }: { onCopied: () => void }) {
+  return (
+    <>
+      <p>Next time, start your AI in this vault's folder, so it reads and writes your notes:</p>
+      <ol className="st-help-steps">
+        <li>In the <b>Claude</b> desktop app, choose this vault's folder when you start a chat in <b>Cowork</b> or <b>Code</b>.</li>
+        <li>In <b>Codex</b> or <b>Cursor</b>, open this vault's folder.</li>
+      </ol>
+      <p>Then try one of these:</p>
+      <div className="st-examples">
+        {EXAMPLE_PROMPTS.map((p) => (
+          <ExamplePrompt key={p} prompt={p} onCopied={onCopied} />
+        ))}
+      </div>
+    </>
+  );
+}
+
+function ExamplePrompt({ prompt, onCopied }: { prompt: string; onCopied: () => void }) {
+  const [flash, setFlash] = useState(false);
+  const copy = async () => {
+    await copyText(prompt);
+    onCopied();
+    setFlash(true);
+    setTimeout(() => setFlash(false), 1600);
+  };
+  return (
+    <div className="st-field st-example">
+      <span title={prompt}>{prompt}</span>
+      <button type="button" className={`ad-primary st-copy${flash ? " is-done" : " is-again"}`} onClick={() => void copy()}>
+        {flash ? <CheckMark size={14} /> : <CopyIcon />}
+        {flash ? "Copied" : "Copy"}
+      </button>
+    </div>
+  );
+}
+
+/** Three numbered steps, each ticked only when it has really happened. Each
+ *  opens to say how; the last one says how to use the vault from then on. */
 function AiSteps({ copied, build, paste }: { copied: boolean; build: Build; paste: ReactNode }) {
+  const [tried, setTried] = useState(false);
+  const notesSoFar = `${build.notes} ${build.notes === 1 ? "note" : "notes"} so far`;
   const steps: { key: string; label: ReactNode; state: "done" | "now" | "todo"; sub?: string }[] = [
     { key: "copy", label: "Copy the prompt", state: copied || build.reached ? "done" : "now", sub: "It tells your AI which vault to use." },
     {
       key: "paste",
       label: paste,
       state: build.reached ? "done" : copied ? "now" : "todo",
-      sub: copied && !build.reached ? "Waiting for your AI to start on this vault" : build.reached ? undefined : "Start a new chat and paste it there.",
+      sub: build.reached
+        ? `Your AI is building your vault: ${notesSoFar}. It keeps writing after you continue.`
+        : copied
+          ? "Waiting for your AI to start on this vault"
+          : "Start a new chat and paste it there.",
     },
     {
-      key: "build",
-      label: build.reached ? "Your AI is building your vault" : "Your AI builds your vault",
-      state: build.reached ? "done" : "todo",
-      sub: build.reached
-        ? `${build.notes} ${build.notes === 1 ? "note" : "notes"} so far. It keeps writing after you continue.`
-        : "It asks about your work, then writes the folders and notes. They appear here as it goes.",
+      key: "use",
+      label: "Use it every day",
+      // Ticked once a first prompt is copied from it.
+      state: tried ? "done" : build.reached ? "now" : "todo",
+      sub: "How to come back to your vault, and a first prompt to try.",
     },
   ];
   // The step to do now starts open; a step the person opened stays theirs.
-  const current = steps.find((x) => x.state === "now")?.key ?? (build.reached ? "build" : "copy");
+  const current = steps.find((x) => x.state === "now")?.key ?? (build.reached ? "use" : "copy");
   const [chosen, setChosen] = useState<string | null | undefined>(undefined);
   const open = chosen === undefined ? current : chosen;
   return (
     <ol className="st-progress st-guide" aria-live="polite">
-      {steps.map((x) => {
+      {steps.map((x, i) => {
         const isOpen = open === x.key;
+        // Only the paste step waits on something (the AI reaching the vault).
+        const waiting = x.state === "now" && x.key === "paste";
         return (
-          <li key={x.key} className={`is-${x.state}${x.state === "now" && x.key !== "copy" ? " is-wait" : ""}${isOpen ? " is-open" : ""}`}>
+          <li key={x.key} className={`is-${x.state}${waiting ? " is-wait" : ""}${isOpen ? " is-open" : ""}`}>
             <button
               type="button"
               className="st-guide-head"
@@ -592,7 +639,7 @@ function AiSteps({ copied, build, paste }: { copied: boolean; build: Build; past
               onClick={() => setChosen(isOpen ? null : x.key)}
             >
               <span className="st-progress-dot" aria-hidden="true">
-                {x.state === "done" && <CheckMark size={10} />}
+                {x.state === "done" ? <CheckMark size={10} /> : <span className="st-progress-num">{i + 1}</span>}
               </span>
               <span className="st-progress-words">
                 <span className="st-progress-label">{x.label}</span>
@@ -605,7 +652,7 @@ function AiSteps({ copied, build, paste }: { copied: boolean; build: Build; past
             </button>
             {isOpen && (
               <div className="st-guide-help" id={`st-help-${x.key}`}>
-                {STEP_HELP[x.key]}
+                {x.key === "use" ? <DailyHelp onCopied={() => setTried(true)} /> : STEP_HELP[x.key]}
               </div>
             )}
           </li>

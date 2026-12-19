@@ -23,7 +23,7 @@ vi.mock("../../store", async (orig) => ({ ...((await orig()) as Record<string, u
 
 import { ASK_START_AGAIN_MS, EditorEmpty } from "../EditorPlaceholders";
 import { GettingStarted, startGettingStarted } from "../onboarding/GettingStarted";
-import { openStart, StartScreen } from "../onboarding/StartScreen";
+import { EXAMPLE_PROMPTS, openStart, StartScreen } from "../onboarding/StartScreen";
 import { forgetGettingStarted, markMadeHere, markStartDone, readGettingStarted, startDone, updateGettingStarted } from "../../lib/gettingStarted";
 import { VAULT_TEMPLATES } from "../../lib/vault/templates";
 import { createVaultWithStart, useStore } from "../../store";
@@ -390,14 +390,44 @@ it("the AI steps each open to say how; the step to do now starts open", async ()
   expect(open()[0].textContent).toMatch(/Paste it into your AI app/);
   expect($(".st-guide-help")?.textContent).toMatch(/Claude.*desktop app.*Codex.*Cursor/);
   expect($(".st-guide-help")?.textContent).toMatch(/Cowork/);
+  expect($(".st-guide-help")?.textContent).toMatch(/Answer them in the chat/);
   // Another step opens instead; pressing it again closes it.
   const heads = all(".st-guide-head");
   await click(heads[2]);
   expect(open()).toHaveLength(1);
-  expect($(".st-guide-help")?.textContent).toMatch(/Answer them in the chat/);
+  expect($(".st-guide-help")?.textContent).toMatch(/start your AI in this vault's folder/);
   await click(heads[2]);
   expect(open()).toHaveLength(0);
   expect(heads[2].getAttribute("aria-expanded")).toBe("false");
+});
+
+it("the steps are numbered 1 to 3 until done; once the AI writes, step 2 counts its notes and Use it every day opens with prompts to copy", async () => {
+  const writeText = vi.fn(async (_: string) => {});
+  Object.assign(navigator, { clipboard: { writeText } });
+  await render(StartScreen);
+  await change({ startChoice: true });
+  await click(all(".st-way")[0]);
+  await settle();
+  const marks = () => all(".st-guide .st-progress-dot").map((d) => d.textContent);
+  expect(marks()).toEqual(["1", "2", "3"]);
+  expect(all(".st-guide-head .st-progress-label").map((l) => l.textContent)[2]).toBe("Use it every day");
+  await click($(".st-copy"));
+  await settle();
+  expect(marks()).toEqual(["", "2", "3"]);
+  // The AI reaches the vault and writes two notes.
+  await change({ tree: { ...empty, children: [{ id: "AGENTS.md", name: "AGENTS.md", path: "AGENTS.md", isDir: false }] }, titles: notes(2) });
+  await settle();
+  expect(marks()).toEqual(["", "", "3"]);
+  expect(all(".st-guide .st-progress-sub")[1].textContent).toMatch(/Your AI is building your vault: 2 notes so far/);
+  // The last step is the one to do now, open with how to come back and prompts.
+  const openLi = all(".st-guide > li.is-open");
+  expect(openLi).toHaveLength(1);
+  expect(openLi[0].textContent).toMatch(/Use it every day/);
+  expect(all(".st-example")).toHaveLength(EXAMPLE_PROMPTS.length);
+  await click($(".st-example .st-copy"));
+  await settle();
+  expect(writeText).toHaveBeenLastCalledWith(EXAMPLE_PROMPTS[0]);
+  expect(marks()).toEqual(["", "", ""]);
 });
 
 it("Escape closes the pop-up opened from the empty vault's cards", async () => {
