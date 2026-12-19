@@ -35,7 +35,8 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   never synced, gets the same list as **Next steps** (their first step already ticked, sync next).
   The start question has to be answered: it can't be closed, only gone back from (which removes
   the empty vault). "Hide for good" hides the list in that vault only; the X only folds it away
-  into the top bar.
+  into the top bar. Don't want any of this? Account Settings → Appearance → "Help when making a vault"
+  turns it off on that computer: new vaults then start empty, with no start question and no list.
 - Default location for new vaults: `~/Documents/Baalda Vaults/<vault name>` (under Documents so it
   shows in the Finder/Explorer sidebar). Change the root in settings; existing vaults stay put.
   A `current` shortcut inside that root always points at the vault you have open, handy for

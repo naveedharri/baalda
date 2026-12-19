@@ -7,6 +7,7 @@
 import { useEffect } from "react";
 import { useStore } from "../store";
 import { EmptyVaultStart } from "./onboarding/EmptyVaultStart";
+import { useStartGuidesOff } from "./onboarding/GettingStarted";
 import { openStartAgain, startShownFor } from "./onboarding/StartScreen";
 import { madeHere, startDone } from "../lib/gettingStarted";
 import { vaultIsEmpty } from "../lib/vault/seed";
@@ -89,7 +90,9 @@ export function EditorEmpty() {
   const vaultPath = useStore((s) => s.vault?.path ?? null);
   const vaultEpoch = useStore((s) => s.vault?.epoch);
   const startChoice = useStore((s) => s.startChoice);
-  const canStart = vaultEmpty && knownEmpty && view.canCreateRoot !== false;
+  // Start help switched off (Account Settings): the plain empty page.
+  const guidesOff = useStartGuidesOff();
+  const canStart = vaultEmpty && knownEmpty && view.canCreateRoot !== false && !guidesOff;
   // A vault this app made that never got a way to start (the app was quit while
   // its pop-up showed) asks again: every new vault goes through it once.
   useEffect(() => {

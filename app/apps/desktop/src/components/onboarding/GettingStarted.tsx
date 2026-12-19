@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { readKnownVaults, readOrgVaults, requestTurnOnSyncAfterAuth, useStore } from "../../store";
@@ -13,6 +13,7 @@ import {
   madeHere,
   INVITED,
   readGettingStarted,
+  startGuidesOff,
   turnOffExistingLists,
   updateGettingStarted,
   writeGettingStarted,
@@ -21,11 +22,22 @@ import {
 import { CheckMark } from "./icons";
 import { Spinner } from "../Spinner";
 
+/** True while the person has switched the start help off (Account Settings). */
+export function useStartGuidesOff(): boolean {
+  return useSyncExternalStore(
+    (cb) => {
+      window.addEventListener(GETTING_STARTED_CHANGED, cb);
+      return () => window.removeEventListener(GETTING_STARTED_CHANGED, cb);
+    },
+    startGuidesOff,
+  );
+}
+
 /** Called when a start path finishes: open the list for this vault. */
 export function startGettingStarted(opts: { ai?: boolean } = {}): void {
   const st = useStore.getState();
   const v = st.vault;
-  if (!v || readGettingStarted(v.path)) return;
+  if (!v || readGettingStarted(v.path) || startGuidesOff()) return;
   // Notes already written for them (starter notes, a template, an AI) count
   // as the first note (decided 2026-12-19).
   const hasNotes = st.titles.length > 0 || (st.tree !== null && !vaultIsEmpty(st.tree)) || opts.ai === true;
@@ -55,7 +67,7 @@ export const NEW_VAULT_LIST_DELAY_MS = 2000;
  */
 export function offerNewVaultList(path: string): boolean {
   const st = useStore.getState();
-  if (st.vault?.path !== path || readGettingStarted(path) || !madeHere(path)) return false;
+  if (st.vault?.path !== path || readGettingStarted(path) || !madeHere(path) || startGuidesOff()) return false;
   if (st.startChoice || !st.tree || vaultIsEmpty(st.tree) || st.titles.length === 0) return false;
   // Someone else's vault that landed in a folder this app once made (that one
   // deleted outside the app): whoever makes a vault owns it.
@@ -80,7 +92,7 @@ export const EXISTING_OFFER_DELAY_MS = 5000;
 export async function offerExistingVaultList(path: string): Promise<boolean> {
   const st = useStore.getState();
   const v = st.vault;
-  if (!v || v.path !== path || readGettingStarted(path) || existingListsOff() || madeHere(path)) return false;
+  if (!v || v.path !== path || readGettingStarted(path) || existingListsOff() || madeHere(path) || startGuidesOff()) return false;
   if (st.openFolderIsSynced !== false || st.syncEnabled || st.turningOnSync || st.startChoice) return false;
   if (st.authStatus !== "signed-in" && st.authStatus !== "signed-out") return false;
   if (!st.tree || vaultIsEmpty(st.tree) || st.titles.length === 0) return false;
@@ -103,7 +115,7 @@ export async function offerExistingVaultList(path: string): Promise<boolean> {
     return false;
   }
   const now = useStore.getState();
-  if (now.vault?.path !== path || readGettingStarted(path) || existingListsOff()) return false;
+  if (now.vault?.path !== path || readGettingStarted(path) || existingListsOff() || startGuidesOff()) return false;
   if (now.syncEnabled || now.turningOnSync || now.startChoice || now.openFolderIsSynced !== false) return false;
   writeGettingStarted(path, {
     open: true,
@@ -183,7 +195,9 @@ export function GettingStarted() {
     const t = setTimeout(() => void offerNewVaultList(vaultPath), NEW_VAULT_LIST_DELAY_MS);
     return () => clearTimeout(t);
   }, [vaultPath, hasItems, startChoice, noteTotal]);
-  return vaultPath ? <StepsList key={vaultPath} vaultPath={vaultPath} /> : null;
+  // Switched off in Account Settings: no list, in any vault, until it's back on.
+  const off = useStartGuidesOff();
+  return vaultPath && !off ? <StepsList key={vaultPath} vaultPath={vaultPath} /> : null;
 }
 
 function StepsList({ vaultPath }: { vaultPath: string }) {

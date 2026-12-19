@@ -43,6 +43,8 @@ import { YourComputers } from "./YourComputers";
 import { DeleteAccount } from "./DeleteAccount";
 import { Switch } from "./Switch";
 import { AppearanceRows } from "./AppearanceRows";
+import { useStartGuidesOff } from "./onboarding/GettingStarted";
+import { setStartGuidesOff } from "../lib/gettingStarted";
 import { MenuSelect } from "./MenuSelect";
 import { useShallow } from "zustand/react/shallow";
 import {
@@ -633,6 +635,7 @@ function StatusTab() {
 
 function AppearanceTab() {
   const editorFont = useStore((s) => s.editorFont);
+  const guidesOff = useStartGuidesOff();
   const homeSectionHidden = useStore((s) => s.homeSectionHidden);
   const values = useStore(
     useShallow((s) => ({
@@ -662,6 +665,13 @@ function AppearanceTab() {
       </span>
       <Switch checked={!homeSectionHidden} ariaLabel="Show Home section"
         onChange={(show) => useStore.getState().setHomeSectionHidden(!show)} />
+    </label>
+    <label className="menu-row toggle-row">
+      <span className="menu-row-label">Help when making a vault
+        <span className="field-hint">Asks how you want to start and shows the Getting started list. Turn it off and new vaults start empty, with nothing to go through. You can turn it back on any time.</span>
+      </span>
+      <Switch checked={!guidesOff} ariaLabel="Help when making a vault"
+        onChange={(show) => setStartGuidesOff(!show)} />
     </label>
     <AppearanceRows
       mode="personal"

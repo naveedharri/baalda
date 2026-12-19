@@ -121,7 +121,7 @@ import type { PropertiesMode } from "./lib/editor/frontmatter";
 import { renameInFolderSorts, type FolderSorts, type TreeSort } from "./lib/tree/sort";
 import type { AccountSettingsTab, SettingsTab } from "./lib/settingsTabs";
 import type { BackendStatus } from "./lib/serverFeatures";
-import { forgetGettingStarted, INVITED, markMadeHere } from "./lib/gettingStarted";
+import { forgetGettingStarted, INVITED, markMadeHere, startGuidesOff } from "./lib/gettingStarted";
 import { isNewAccount } from "./lib/signupQuestions";
 import { seedWelcomeContent, setStartChoiceHandler, vaultIsEmpty, WELCOME_NOTE_PATH } from "./lib/vault/seed";
 import { planLanding } from "./lib/vault/landing";
@@ -6228,9 +6228,9 @@ export function rememberStartDecision(epoch: ipc.VaultEpoch, offer: boolean): vo
 let pendingStart: { offer: boolean; at: number; path: string | null } | null = null;
 const PENDING_START_MS = 15_000;
 export async function prepareStartChoice(_parent: string, _name: string): Promise<void> {
-  // Every vault made here asks how to start (decided 2026-12-19), so there is
-  // nothing to wait for.
-  pendingStart = { offer: true, at: Date.now(), path: null };
+  // Every vault made here asks how to start (decided 2026-12-19), unless the
+  // person switched that help off in Account Settings.
+  pendingStart = { offer: !startGuidesOff(), at: Date.now(), path: null };
 }
 /**
  * Make a new vault's folder (Rust opens it as it makes it) with its start
@@ -6266,6 +6266,11 @@ function preparedStartFor(path: string): boolean | null {
  */
 export async function offerStartChoice(): Promise<boolean> {
   const epoch = useStore.getState().vault?.epoch;
+  // Help switched off: the vault starts empty (true = nothing to seed).
+  if (startGuidesOff()) {
+    startDecision = null;
+    return true;
+  }
   // Decided as the vault opened (and shown with it, when offered).
   if (startDecision && epoch !== undefined && startDecision.epoch === epoch) {
     const offered = startDecision.offer;

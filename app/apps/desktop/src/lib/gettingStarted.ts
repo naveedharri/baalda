@@ -58,6 +58,29 @@ export function updateGettingStarted(
   if (now) writeGettingStarted(vaultPath, { ...now, ...change(now) });
 }
 
+const GUIDES_OFF = "baalda.startGuides.off";
+
+/** Account Settings → Appearance → "Help when making a vault" switched off, on
+ *  this computer: a new vault starts empty with no "How do you want to start?"
+ *  pop-up, no start cards and no Getting started list in any vault. */
+export function startGuidesOff(): boolean {
+  try {
+    return localStorage.getItem(GUIDES_OFF) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function setStartGuidesOff(off: boolean): void {
+  try {
+    if (off) localStorage.setItem(GUIDES_OFF, "1");
+    else localStorage.removeItem(GUIDES_OFF);
+  } catch {
+    /* blocked storage: the switch won't stick */
+  }
+  window.dispatchEvent(new Event(GETTING_STARTED_CHANGED));
+}
+
 const EXISTING_OFF = "baalda.gettingStarted.existingOff";
 
 /** "Hide for good" in one of the lists offered to an existing local vault: no
