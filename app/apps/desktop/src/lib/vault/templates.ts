@@ -772,9 +772,9 @@ function welcomeMd(vaultName: string, t: VaultTemplate): string {
       return `- **${f.name}**: ${ex ? `[[${ex.name}]] (an example) and ` : ""}[[${f.note.name}]]`;
     })
     .join("\n");
-  return `## Welcome to ${vaultName}
-
-This vault is set up for ${t.setUpFor}. Every note is a plain file on your computer.
+  // No heading of its own: the note's title is its file name, Welcome, shown
+  // above the text, and a "Welcome to …" heading under it read twice.
+  return `This is ${vaultName}, set up for ${t.setUpFor}. Every note is a plain file on your computer.
 
 ## Start with these three
 
