@@ -61,6 +61,7 @@ import { NewSignInPrompt } from "./components/NewSignInPrompt";
 import { VaultTransferPrompt } from "./components/VaultTransferPrompt";
 import { VaultKeyWaitingNotice } from "./components/VaultKeyWaitingNotice";
 import { toast } from "./lib/toast";
+import { saveForReload, tabsToRestore, takeTabs } from "./lib/reloadRestore";
 import { RightPanel } from "./components/RightPanel";
 import { TalkStatus } from "./components/TalkButton";
 import { usePendingReviewCount } from "./components/ReviewTab";
@@ -1058,9 +1059,49 @@ function PromptedAuthDialog() {
   );
 }
 
+/**
+ * A reload of the window keeps the open tabs (lib/reloadRestore.ts): they are
+ * written as the page goes, and opened again once the same vault's tree is
+ * back. Only files still on disk come back, and nothing is put over tabs that
+ * something else (a link) opened first.
+ */
+function useReloadRestore() {
+  useEffect(() => {
+    const save = () => {
+      const s = useStore.getState();
+      saveForReload({ vault: s.vault?.path ?? null, tabs: s.openTabs, active: s.openNote?.path ?? null });
+    };
+    window.addEventListener("pagehide", save);
+    window.addEventListener("beforeunload", save);
+    return () => {
+      window.removeEventListener("pagehide", save);
+      window.removeEventListener("beforeunload", save);
+    };
+  }, []);
+  const readyVault = useStore((s) => (s.vault && s.tree ? s.vault.path : null));
+  useEffect(() => {
+    if (!readyVault) return;
+    const snap = takeTabs(readyVault);
+    if (!snap) return;
+    const epoch = useStore.getState().vault?.epoch;
+    void (async () => {
+      const found = await Promise.all(snap.tabs.map((p) => ipc.noteExists(p, epoch).catch(() => false)));
+      const onDisk = new Set(snap.tabs.filter((_, i) => found[i]));
+      const st = useStore.getState();
+      if (st.vault?.path !== readyVault || st.vault?.epoch !== epoch) return;
+      if (st.openTabs.length > 0 || st.openNote) return;
+      const { tabs, active } = tabsToRestore(snap, (p) => onDisk.has(p));
+      if (tabs.length === 0) return;
+      useStore.setState({ openTabs: tabs });
+      if (active) await st.openNoteByPath(active);
+    })();
+  }, [readyVault]);
+}
+
 export default function App() {
   // Invitations to other vaults appear live, not on the next reload.
   useLiveInvitations();
+  useReloadRestore();
   const vault = useStore((s) => s.vault);
   const openNote = useStore((s) => s.openNote);
   const activeVirtual = useStore(

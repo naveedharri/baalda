@@ -66,6 +66,8 @@ import { iconKeyForPath, type TreeIconKey } from "../lib/treeIcons";
 import { toast } from "../lib/toast";
 import { deletePaths } from "../lib/vault/mutatePaths";
 import { AsyncButton } from "./AsyncButton";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { setOpenFoldersSource, takeFolders } from "../lib/reloadRestore";
 import { OpeningGlyph } from "./OpeningGlyph";
 import {
   activeNoteEditable,
@@ -425,6 +427,9 @@ export function FileTree() {
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // A folder goes with everything in it and can't be brought back, so the
+  // menu's Delete asks first (a single note still goes at once).
+  const [folderToDelete, setFolderToDelete] = useState<NodeApi<TreeNode> | null>(null);
   // While a bulk delete runs: {done,total} drives a progress bar in the
   // selectbar so a large delete reads as "working", not "frozen".
   const [bulkProgress, setBulkProgress] = useState<{
@@ -694,6 +699,46 @@ export function FileTree() {
     // Redesign: the folder's children fade in as they appear (redesign.css).
     fadeInChildren(id);
   };
+
+  // A reload of the window keeps the open folders (lib/reloadRestore.ts): the
+  // tree names them as the page goes, and opens them again once this vault's
+  // tree is back, parents first so every listing has its folder in place.
+  useEffect(
+    () =>
+      setOpenFoldersSource(() =>
+        (treeRef.current?.visibleNodes ?? []).filter((n) => n.isInternal && n.isOpen).map((n) => n.id),
+      ),
+    [],
+  );
+  const foldersRestoredFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!vaultPath || data.length === 0 || foldersRestoredFor.current === vaultPath) return;
+    foldersRestoredFor.current = vaultPath;
+    const folders = takeFolders(vaultPath);
+    if (folders.length === 0) return;
+    // No cleanup cancel: each listing changes `data` and re-runs this effect,
+    // which must not stop the walk. Leaving the vault is what stops it.
+    void (async () => {
+      const opened: string[] = [];
+      for (const dir of folders) {
+        if (useStore.getState().vault?.path !== vaultPath) return;
+        const node = useStore.getState().tree ? nodeAt(useStore.getState().tree!, dir) : null;
+        if (!node?.isDir) continue;
+        if (node.childrenLoaded !== true) {
+          try {
+            await useStore.getState().loadChildren(dir);
+          } catch {
+            continue;
+          }
+        }
+        opened.push(dir);
+      }
+      if (useStore.getState().vault?.path !== vaultPath) return;
+      for (const dir of opened) treeRef.current?.open(dir);
+      requestAnimationFrame(() => setTreeCollapsed(!anyFolderOpen()));
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vaultPath, data]);
 
   // Stable: it goes into the row context (`rowShared`), whose identity must
   // only change when a row-visible value does.
@@ -2367,7 +2412,10 @@ export function FileTree() {
           })()}
           {menu.node &&
             (canDeletePath(menu.node.data.path, menu.node.data.isDir) ? (
-              <li className="danger" onClick={() => handleDelete(menu.node!)}>
+              <li
+                className="danger"
+                onClick={() => (menu.node!.data.isDir ? setFolderToDelete(menu.node!) : void handleDelete(menu.node!))}
+              >
                 Delete
               </li>
             ) : (
@@ -2380,6 +2428,24 @@ export function FileTree() {
               </li>
             ))}
         </ul>
+      )}
+
+      {folderToDelete && (
+        <ConfirmDialog
+          title={`Delete “${folderToDelete.data.name}”?`}
+          confirmLabel="Delete folder"
+          onCancel={() => setFolderToDelete(null)}
+          onConfirm={async () => {
+            await handleDelete(folderToDelete);
+            setFolderToDelete(null);
+          }}
+        >
+          <p>
+            {syncEnabled
+              ? "The folder and everything in it will be deleted for everyone in this vault. This can't be undone."
+              : "The folder and everything in it will be deleted from this computer. This can't be undone."}
+          </p>
+        </ConfirmDialog>
       )}
 
       {menu && sub && (

@@ -986,6 +986,12 @@ html[data-platform="windows"]:has(.booting):not(:has(.app)) .windows-boot-drag {
 }
 /* While dragging, the pointer owns the window: the resize cursor holds as it
    passes over the editor, and nothing anywhere can be selected by the sweep. */
+/* A menu that reaches over the seam wins: the handle sits on a layer above the
+   sidebar's, so without this the pointer turned into the resize arrows over a
+   right-click menu and a click there started a drag. */
+body:has(.context-menu) .sidebar-resizer {
+  pointer-events: none;
+}
 body:has(.sidebar-resizer.dragging) {
   cursor: col-resize;
   user-select: none;
