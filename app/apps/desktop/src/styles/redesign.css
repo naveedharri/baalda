@@ -2189,7 +2189,7 @@ html:not(.rd-off) .upgrade-tier-cta.primary:hover:not(:disabled) {
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.18) inset, 0 10px 22px -8px rgba(124, 92, 255, 0.6);
 }
 /* Upgrade, round 3 (2026-12-18): a soft neutral page, roomy white cards with
-   big radii, pill buttons, and a line icon on every feature. Team is the one
+   big radii, 10px-corner buttons, and a line icon on every feature. Team is the one
    lit card: a lilac edge and a wash that deepens toward its foot. */
 html .modal.upgrade-dialog.is-page .modal-page-content { margin: auto; }
 html:not(.rd-off):not([data-theme="dark"]) .modal.upgrade-dialog.is-page { background: #f4f3f1; }
@@ -2222,13 +2222,13 @@ html:not(.rd-off) .upgrade-tier-price { margin-top: 14px; }
 html:not(.rd-off) .upgrade-tier-price .upgrade-amount { font-size: 40px; font-weight: 500; letter-spacing: -0.03em; }
 html:not(.rd-off) .upgrade-tier-unit { font-size: 12px; }
 /* Pill buttons, full width. */
-html:not(.rd-off) .upgrade-tier-cta { height: 44px; border-radius: 999px; font-size: 14.5px; font-weight: 500; width: 100%; }
+html:not(.rd-off) .upgrade-tier-cta { height: 44px; border-radius: 10px; font-size: 14.5px; font-weight: 500; width: 100%; }
 html:not(.rd-off) .upgrade-tier .upgrade-tier-cta.ghost-pill,
 html:not(.rd-off) .upgrade-tier .upgrade-tier-cta.ghost-pill:disabled {
-  border-radius: 999px; border: 0; background: transparent; color: var(--text-tertiary);
+  border-radius: 10px; border: 0; background: transparent; color: var(--text-tertiary);
   box-shadow: inset 0 0 0 1px rgba(var(--rd-ink), 0.14);
 }
-html:not(.rd-off) .upgrade-tier .upgrade-tier-cta.primary { border-radius: 999px; }
+html:not(.rd-off) .upgrade-tier .upgrade-tier-cta.primary { border-radius: 10px; }
 html:not(.rd-off) .upgrade-tier-cta.ghost-pill:disabled::before { display: none; }
 html:not(.rd-off) .upgrade-tier-cta.primary {
   background: var(--accent);

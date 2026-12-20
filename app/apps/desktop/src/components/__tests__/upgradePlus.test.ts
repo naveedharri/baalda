@@ -56,12 +56,14 @@ describe("Upgrade window with Plus", () => {
   it("names the plan bought on the success screen", () => {
     expect(src).toContain('bought === "plus" ? "You\'re on Plus" : "You\'re on Team"');
   });
-  it("after paying, closes into Plan & Billing instead of staying on a success screen", () => {
-    const land = src.slice(src.indexOf("const landedRef = useRef(false);"));
-    expect(land.slice(0, 500)).toMatch(/if \(phase !== "success" \|\| !teamMode \|\| landedRef\.current\) return;/);
-    expect(land.slice(0, 500)).toContain("onClose();");
-    expect(land.slice(0, 500)).toContain('useStore.getState().requestAccountSettings("plan");');
-    expect(land.slice(0, 500)).toContain("toast(bought === \"plus\" ? \"You're on Plus.\" : \"You're on Team.\");");
+  it("after paying, closes into Plan & Billing with a welcome and confetti", () => {
+    const land = src.slice(src.indexOf("const landedRef = useRef(false);")).slice(0, 700);
+    expect(land).toMatch(/if \(phase !== "success" \|\| !teamMode \|\| landedRef\.current\) return;/);
+    expect(land).toContain("onClose();");
+    expect(land).toContain('useStore.getState().requestAccountSettings("plan");');
+    expect(land).toContain('"Welcome to Plus! Your vaults have more room now."');
+    expect(land).toContain('"Welcome to Team! Your seats are ready."');
+    expect(land).toContain("celebrateOverWindow();");
   });
 
 

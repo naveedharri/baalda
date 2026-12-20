@@ -27,6 +27,7 @@ import {
 } from "../lib/billing";
 import { CheckIcon } from "./CheckIcon";
 import { toast } from "../lib/toast";
+import { celebrateOverWindow } from "../lib/celebrate/celebrate";
 import { LazyAvatar } from "./Face";
 
 /** Poll budget while waiting for the checkout to be paid (cadence: `checkoutPollDelay`). */
@@ -186,9 +187,10 @@ export function UpgradeDialog({
   useEffect(() => {
     if (phase !== "success" || !teamMode || landedRef.current) return;
     landedRef.current = true;
-    toast(bought === "plus" ? "You're on Plus." : "You're on Team.");
+    toast(bought === "plus" ? "Welcome to Plus! Your vaults have more room now." : "Welcome to Team! Your seats are ready.");
     onClose();
     useStore.getState().requestAccountSettings("plan");
+    celebrateOverWindow();
   }, [phase, teamMode, bought, onClose]);
 
   // Stop any in-flight poll when the dialog unmounts.
