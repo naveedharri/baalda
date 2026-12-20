@@ -15,10 +15,12 @@ the AI connection point (MCP) included. Past that, upgrade to Team from inside t
 
 ## What does the paid plan cost, and can my team start today?
 Yes, today. Sign up in the app, turn on sync, invite the team. Free covers 2 people and 1 synced
-vault. For more, the owner opens Account Settings → Plan & Billing and buys Team: $10 per seat per
-month or $110 per seat per year, minimum 3 seats, one seat per person including the owner. One
-Team account covers all the owner's vaults, and adds standalone file
-sync. baalda.com/pricing is the place to ask questions or talk to the team, but nobody has to wait
+vault. For more, the owner opens Account Settings → Plan & Billing. Plus ($8 a month or $72 a
+year, one price) gives up to 2 people more room: unlimited synced vaults, 100,000 notes, 10 GB of
+attachments and standalone file sync, counted across the account. Team is $10 per seat per
+month or $96 per seat per year, minimum 3 seats, one seat per person including the owner. One
+Team account covers all the owner's vaults, with no limits on vaults, notes or attachments, and adds standalone file
+sync. Moving from Plus to Team happens at once, paying only the difference. baalda.com/pricing is the place to ask questions or talk to the team, but nobody has to wait
 for a call to get started.
 
 ## Can I leave a vault someone else owns?

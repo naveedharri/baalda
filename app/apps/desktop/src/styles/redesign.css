@@ -2065,8 +2065,7 @@ html:not(.rd-off) .installed-agent-row {
   border-radius: 10px; padding: 10px 12px; border: 0 !important; margin: 0;
 }
 html:not(.rd-off) .mcp-conn + .mcp-conn,
-html:not(.rd-off) .checkpoint-row + .checkpoint-row,
-html:not(.rd-off) .status-options .menu-item + .menu-item { box-shadow: 0 -1px 0 rgba(var(--rd-ink), 0.06); }
+html:not(.rd-off) .checkpoint-row + .checkpoint-row { box-shadow: 0 -1px 0 rgba(var(--rd-ink), 0.06); }
 html:not(.rd-off) .checkpoint-row:hover,
 html:not(.rd-off) .mcp-conn:hover,
 html:not(.rd-off) .status-options .menu-item:hover { background: var(--bg-app); }
@@ -2188,6 +2187,170 @@ html:not(.rd-off) .upgrade-tier-cta.primary {
 html:not(.rd-off) .upgrade-tier-cta.primary:hover:not(:disabled) {
   background: var(--accent-hover);
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.18) inset, 0 10px 22px -8px rgba(124, 92, 255, 0.6);
+}
+/* Upgrade, round 3 (2026-12-18): a soft neutral page, roomy white cards with
+   big radii, 10px-corner buttons, and a line icon on every feature. Team is the one
+   lit card: a lilac edge and a wash that deepens toward its foot. */
+html .modal.upgrade-dialog.is-page .modal-page-content { margin: auto; }
+html:not(.rd-off):not([data-theme="dark"]) .modal.upgrade-dialog.is-page { background: #f4f3f1; }
+html:not(.rd-off) .upgrade-tiers { column-gap: 24px; }
+/* The whole window fits without scrolling: tighter
+   page padding and no scroll bar. A very short window can still scroll by
+   wheel or trackpad, so nothing is ever out of reach. */
+html:not(.rd-off) .modal.upgrade-dialog.is-page .modal-page-body {
+  padding: var(--sp-6) var(--sp-6) var(--sp-6); scrollbar-width: none;
+}
+html:not(.rd-off) .modal.upgrade-dialog.is-page .modal-page-body::-webkit-scrollbar { display: none; }
+html:not(.rd-off) .modal.upgrade-dialog.is-page .upgrade-tiers-heading { margin-bottom: 20px; }
+html:not(.rd-off) .modal.upgrade-dialog.is-page .upgrade-tiers-heading:has(+ .upgrade-reason) { margin-bottom: 6px; }
+html:not(.rd-off) .modal.upgrade-dialog.is-page .upgrade-tiers-heading + .upgrade-reason { margin: 0 0 18px; }
+html:not(.rd-off) .upgrade-tier-controls { margin-top: 10px; }
+html:not(.rd-off) .upgrade-tier-action { margin-top: 12px; }
+html:not(.rd-off) .upgrade-tier {
+  --tier-pad: 26px;
+  padding: var(--tier-pad); border-radius: 26px; background: #fff;
+  box-shadow: 0 0 0 1px rgba(var(--rd-ink), 0.08), 0 1px 2px rgba(var(--rd-ink), 0.03), 0 18px 40px -28px rgba(var(--rd-ink), 0.22);
+}
+html:not(.rd-off) .upgrade-tier.is-featured {
+  padding: var(--tier-pad);
+  background: linear-gradient(180deg, #fff 0%, #faf8ff 38%, #efe9ff 100%);
+  box-shadow: 0 0 0 1.5px rgba(124, 92, 255, 0.45), 0 1px 2px rgba(76, 52, 200, 0.06), 0 24px 50px -28px rgba(76, 52, 200, 0.35);
+}
+html:not(.rd-off) .upgrade-tier-name { font-size: 17px; font-weight: 600; }
+html:not(.rd-off) .upgrade-tier-tagline { font-size: 14px; color: var(--text-secondary); margin-top: 2px; }
+html:not(.rd-off) .upgrade-tier-price { margin-top: 14px; }
+html:not(.rd-off) .upgrade-tier-price .upgrade-amount { font-size: 40px; font-weight: 500; letter-spacing: -0.03em; }
+html:not(.rd-off) .upgrade-tier-unit { font-size: 12px; }
+/* Pill buttons, full width. */
+html:not(.rd-off) .upgrade-tier-cta { height: 44px; border-radius: 10px; font-size: 14.5px; font-weight: 500; width: 100%; }
+html:not(.rd-off) .upgrade-tier .upgrade-tier-cta.ghost-pill,
+html:not(.rd-off) .upgrade-tier .upgrade-tier-cta.ghost-pill:disabled {
+  border-radius: 10px; border: 0; background: transparent; color: var(--text-tertiary);
+  box-shadow: inset 0 0 0 1px rgba(var(--rd-ink), 0.14);
+}
+html:not(.rd-off) .upgrade-tier .upgrade-tier-cta.primary { border-radius: 10px; }
+html:not(.rd-off) .upgrade-tier-cta.ghost-pill:disabled::before { display: none; }
+html:not(.rd-off) .upgrade-tier-cta.primary {
+  background: var(--accent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 8px 20px -10px rgba(124, 92, 255, 0.7);
+}
+html:not(.rd-off) .upgrade-tier-cta.primary:hover:not(:disabled) { background: var(--accent-hover); }
+/* No rule between the top and the list: the space does it. */
+html:not(.rd-off) .upgrade-tier-list-head { border-top: 0; padding-top: 6px; font-size: 13px; color: var(--text-tertiary); }
+html:not(.rd-off) .upgrade-tier .upgrade-features { gap: 0; }
+html:not(.rd-off) .upgrade-tier .upgrade-features li.has-icon {
+  display: flex; align-items: center; gap: 14px; padding: 5px 0;
+  font-size: 14.5px; line-height: 1.35; color: var(--text-primary);
+}
+html:not(.rd-off) .upgrade-tier .upgrade-features li.has-icon::before { display: none; }
+.upgrade-feature-icon { width: 19px; height: 19px; flex: none; color: var(--text-secondary); }
+.upgrade-tier.is-featured .upgrade-feature-icon { color: var(--accent); }
+/* Plus (2026-12-18): three cards, one Monthly / Yearly switch above them,
+   and a "Most popular" pill on Team. */
+.upgrade-tiers.has-three { grid-template-columns: repeat(3, minmax(0, 380px)); }
+/* Three cards need the room: the window comes closer to the screen's edges
+   and the content may use it. */
+.modal.upgrade-dialog.is-page:has(.upgrade-tiers.has-three) { width: min(1360px, calc(100vw - 2 * 32px)); }
+.modal.upgrade-dialog.is-page:has(.upgrade-tiers.has-three) .modal-page-content { max-width: 1220px; }
+html:not(.rd-off) .upgrade-tiers.has-three { column-gap: 20px; }
+html:not(.rd-off) .upgrade-tiers.has-three .upgrade-tier { --tier-pad: 24px; }
+.upgrade-interval { display: flex; justify-content: center; margin: 0 0 18px; }
+/* The saving is green text, no fill: money kept reads as good news. */
+.upgrade-interval .upgrade-tier-save {
+  display: inline-block; margin-left: 4px; padding: 0; border-radius: 0;
+  background: none; color: var(--rdc-2f8a4a, #2f8a4a); font-weight: 600;
+}
+html[data-theme="dark"] .upgrade-interval .upgrade-tier-save { background: none; color: #7fd39a; }
+/* No colour on the switch at all: a clear track with a hairline edge, the
+   picked side a white pill. */
+html .upgrade-interval .upgrade-tier-toggle {
+  background: transparent; box-shadow: inset 0 0 0 1px rgba(var(--rd-ink, 0, 0, 0), 0.12);
+}
+html .upgrade-interval .upgrade-tier-toggle button.active {
+  background: #fff; color: var(--text-primary);
+  box-shadow: 0 0 0 1px rgba(var(--rd-ink, 0, 0, 0), 0.1), 0 1px 2px rgba(var(--rd-ink, 0, 0, 0), 0.08);
+}
+html[data-theme="dark"] .upgrade-interval .upgrade-tier-toggle button.active { background: var(--rd-surface, var(--bg-surface)); }
+/* The plan someone is on reads green: a soft green
+   pill with a white check on green, like the app's synced marks. */
+html .upgrade-tier .upgrade-tier-cta.ghost-pill.is-current,
+html .upgrade-tier .upgrade-tier-cta.ghost-pill.is-current:disabled {
+  background: var(--rdc-e4f3e6, #e4f3e6); color: var(--rdc-2f8a4a, #2f8a4a);
+  box-shadow: inset 0 0 0 1px rgba(47, 138, 74, 0.25); font-weight: 600; opacity: 1; gap: 8px;
+}
+html .upgrade-tier .upgrade-tier-cta.ghost-pill.is-current::before {
+  display: inline-block; content: ""; width: 18px; height: 18px; flex: none; border-radius: 50%;
+  background: var(--rdc-2f8a4a, #2f8a4a) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4.5 8.2l2.2 2.2 4.8-4.8' fill='none' stroke='%23fff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 18px no-repeat;
+}
+html[data-theme="dark"] .upgrade-tier .upgrade-tier-cta.ghost-pill.is-current { background: rgba(47, 138, 74, 0.2); color: #7fd39a; }
+/* The plan's people: overlapping faces with a white ring, no tile behind.
+   Its own row class, never .upgrade-tier-icon (whose rules size and colour
+   any svg inside it, which shrank the faces). */
+.upgrade-tier-people { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 44px; margin-bottom: 18px; }
+.upgrade-tier-faces { display: inline-flex; align-items: center; }
+.upgrade-tier-faces > * + * { margin-left: -10px; }
+.upgrade-tier-faces > .avatar,
+.upgrade-tier-faces > .upgrade-tier-faces-plus {
+  position: relative; width: 44px; height: 44px; border-radius: 50%; flex: none;
+  box-shadow: 0 0 0 3px #fff;
+}
+.upgrade-tier-faces > .avatar svg, .upgrade-tier-faces > .avatar img { width: 100%; height: 100%; }
+html[data-theme="dark"] .upgrade-tier-faces > .avatar,
+html[data-theme="dark"] .upgrade-tier-faces > .upgrade-tier-faces-plus { box-shadow: 0 0 0 3px var(--rd-surface, var(--bg-surface)); }
+.upgrade-tier-faces-plus {
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--rdc-efeaff, #efeaff); color: var(--accent); font-size: 22px; font-weight: 500; line-height: 1;
+}
+.upgrade-tier-badge {
+  flex: none; padding: 3px 10px; border-radius: 999px;
+  background: var(--rdc-efeaff, #efeaff); color: var(--accent);
+  font-size: 12px; font-weight: 600; line-height: 1.4; white-space: nowrap;
+}
+html:not(.rd-off) .upgrade-tier .upgrade-tier-cta.ghost-pill.is-buy:not(:disabled) {
+  color: var(--text-primary); box-shadow: inset 0 0 0 1px rgba(var(--rd-ink), 0.2); cursor: pointer;
+}
+html:not(.rd-off) .upgrade-tier .upgrade-tier-cta.ghost-pill.is-buy:hover:not(:disabled) { background: var(--rd-fill); }
+@media (max-width: 900px) {
+  .upgrade-tiers.has-three {
+    grid-template-columns: minmax(0, 460px);
+    grid-template-rows: none;
+    row-gap: var(--sp-4);
+  }
+  .upgrade-tiers.has-three .upgrade-tier { grid-row: auto; grid-template-rows: none; }
+}
+html[data-theme="dark"]:not(.rd-off) .upgrade-tier-badge { background: rgba(124, 92, 255, 0.2); }
+/* Upgrade opens as a FULL PAGE, not a panel over a dimmed app:
+   it fills the window, only a close button at the top right.
+   The waiting / done screens use the same page, their words centred. */
+.modal-backdrop.is-page:has(> .modal.upgrade-dialog.is-tiers) {
+  background: transparent; backdrop-filter: none; padding: 0;
+}
+html .modal.upgrade-dialog.is-tiers {
+  position: fixed; inset: 0; width: 100vw; max-width: none; height: 100vh; max-height: none;
+  margin: 0; padding: 0; border: 0; border-radius: 0; box-shadow: none;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+html .modal.upgrade-dialog.is-tiers:has(.upgrade-tiers.has-three) { width: 100vw; }
+html:not(.rd-off):not([data-theme="dark"]) .modal.upgrade-dialog.is-tiers { background: #f4f3f1; }
+html[data-theme="dark"] .modal.upgrade-dialog.is-tiers { background: var(--bg-app); }
+.upgrade-drag { position: absolute; top: 0; left: 0; right: 0; height: 40px; z-index: 1; }
+html .modal.upgrade-dialog.is-tiers > .modal-header {
+  position: absolute; top: 14px; right: 18px; z-index: 2;
+  margin: 0; padding: 0; border: 0; background: transparent;
+}
+html .modal.upgrade-dialog.is-tiers > .modal-header > span { display: none; }
+html .modal.upgrade-dialog.is-tiers > .modal-header .icon-btn { width: 32px; height: 32px; border-radius: 999px; font-size: 15px; }
+html .modal.upgrade-dialog.is-tiers > .modal-header .icon-btn:hover { background: var(--rd-fill, var(--bg-hover)); }
+/* Windows draws its own caption buttons in the top row: close sits below them. */
+html[data-platform="windows"] .modal.upgrade-dialog.is-tiers > .modal-header { top: calc(var(--chrome-row-h) + 8px); }
+html .modal.upgrade-dialog.is-tiers > .modal-page-body {
+  flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column;
+  padding: 56px 32px 32px; background: transparent;
+}
+html .modal.upgrade-dialog.is-tiers.is-compact > .modal-page-body > .modal-page-content { margin: auto; max-width: 460px; }
+html[data-theme="dark"]:not(.rd-off) .upgrade-tier { background: var(--rd-surface); }
+html[data-theme="dark"]:not(.rd-off) .upgrade-tier.is-featured {
+  background: linear-gradient(180deg, var(--rd-surface) 0%, #262236 100%);
 }
 
 /* Account → Vaults → one vault: section labels keep their own line, never
@@ -2351,77 +2514,6 @@ html[data-theme="dark"] .vault-picker::before {
 .vault-picker-card .product-name .wordmark { display: block; width: 100%; }
 .vault-picker-card > .recent-list { width: 100%; max-width: none; justify-self: stretch; }
 
-/* ---- Sign in / Create account: a frosted glass card over the welcome glow ---- */
-html:not(.rd-off) .modal-backdrop:has(> .auth-dialog) {
-  background: rgba(255, 255, 255, 0.18) !important;
-  backdrop-filter: blur(10px) saturate(150%);
-  -webkit-backdrop-filter: blur(10px) saturate(150%);
-}
-html[data-theme="dark"]:not(.rd-off) .modal-backdrop:has(> .auth-dialog) { background: rgba(0, 0, 0, 0.32) !important; }
-.modal.auth-dialog {
-  width: min(400px, calc(100vw - 32px)) !important; max-width: none;
-  padding: 30px 28px 24px !important; border-radius: 22px !important;
-  background: rgba(255, 255, 255, 0.9) !important;
-  backdrop-filter: blur(28px) saturate(170%);
-  -webkit-backdrop-filter: blur(28px) saturate(170%);
-  border: 1px solid rgba(255, 255, 255, 0.7) !important;
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.8) inset, 0 30px 70px -24px rgba(40, 24, 90, 0.35), 0 0 0 1px rgba(var(--rd-ink), 0.04) !important;
-}
-.auth-dialog .modal-header {
-  position: relative; justify-content: center; padding: 0 0 18px !important; border: 0 !important; background: none !important;
-}
-.auth-dialog .modal-header > span {
-  font: 600 21px/1.25 var(--font-body); letter-spacing: -0.02em; color: var(--text-primary); text-align: center;
-}
-.auth-dialog .modal-header .icon-btn {
-  position: absolute; top: -14px; right: -12px; width: 28px; height: 28px; border-radius: 50%;
-  font-size: 12px; color: var(--text-tertiary); background: transparent;
-}
-.auth-dialog .modal-header .icon-btn:hover { background: rgba(var(--rd-ink), 0.06); color: var(--text-primary); }
-html:not(.rd-off) .modal.auth-dialog .segmented {
-  display: flex; padding: 3px; border-radius: 11px; margin-bottom: 18px;
-  background: var(--rd-fill) !important; border: 0; box-shadow: none;
-}
-html:not(.rd-off) .modal.auth-dialog .segmented button { flex: 1; height: 32px; border-radius: 8px; font: 500 13px var(--font-body); color: var(--text-secondary); }
-html:not(.rd-off) .modal.auth-dialog .segmented button.active { background: var(--rd-surface); color: var(--text-primary); box-shadow: 0 1px 3px rgba(var(--rd-ink), 0.12); }
-.auth-dialog .oauth-btn {
-  width: 100%; height: 44px; display: flex; align-items: center; justify-content: center; gap: 10px;
-  border-radius: 12px; background: var(--rd-surface) !important; color: var(--text-primary) !important;
-  font: 500 14px var(--font-body); border: 0 !important;
-  box-shadow: 0 0 0 1px rgba(var(--rd-ink), 0.1), 0 1px 2px rgba(var(--rd-ink), 0.06) !important;
-  transition: box-shadow 140ms var(--ease), transform 140ms var(--ease);
-}
-.auth-dialog .oauth-btn:hover:not(:disabled) { box-shadow: 0 0 0 1px rgba(var(--rd-ink), 0.14), 0 6px 16px -8px rgba(var(--rd-ink), 0.25) !important; transform: translateY(-1px); }
-.auth-dialog .oauth-btn svg { width: 18px; height: 18px; }
-.auth-dialog .oauth-btn + .oauth-btn { margin-top: 8px; }
-/* The note and the Cancel under the Google/Microsoft buttons keep a clear gap
-   (.auth-hint's negative top margin otherwise pulls them onto the button). */
-.auth-dialog .auth-hint.auth-social-note,
-.auth-dialog .auth-hint.auth-social-cancel { margin-top: 10px; }
-.auth-dialog .auth-divider { display: flex; align-items: center; gap: 12px; margin: 16px 0; color: var(--text-tertiary); font-size: 12px; }
-.auth-dialog .auth-divider::before, .auth-dialog .auth-divider::after { content: ""; flex: 1; height: 1px; background: rgba(var(--rd-ink), 0.1); }
-.auth-dialog .auth-divider span { background: none !important; padding: 0 !important; }
-.auth-dialog .auth-form { display: flex; flex-direction: column; gap: 10px; }
-html:not(.rd-off) .modal.auth-dialog .auth-form input:not([type="checkbox"]) {
-  height: 44px !important; min-height: 44px; padding: 0 14px !important; border-radius: 12px !important;
-  font-size: 14px !important; background: var(--rd-surface) !important; border: 0 !important;
-  box-shadow: 0 0 0 1px rgba(var(--rd-ink), 0.1) !important;
-}
-html:not(.rd-off) .modal.auth-dialog .auth-form input:not([type="checkbox"]):focus { box-shadow: 0 0 0 1.5px var(--accent), 0 0 0 5px var(--accent-soft) !important; }
-.auth-dialog .auth-form-options { margin: 2px 0 4px; font-size: 13px; color: var(--text-secondary); }
-.auth-dialog .auth-form button.primary, .auth-dialog .auth-form .primary {
-  height: 44px; border-radius: 12px; font: 500 14px var(--font-body); margin-top: 4px;
-}
-.auth-dialog .auth-server-note { margin-top: 16px; text-align: center; font-size: 12px; color: var(--text-tertiary); }
-.auth-dialog .auth-server-note strong, .auth-dialog .auth-server-note b { color: var(--text-secondary); font-weight: 500; }
-.auth-dialog .auth-server-note .linkish, .auth-dialog .auth-server-note .link-btn,
-.auth-dialog .auth-server-note a { font: inherit; font-weight: 500; color: var(--accent); text-decoration: none; }
-html[data-theme="dark"] .modal.auth-dialog {
-  background: rgba(34, 32, 30, 0.9) !important;
-  border-color: rgba(255, 248, 236, 0.08) !important;
-  box-shadow: 0 1px 0 rgba(255, 248, 236, 0.05) inset, 0 30px 70px -24px rgba(0, 0, 0, 0.7) !important;
-}
-
 /* ---- Welcome to workspace: a crossfade, not a cut ---- */
 @keyframes rd-ghost-out { to { opacity: 0; transform: scale(1.015); } }
 @keyframes rd-app-in { from { opacity: 0; transform: scale(0.992); } to { opacity: 1; transform: none; } }
@@ -2448,13 +2540,13 @@ html:not(.rd-off) .graph-controls {
   background: var(--rd-surface);
   box-shadow: 0 0 0 1px rgba(var(--rd-ink), 0.07), 0 24px 48px -20px rgba(var(--rd-ink), 0.3);
 }
-html:not(.rd-off) .graph-controls { background: #262421; box-shadow: 0 0 0 1px rgba(255, 248, 236, 0.08), 0 24px 48px -18px rgba(0, 0, 0, 0.7); }
+html:not(.rd-off) .graph-controls { background: rgba(10, 10, 12, 0.94); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 24px 48px -18px rgba(0, 0, 0, 0.9); }
 html:not(.rd-off) .graph-control-group-title {
   font: 500 10.5px var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-tertiary);
 }
 html:not(.rd-off) .graph-control-row { font-size: 13px; color: var(--text-secondary); }
 html:not(.rd-off) .graph-control-row input[type="range"] { accent-color: var(--accent); }
-/* The panel is always dark (#262421), so its fills are warm greys, never the
+/* The panel is always near black, so its fills are warm greys, never the
    theme's violet-tinted --rd-fill, which read as blue boxes here. */
 html:not(.rd-off) .graph-control-search {
   height: 32px; border-radius: 9px; border: 0; background: rgba(255, 248, 236, 0.05);
@@ -2464,7 +2556,7 @@ html:not(.rd-off) .graph-control-search:focus { outline: none; box-shadow: inset
 html:not(.rd-off) .graph-seg { background: rgba(255, 248, 236, 0.05); border: 0; padding: 3px; border-radius: 9px; }
 html:not(.rd-off) .graph-seg-btn { border-radius: 7px; font-size: 12px; color: var(--text-secondary); }
 html:not(.rd-off) .graph-seg-btn.is-active { background: var(--rd-surface); color: var(--text-primary); box-shadow: 0 1px 3px rgba(var(--rd-ink), 0.12); }
-html:not(.rd-off) .graph-seg-btn.is-active { background: #34312d; }
+html:not(.rd-off) .graph-seg-btn.is-active { background: #232326; }
 /* The panel stays clear of the window's traffic lights and scrolls instead of
    growing up under them. */
 html:not(.rd-off) .graph-controls { max-height: calc(100% - 72px); overflow-y: auto; overscroll-behavior: contain; }
@@ -2473,7 +2565,7 @@ html:not(.rd-off) .graph-control-row.is-stacked { grid-template-columns: 1fr; ga
 html:not(.rd-off) .graph-control-row.is-stacked .graph-seg { grid-column: 1 / -1; }
 html:not(.rd-off) .graph-seg-btn { padding: 5px 4px; }
 /* Shape templates: four picture tiles. */
-html:not(.rd-off) .graph-shape-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 4px; }
+html:not(.rd-off) .graph-shape-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; margin-bottom: 4px; }
 html:not(.rd-off) .graph-shape-btn {
   display: flex; flex-direction: column; align-items: center; gap: 4px;
   padding: 8px 0 6px; border: 0; border-radius: 10px; cursor: pointer;
@@ -2987,6 +3079,8 @@ html:not(.rd-off) .vault-icon-settings .vault-icon-customise {
   background: transparent; box-shadow: none; padding: var(--sp-2) 0 0;
 }
 html:not(.rd-off) .settings-content .vault-root-path { background: transparent; padding: 0; }
+/* Room between the icon grid above and the Freeze vault root card. */
+html:not(.rd-off) .settings-content .freeze-root-row { margin-top: var(--sp-4); }
 
 /* Danger zone: each action is its own red-edged card, with a gap between. */
 /* Stacked Danger zone cards sit 8px apart: the page's own gap already spaces
@@ -3253,7 +3347,7 @@ html:not(.rd-off) .vaults-local-empty b { color: var(--text-primary); font-size:
 html:not(.rd-off) .mcp-lede { margin: 0 0 4px; max-width: 720px; color: var(--text-secondary); font-size: var(--fs-md); line-height: 1.5; }
 html:not(.rd-off) .mcp-rows .profile-row { grid-template-columns: minmax(200px, 260px) 1fr; }
 html:not(.rd-off) .mcp-row-title { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-html:not(.rd-off) .mcp-official { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 99px; background: var(--success-soft); color: var(--success); }
+html:not(.rd-off) .mcp-official { font-size: 11px; font-weight: 600; color: var(--success); }
 html:not(.rd-off) .mcp-row-end { flex-direction: row; justify-content: flex-end; align-items: center; }
 html:not(.rd-off) .mcp-directory-btn { height: 34px; padding: 0 14px; border-radius: 10px; display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
 html:not(.rd-off) .mcp-directory-btn svg { width: 14px; height: 14px; }
@@ -3878,4 +3972,495 @@ html:not(.rd-off) .settings-tip-slot .vaults-root .link-btn { font-size: 12.5px;
 /* Vault pages: the row buttons are square-cornered, like the page head's. */
 html:not(.rd-off) .account-vault-page .account-vault-action-control .ghost-pill {
   height: 32px; padding: 0 14px; border-radius: 9px; font: 500 13px var(--font-body);
+}
+
+
+/* Free vault near or at its note limit: a card above the identity bar
+   (VaultFullCard). A soft lilac wash, a tinted icon tile, a compact CTA and a
+   labelled meter at its foot. */
+.vault-full-card {
+  position: relative; box-sizing: border-box; padding: 11px 12px 12px; border-radius: 12px;
+  /* On the sidebar's content lines: the Agent Skills hairline's left edge and width. */
+  margin: 6px 0 12px 12px; width: calc(var(--sidebar-layout-w, 300px) - 62px);
+  background:
+    radial-gradient(120% 90% at 100% 0%, rgba(124, 92, 255, 0.10), transparent 60%),
+    linear-gradient(180deg, #fff, #fbfaff);
+  /* No outline: a soft shadow alone lifts it ( for fewer borders, 2026-12-18). */
+  box-shadow: 0 1px 2px rgba(76, 52, 200, 0.07), 0 8px 20px -10px rgba(76, 52, 200, 0.24);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.vault-full-card-head { display: flex; align-items: center; gap: 8px; }
+.vault-full-card-icon {
+  width: 24px; height: 24px; flex: none; border-radius: 7px; display: grid; place-items: center;
+  background: #efeaff; color: var(--accent);
+}
+.vault-full-card-icon svg { width: 14px; height: 14px; }
+.vault-full-card-titles { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+.vault-full-card-title { font-size: 12.5px; font-weight: 600; letter-spacing: -0.005em; color: var(--text-primary); line-height: 1.25; }
+.vault-full-card-subtitle { display: none; }
+.vault-full-card-body { margin: 0; font-size: 11.5px; line-height: 1.4; color: var(--text-secondary); }
+.vault-full-card-cta {
+  appearance: none; border: 0; cursor: pointer; align-self: flex-start;
+  display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 11px 0 12px; border-radius: 8px;
+  font: 600 11.5px/1 var(--font-body); color: #fff;
+  background: linear-gradient(180deg, #8a6dff, var(--accent));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 4px 10px -5px rgba(124, 92, 255, 0.7);
+  transition: transform 120ms ease, box-shadow 120ms ease, filter 120ms ease;
+}
+.vault-full-card-cta svg { width: 12px; height: 12px; transition: transform 140ms ease; }
+.vault-full-card-cta:hover { filter: brightness(1.05); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 6px 14px -6px rgba(124, 92, 255, 0.75); }
+.vault-full-card-cta:hover svg { transform: translateX(2px); }
+.vault-full-card-cta:active { transform: translateY(1px); }
+.vault-full-card-meter { display: flex; flex-direction: column; gap: 5px; margin-top: 2px; }
+.vault-full-card-meter-row { display: flex; justify-content: space-between; align-items: baseline; font-size: 10.5px; color: var(--text-tertiary); }
+.vault-full-card-meter-state { font-weight: 600; color: var(--accent); }
+.vault-full-card-track { height: 5px; border-radius: 999px; background: rgba(124, 92, 255, 0.12); overflow: hidden; }
+.vault-full-card-track > span {
+  display: block; height: 100%; border-radius: inherit;
+  background: linear-gradient(90deg, #b3a2ff, var(--accent));
+  box-shadow: 0 0 8px rgba(124, 92, 255, 0.45);
+}
+html[data-theme="dark"] .vault-full-card {
+  background: radial-gradient(120% 90% at 100% 0%, rgba(165, 151, 255, 0.12), transparent 60%), var(--rd-surface, #1f1e1c);
+  box-shadow: 0 14px 28px -16px rgba(0, 0, 0, 0.7);
+}
+html[data-theme="dark"] .vault-full-card-icon { background: rgba(165, 151, 255, 0.16); box-shadow: none; }
+
+/* An open note the server refused because the vault is full on Free: a card
+   at the top of the note, inset from the pane's edges like the other note
+   notices, with the same upgrade button as the sidebar card. */
+.editor-topbar:has(> .rd-notelimit) { padding: 14px var(--sp-6, 24px) 4px; justify-content: center; container-type: inline-size; }
+.rd-notelimit {
+  display: flex; align-items: center; gap: 14px; box-sizing: border-box;
+  width: 100%; max-width: 880px; margin: 0 auto;
+  padding: 12px 12px 12px 14px; border-radius: 14px;
+  background:
+    radial-gradient(90% 140% at 100% 0%, rgba(124, 92, 255, 0.09), transparent 60%),
+    linear-gradient(180deg, #fff, #fbfaff);
+  box-shadow:
+    0 0 0 1px rgba(124, 92, 255, 0.16),
+    0 1px 2px rgba(76, 52, 200, 0.06),
+    0 10px 24px -14px rgba(76, 52, 200, 0.28);
+}
+.rd-notelimit > svg {
+  width: 30px; height: 30px; flex: none; padding: 7px; box-sizing: border-box; border-radius: 9px;
+  color: var(--accent); background: linear-gradient(140deg, #f1ecff, #e2d9ff);
+  box-shadow: inset 0 0 0 1px rgba(124, 92, 255, 0.14);
+}
+.rd-notelimit-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.rd-notelimit-title { font-size: 13px; font-weight: 600; color: var(--text-primary); line-height: 1.3; }
+.rd-notelimit-why { font-size: 12.5px; line-height: 1.4; color: var(--text-secondary); text-wrap: pretty; }
+.rd-notelimit-cta { flex: none; align-self: center; white-space: nowrap; }
+html[data-theme="dark"] .rd-notelimit {
+  background: radial-gradient(90% 140% at 100% 0%, rgba(165, 151, 255, 0.12), transparent 60%), var(--rd-surface, #1f1e1c);
+  box-shadow: 0 0 0 1px rgba(165, 151, 255, 0.22), 0 14px 28px -18px rgba(0, 0, 0, 0.7);
+}
+html[data-theme="dark"] .rd-notelimit > svg { background: rgba(165, 151, 255, 0.16); box-shadow: none; }
+/* Narrow panes: the button goes under the words. */
+@container (max-width: 520px) {
+  .rd-notelimit { flex-wrap: wrap; }
+  .rd-notelimit-text { flex-basis: calc(100% - 44px); }
+  .rd-notelimit-cta { margin-left: 44px; }
+}
+
+/* Hover = the active white look (2026-12-18): --bg-hover is white in the light
+   theme. The soft ring goes ONLY on rows in menus and lists, like the settings
+   menu: on icon buttons it drew a box around the icon, and on anything with
+   its own border (cards, pills, outlined buttons, Activity rows) a second
+   border. :where keeps it weak, so a control with its own hover shadow keeps it. */
+html:not([data-theme="dark"]) :where(
+  .tree-row:hover,
+  .context-menu li:hover,
+  .context-menu li.menu-note.menu-link:hover,
+  .backlink:hover,
+  .menu-item:hover,
+  .settings-nav-crosslink .menu-item:hover,
+  .member-access-row:hover,
+  .access-board-row:hover,
+  .vaults-split-item:hover,
+  .group-picker-row:hover,
+  .dashboard-header-menu-items button:hover,
+  .vault-switcher .menu-item:hover,
+  .vault-switcher > .vault-card + .menu-sep + .menu-item:hover,
+  .vault-switcher > .vault-card + .menu-sep + .menu-item + .menu-item:hover,
+  .vault-switcher > .vault-card + .menu-sep + .menu-item + .menu-item + .menu-item:hover,
+  .skills-shortcut-row:hover,
+  .home-sidebar-row:not(.is-unset):hover,
+  .peer-row:hover,
+  .dashboard-folder-options button:hover,
+  .home-sidebar-menu-items button:hover,
+  .home-sidebar-row:hover,
+  .home-picker button:hover
+) { box-shadow: var(--hover-ring); }
+
+/* "Only on this computer" for standalone files: drawn exactly like the note
+   strip (.rd-notelimit), not like the violet floating banners (2026-12-18). */
+html:not(.rd-off) .banner-slot > .banner.attachment-sync-notice {
+  box-sizing: border-box; width: calc(100% - 48px); max-width: 880px; margin: 14px auto 0;
+  padding: 12px 12px 12px 14px; gap: 14px; flex-wrap: nowrap; align-items: center;
+  border-radius: 14px; border: 0 !important;
+  background:
+    radial-gradient(90% 140% at 100% 0%, rgba(124, 92, 255, 0.09), transparent 60%),
+    linear-gradient(180deg, #fff, #fbfaff) !important;
+  box-shadow: 0 0 0 1px rgba(124, 92, 255, 0.16), 0 1px 2px rgba(76, 52, 200, 0.06), 0 10px 24px -14px rgba(76, 52, 200, 0.28) !important;
+}
+html:not(.rd-off) .banner-slot > .banner.attachment-sync-notice .banner-icon {
+  width: 30px; height: 30px; border-radius: 9px; color: var(--accent);
+  background: linear-gradient(140deg, #f1ecff, #e2d9ff); box-shadow: inset 0 0 0 1px rgba(124, 92, 255, 0.14);
+}
+html:not(.rd-off) .banner-slot > .banner.attachment-sync-notice .attachment-sync-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+html:not(.rd-off) .banner-slot > .banner.attachment-sync-notice .attachment-sync-title { font-size: 13px; font-weight: 600; line-height: 1.3; color: var(--text-primary) !important; }
+html:not(.rd-off) .banner-slot > .banner.attachment-sync-notice .attachment-sync-body { font-size: 12.5px; line-height: 1.4; color: var(--text-secondary); text-wrap: pretty; }
+html:not(.rd-off) .banner-slot > .banner.attachment-sync-notice > .attachment-sync-cta { flex: none; }
+html[data-theme="dark"]:not(.rd-off) .banner-slot > .banner.attachment-sync-notice {
+  background: radial-gradient(90% 140% at 100% 0%, rgba(165, 151, 255, 0.12), transparent 60%), var(--rd-surface, #1f1e1c) !important;
+  box-shadow: 0 0 0 1px rgba(165, 151, 255, 0.22), 0 14px 28px -18px rgba(0, 0, 0, 0.7) !important;
+}
+html[data-theme="dark"]:not(.rd-off) .banner-slot > .banner.attachment-sync-notice .banner-icon { background: rgba(165, 151, 255, 0.16); box-shadow: none; }
+@media (max-width: 760px) {
+  html:not(.rd-off) .banner-slot > .banner.attachment-sync-notice { flex-wrap: wrap; }
+  html:not(.rd-off) .banner-slot > .banner.attachment-sync-notice > .attachment-sync-cta { margin-left: 44px; }
+}
+
+/* Upgrade window: a failed step reads as a calm note, not an alarm (2026-12-18). */
+html:not(.rd-off) .modal.upgrade-dialog .auth-error {
+  margin-top: 10px; padding: 9px 12px; border-radius: 12px; border: 0;
+  background: rgba(225, 29, 72, 0.06); color: #9f1239;
+  font-size: 12.5px; line-height: 1.45; text-align: left; text-wrap: pretty;
+}
+html[data-theme="dark"]:not(.rd-off) .modal.upgrade-dialog .auth-error { background: rgba(251, 113, 133, 0.1); color: #fda4af; }
+
+/* "Not now" beside the upgrade button: plain text, no fill (2026-12-18). */
+html:not(.rd-off) .vault-full-card-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+html:not(.rd-off) .vault-full-card-later {
+  appearance: none; border: 0; background: none; padding: 4px 2px; cursor: pointer;
+  font: inherit; font-size: 12px; font-weight: 500; color: var(--text-secondary);
+}
+html:not(.rd-off) .vault-full-card-later:hover { color: var(--text-primary); box-shadow: none; background: none; }
+html:not(.rd-off) .banner-slot > .banner.attachment-sync-notice > .attachment-sync-later { flex: none; margin-left: -4px; }
+
+/* Sidebar rows paint their plate on ::after (and drop the row's own shadow),
+   so the shared hover ring is given to that layer: hover matches the
+   settings menu, white plate with a soft hairline (2026-12-18). */
+html:not([data-theme="dark"]):not(.rd-off) .sidebar .tree-row:hover:not(.selected)::after { box-shadow: var(--hover-ring); }
+
+/* Selected = hover, never grey (2026-12-18): a chosen row (the open vault, the
+   selected Home row, the chosen status, a selected tree row outside the
+   sidebar) is the same white plate with the soft hairline as hover and the
+   settings menu. Menus take the settings window's warm off-white, so a white
+   row shows on them the way it does in settings. */
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu) { background: var(--bg-app); }
+html:not([data-theme="dark"]):not(.rd-off) .vault-switcher .vault-card.current,
+html:not([data-theme="dark"]):not(.rd-off) .home-sidebar-row.selected,
+html:not([data-theme="dark"]):not(.rd-off) .tree-row.selected:not(.sidebar .tree-row),
+html:not([data-theme="dark"]):not(.rd-off) .status-options .menu-item.active {
+  background: var(--bg-hover) !important;
+  box-shadow: var(--hover-ring);
+}
+
+/* No light-purple states left (2026-12-18): every hover, open, selected,
+   ticked and pressed state is the white of an active row, like the settings
+   menu. Rows in menus and lists add the soft hairline; segments and toggles
+   a small lift, like the Monthly | Yearly switch; a chosen card keeps its
+   accent edge so the choice still shows; buttons just turn white. The light
+   purple stays only where it is not a state (badges, tags, wells, Set a home). */
+html:not([data-theme="dark"]):not(.rd-off) .context-submenu, html:not([data-theme="dark"]):not(.rd-off) .menu-submenu { background: var(--bg-app); }
+html:not([data-theme="dark"]):not(.rd-off) .context-menu li.menu-sub-row.open,
+html:not([data-theme="dark"]):not(.rd-off) .menu-item.active,
+html:not([data-theme="dark"]):not(.rd-off) .menu-item.active:hover,
+html:not([data-theme="dark"]):not(.rd-off) .menu-item:active,
+html:not([data-theme="dark"]):not(.rd-off) .search-result.active,
+html:not([data-theme="dark"]):not(.rd-off) .transfer-person:hover,
+html:not([data-theme="dark"]):not(.rd-off) .transfer-person.is-picked,
+html:not([data-theme="dark"]):not(.rd-off) .vaults-split-item.selected,
+html:not([data-theme="dark"]):not(.rd-off) .skills-tree-row.is-active,
+html:not([data-theme="dark"]):not(.rd-off) .skills-tree-row:hover,
+html:not([data-theme="dark"]):not(.rd-off) .skills-list-row:not(.is-static):hover,
+html:not([data-theme="dark"]):not(.rd-off) .skills-list-row:not(.is-static):focus-visible,
+html:not([data-theme="dark"]):not(.rd-off) .groups-row:hover,
+html:not([data-theme="dark"]):not(.rd-off) .dashboard-folder-options button[aria-selected="true"],
+html:not([data-theme="dark"]):not(.rd-off) .skills-shortcut-row:active,
+html:not([data-theme="dark"]):not(.rd-off) .rd-status-btn:hover,
+html:not([data-theme="dark"]):not(.rd-off) .rd-status-quick:hover,
+html:not([data-theme="dark"]):not(.rd-off) .group-picker-list.is-grid .group-picker-row.is-picked {
+  background: var(--bg-hover) !important;
+  box-shadow: var(--hover-ring) !important;
+}
+html:not([data-theme="dark"]):not(.rd-off) .member-access-view-btn.is-active,
+html:not([data-theme="dark"]):not(.rd-off) .settings-content .subhead .member-access-view-btn.is-active,
+html:not([data-theme="dark"]):not(.rd-off) .members-access-switch-btn.is-active,
+html:not([data-theme="dark"]):not(.rd-off) .graph-icon-btn.is-active,
+html:not([data-theme="dark"]):not(.rd-off) .graph-shape-btn.is-active,
+html:not([data-theme="dark"]):not(.rd-off) .right-panel-tab.active,
+html:not([data-theme="dark"]):not(.rd-off) .panel-btn.active,
+html:not([data-theme="dark"]):not(.rd-off) .history-btn.active,
+html:not([data-theme="dark"]):not(.rd-off) .health-chip.active,
+html:not([data-theme="dark"]):not(.rd-off) .vault-icon-option.active,
+html:not([data-theme="dark"]):not(.rd-off) .filetree-actions .tree-tool.on,
+html:not([data-theme="dark"]):not(.rd-off) .filetree-actions .tree-tool.on:hover,
+html:not([data-theme="dark"]):not(.rd-off) .rd-status-clear button.on {
+  background: var(--bg-hover) !important;
+  box-shadow: 0 1px 3px rgba(var(--rd-ink), 0.12) !important;
+}
+html:not([data-theme="dark"]):not(.rd-off) .server-option.active,
+html:not([data-theme="dark"]):not(.rd-off) .upgrade-plan-card.selected,
+html:not([data-theme="dark"]):not(.rd-off) .dashboard-template[aria-pressed="true"],
+html:not([data-theme="dark"]):not(.rd-off) .dashboard-template[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--bg-hover) !important;
+}
+html:not([data-theme="dark"]):not(.rd-off) .local-sync-btn:hover:not(:disabled),
+html:not([data-theme="dark"]):not(.rd-off) .manage-seats-scheduled .link-btn:hover:not(:disabled),
+html:not([data-theme="dark"]):not(.rd-off) .limit-nudge.is-info .link-btn:hover,
+html:not([data-theme="dark"]):not(.rd-off) .health-heal:hover:not(:disabled),
+html:not([data-theme="dark"]):not(.rd-off) .skills-install.is-share:hover,
+html:not([data-theme="dark"]):not(.rd-off) .vault-icon-settings .vault-icon-head-actions button.secondary.vault-icon-upload:hover:not(:disabled),
+html:not([data-theme="dark"]):not(.rd-off) .appearance-defaults-head .appearance-reset:hover,
+html:not([data-theme="dark"]):not(.rd-off) .access-board-arrow:hover:not(:disabled),
+html:not([data-theme="dark"]):not(.rd-off) .vault-switch-chip:hover:not(:disabled),
+html:not([data-theme="dark"]):not(.rd-off) .filetree-actions .tree-tool:active,
+html:not([data-theme="dark"]):not(.rd-off) .selbar-icon:active,
+html:not([data-theme="dark"]):not(.rd-off) .wf-btn-ghost:active:not(:disabled),
+html:not([data-theme="dark"]):not(.rd-off) .groups-template:active,
+html:not([data-theme="dark"]):not(.rd-off) .graph-icon-btn:active {
+  background: var(--bg-hover) !important;
+}
+html:not([data-theme="dark"]):not(.rd-off) .members-table tbody tr:hover td,
+html:not([data-theme="dark"]):not(.rd-off) .members-table tbody tr.is-clickable:focus-visible td,
+html:not([data-theme="dark"]):not(.rd-off) .members-table tbody tr.is-selected td,
+html:not([data-theme="dark"]):not(.rd-off) .members-table tbody tr.is-selected:hover td {
+  background: var(--bg-hover) !important;
+}
+
+/* One look for every menu and every hover (2026-12-18). Menus are the app's
+   warm off-white, so the white active row shows in them too; icons in menus
+   stand on nothing (no tinted tiles: the redesign's --bg-subtle is a
+   lavender); hovers that were grey or lavender are white; a card in a
+   list (Settings → Vaults) turns white with the soft hairline, never grey. */
+html:not([data-theme="dark"]):not(.rd-off) .account-popover, html:not([data-theme="dark"]):not(.rd-off) .vault-popover, html:not([data-theme="dark"]):not(.rd-off) .context-menu, html:not([data-theme="dark"]):not(.rd-off) .invites-flyout, html:not([data-theme="dark"]):not(.rd-off) .backlinks-popover, html:not([data-theme="dark"]):not(.rd-off) .dashboard-header-menu-items, html:not([data-theme="dark"]):not(.rd-off) .home-sidebar-menu-items { background: var(--bg-surface) !important; }
+html:not([data-theme="dark"]):not(.rd-off) .account-popover .menu-icon, html:not([data-theme="dark"]):not(.rd-off) .vault-popover .menu-icon, html:not([data-theme="dark"]):not(.rd-off) .context-menu .menu-icon, html:not([data-theme="dark"]):not(.rd-off) .invites-flyout .menu-icon, html:not([data-theme="dark"]):not(.rd-off) .backlinks-popover .menu-icon, html:not([data-theme="dark"]):not(.rd-off) .dashboard-header-menu-items .menu-icon, html:not([data-theme="dark"]):not(.rd-off) .home-sidebar-menu-items .menu-icon { background: none !important; }
+html:not([data-theme="dark"]):not(.rd-off) .header-actions .icon-btn:hover,
+html:not([data-theme="dark"]):not(.rd-off) .access-board-row:hover,
+html:not([data-theme="dark"]):not(.rd-off) .vault-icon-option:hover,
+html:not([data-theme="dark"]):not(.rd-off) .rd-status-clear button:hover,
+html:not([data-theme="dark"]):not(.rd-off) .join-code-row .link-btn:hover,
+html:not([data-theme="dark"]):not(.rd-off) .rd-status-field-main:hover,
+html:not([data-theme="dark"]):not(.rd-off) .skills-shortcut-row:hover,
+html:not([data-theme="dark"]):not(.rd-off) .auth-dialog .modal-header .icon-btn:hover,
+html:not([data-theme="dark"]):not(.rd-off) .graph-icon-btn:hover,
+html:not([data-theme="dark"]):not(.rd-off) .invite-close:hover,
+html:not([data-theme="dark"]):not(.rd-off) .io-row:hover,
+html:not([data-theme="dark"]):not(.rd-off) .dashboard-gallery-search-btn:hover,
+html:not([data-theme="dark"]):not(.rd-off) .dashboard-gallery-search.open .dashboard-gallery-search-btn,
+html:not([data-theme="dark"]):not(.rd-off) .skills-md-input:hover {
+  background: var(--bg-hover) !important;
+}
+html:not([data-theme="dark"]):not(.rd-off) .vaults-card:hover {
+  background: var(--bg-hover) !important;
+  box-shadow: var(--hover-ring) !important;
+}
+
+/* Pressing a button never flashes the light purple first (2026-12-18): the
+   press looks like the state it lands on. */
+html:not([data-theme="dark"]):not(.rd-off) .filetree-actions .tree-tool:active,
+html:not([data-theme="dark"]):not(.rd-off) .selbar-icon:active,
+html:not([data-theme="dark"]):not(.rd-off) .wf-btn-ghost:active:not(:disabled),
+html:not([data-theme="dark"]):not(.rd-off) .groups-template:active,
+html:not([data-theme="dark"]):not(.rd-off) .graph-icon-btn:active,
+html:not([data-theme="dark"]):not(.rd-off) .settings-nav .menu-item:active,
+html:not([data-theme="dark"]):not(.rd-off) .settings-nav .menu-item:hover {
+  background: var(--bg-hover) !important;
+}
+
+/* "Set a home" keeps its faint lavender fill and dashed edge, the same on
+   hover (no white). Its ⋯ stands on nothing. */
+html:not([data-theme="dark"]):not(.rd-off) .home-sidebar-row.is-unset,
+html:not([data-theme="dark"]):not(.rd-off) .home-sidebar-row.is-unset:hover { background: color-mix(in srgb, var(--accent) 4%, transparent) !important; box-shadow: none !important; }
+html:not([data-theme="dark"]):not(.rd-off) .home-sidebar-menu, html:not([data-theme="dark"]):not(.rd-off) .home-sidebar-menu summary { background: transparent !important; }
+
+/* Select buttons look like the theme button beside them: white with a
+   hairline, never the lavender well. */
+html:not([data-theme="dark"]):not(.rd-off) .role-field-trigger, html:not([data-theme="dark"]):not(.rd-off) .invite-field-trigger {
+  background: var(--bg-surface) !important;
+  border: 1px solid var(--border) !important;
+}
+/* Hover lifts it a little; the edge stays a light hairline (a dark edge
+   looked like a different control). */
+html:not([data-theme="dark"]):not(.rd-off) .role-field-trigger:hover, html:not([data-theme="dark"]):not(.rd-off) .invite-field-trigger:hover {
+  background: var(--bg-surface) !important;
+  border-color: var(--border) !important;
+  box-shadow: 0 1px 3px rgba(var(--rd-ink), 0.10), 0 0 0 1px rgba(var(--rd-ink), 0.04) !important;
+}
+/* In the invite window the selects sit in their field with no box of their
+   own, and no colour on hover or while open. */
+html:not([data-theme="dark"]):not(.rd-off) .invite-people .role-field-trigger, html:not([data-theme="dark"]):not(.rd-off) .invite-people .invite-field-trigger {
+  background: transparent !important;
+  border: 1px solid transparent !important;
+  box-shadow: none !important;
+}
+html:not(.rd-off) .invite-people .role-field-trigger:hover, html:not(.rd-off) .invite-people .invite-field-trigger:hover,
+html:not(.rd-off) .invite-people .role-field-trigger[aria-expanded="true"], html:not(.rd-off) .invite-people .invite-field-trigger[aria-expanded="true"] {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+/* "Vault default" is a quiet note, not a purple badge. */
+html:not([data-theme="dark"]):not(.rd-off) .appearance-tag {
+  color: var(--text-secondary) !important;
+  background: var(--bg-app) !important;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+/* Row plates end 6px sooner on the right (2026-12-18), the Agent Skills row
+   with them, so both still line up. */
+html:not(.rd-off) .sidebar .tree-row::after { right: 16px; }
+html:not(.rd-off) .skills-shortcut-row { width: calc(var(--sidebar-layout-w, 300px) - 22px); padding-right: 32px; }
+
+/* The start pop-up's cards follow the same rule: white, never the light purple;
+   the accent edge still shows the one under the pointer and the chosen one. */
+html:not([data-theme="dark"]):not(.rd-off) .st-way:hover:not(:disabled),
+html:not([data-theme="dark"]):not(.rd-off) .st-tpl:hover:not(:disabled),
+html:not([data-theme="dark"]):not(.rd-off) .st-tpl.is-on,
+html:not([data-theme="dark"]):not(.rd-off) .st-tpl.is-on:hover:not(:disabled) { background: var(--bg-hover) !important; }
+
+/* The vault name at the top of the sidebar has no hover (2026-12-18). */
+html:not(.rd-off) .sidebar-header-id:hover { background: transparent !important; box-shadow: none !important; }
+
+/* A pinned note is a shortcut, not where you are: its row never keeps the
+   open note's white card; it turns white only under the pointer. The tree
+   below still marks the open note. (2026-12-18) */
+html:not(.rd-off) .sidebar .tree-row.pinned-row.selected:not(:hover) { --rd-row-bg: transparent; background: transparent !important; }
+/* The folder a drop goes into (2026-12-19): white with the accent ring, so it
+   stands out from the lavender drop area around it and from a hovered row.
+   It was the drop area's own lavender, so it could not be seen. */
+html:not(.rd-off) .sidebar .tree-row.drop-target { --rd-row-bg: var(--rd-surface, #fff) !important; color: var(--accent); }
+/* A ticked row (Select) gets no box of its own: the tick says it. Hover still
+   draws its usual inset layer. */
+html:not(.rd-off) .sidebar .tree-row.checked:not(:hover):not(.drop-target) { --rd-row-bg: transparent !important; }
+html:not(.rd-off) .sidebar .tree-row.checked:not(:hover)::after { box-shadow: none; }
+html:not(.rd-off) .sidebar .tree-row.drop-target::after { box-shadow: inset 0 0 0 2px var(--accent), 0 4px 14px -6px rgba(124, 92, 255, 0.45); }
+html:not(.rd-off) .sidebar .tree-row.pinned-row.selected { font-weight: inherit; }
+html:not(.rd-off) .sidebar .tree-row.pinned-row.selected:not(:hover)::after { box-shadow: none !important; }
+html:not([data-theme="dark"]):not(.rd-off) .sidebar .tree-row.pinned-row.selected:hover::after { box-shadow: var(--hover-ring); }
+
+/* Two-way switches (Team | On this device, Board | List) look like People |
+   Access groups: a clear track with a hairline, the chosen side a white pill
+   with its own hairline, so it shows on the off-white page. */
+html:not([data-theme="dark"]):not(.rd-off) .member-access-view,
+html:not([data-theme="dark"]):not(.rd-off) .settings-content .subhead .member-access-view {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: inset 0 0 0 1px rgba(var(--rd-ink), 0.10) !important;
+}
+html:not([data-theme="dark"]):not(.rd-off) .member-access-view-btn.is-active {
+  background: var(--rd-surface, #fff) !important;
+  box-shadow: 0 0 0 1px rgba(var(--rd-ink), 0.08), 0 1px 3px rgba(var(--rd-ink), 0.10) !important;
+}
+
+/* Menus are white and the row under the pointer, open or chosen is a soft
+   grey, the sidebar's own colour (2026-12-18, the reverse of the first try: a white row on an
+   off-white menu read as the grey being the highlight). Same in every menu. */
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row):hover,
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row).active,
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row).current,
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row).open,
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row):active,
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row)[aria-selected="true"],
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row).is-on {
+  background: var(--bg-app) !important;
+}
+
+/* Vault menu: New vault, Join with code and Manage vaults had an older white
+   hover that outranked the menu-wide one. Same grey as every other row. */
+html:not([data-theme="dark"]):not(.rd-off) .vault-switcher .menu-item:hover,
+html:not([data-theme="dark"]):not(.rd-off) .vault-switcher > .vault-card + .menu-sep + .menu-item:hover,
+html:not([data-theme="dark"]):not(.rd-off) .vault-switcher > .vault-card + .menu-sep + .menu-item + .menu-item:hover,
+html:not([data-theme="dark"]):not(.rd-off) .vault-switcher > .vault-card + .menu-sep + .menu-item + .menu-item + .menu-item:hover {
+  background: var(--bg-app) !important;
+}
+
+/* The "Account settings ↗" / "Vault settings ↗" link under the settings nav:
+   room on both sides of the text and the arrow. */
+html:not([data-theme="dark"]):not(.rd-off) .settings-nav-crosslink .menu-item {
+  padding-left: 14px !important;
+  padding-right: 14px !important;
+}
+
+/* In menus the grey fill is enough: no hairline ring around the row under
+   the pointer or the chosen one. Next to the menu's divider lines the ring
+   made a stack of lines. */
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row):hover,
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row).active,
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row).current,
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row).open,
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row):active,
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row)[aria-selected="true"],
+html:not([data-theme="dark"]):not(.rd-off) :is(.account-popover, .vault-popover, .context-menu, .invites-flyout, .backlinks-popover, .dashboard-header-menu-items, .home-sidebar-menu-items) :is(li, .menu-item, .vault-card, .home-sidebar-menu-items > button, .dashboard-header-menu-items > button, .invites-flyout-row).is-on,
+html:not([data-theme="dark"]):not(.rd-off) .vault-switcher .menu-item:hover,
+html:not([data-theme="dark"]):not(.rd-off) .vault-switcher > .vault-card + .menu-sep + .menu-item:hover,
+html:not([data-theme="dark"]):not(.rd-off) .vault-switcher > .vault-card + .menu-sep + .menu-item + .menu-item:hover,
+html:not([data-theme="dark"]):not(.rd-off) .vault-switcher > .vault-card + .menu-sep + .menu-item + .menu-item + .menu-item:hover,
+html:not([data-theme="dark"]):not(.rd-off) .vault-switcher .vault-card.current {
+  box-shadow: none !important;
+  outline: none !important;
+}
+
+/* Upgrade window (decided 2026-12-19): waiting for the payment is three steps
+   above a card; Switch to Team shows Plus now and Team next, side by side. */
+.upgrade-pay, .upgrade-switch { display: flex; flex-direction: column; align-items: center; padding: 32px 20px 20px; }
+.upgrade-pay { gap: 32px; }
+.upgrade-steps { display: flex; align-items: flex-start; }
+.upgrade-step { display: flex; flex-direction: column; align-items: center; gap: 10px; width: 150px; font-size: 13.5px; font-weight: 500; color: var(--text-tertiary); }
+.upgrade-step.done { color: var(--text-primary); }
+.upgrade-step.now { color: var(--text-primary); font-weight: 600; }
+.upgrade-step-dot {
+  display: grid; place-items: center; box-sizing: border-box; width: 30px; height: 30px; border-radius: 50%;
+  background: var(--bg-surface); border: 1.5px solid var(--accent-soft-hover); font-size: 13px; font-weight: 600; color: var(--text-tertiary);
+}
+.upgrade-step.done .upgrade-step-dot { background: var(--accent); border-color: var(--accent); color: #fff; }
+.upgrade-step.now .upgrade-step-dot { border: 0; box-shadow: 0 0 0 4px var(--accent-soft); }
+.upgrade-step.now .btn-spinner { width: 30px; height: 30px; margin: 0; border-width: 2px; border-color: var(--accent-soft-hover); border-top-color: var(--accent); }
+.upgrade-step-line { width: 70px; height: 2px; margin-top: 14px; border-radius: 2px; background: var(--accent-soft-hover); }
+.upgrade-step-line.done { background: var(--accent); }
+.upgrade-pay-card {
+  display: flex; flex-direction: column; gap: 12px; box-sizing: border-box; width: min(520px, 100%); padding: 32px 32px 26px;
+  border-radius: 20px; background: var(--rd-surface, var(--bg-surface)); box-shadow: var(--rd-card-shadow, var(--shadow-md)); text-align: left;
+}
+.upgrade-pay-chip { align-self: flex-start; padding: 5px 11px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-hover); font-size: 12.5px; font-weight: 600; }
+.upgrade-pay-title { font-family: var(--font-display); font-size: 24px; font-weight: 600; line-height: 1.15; color: var(--text-primary); }
+.upgrade-pay-title.big { font-size: 30px; }
+.upgrade-pay-text { margin: 0; font-size: 15px; line-height: 1.55; color: var(--text-secondary); }
+.upgrade-pay-status {
+  display: flex; align-items: center; gap: 10px; margin-top: 6px; padding: 12px 16px; border-radius: 12px;
+  background: var(--rd-fill-soft, var(--accent-soft)); font-size: 14px; font-weight: 500; color: var(--text-secondary);
+}
+.upgrade-pay-status .btn-spinner { width: 16px; height: 16px; border-width: 2px; border-color: var(--accent-soft-hover); border-top-color: var(--accent); }
+.upgrade-pay-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.upgrade-switch { gap: 16px; text-align: center; }
+.upgrade-switch .upgrade-pay-text { font-size: 16px; }
+.upgrade-switch-plans { display: flex; align-items: center; gap: 18px; margin: 14px 0 6px; }
+.upgrade-switch-tile {
+  display: flex; flex-direction: column; gap: 6px; box-sizing: border-box; width: 230px; padding: 20px 22px; border-radius: 16px;
+  background: var(--rd-surface, var(--bg-surface)); box-shadow: var(--rd-card-shadow, var(--shadow-md)); text-align: left;
+}
+.upgrade-switch-tile.new { box-shadow: 0 0 0 2px var(--accent), 0 12px 28px -12px color-mix(in srgb, var(--accent) 45%, transparent); }
+.upgrade-switch-tag { align-self: flex-start; padding: 3px 9px; border-radius: 999px; background: var(--rd-fill-soft, var(--accent-soft)); color: var(--text-secondary); font-size: 11.5px; font-weight: 600; }
+.upgrade-switch-tile.new .upgrade-switch-tag { background: var(--accent); color: #fff; }
+.upgrade-switch-name { margin-top: 6px; font-family: var(--font-display); font-size: 22px; font-weight: 600; color: var(--text-secondary); }
+.upgrade-switch-tile.new .upgrade-switch-name { color: var(--text-primary); }
+.upgrade-switch-price { font-size: 14.5px; font-weight: 500; color: var(--text-primary); }
+.upgrade-switch-note { font-size: 13px; color: var(--text-tertiary); }
+.upgrade-switch-arrow { flex: none; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); }
+.upgrade-switch-arrow svg { width: 18px; height: 18px; }
+.upgrade-switch-info {
+  display: flex; align-items: center; gap: 10px; box-sizing: border-box; width: min(496px, 100%); padding: 13px 18px; border-radius: 14px;
+  background: var(--rd-fill-soft, var(--accent-soft)); text-align: left; font-size: 14px; line-height: 1.45; color: var(--text-secondary);
+}
+.upgrade-switch-info svg { flex: none; width: 18px; height: 18px; color: var(--accent); }
+.upgrade-switch-foot { font-size: 13px; color: var(--text-tertiary); }
+@media (max-width: 620px) {
+  .upgrade-switch-plans { flex-direction: column; }
+  .upgrade-switch-arrow { transform: rotate(90deg); }
+  .upgrade-step { width: 110px; }
+  .upgrade-step-line { width: 30px; }
 }

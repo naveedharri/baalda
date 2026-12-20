@@ -3,7 +3,7 @@ import type { AccessGroup, AgentAccount, MemberOverview } from "../lib/api";
 import { authManager } from "../lib/auth/authManager";
 import { syncManager } from "../lib/sync/docSession";
 import { groupAccessSummary } from "../lib/groups";
-import { AGENT_NAME_MAX, agentErrorMessage, agentNameProblem, pickAgentName } from "../lib/agents";
+import { AGENT_LIMIT_REASON, AGENT_NAME_MAX, agentErrorMessage, agentNameProblem, isAgentLimitError, pickAgentName } from "../lib/agents";
 import { toast } from "../lib/toast";
 import { useStore } from "../store";
 import { AsyncButton } from "./AsyncButton";
@@ -46,6 +46,8 @@ export function AddAgentDialog({
   const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
   const [touched, setTouched] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The refusal was the Free plan's one agent, and this person can upgrade.
+  const [offerUpgrade, setOfferUpgrade] = useState(false);
   // The agent being set up (no tokens until it is finished and has a page).
   const [draft, setDraft] = useState<AgentAccount | null>(null);
   // The groups the draft is in now (step 1 can change them on the way back).
@@ -101,6 +103,7 @@ export function AddAgentDialog({
       goTo("access");
     } catch (e) {
       setError(agentErrorMessage(e, canManageBilling));
+      setOfferUpgrade(canManageBilling && isAgentLimitError(e));
     } finally {
       inFlight.current = false;
     }
@@ -125,6 +128,7 @@ export function AddAgentDialog({
     } catch (e) {
       finishing.current = false;
       setError(agentErrorMessage(e, canManageBilling));
+      setOfferUpgrade(canManageBilling && isAgentLimitError(e));
       return;
     }
     // Added for good from here: its first token, to copy straight away.
@@ -267,7 +271,23 @@ export function AddAgentDialog({
           <p className="muted">Open this vault to choose what {draft?.name ?? "the agent"} can open.</p>
         )}
       </div>
-      {error && <div className="auth-error">{error}</div>}
+      {error && offerUpgrade ? (
+        <div className="limit-nudge">
+          <span>{error}</span>
+          <button
+            type="button"
+            className="link-btn"
+            onClick={() => {
+              cancel();
+              useStore.getState().requestUpgradeDialog({ reason: AGENT_LIMIT_REASON });
+            }}
+          >
+            Upgrade to Team
+          </button>
+        </div>
+      ) : (
+        error && <div className="auth-error">{error}</div>
+      )}
       <div className="invite-foot">
         {step === "access" ? (
           <div className="confirm-actions">

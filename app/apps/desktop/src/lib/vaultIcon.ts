@@ -187,6 +187,17 @@ export function rememberRecentUpload(src: string): void {
   window.dispatchEvent(new Event(CHANGE_EVENT));
 }
 
+/** Take `src` off the recent uploads (this device's list only; the vault's icon is left as it is). */
+export function forgetRecentUpload(src: string): void {
+  const next = readRecentUploads().filter((v) => v !== src);
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+  } catch {
+    // Storage unavailable: nothing was remembered to begin with.
+  }
+  window.dispatchEvent(new Event(CHANGE_EVENT));
+}
+
 /** Subscribe to local-icon changes made anywhere in this window. */
 export function onLocalVaultIconChange(listener: () => void): () => void {
   window.addEventListener(CHANGE_EVENT, listener);

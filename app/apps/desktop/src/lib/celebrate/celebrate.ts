@@ -63,6 +63,27 @@ const CONFETTI_COLORS = [
 ];
 
 /**
+ * A confetti burst over the whole window, with the chime, for a moment that
+ * has no screen of its own to draw on (paying for a plan closes its window).
+ * The canvas is the page's own and goes once the pieces have fallen. Nothing
+ * moves when the computer asks for less motion; the chime still plays.
+ */
+export function celebrateOverWindow(): void {
+  playJoinChime();
+  if (typeof document === "undefined") return;
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+  const canvas = document.createElement("canvas");
+  canvas.className = "celebrate-confetti";
+  canvas.setAttribute("aria-hidden", "true");
+  document.body.appendChild(canvas);
+  const cancel = runConfetti(canvas);
+  window.setTimeout(() => {
+    cancel();
+    canvas.remove();
+  }, 7000);
+}
+
+/**
  * Fire a brief confetti burst onto `canvas` (sized to its client box). Returns a
  * cancel function that stops the animation early. Auto-stops once every particle
  * has fallen past the bottom, so it never spins forever.

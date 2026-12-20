@@ -1,0 +1,362 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* ============================================================
+   Onboarding: the empty vault, the sign in card, the questions
+   after sign up and Getting started. The start pop-up's steps are
+   in start.css. Colours come from redesign.css.
+   ============================================================ */
+.ob-eyebrow {
+  font: 500 13px/14px Inter, var(--font-body);
+  letter-spacing: 2.7px; margin-right: -2.7px; text-transform: uppercase; color: var(--text-tertiary);
+}
+
+.ob-empty button:focus-visible { outline: 2px solid rgba(124, 92, 255, 0.6); outline-offset: 2px; }
+
+/* Icon tiles: soft gradient behind a darker-shade icon */
+.ob-start-icon { width: 52px; height: 52px; flex-shrink: 0; border-radius: 15px; display: grid; place-items: center; }
+.ob-tile-44 { width: 44px; height: 44px; border-radius: 12px; }
+.ob-tile-blue { background: linear-gradient(160deg, #eef3fe, #dbe6fb); box-shadow: inset 0 0 0 1px rgba(42, 74, 143, 0.12); }
+.ob-tile-green { background: linear-gradient(160deg, #e8f7ec, #cdebd6); box-shadow: inset 0 0 0 1px rgba(31, 106, 58, 0.14); }
+
+/* The Recommended tag */
+.ob-pill { height: 24px; padding: 0 10px; border-radius: 999px; background: var(--accent-soft, #f1edff); color: #5b3fd6; font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; }
+html[data-theme="dark"] .ob-pill { color: var(--accent); }
+
+/* Empty vault (editor column) */
+.ob-empty { width: 100%; box-sizing: border-box; container: ob-empty / inline-size; display: flex; flex-direction: column; align-items: center; font-size: 14px; line-height: 20px; color: var(--text-primary); padding: 0 24px; }
+.ob-empty-title { margin: 0; font: 600 24px/28px "Radio Canada Big", var(--font-body); color: var(--text-primary); }
+.ob-empty-lede { margin: 8px 0 0; font-size: 14px; line-height: 22px; color: var(--text-secondary); text-align: center; }
+.ob-empty-grid { margin-top: 28px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; width: min(720px, 100%); text-align: left; }
+.ob-empty-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 18px; border: 0; border-radius: 14px;
+  background: var(--rd-surface, #fff); color: var(--text-primary); font: inherit; text-align: left; cursor: pointer;
+  box-shadow: 0 0 0 1px rgba(var(--rd-ink, 11, 10, 16), 0.1);
+  transition: box-shadow .12s ease, transform .12s ease;
+}
+.ob-empty-card:hover { transform: translateY(-1px); box-shadow: 0 0 0 1px rgba(var(--rd-ink, 11, 10, 16), 0.16), 0 10px 22px -14px rgba(var(--rd-ink, 11, 10, 16), 0.3); }
+.ob-empty-card-title { font-size: 15px; font-weight: 600; }
+.ob-empty-card-body { font-size: 13px; line-height: 19px; color: var(--text-secondary); }
+.ob-empty-card-head { display: flex; align-items: flex-start; justify-content: space-between; align-self: stretch; }
+/* A narrow editor column: one way per row, its button at the end. */
+@container ob-empty (max-width: 680px) {
+  .ob-empty-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; width: min(460px, 100%); margin-top: 22px; }
+  .ob-empty-card { flex-direction: row; align-items: center; gap: 12px; padding: 12px; }
+  .ob-empty-card-head { display: contents; }
+  .ob-empty-card-title { flex: 1; min-width: 0; font-size: 14.5px; }
+  .ob-empty-card :is(.ob-empty-card-body, .ob-pill) { display: none; }
+  .ob-empty-card .st-way-btn { flex: none; align-self: center; height: 34px; margin-top: 0; padding: 0 12px; font-size: 13px; white-space: nowrap; }
+}
+/* Narrower still, the button already says it. */
+@container ob-empty (max-width: 430px) {
+  .ob-empty-card-title { display: none; }
+  .ob-empty-card .st-way-btn { flex: 1; }
+}
+
+/* ============================================================
+   Sign in and sign up card, with its "Use your team's server" step.
+   ============================================================ */
+html:not(.rd-off) .modal-backdrop.ad-backdrop, .modal-backdrop.ad-backdrop {
+  background: rgba(11, 10, 16, 0.22) !important;
+  backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+  display: flex; align-items: center; justify-content: center;
+}
+html[data-theme="dark"] .modal-backdrop.ad-backdrop { background: rgba(0, 0, 0, 0.45) !important; }
+.ad-card {
+  position: relative; width: min(420px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: hidden auto;
+  box-sizing: border-box; padding: 0; border-radius: 20px;
+  background: var(--rd-surface, #fff); color: var(--text-primary); font-family: var(--font-body);
+  box-shadow: 0 0 0 1px rgba(11, 10, 16, 0.06), 0 30px 70px -20px rgba(11, 10, 16, 0.38);
+  display: flex; flex-direction: column;
+}
+.ad-close, .ad-back {
+  position: absolute; top: 14px; width: 30px; height: 30px; border: 0; border-radius: 50%;
+  background: transparent; color: var(--text-tertiary); display: grid; place-items: center; cursor: pointer; padding: 0;
+}
+.ad-close { right: 14px; }
+.ad-back { left: 14px; color: var(--text-secondary); }
+.ad-close:hover, .ad-back:hover { background: rgba(var(--rd-ink, 11, 10, 16), 0.06); color: var(--text-primary); }
+.ad-head { display: flex; flex-direction: column; align-items: center; text-align: center; }
+.ad-tile {
+  position: relative; flex: none; display: grid; place-items: center; width: 42px; height: 42px; border-radius: 12px;
+  background: #ebe5ff; color: #5b3fd6; box-shadow: inset 0 0 0 1px rgba(91, 63, 214, 0.10);
+}
+html[data-theme="dark"] .ad-tile { background: rgba(165, 151, 255, 0.16); color: var(--accent); }
+.ad-tile-badge {
+  position: absolute; right: -6px; bottom: -6px; display: grid; place-items: center; width: 22px; height: 22px;
+  border-radius: 50%; background: var(--accent, #7c5cff); color: #fff; box-shadow: 0 0 0 2.5px var(--rd-surface, #fff);
+}
+.ad-head h2 { margin: 14px 0 0; font-size: 20px; line-height: 26px; font-weight: 600; letter-spacing: -0.015em; color: var(--text-primary); }
+.ad-head p { margin: 6px 0 0; font-size: 14px; line-height: 20px; color: var(--text-secondary); text-wrap: balance; }
+.ad-chip {
+  margin-top: 10px; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 999px;
+  background: #e8f7ec; color: #1f6a3a; font-size: 12px; font-weight: 600; box-shadow: inset 0 0 0 1px rgba(31, 106, 58, 0.18);
+}
+.ad-google {
+  display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; height: 40px; margin-top: 18px;
+  border: 1px solid rgba(var(--rd-ink, 11, 10, 16), 0.14); border-radius: 12px; background: var(--rd-surface, #fff);
+  color: var(--text-primary); font: 500 14px var(--font-body); box-shadow: 0 1px 2px rgba(11, 10, 16, 0.05); cursor: pointer;
+}
+.ad-google:hover:not(:disabled) { background: #f7f6f3; }
+html[data-theme="dark"] .ad-google:hover:not(:disabled) { background: #292724; }
+.ad-divider { display: flex; align-items: center; gap: 12px; margin: 12px 0; color: var(--text-tertiary); font-size: 12px; line-height: 16px; }
+.ad-divider span { flex: 1; height: 1px; background: rgba(var(--rd-ink, 11, 10, 16), 0.10); }
+.ad-form { display: flex; flex-direction: column; margin-top: 18px; }
+.ad-google + .ad-center-note + .ad-divider + .ad-form, .ad-divider + .ad-form { margin-top: 0; }
+.ad-fields { display: flex; flex-direction: column; gap: 10px; }
+.ad-field {
+  display: flex; align-items: center; gap: 8px; height: 44px; box-sizing: border-box; padding: 0 14px; border-radius: 12px;
+  background: var(--rd-surface, #fff); color: var(--text-tertiary);
+  box-shadow: 0 0 0 1px rgba(var(--rd-ink, 11, 10, 16), 0.1); transition: box-shadow .12s ease;
+}
+.ad-field:focus-within { box-shadow: 0 0 0 1.5px var(--accent, #7c5cff), 0 0 0 5px var(--accent-soft, #f1edff); }
+.ad-field.is-error { box-shadow: 0 0 0 1.5px #d92d20, 0 0 0 5px rgba(217, 45, 32, 0.12); }
+.ad-field-lg { margin-top: 20px; height: 46px; }
+html:not(.rd-off) .ad-field input, .ad-field input {
+  flex: 1; min-width: 0; height: 100% !important; min-height: 0 !important; border: 0 !important; outline: none;
+  background: transparent !important; box-shadow: none !important; padding: 0 !important;
+  font: 400 14px var(--font-body) !important; color: var(--text-primary);
+}
+.ad-eye {
+  flex: none; width: 30px; height: 30px; margin-right: -7px; border: 0; border-radius: 8px; background: transparent;
+  color: var(--text-secondary); display: grid; place-items: center; cursor: pointer; padding: 0;
+}
+.ad-eye:hover { background: rgba(var(--rd-ink, 11, 10, 16), 0.06); }
+.ad-hint { margin: 8px 0 0; font-size: 11px; line-height: 15px; color: var(--text-tertiary); }
+.ad-note { margin: 8px 0 0; font-size: 12px; line-height: 17px; color: var(--text-tertiary); }
+.ad-field-error { margin-top: 8px; display: flex; align-items: flex-start; gap: 6px; font-size: 12.5px; line-height: 17px; color: #b42318; }
+.ad-field-error svg { flex: none; margin-top: 1px; }
+.ad-options { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; }
+.ad-check { position: relative; display: inline-flex; align-items: center; gap: 8px; font-size: 13px; line-height: 18px; color: var(--text-secondary); cursor: pointer; }
+.ad-check input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+.ad-box {
+  flex: none; width: 16px; height: 16px; box-sizing: border-box; border: 1.5px solid rgba(var(--rd-ink, 11, 10, 16), 0.24);
+  border-radius: 5px; background: var(--rd-surface, #fff); display: grid; place-items: center; color: #fff;
+}
+.ad-check input:checked + .ad-box { background: var(--accent, #7c5cff); border-color: var(--accent, #7c5cff); }
+.ad-check input:focus-visible + .ad-box { outline: 2px solid var(--accent, #7c5cff); outline-offset: 2px; }
+.ad-primary, button.ad-primary {
+  display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 42px; margin-top: 16px;
+  border: 0; border-radius: 12px; background: var(--accent, #7c5cff); color: #fff; font: 600 14px var(--font-body);
+  box-shadow: 0 8px 18px -8px rgba(124, 92, 255, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.16); cursor: pointer;
+  transition: background-color .12s ease;
+}
+html[data-theme="dark"] .ad-primary { background: #5f50c4; color: #ece8ff; }
+.ad-primary:hover:not(:disabled) { background: var(--accent-hover, #6a4fe0); }
+html[data-theme="dark"] .ad-primary:hover:not(:disabled) { background: #6b5cd0; }
+.ad-primary:disabled { opacity: 0.6; cursor: default; }
+.ad-secondary {
+  flex: 1; height: 42px; margin-top: 16px; border: 1px solid rgba(var(--rd-ink, 11, 10, 16), 0.14); border-radius: 12px;
+  background: var(--rd-surface, #fff); color: var(--text-primary); font: 500 14px var(--font-body); cursor: pointer;
+}
+.ad-row { display: flex; gap: 10px; }
+.ad-row .ad-primary { flex: 1; }
+.ad-switch { margin: 12px 0 0; font-size: 13px; line-height: 18px; color: var(--text-secondary); text-align: center; }
+.ad-center-note { margin: 10px 0 0; font-size: 12.5px; line-height: 18px; color: var(--text-secondary); text-align: center; }
+.ad-link {
+  border: 0; background: none; padding: 0; cursor: pointer; font: inherit; font-weight: 600;
+  color: var(--accent, #7c5cff); white-space: nowrap; text-decoration: none;
+}
+html[data-theme="dark"] .ad-link { color: #a597ff; }
+.ad-link:hover { text-decoration: underline; text-underline-offset: 2px; }
+.ad-strong { font-weight: 600; }
+.ad-error { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: #fdecec; color: #9a2f2a; font-size: 12.5px; line-height: 18px; }
+html[data-theme="dark"] .ad-error { background: rgba(217, 45, 32, 0.16); color: #ffb4ab; }
+.ad-error-hint { display: block; margin-top: 4px; color: inherit; opacity: 0.85; }
+.ad-reset-done { margin-top: 16px; font-size: 13.5px; line-height: 20px; color: var(--text-secondary); text-align: center; }
+.ad-code { display: block; margin-top: 16px; padding: 10px 12px; border-radius: 10px; background: #f7f6f9; font: 13px "JetBrains Mono", monospace; word-break: break-all; }
+html[data-theme="dark"] .ad-code { background: rgba(255, 248, 236, 0.07); }
+/* "Connect to …?" from a link: the address once, on the lavender fill, and two
+   equal buttons with the app's 10px corners. */
+.ad-tile.is-lg { width: 48px; height: 48px; border-radius: 14px; }
+.ad-addr {
+  display: flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%; box-sizing: border-box;
+  height: 34px; margin: 16px auto 0; padding: 0 14px; border-radius: 10px;
+  background: var(--rd-fill, #ece8fb); color: var(--text-primary); font: 500 13.5px var(--font-body);
+}
+.ad-addr svg { flex: none; color: #5b3fd6; }
+.ad-addr span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html[data-theme="dark"] .ad-addr { background: rgba(165, 151, 255, 0.14); }
+html[data-theme="dark"] .ad-addr svg { color: #a597ff; }
+.ad-row.is-confirm { margin-top: 22px; }
+.ad-row.is-confirm > .ad-secondary, .ad-row.is-confirm > button.ad-primary {
+  flex: 1 1 0; width: auto; height: 42px; margin-top: 0; border-radius: 10px;
+}
+.ad-foot { margin: 14px -28px 0; padding: 12px 28px 0; border-top: 1px solid rgba(var(--rd-ink, 11, 10, 16), 0.08); }
+.ad-foot p { margin: 0; font-size: 12px; line-height: 16px; color: var(--text-tertiary); text-align: center; }
+.ad-host { color: var(--text-secondary); font-weight: 500; }
+.ad-dot { margin: 0 6px; }
+.ad-server { display: flex; flex-direction: column; }
+.ad-server .ad-head { margin-top: 6px; }
+/* The open vault's own icon (VaultTile), at the header tile's size. */
+.ad-tile.is-vault { background: none; box-shadow: none; }
+.ad-tile.is-vault .vault-tile { width: 42px; height: 42px; border-radius: 12px; font-size: 18px; }
+
+/* Plain sign in / sign up: the Baalda app icon instead of an icon tile. */
+.ad-brand { display: grid; place-items: center; }
+.ad-brand img { width: 56px; height: 56px; display: block; margin: -4px 0; filter: drop-shadow(0 6px 10px rgba(11, 10, 16, 0.22)); }
+
+/* Motion: quiet, and off with reduced motion. */
+.ad-content { display: flex; flex-direction: column; padding: 24px 28px 14px; }
+
+@keyframes ob-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes ob-rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: no-preference) {
+  .modal-backdrop.ad-backdrop { animation: ob-fade-in .2s ease both; }
+  .ob-empty-grid > * { animation: ob-rise .42s cubic-bezier(0.22, 1, 0.36, 1) both; }
+  .ob-empty-grid > :nth-child(2) { animation-delay: .05s; }
+  .ob-empty-grid > :nth-child(3) { animation-delay: .1s; }
+  .ob-empty { animation: ob-rise .4s cubic-bezier(0.22, 1, 0.36, 1) both; }
+  .ad-chip { animation: ob-rise .3s cubic-bezier(0.22, 1, 0.36, 1) both; }
+  .ad-field-error, .ad-error { animation: ob-rise .22s ease both; }
+}
+
+/* Purple border means hover, never "recommended". */
+.ob-empty-card:hover, .ob-empty-card:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent, #7c5cff), 0 10px 22px -14px rgba(91, 63, 214, 0.35);
+}
+.ob-empty-card:focus-visible { outline: none; }
+
+/* Smooth swaps: old and new content share one grid cell
+   and crossfade; SmoothHeight glides the box to the new height. */
+.ob-smooth { overflow: hidden; }
+.ob-swap { display: grid; }
+.ob-swap > * { grid-area: 1 / 1; min-width: 0; }
+
+/* Continue with Google, Microsoft */
+.ad-socials { display: flex; flex-direction: column; gap: 8px; margin-top: 18px; }
+.ad-socials .ad-google { margin-top: 0; }
+
+/* Behind the onboarding pop-ups */
+.ob-backdrop {
+  position: fixed; inset: 0; z-index: 900; display: flex; align-items: center; justify-content: center; padding: 24px;
+  background: rgba(11, 10, 16, 0.22); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+  font-family: var(--font-body); font-size: 14px; line-height: 20px; color: var(--text-primary);
+}
+
+/* The sign in card opens over them. */
+html:not(.rd-off) .modal-backdrop.ad-backdrop, .modal-backdrop.ad-backdrop { z-index: 1000 !important; }
+
+/* On a short window the card scrolls instead of cutting its bottom off. */
+.ad-card { overflow: hidden auto !important; }
+.ad-card > .ob-smooth { flex: none; }
+
+/* Two questions after sign up. Above the sign in card, which may still be
+   closing. */
+.sq-backdrop { z-index: 1050; }
+.st-card.sq-card { height: min(404px, calc(100vh - 48px)); }
+.sq-card .st-pane { padding-top: 4px; }
+.sq-group { width: 100%; }
+.sq-group + .sq-group { margin-top: 28px; }
+.sq-group h2 { margin: 0; font: 600 18px/24px "Radio Canada Big", var(--font-body); letter-spacing: -0.008em; color: var(--text-primary); }
+.sq-chips { margin-top: 13px; display: flex; flex-wrap: wrap; gap: 9px; }
+.sq-chip {
+  display: inline-flex; align-items: center; gap: 8px; height: 38px; padding: 0 15px; border: 0; border-radius: 12px; cursor: pointer; white-space: nowrap;
+  background: var(--rd-surface, #fff); color: var(--text-primary); font: 500 13.5px var(--font-body);
+  box-shadow: 0 0 0 1px rgba(var(--rd-ink, 11, 10, 16), 0.12); transition: box-shadow .16s ease, background-color .16s ease;
+}
+.sq-chip svg { color: #5b3fd6; }
+html[data-theme="dark"] .sq-chip svg { color: var(--accent); }
+.sq-chip:hover { box-shadow: 0 0 0 2px var(--accent, #7c5cff); }
+.sq-chip.is-on { background: var(--accent-soft, #f1edff); box-shadow: 0 0 0 2px var(--accent, #7c5cff); }
+
+/* The home screen's tagline, under the logo. */
+.vault-picker-card .product-name .ob-eyebrow { display: block; margin-top: clamp(14px, 2vh, 20px); font-size: 14px; line-height: 16px; letter-spacing: 3.6px; margin-right: -3.6px; text-align: center; }
+
+/* ---- Getting started ---- */
+/* The pill in the top bar that opens the list. */
+/* As slim as the Synced pill beside it (decided 2026-12-19): its text size and padding. */
+.gs-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 12px 3px 8px; border: 0; border-radius: var(--radius-pill, 999px); background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent); font: 600 var(--fs-xs) var(--font-body); white-space: nowrap; cursor: pointer; transition: background var(--t-fast) var(--ease); }
+.gs-pill:hover, .gs-pill.active { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.gs-pill-ring { width: 12px; height: 12px; border-radius: 50%; background: conic-gradient(var(--accent) var(--p), color-mix(in srgb, var(--accent) 22%, transparent) 0); -webkit-mask: radial-gradient(circle, transparent 3px, #000 3.5px); mask: radial-gradient(circle, transparent 3px, #000 3.5px); }
+.gs-pill-count { font-weight: 500; opacity: 0.75; }
+/* The list, at the bottom right: the app's popover surface. */
+.gsp { position: fixed; right: 16px; bottom: 16px; width: min(348px, calc(100vw - 24px)); max-height: calc(100vh - 80px); z-index: 150; display: flex; flex-direction: column; overflow: hidden; background: var(--bg-surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-lg); color: var(--text-primary); font-size: var(--fs-sm); outline: none; }
+.gsp-head { flex: none; display: flex; align-items: center; gap: var(--sp-1); min-height: 48px; padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4); border-bottom: 1px solid var(--border); }
+.gsp-title { font-weight: 600; color: var(--text-primary); }
+.gsp-note { margin: var(--sp-3) 0 0; font-size: var(--fs-sm); line-height: 1.45; color: var(--text-secondary); }
+.gsp-count { flex: 1; color: var(--text-tertiary, var(--text-secondary)); font-size: var(--fs-xs); }
+.gsp-icon { width: 28px; height: 28px; }
+/* It sits on the white page, so it needs a firm edge, a deeper shadow and a
+   tinted head to read as its own card. */
+html:not([data-theme="dark"]) .gsp { border-color: color-mix(in srgb, var(--accent) 22%, var(--border)); box-shadow: 0 18px 48px rgba(28, 20, 60, 0.20), 0 4px 12px rgba(28, 20, 60, 0.10); }
+html:not([data-theme="dark"]) .gsp-head { background: var(--rd-fill, color-mix(in srgb, var(--accent) 8%, transparent)); border-bottom-color: color-mix(in srgb, var(--accent) 16%, var(--border)); }
+.gsp-icon:hover { background: var(--bg-hover); color: var(--text-primary); }
+.gsp-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-3) var(--sp-4) var(--sp-4); }
+.gsp-steps { list-style: none; margin: 0; padding: 0; }
+/* Steps as a timeline (2026-12-19): a hollow dot per step on the left. A
+   finished step's dot fills, and the line from it down to the next dot fills
+   after it. */
+.gsp-step { position: relative; display: flex; align-items: flex-start; padding: 9px 0 9px 24px; }
+.gsp-dot {
+  position: absolute; left: 0; top: 13px; width: 12px; height: 12px; box-sizing: border-box;
+  border-radius: 50%; border: 2px solid color-mix(in srgb, var(--accent) 32%, transparent); background: var(--bg-surface, #fff);
+  transition: border-color .2s ease, background-color .2s ease;
+}
+.gsp-step::before, .gsp-step::after {
+  content: ""; position: absolute; left: 5px; width: 2px; top: 29px; bottom: -9px; border-radius: 1px;
+}
+.gsp-step::before { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.gsp-step::after { background: var(--accent); transform: scaleY(0); transform-origin: top; transition: transform .45s cubic-bezier(.22, 1, .36, 1) .15s; }
+.gsp-step.is-done::after { transform: scaleY(1); }
+.gsp-step:last-child::before, .gsp-step:last-child::after { display: none; }
+.gsp-step.is-next .gsp-dot { border-color: var(--accent); }
+.gsp-step.is-done .gsp-dot { border-color: var(--accent); background: var(--accent); animation: gsp-pop 0.45s cubic-bezier(0.34, 1.56, 0.64, 1) both; }
+.gsp-words { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding-top: 4px; }
+.gsp-words b { font-weight: 600; line-height: 1.4; }
+.gsp-step-title { border: 0; padding: 0; background: none; font: inherit; font-weight: 500; line-height: 1.4; text-align: left; color: var(--text-secondary); cursor: pointer; }
+.gsp-step-title:hover { color: var(--text-primary); }
+.gsp-step.is-done .gsp-words b { font-weight: 500; color: var(--text-tertiary, var(--text-secondary)); }
+.gsp-text { color: var(--text-secondary); line-height: 1.45; font-size: var(--fs-xs, 12px); }
+.gsp-go { margin-top: var(--sp-2); }
+/* Turning on sync: the button says so and stays in its colour, not a grey "off". */
+.gsp-go[aria-busy="true"] { display: inline-flex; align-items: center; gap: 6px; cursor: default; }
+html button.primary.gsp-go[aria-busy="true"]:disabled { background: var(--accent, #7c5cff); color: #fff; opacity: 0.9; }
+.gsp-go.ghost-pill { padding: var(--sp-1) var(--sp-3); font-size: var(--fs-sm); box-shadow: none; }
+.gsp-foot { margin: var(--sp-3) 0 0; color: var(--text-tertiary, var(--text-secondary)); font-size: var(--fs-xs, 12px); }
+.gsp-done { margin-top: var(--sp-3); }
+.gsp-link { border: 0; padding: 0; background: none; color: var(--text-secondary); font: inherit; text-decoration: underline; cursor: pointer; }
+.gsp-link:hover { color: var(--text-primary); }
+
+/* A livelier card (2026-12-19): the head is the brand's solid violet, a finished step becomes a round badge in its own
+   colour that pops in and draws its tick, its words get a coloured strike, and
+   the step to do next sits on a tinted card. */
+html .gsp > .gsp-head, html:not([data-theme="dark"]) .gsp > .gsp-head {
+  border-bottom: 0; color: #fff; background: var(--accent, #7c5cff);
+}
+html .gsp > .gsp-head .gsp-title { color: #fff; letter-spacing: -0.01em; }
+html .gsp > .gsp-head .gsp-count { color: rgba(255, 255, 255, 0.8); font-weight: 500; }
+html .gsp > .gsp-head .gsp-icon { color: rgba(255, 255, 255, 0.9); }
+html .gsp > .gsp-head .gsp-icon:hover { background: rgba(255, 255, 255, 0.18); color: #fff; }
+html:not([data-theme="dark"]) .gsp { border-color: color-mix(in srgb, var(--accent) 30%, var(--border)); }
+@keyframes gsp-pop { 0% { transform: scale(0.4); } 60% { transform: scale(1.2); } 100% { transform: scale(1); } }
+.gsp-step.is-done .gsp-words b { text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--text-tertiary, #999) 70%, transparent); }
+@media (prefers-reduced-motion: reduce) {
+  .gsp-step.is-done .gsp-dot { animation: none; }
+  .gsp-dot, .gsp-step::after { transition: none; }
+}
+/* With the right panel open the pop-up moves left of it, so it never covers
+   Activity or Versions. */
+/* Smaller all round (2026-12-19): it sat too large over the page. */
+.gsp { width: min(304px, calc(100vw - 24px)); border-radius: 12px; font-size: 12.5px; }
+.gsp-head { min-height: 40px; padding: 6px 6px 6px 14px; }
+.gsp-title { font-size: 13px; }
+.gsp-count { font-size: 11.5px; }
+.gsp-icon { width: 24px; height: 24px; }
+.gsp-body { padding: 10px 14px 12px; }
+.gsp-words { padding-top: 2px; gap: 1px; }
+.gsp-words b, .gsp-step-title { font-size: 12.5px; }
+.gsp-text { font-size: 11.5px; line-height: 1.4; }
+.gsp-go { margin-top: 6px; }
+html .gsp button.gsp-go { height: auto; min-height: 0; padding: 4px 11px; font-size: 12px; line-height: 16px; border-radius: var(--radius-sm); }
+.gsp-note, .gsp-foot { font-size: 11.5px; }
+.gsp-foot { margin-top: 10px; }
+html:has(.version-panel) .gsp { right: calc(min(320px, 85vw) + 16px); }
+html:has(.version-panel.right-panel) .gsp { right: calc(min(420px, 92vw) + 16px); }
+/* "Other": a box for their own words, under the answers, in the chips' look. */
+.sq-other {
+  display: block; width: 100%; max-width: 420px; height: 40px; margin-top: 12px; padding: 0 14px;
+  border: 0; border-radius: 12px; outline: none;
+  background: var(--rd-surface, #fff); color: var(--text-primary); font: 400 13.5px var(--font-body);
+  box-shadow: 0 0 0 1px rgba(var(--rd-ink, 11, 10, 16), 0.12); transition: box-shadow .16s ease;
+}
+.sq-other::placeholder { color: var(--text-tertiary); }
+.sq-other:focus { box-shadow: 0 0 0 2px var(--accent, #7c5cff); }

@@ -23,7 +23,8 @@
      the old lavender-cool greys read blue against the beige. */
   --bg-subtle: #f5f4f2;         /* subtle wells, input fills */
   --bg-card: #faf9f8;           /* panel cards in settings/health — the brand beige, same as --bg-app */
-  --bg-hover: color-mix(in srgb, var(--accent-soft) 60%, transparent); /* hover fills: the one app-wide hover, a light accent tint */
+  --bg-hover: #fff; /* hover fills: the one app-wide hover, the white of an active row (2026-12-18; was a light accent tint) */
+  --hover-ring: 0 0 0 1px rgba(28, 25, 23, 0.07), 0 2px 6px -2px rgba(28, 25, 23, 0.1); /* drawn with --bg-hover so a white hover still shows on white panels */
   --bg-active: var(--accent-soft-hover); /* pressed / selected fills: a deeper step of the hover tint */
   --members-row-hover: color-mix(in srgb, var(--accent-soft) 18%, transparent); /* member table rows: lighter than --bg-hover */
 
@@ -80,6 +81,11 @@
   --success-soft: #e9f6ef;
   --warning: #d98a00;
   --warning-soft: #fff4e0;
+  /* Comments in notes (#391): a warm sticky-note yellow. */
+  --comment-bg: #fff1c7;
+  --comment-fg: #5a470c;
+  --comment-author: #8a5a00;
+  --comment-face-ring: rgba(138, 90, 0, 0.18);
 
   /* Access board columns (Can edit / Can view / No access): baalda.com's
      green / yellow tints with a deeper text colour of the same hue, plus a
@@ -279,6 +285,11 @@
   --success-soft: rgba(48, 164, 108, 0.18);
   --warning: #f0b429;
   --warning-soft: rgba(240, 180, 41, 0.16);
+  /* Comments in notes (#391): a warm sticky-note yellow. */
+  --comment-bg: rgba(240, 180, 41, 0.18);
+  --comment-fg: #f3dc9c;
+  --comment-author: #f2c45c;
+  --comment-face-ring: rgba(242, 196, 92, 0.25);
 
   --access-edit-bg: rgba(48, 164, 108, 0.18);
   --access-edit-fg: #74d39c;
@@ -336,6 +347,11 @@
     --success-soft: rgba(48, 164, 108, 0.18);
     --warning: #f0b429;
     --warning-soft: rgba(240, 180, 41, 0.16);
+    /* Comments in notes (#391): a warm sticky-note yellow. */
+    --comment-bg: rgba(240, 180, 41, 0.18);
+    --comment-fg: #f3dc9c;
+    --comment-author: #f2c45c;
+    --comment-face-ring: rgba(242, 196, 92, 0.25);
 
     --access-edit-bg: rgba(48, 164, 108, 0.18);
     --access-edit-fg: #74d39c;

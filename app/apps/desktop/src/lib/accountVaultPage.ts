@@ -75,13 +75,15 @@ export function vaultPageRole(input: {
 /** "On your Team account" / "On Sara's account" / "On the owner's account". */
 export function vaultPagePlanLine(input: {
   onMyAccount: boolean;
-  accountPlan: "free" | "team" | null;
+  accountPlan: "free" | "plus" | "team" | null;
   ownerName: string | null;
 }): string {
   if (input.onMyAccount) {
     return input.accountPlan === "team"
       ? "On your Team account"
-      : input.accountPlan === "free"
+      : input.accountPlan === "plus"
+        ? "On your Plus account"
+        : input.accountPlan === "free"
         ? "On your Free account"
         : "On your account";
   }

@@ -3,6 +3,7 @@ import { motion, AnimatePresence, useReducedMotion } from "motion/react";
 import type { VaultInfo, RecentVault } from "../lib/ipc";
 import * as ipc from "../lib/ipc";
 import {
+  createVaultWithStart,
   readOrgVaults,
   requestJoinWithCode,
   requestOpenVault,
@@ -157,7 +158,6 @@ export function VaultPicker() {
   const [newName, setNewName] = useState("");
   // The naming step was opened for a brand-new account (sign-up), so the vault
   // it creates turns sync on as well: one step, not create-then-"Turn on sync".
-  const [syncNewVault, setSyncNewVault] = useState(false);
   const newVaultPrompt = useStore((s) => s.newVaultPrompt);
   // Which recent-vault card is being opened, by its key. A single boolean would
   // only tell the list to grey out; the point is to mark the row you clicked.
@@ -281,22 +281,22 @@ export function VaultPicker() {
   // anyway, so choosing its parent was ceremony. Adopting a folder you already
   // have is what "Open existing" is for, and that one keeps the folder exactly
   // where you picked it.
-  async function startNewVault(opts?: { sync?: boolean }) {
+  async function startNewVault() {
     setError(null);
     try {
       setNewParent(await ipc.getVaultsRoot());
       setNewName("");
-      setSyncNewVault(opts?.sync === true);
     } catch (e) {
       setError(String(e));
     }
   }
 
-  // Sign-up just made an account with no vault: go straight to naming it.
+  // Sign-up just made an account with no vault: go straight to naming it. It
+  // starts local like every new vault; syncing is the person's own step.
   useEffect(() => {
     if (!newVaultPrompt) return;
     useStore.getState().clearNewVaultPrompt();
-    if (newParent === null && !joining) void startNewVault({ sync: true });
+    if (newParent === null && !joining) void startNewVault();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [newVaultPrompt]);
 
@@ -306,14 +306,12 @@ export function VaultPicker() {
     setBusy(true);
     setError(null);
     try {
-      const vault = await ipc.createVault(newParent, newName.trim());
+      const vault = await createVaultWithStart(newParent, newName.trim());
       // Creating a vault is the one flow that seeds starter content; "Open
       // existing" above adopts the picked folder untouched.
       await openVault(vault, { seed: true });
-      // A new account's first vault syncs as it is made. A refusal (plan limit,
-      // offline) is reported by `turnOnSyncNow` and leaves the vault local.
-      const st = useStore.getState();
-      if (syncNewVault && st.authStatus === "signed-in") await st.turnOnSyncNow(newName.trim());
+      // It stays local until the person turns on sync themselves (owner
+      // decision 2026-11-20, restated 2026-12-18 for a new account's first vault).
     } catch (e) {
       setError(String(e));
     } finally {
@@ -324,7 +322,6 @@ export function VaultPicker() {
   function cancelNewVault() {
     setNewParent(null);
     setNewName("");
-    setSyncNewVault(false);
     setError(null);
   }
 
@@ -613,6 +610,7 @@ export function VaultPicker() {
           transition={SPRING}
         >
           <Wordmark />
+          <span className="ob-eyebrow">The team second brain</span>
         </motion.h1>
 
         <motion.div
@@ -696,7 +694,7 @@ export function VaultPicker() {
                     {/* Joining is a round trip plus a full vault switch — folder,
                         registry reconcile, first pull. Seconds, not a blink. */}
                     <span className="async-btn-label">
-                      {busy ? "Joining…" : "Join team"}
+                      {busy ? "Joining…" : "Join vault"}
                     </span>
                     {busy && <Spinner size="xs" tone="on-accent" />}
                   </button>
@@ -735,7 +733,6 @@ export function VaultPicker() {
                 />
                 <p className="new-vault-loc" title={newParent ?? undefined}>
                   in <code>{tidyPath(newParent ?? "")}</code>
-                  {syncNewVault && ", synced to your account"}
                 </p>
                 <div className="new-vault-buttons">
                   <button
@@ -815,7 +812,7 @@ export function VaultPicker() {
                   whileTap={reduceMotion ? undefined : { scale: 0.97 }}
                   transition={SPRING}
                 >
-                  Join a team
+                  Join vault
                 </motion.button>
               </motion.div>
             )}
@@ -1029,6 +1026,7 @@ export function VaultPicker() {
           <AuthDialog
             // Someone arriving with a join code most likely has no account yet.
             initialMode={signInFor === "join" ? "sign-up" : "sign-in"}
+            context={signInFor === "join" ? { kind: "join" } : undefined}
             // Success: for the "open" route, keep the pending open target — the
             // store's post-sign-in landing opens exactly that vault, so just
             // dismiss. For the "join" route the landing was suppressed on

@@ -44,6 +44,7 @@ import { SettingsCrossLink } from "./SettingsCrossLink";
 import { SettingsTip, SettingsTipSlot } from "./SettingsTip";
 import { Switch } from "./Switch";
 import { ThemeToggle } from "./ThemeToggle";
+import { DARK_MODE_ENABLED } from "../lib/theme";
 import { AppearanceRows } from "./AppearanceRows";
 import {
   APPEARANCE_DEFAULTS,
@@ -237,7 +238,8 @@ export function VaultSettingsDialog({
     // So wait, up to 4 s, until the section is there AND the page has stopped
     // changing height for 300 ms; scrolling at first sight left it off-screen
     // on some window sizes once the page grew under it (2026-11-29).
-    if (!initialSection) return;
+    // "invite" is an action (the invite window), not a place on the page.
+    if (!initialSection || initialSection === "invite") return;
     const timers: number[] = [];
     let tries = 0;
     let lastHeight = -1;
@@ -282,6 +284,9 @@ export function VaultSettingsDialog({
   const setTab = (t: SettingsTab) => setTabRaw(visibleTab(t));
   // MCP's agent tip opens People and access with Add agent already open.
   const [addAgentAsked, setAddAgentAsked] = useState(false);
+  // Getting started's "Invite someone" opens it with the invite window already open.
+  // (The dialog is rebuilt for every request, so its first value is enough.)
+  const [inviteAsked, setInviteAsked] = useState(initialSection === "invite");
 
   // Esc, click-away, focus and the backdrop all live in `SettingsModal`.
   const activeOrg =
@@ -307,8 +312,14 @@ export function VaultSettingsDialog({
     visibleFolders(locals, localClasses.classes).length > 0;
   const tabs = useMemo(() => {
     const out = [GENERAL_TAB];
-    if (showVaults) out.push(...SETTINGS_TABS);
-    else out.push(...SETTINGS_TABS.filter((t) => t.id !== "vaults"));
+    // Appearance holds the vault's defaults for everyone, so a local vault has
+    // nothing on it while dark mode (its Theme switch) is off: no empty page.
+    const hideAppearance = !isSynced && !DARK_MODE_ENABLED;
+    out.push(
+      ...SETTINGS_TABS.filter(
+        (t) => (showVaults || t.id !== "vaults") && !(hideAppearance && t.id === "appearance"),
+      ),
+    );
     if (billingEnabled) {
       const idx = out.findIndex((t) => t.id === "dashboards");
       out.splice(
@@ -318,7 +329,7 @@ export function VaultSettingsDialog({
       );
     }
     return out;
-  }, [showVaults, billingEnabled, teamBilling]);
+  }, [showVaults, billingEnabled, teamBilling, isSynced]);
 
   // Warm the Members tab's roster as the dialog opens (#307); paint only.
   useEffect(() => {
@@ -432,6 +443,9 @@ export function VaultSettingsDialog({
                   resetToken={tabReset}
                   startAddAgent={addAgentAsked}
                   onAddAgentStarted={() => setAddAgentAsked(false)}
+                  startInvite={inviteAsked}
+                  onInviteStarted={() => setInviteAsked(false)}
+                  roleKnown={!!myMember}
                 />
               ) : shown === "billing" ? (
                 <BillingTab canManage={canManage} isSynced={isSynced} />
@@ -525,7 +539,7 @@ function GeneralTab({
         const st = useStore.getState();
         if (kind === "vault_limit" && st.billingConfig?.model === "team") {
           st.requestUpgradeDialog({
-            reason: vaultLimitReason(limit ?? st.billingConfig.freeLimits?.vaultsPerUser ?? 1),
+            reason: vaultLimitReason(limit ?? st.billingConfig.freeLimits?.vaultsPerUser ?? 1, st.billingConfig.plus),
           });
         }
       } else {
@@ -940,10 +954,7 @@ function FreezeRootRow({ canManage }: { canManage: boolean }) {
         <span className="menu-row-label">
           Freeze vault root
           <span className="field-hint">
-            Stops anything new being created at the top level of this vault:
-            new notes and folders have to go inside an existing folder. Applies
-            to everyone, including you; only an owner or admin can turn it off.
-            Nothing already at the root is moved, renamed, or hidden.
+            New notes and folders must go inside a folder. Applies to everyone.
           </span>
         </span>
         <Switch
@@ -1040,7 +1051,7 @@ function TeamVaultBillingCard({
   orgId: string | null;
   vaultName: string | null;
   isOwner: boolean;
-  plan: "free" | "pro" | "team";
+  plan: "free" | "pro" | "plus" | "team";
   vaultAccountId: string | null;
   onMoved: () => Promise<unknown>;
 }) {
@@ -2244,12 +2255,12 @@ function AppearanceTab({ canManage, isSynced }: { canManage: boolean; isSynced: 
             readOnly={!canManage}
           />
         </>
-      ) : (
+      ) : DARK_MODE_ENABLED ? (
         <div className="menu-row">
           <span className="menu-row-label">Theme</span>
           <ThemeToggle />
         </div>
-      )}
+      ) : null}
     </>
   );
 }

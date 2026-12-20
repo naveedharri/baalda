@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Simulation, ForceLink } from "d3-force";
 import type { Graph } from "../lib/graph/buildGraph";
-import { beginBloom, bloomStep, seedByCluster, type BloomJob } from "../lib/graph/formation";
+import { beginBloom, bloomStep, seedByFolder, type BloomJob } from "../lib/graph/formation";
 import { layoutPending, saveLayout, takeLayout } from "../lib/graph/prelayout";
 import {
   createSimulation,
@@ -44,9 +44,12 @@ import {
 } from "../lib/graph/globe";
 import {
   CURVE_SEGMENTS,
+  curveSegmentsFor,
   curvePull,
+  isTemplate,
   templateLayout,
   writeCurve,
+  type TemplateLayout,
   type TemplateShape,
 } from "../lib/graph/templates";
 import type { GraphShape } from "../lib/graph/graphSettings";
@@ -73,7 +76,7 @@ const DEFAULT_FONT_FAMILY = "sans-serif";
 const FALLBACK_ACCENT = "#7f73ff";
 
 // How the graph opens (redesign): every note starts where its cluster will be
-// (seedByCluster in lib/graph/formation.ts), and the forces then bloom the
+// (seedByFolder in lib/graph/formation.ts), and the forces then bloom the
 // clusters open live on screen, one tick per frame (beginBloom / bloomStep), the
 // way force-graph and Obsidian do it. The bloom ends once the notes have stopped
 // moving, after which the physics rests at a whisper (IDLE_ALPHA / DRAG_ALPHA)
@@ -107,20 +110,24 @@ const REST_ALPHA = 0.025;
 // entire layout back to maximum energy and it visibly flew apart and re-settled.
 const REHEAT_FIRST = 1;
 const REHEAT_REFRESH = 0.1;
+/** A big vault's first layout on the worker, from the folder seed. */
+const REHEAT_SEED = 0.6;
 
 // Smallest a node may be drawn on screen, in CSS px of radius. Applied in
 // quadrature by the shader (see webglRenderer's VERT), so it is a lift for the
 // leaves rather than a ceiling everything piles up against.
 const MIN_NODE_PX = 2.1;
+/** How far outside a dot (screen px) the pointer still picks it; the nearest dot wins. */
+const HOVER_SLOP_PX = 9;
 
 // Largest a node is DRAWN, in world units. The physics radius (MAX_RADIUS in
 // simulation.ts) also sets collision clearance and the repulsion range, so it
 // stays large to keep clusters apart; only the painted disc is capped.
 const DRAW_MAX_RADIUS = 40;
 // Hubs (the notes the others connect to) are drawn this much bigger than their
-// physics radius alone would make them, so each starburst has an obvious centre.
-// Collision clearance (simulation.ts) already leaves this much room around them.
-const HUB_DRAW_BOOST = 2.6;
+// physics radius alone would make them, so each starburst has an obvious centre
+// without covering the notes around it.
+const HUB_DRAW_BOOST = 1.3;
 function drawRadius(n: SimNode): number {
   const r = Math.min(n.radius, DRAW_MAX_RADIUS);
   return n.hub ? r * HUB_DRAW_BOOST : r;
@@ -140,12 +147,31 @@ const WEBGL_ENABLED = true;
 type GraphTheme = Parameters<WebGLGraphRenderer["setTheme"]>[0];
 // The graph is dark in every app theme, so these never follow the page.
 const GRAPH_THEME: GraphTheme = {
-  core: [0.106, 0.1, 0.094], // #1b1a18
-  mid: [0.09, 0.086, 0.078],
-  rim: [0.071, 0.067, 0.062],
-  line: [1, 0.97, 0.925, 0.3],
-  hl: [0.65, 0.59, 1, 0.85],
+  core: [0.016, 0.016, 0.02], // #040405, near black
+  mid: [0.008, 0.008, 0.01],
+  rim: [0, 0, 0],
+  line: [0.42, 0.62, 0.86, 0.34],
+  hl: [0.62, 0.82, 1, 0.8],
 };
+
+/** Light each note sheds around it. Off: plain dots look cleaner than haloed ones. */
+const GLOW = 0;
+/** Dots are drawn at this share of the size the layouts make room for: small, calm dots. */
+const DOT_SCALE = 0.6;
+/** On Orbit, Radial and Ring no note is drawn more than this many times the smallest. */
+const HUB_MAX_RATIO = 1.8;
+/** Strength of the soft light round the most linked notes, so they stand out. */
+const HUB_SHINE = 0.9;
+/** Orbit: the outermost orbit turns once in this many seconds; inner ones are quicker. */
+const ORBIT_TURN_S = 420;
+/** Above this many notes Orbit holds still: turning them all costs too much per frame. */
+const ORBIT_SPIN_MAX = 3000;
+/** Orbit's entrance: each note glides out for this long, the outer ones starting later. */
+const UNFURL_MS = 1100;
+const UNFURL_STAGGER_MS = 700;
+/** Pieces per drawn orbit ring. */
+const RING_SEGMENTS = 120;
+const GLOW_ORBIT = 0;
 
 // Links thin out as their number grows. Every line at one fixed opacity piles
 // up: a few hundred read as crisp threads, ten thousand as a grey haze that
@@ -178,56 +204,123 @@ function themeForEdges(edges: number): GraphTheme {
 const WORKER_THRESHOLD = 8000;
 
 
-const SPRITE_SIZE = 256; // resolution of the baked shading / shadow / glow sprites
 
 // Edges are quiet connective threads (source-over), not the old additive bloom
 // that washed the whole field into a purple haze.
 
-/**
- * The heartbeat envelope, 0 at rest and peaking on each beat. Two Gaussian bumps
- * at the same instants as the `graph-heartbeat` keyframes: a strong one at 16%
- * and a weaker one at 40%.
- *
- * Gaussians rather than the triangular ramps the keyframes use, because a
- * brightness change wants softer shoulders than a scale change — a linear light
- * ramp has a visible corner at the peak where a size ramp does not.
- */
-function heartbeatEnvelope(t: number): number {
-  const bump = (center: number, width: number) =>
-    Math.exp(-(((t - center) / width) ** 2));
-  return Math.min(1, bump(0.16, 0.075) + 0.55 * bump(0.4, 0.06));
-}
+// Names shown without hovering: the busiest notes, this many at a "Labels"
+// setting of 1. Ones that would overlap a name already placed stay hidden.
+const LABELS_AT_ONE = 60;
+/** Links drawn behind a hover or a title filter keep this share of their opacity. */
+const EDGE_DIM = 0.25;
+/** How much of a link's colour comes from the folders it joins (0–255). */
+const EDGE_TINT = 120;
+/** Less on Orbit, where every link crosses the others: one quiet blue web. */
+const EDGE_TINT_ORBIT = 50;
+/** On Orbit links stay in the background so the orbits read; a hover brings a note's forward. */
+const ORBIT_LINK_FADE = 0.4;
+/** Opacity of Orbit's orbit rings. */
+const ORBIT_RING_ALPHA = 0.26;
+/** Up to this many notes, a name looks for a spot that covers none of them. */
+const CLEAR_NAMES_MAX = 800;
+/** Zoomed in, up to this many of the notes on screen are named too (busiest first). */
+const ZOOM_NAMES_MAX = 150;
+/** Zoomed in means fewer than this share of the notes are on screen. */
+const ZOOM_NAMES_SHARE = 0.6;
+/** Screen area each note name gets: a graph drawn small (zoomed out, or in a
+ *  small window) names fewer notes, so the names never bury it. */
+const NAME_AREA_PX = 18000;
+/** Names shrink with the graph, down to this share of their size. */
+const NAME_MIN_SCALE = 0.82;
 
+type NameTag = {
+  node: SimNode;
+  el: HTMLDivElement;
+  w: number;
+  h: number;
+  /** Size as measured; w and h are this times the frame's name scale. */
+  w0: number;
+  h0: number;
+  /** Which side of its note it was last placed on, so a drifting name stays put. */
+  side: number;
+};
+/** A folder's name. x0/y0 is its place in the layout; on Orbit it travels round
+ *  with the orbit at `ring` (0: it stays), and x/y is where it is this frame. */
+type FolderTag = { x: number; y: number; x0: number; y0: number; ring: number; el: HTMLDivElement; w: number; h: number };
 
-// Hubs that carry an always-on name tag: the most-linked notes, so each
-// starburst is named the way a map names its cities.
-const HUB_LABEL_MAX = 24;
-
-/** Rebuild the hub name tags in `layer`; positions are set per frame. */
+/** Rebuild the name tags in `layer`; positions are set per frame. */
 function syncHubLabels(
   layer: HTMLDivElement | null,
   nodes: SimNode[],
-  colorById: Map<string, string>,
-): { node: SimNode; el: HTMLDivElement; w: number; h: number }[] {
+  labelScale: number,
+  /** Notes named because they are on screen while zoomed in, after the busiest. */
+  extra: SimNode[] = [],
+  /** The tags shown now: a note still named keeps its tag, so it doesn't jump. */
+  previous: NameTag[] = [],
+): NameTag[] {
   if (!layer) return [];
-  layer.replaceChildren();
-  const hubs = nodes
-    .filter((n) => n.hub)
+  const busiest = nodes
+    .filter((n) => n.linkCount > 0)
     .sort((a, b) => b.linkCount - a.linkCount)
-    .slice(0, HUB_LABEL_MAX);
-  return hubs.map((node) => {
+    .slice(0, Math.round(labelScale * LABELS_AT_ONE));
+  const named = [...new Set([...busiest, ...extra])];
+  const keep = new Map(previous.filter((t) => t.el.isConnected).map((t) => [t.node, t]));
+  const wanted = new Set(named);
+  for (const t of previous) if (!wanted.has(t.node)) t.el.remove();
+  layer.querySelectorAll(".graph-hub-label").forEach((el) => {
+    if (![...keep.values()].some((t) => t.el === el)) el.remove();
+  });
+  const fresh = named.filter((n) => !keep.has(n));
+  const els = fresh.map((node) => {
     const el = document.createElement("div");
     el.className = "graph-hub-label";
     el.textContent = node.title;
-    el.style.setProperty("--hub-color", colorById.get(node.id) ?? "var(--accent)");
     layer.appendChild(el);
-    return { node, el, w: 0, h: 0 };
-  }).map((label) => {
-    // Measured once per rebuild; the per-frame pass only moves them.
-    label.w = label.el.offsetWidth;
-    label.h = label.el.offsetHeight;
-    return label;
+    return el;
   });
+  // Measured once when made; the per-frame pass only moves them.
+  const made = new Map(fresh.map((node, i) => [node, { node, el: els[i], w: els[i].offsetWidth, h: els[i].offsetHeight, w0: els[i].offsetWidth, h0: els[i].offsetHeight, side: 0 }]));
+  return named.map((node) => keep.get(node) ?? made.get(node)!);
+}
+
+/** Rebuild the folder names around Radial and Ring. */
+function syncFolderLabels(
+  layer: HTMLDivElement | null,
+  sections: TemplateLayout["sections"],
+  colorOf: (label: string) => string | undefined,
+): FolderTag[] {
+  if (!layer) return [];
+  layer.querySelectorAll(".graph-folder-label").forEach((el) => el.remove());
+  const els = sections.map(({ label, count }) => {
+    const el = document.createElement("div");
+    el.className = "graph-folder-label";
+    el.textContent = label;
+    const color = colorOf(label);
+    if (color) el.style.setProperty("--folder-color", color);
+    const total = document.createElement("span");
+    total.textContent = count.toLocaleString();
+    el.appendChild(total);
+    layer.appendChild(el);
+    return el;
+  });
+  return sections.map((section, i) => ({
+    x: section.x,
+    y: section.y,
+    x0: section.x,
+    y0: section.y,
+    ring: section.ring ?? 0,
+    el: els[i],
+    w: els[i].offsetWidth,
+    h: els[i].offsetHeight,
+  }));
+}
+
+/** Middle of a w×h tag placed `gap` px outward of (x, y) along (dx, dy). */
+function outward(x: number, y: number, dx: number, dy: number, gap: number, w: number, h: number) {
+  return {
+    x: x + dx * (gap + w / 2),
+    y: y + dy * (gap + h / 2),
+  };
 }
 
 type Box = { x0: number; x1: number; y0: number; y1: number };
@@ -236,11 +329,45 @@ function boxesOverlap(a: Box, b: Box): boolean {
   return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
 }
 
-/** Screen box of a hover tag (centred under its node, `top: y + 10`). */
-function tipBox(x: number, y: number, title: string, main: boolean): Box {
-  const w = Math.min(220, title.length * (main ? 7 : 6.4) + (main ? 18 : 14));
-  const h = main ? 22 : 19;
-  return { x0: x - w / 2 - 2, x1: x + w / 2 + 2, y0: y + 10, y1: y + 10 + h };
+/**
+ * Middle of a note's name: below it, or above, right or left of it when the
+ * place below would cover another name or another note. Null when no side is
+ * free: the note's name then shows on hover, or once there is room on zooming in.
+ */
+function freeSide(
+  tag: NameTag,
+  x: number,
+  y: number,
+  gap: number,
+  names: Box[],
+  dots: Box[],
+  namedDots: Box[],
+) {
+  const spots = [
+    { x, y: y + gap + tag.h / 2 },
+    { x, y: y - gap - tag.h / 2 },
+    { x: x + gap + tag.w / 2, y },
+    { x: x - gap - tag.w / 2, y },
+  ];
+  for (const others of [[...names, ...dots], [...names, ...namedDots]]) {
+    for (let k = 0; k < spots.length; k++) {
+      const side = (tag.side + k) % spots.length;
+      const at = spots[side];
+      const box = { x0: at.x - tag.w / 2, x1: at.x + tag.w / 2, y0: at.y - tag.h / 2, y1: at.y + tag.h / 2 };
+      if (others.some((o) => boxesOverlap(o, box))) continue;
+      tag.side = side;
+      return at;
+    }
+  }
+  return null;
+}
+
+/** Size of a hover tag, estimated from its text (they are never measured). */
+function tipSize(title: string, main: boolean): { w: number; h: number } {
+  return {
+    w: Math.min(220, title.length * (main ? 7 : 6.4) + (main ? 18 : 14)),
+    h: main ? 22 : 19,
+  };
 }
 
 /** Parse "#rgb"/"#rrggbb" or "rgb()/rgba()" into [r,g,b] 0–255; grey on failure. */
@@ -266,30 +393,6 @@ function parseColor(c: string): [number, number, number] {
 }
 
 
-/** A soft radial sprite (used for contact shadows and ambient glow). */
-function makeRadialSprite(
-  size: number,
-  rgb: [number, number, number],
-  stops: [number, number][],
-): HTMLCanvasElement {
-  const c = document.createElement("canvas");
-  c.width = c.height = size;
-  const g = c.getContext("2d")!;
-  const grd = g.createRadialGradient(
-    size / 2,
-    size / 2,
-    0,
-    size / 2,
-    size / 2,
-    size / 2,
-  );
-  for (const [o, a] of stops)
-    grd.addColorStop(o, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a})`);
-  g.fillStyle = grd;
-  g.fillRect(0, 0, size, size);
-  return c;
-}
-
 type Drag =
   // On the globe a press never grabs a note: dragging spins the globe, and
   // `pick` is the note under the press, opened if the press turns out a click.
@@ -301,7 +404,7 @@ type Drag =
       startY: number;
       moved: boolean;
     }
-  // Radial / Ring: a note dragged off its fixed spot. It follows the pointer
+  // Orbit / Radial / Ring: a note dragged off its fixed spot. It follows the pointer
   // and springs back to its place when let go.
   | {
       type: "spot";
@@ -314,9 +417,17 @@ type Drag =
     };
 
 /** A note's place on the globe this frame: screen-world position and depth. */
-type Placed = SimNode & { gx?: number; gy?: number; gz?: number };
+type Placed = SimNode & {
+  gx?: number;
+  gy?: number;
+  gz?: number;
+  /** Radius it is drawn at (world units); hit-testing and labels read this too. */
+  gr?: number;
+  /** Its fill this frame, 0–255, for colouring its links. */
+  rgb?: [number, number, number];
+};
 
-/** Seconds a released Radial / Ring note takes to spring back to its spot. */
+/** Seconds a released Orbit / Radial / Ring note takes to spring back to its spot. */
 const TEMPLATE_SPRING_S = 1.1;
 
 /** Switching shape glides every note from where it was to where it goes. */
@@ -330,7 +441,7 @@ const GLOBE_HIDE_Z = -0.02;
 const GLOBE_RIM_FADE = 0.14;
 /** Roughly the globe body's colour (webglRenderer's sphere), so notes fading
  *  round the rim fade into the surface instead of turning into dark dots. */
-const GLOBE_BODY: [number, number, number] = [0.176, 0.168, 0.159];
+const GLOBE_BODY: [number, number, number] = [0.09, 0.1, 0.14];
 /** Spin rests this long after the last touch before turning again. */
 const GLOBE_SPIN_REST_MS = 3500;
 /** Radians of turn per pixel dragged. */
@@ -397,7 +508,7 @@ function buildSimNodes(
   // links has no hubs to gather around.
   const linksArrived = graph.edges.length > seededEdges * 2 + 10;
   const reseeded = arrived > built.length * 0.5 || linksArrived;
-  if (reseeded) seedByCluster(built, graph);
+  if (reseeded) seedByFolder(built);
   return { nodes: built, reseeded };
 }
 
@@ -570,7 +681,18 @@ export function GraphView({ onClose }: { onClose: () => void }) {
     // One-shot: has the 2D canvas been wiped since the GPU renderer took over?
     cleared2d: false,
     colorById: new Map<string, string>(),
-    hubLabels: [] as { node: SimNode; el: HTMLDivElement; w: number; h: number }[],
+    hubLabels: [] as NameTag[],
+    // Names for what is on screen when zoomed in: the camera they were picked
+    // for, when the camera last moved, and when they were last picked.
+    zoomKey: "",
+    zoomMovedAt: 0,
+    zoomBuiltAt: 0,
+    zoomDirty: false,
+    zoomExtra: [] as SimNode[],
+    zoomTimer: 0,
+    folderLabels: [] as FolderTag[],
+    // Notes the title filter matches, or null with no filter.
+    found: { query: "", nodes: null as SimNode[] | null, set: null as Set<SimNode> | null },
     camera: { x: 0, y: 0, k: 1 } as Camera,
     hoveredId: null as string | null,
     drag: null as Drag | null,
@@ -596,16 +718,27 @@ export function GraphView({ onClose }: { onClose: () => void }) {
     lastSpinDraw: 0,
     // The camera re-frames until this time after a shape switch, even at rest.
     fitUntil: 0,
+    // When the dev readout last asked the GPU for its error state.
+    diagAt: 0,
+    // When the hover tags were last placed again (see loop).
+    tipsAt: 0,
+    // The person has zoomed or panned, so a window resize leaves the view alone.
+    userCamera: false,
     // The shape drawn last frame; a change starts a morph from where notes were.
     view: "flat" as GraphShape,
-    morph: null as { t0: number; from: Float32Array; nodes: SimNode[] } | null,
-    // Radial / Ring positions for the current visible set (they never move).
+    morph: null as { t0: number; from: Float32Array; fromR: Float32Array; nodes: SimNode[] } | null,
+    // Orbit / Radial / Ring positions for the current visible set (they never move).
     template: null as
-      | { shape: TemplateShape; nodes: SimNode[]; pos: Float32Array; group: Int32Array; r: number; index: Map<SimNode, number> }
+      | (TemplateLayout & { shape: TemplateShape; nodes: SimNode[]; index: Map<SimNode, number>; smallest: number })
       | null,
-    // Radial / Ring: notes the user dragged off their spot, as world offsets.
+    // Orbit: seconds its orbits have turned (stands still while a note is hovered
+    // or dragged), when that was last advanced, and when the entrance started.
+    orbitClock: 0,
+    orbitLast: 0,
+    unfurlT0: 0,
+    // Orbit / Radial / Ring: notes the user dragged off their spot, as world offsets.
     templateOffsets: new Map<SimNode, { dx: number; dy: number }>(),
-    // Released notes springing back to their Radial / Ring spot.
+    // Released notes springing back to their Orbit / Radial / Ring spot.
     templateSprings: new Map<SimNode, { dx: number; dy: number; t0: number }>(),
     seededEdges: 0,
     idleTimer: 0,
@@ -848,7 +981,7 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       // it out from scratch, which on a big vault took a minute.
       S.workerTarget = null;
       let warmFrom: Float32Array | undefined;
-      if (!finished && !first && !reseeded) {
+      if (!finished) {
         const cur = new Float32Array(visNodes.length * 2);
         let ok = true;
         visNodes.forEach((n, i) => {
@@ -860,6 +993,7 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       }
       const nodeSpec = visNodes.map((n) => ({
         id: n.id,
+        path: n.path,
         radius: n.radius,
         weight: n.weight,
       }));
@@ -878,7 +1012,7 @@ export function GraphView({ onClose }: { onClose: () => void }) {
         800,
         first,
         finished ?? warmFrom,
-        finished ? undefined : warmFrom ? REHEAT_REFRESH : undefined,
+        finished ? undefined : warmFrom ? (first || reseeded ? REHEAT_SEED : REHEAT_REFRESH) : undefined,
       );
       S.workerActive = !finished;
       // A pre-settle is impossible here — blocking the thread for an 8k+ node
@@ -900,11 +1034,21 @@ export function GraphView({ onClose }: { onClose: () => void }) {
     const accent = S.colors.accent || FALLBACK_ACCENT;
     const { colorById, legend: lg } = assignColors(visNodes, s.colorMode, accent);
     S.colorById = colorById;
-    S.hubLabels = syncHubLabels(hubLayerRef.current, visNodes, colorById);
+    S.hubLabels = syncHubLabels(hubLayerRef.current, visNodes, s.labelScale);
+    // A new set of notes: the zoomed-in names are picked again.
+    S.zoomExtra = [];
+    S.zoomDirty = true;
     setLegend(lg);
     setCounts({ nodes: visNodes.length, edges: links.length, total: g.nodes.length });
 
     requestDrawRef.current();
+  }, [S]);
+
+  /** Frame the whole graph again, gliding there. */
+  const refit = useCallback(() => {
+    S.fitUntil = performance.now() + MORPH_MS + 150;
+    S.cameraFitted = true;
+    S.userCamera = false;
   }, [S]);
 
   // Merge a settings patch: persist, update both mirrors, and apply live with
@@ -936,7 +1080,9 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       );
 
       if (touchesFilter) {
-        // Fewer/more nodes: rebuild the sim data and let it re-settle.
+        // Fewer/more nodes: rebuild the sim data and let it re-settle. The shape
+        // grows or shrinks with the count, so frame it again.
+        refit();
         rebuild();
         return;
       }
@@ -956,15 +1102,14 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       }
       // Visual-only (nodeSize / edgeThickness / labelScale / colorMode / search):
       // no reheat — just recolor if needed and repaint one frame.
-      if (keys.includes("colorMode")) recolorRef.current();
+      if (keys.includes("colorMode") || keys.includes("labelScale")) recolorRef.current();
       if (keys.includes("shape")) {
         S.globe.frame = null;
-        S.fitUntil = performance.now() + MORPH_MS + 150;
-        S.cameraFitted = true;
+        refit();
       }
       requestDrawRef.current();
     },
-    [rebuild],
+    [rebuild, refit, S],
   );
 
   const onReset = useCallback(() => {
@@ -975,15 +1120,19 @@ export function GraphView({ onClose }: { onClose: () => void }) {
     const sim = simRef.current;
     if (sim) {
       configureForces(sim, next);
+      S.globe.frame = null;
+      S.globe.zoom = 1;
+      refit();
       rebuild(); // recolors + reheats with the reset filter/appearance
     }
-  }, [rebuild]);
+  }, [rebuild, refit, S]);
 
   // Feed freshly-built graph data into the running simulation.
   useEffect(() => {
     graphRef.current = graph;
     if (graph) {
       webglNeedsFitRef.current = true; // re-fit the WebGL camera to new data
+      S.userCamera = false;
       rebuild();
     }
   }, [graph, rebuild]);
@@ -1032,6 +1181,9 @@ export function GraphView({ onClose }: { onClose: () => void }) {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     const sim = simRef.current!;
+    // Set by the cleanup: a frame or spring-back already asked for must not run
+    // against the disposed renderer, or keep this closure alive for ever.
+    let disposed = false;
 
     // GPU renderer for the global scope (best-effort; if WebGL2 is unavailable
     // we simply never switch to it). Its own canvas — a canvas can hold only one
@@ -1050,25 +1202,6 @@ export function GraphView({ onClose }: { onClose: () => void }) {
     webglOkRef.current = webgl !== null;
 
     // A tiny color-parse cache so the per-frame draw stays allocation-free.
-    // (Redesign: the baked gloss sprites are no longer drawn.)
-    const shadowSprite = makeRadialSprite(
-      SPRITE_SIZE,
-      [4, 5, 11],
-      [
-        [0, 0.55],
-        [0.42, 0.24],
-        [1, 0],
-      ],
-    );
-    const glowSprite = makeRadialSprite(
-      SPRITE_SIZE,
-      [150, 170, 228],
-      [
-        [0, 0.5],
-        [0.5, 0.12],
-        [1, 0],
-      ],
-    );
     const rgbCache = new Map<string, [number, number, number]>();
     const getRgb = (c: string): [number, number, number] => {
       let v = rgbCache.get(c);
@@ -1096,6 +1229,11 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       canvas!.width = Math.max(1, Math.floor(width * dpr));
       canvas!.height = Math.max(1, Math.floor(height * dpr));
       if (webgl) webgl.resize(width, height, dpr);
+      if (!S.userCamera) {
+        // Land on the new fit at once: a resize is already motion enough.
+        S.fitUntil = performance.now() + 100;
+        S.cameraFitted = false;
+      }
       requestDraw();
     }
     const ro = new ResizeObserver(resize);
@@ -1113,8 +1251,21 @@ export function GraphView({ onClose }: { onClose: () => void }) {
         accent,
       );
       S.colorById = colorById;
-      S.hubLabels = syncHubLabels(hubLayerRef.current, S.visNodes, colorById);
+      S.hubLabels = syncHubLabels(hubLayerRef.current, S.visNodes, s.labelScale, S.zoomExtra, S.hubLabels);
+      if (S.template) nameFolders(S.template);
       setLegend(lg);
+    }
+    /** Folder names for Orbit / Radial / Ring, in the legend's colours. */
+    function nameFolders(t: TemplateLayout) {
+      const byFolder = settingsRef.current.colorMode === "folder";
+      const colors = new Map<string, string>();
+      if (byFolder) {
+        for (const n of S.visNodes) {
+          const label = n.path.includes("/") ? n.path.split("/")[0] : "Root";
+          if (!colors.has(label)) colors.set(label, S.colorById.get(n.id) ?? S.colors.nodeFallback);
+        }
+      }
+      S.folderLabels = syncFolderLabels(hubLayerRef.current, t.sections, (label) => colors.get(label));
     }
     recolorRef.current = recolor;
 
@@ -1150,7 +1301,10 @@ export function GraphView({ onClose }: { onClose: () => void }) {
         const dx = (p.gx ?? node.x) - wx;
         const dy = (p.gy ?? node.y) - wy;
         const d = Math.sqrt(dx * dx + dy * dy);
-        const hitRadius = drawRadius(node) * nodeScale + 4 / S.camera.k;
+        // At least the dot as drawn (never under MIN_NODE_PX), plus a forgiving
+        // margin: the dots are small, and a 4 px margin made hovering fiddly.
+        const drawn = Math.max(p.gr ?? drawRadius(node) * nodeScale, MIN_NODE_PX / S.camera.k);
+        const hitRadius = drawn + HOVER_SLOP_PX / S.camera.k;
         if (d <= hitRadius && d < bestDist) {
           best = node;
           bestDist = d;
@@ -1169,30 +1323,105 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       const s = settingsRef.current;
       if (s.scope !== "global" || webgl == null) return "flat";
       if (s.shape === "globe" && S.visNodes.length < GLOBE_MIN_NODES) return "flat";
-      return s.shape ?? "ring";
+      return s.shape ?? DEFAULT_SETTINGS.shape;
     }
 
     function morphing(): boolean {
       return S.morph != null && performance.now() - S.morph.t0 < MORPH_MS;
     }
 
-    /** Radial / Ring: fixed spots from folder and link count, computed once per set. */
+    /** Orbit / Radial / Ring: fixed spots from folder and link count, computed once per set. */
     function placeTemplate(shape: TemplateShape) {
       const nodes = S.visNodes;
       let t = S.template;
+      // The first time the graph opens on a shape like this, notes glide out to
+      // their places instead of appearing there. A shape switch morphs instead.
+      if (!t && S.morph == null && !reducedMotion) S.unfurlT0 = performance.now();
       if (!t || t.shape !== shape || t.nodes !== nodes) {
         const L = templateLayout(nodes, shape);
-        t = { shape, nodes, ...L, index: new Map(nodes.map((n, i) => [n, i])) };
+        let smallest = Infinity;
+        for (const s of L.size) if (s < smallest) smallest = s;
+        t = { shape, nodes, ...L, index: new Map(nodes.map((n, i) => [n, i])), smallest: Number.isFinite(smallest) ? smallest : 1 };
         S.template = t;
         S.templateOffsets.clear();
         S.templateSprings.clear();
+        nameFolders(t);
       }
+      // The layout gives every note room at the default node size.
+      const scale = (settingsRef.current.nodeSize / DEFAULT_SETTINGS.nodeSize) * DOT_SCALE;
+      const now = performance.now();
+      if (shape === "orbit") {
+        const dt = S.orbitLast ? Math.min(0.1, (now - S.orbitLast) / 1000) : 0;
+        if (orbitTurning()) S.orbitClock += dt;
+      }
+      S.orbitLast = now;
+      const unfurl = unfurling() ? now - S.unfurlT0 : -1;
       for (let i = 0; i < nodes.length; i++) {
         const p = nodes[i] as Placed;
-        p.gx = t.pos[i * 2];
-        p.gy = t.pos[i * 2 + 1];
+        let x = t.pos[i * 2];
+        let y = t.pos[i * 2 + 1];
+        // A hub is at most a little bigger than the smallest note: given all the
+        // room a small vault leaves it, it filled that room as a big disc.
+        let r = Math.min(t.size[i], t.smallest * HUB_MAX_RATIO) * scale;
+        if (shape === "orbit") {
+          [x, y] = turnOnOrbit(t, x, y, orbitAngle(t, t.orbitOf[i]));
+        }
+        if (unfurl >= 0) {
+          // Inner notes first; each swings out along a short arc as it grows.
+          const reach = Math.hypot(x, y / t.squash) / Math.max(1, t.outer);
+          const k = clamp((unfurl - reach * UNFURL_STAGGER_MS) / UNFURL_MS, 0, 1);
+          const e = 1 - Math.pow(1 - k, 3);
+          [x, y] = turnOnOrbit(t, x * e, y * e, (1 - e) * -0.9);
+          r *= e;
+        }
+        p.gr = r;
+        p.gx = x;
+        p.gy = y;
         p.gz = 1;
       }
+    }
+
+    /** Orbit turns while nobody is pointing at or dragging a note. */
+    function orbitTurning(): boolean {
+      return (
+        viewWanted() === "orbit" &&
+        !reducedMotion &&
+        S.hoveredId == null &&
+        !S.drag &&
+        S.visNodes.length <= ORBIT_SPIN_MAX &&
+        // Nobody is looking: the window runs unthrottled, so a turning graph
+        // in a hidden window kept the computer busy for nothing.
+        !document.hidden
+      );
+    }
+
+    /** A re-frame asked for (filter change, Reset) still gliding into place. */
+    function refitOwed(): boolean {
+      return performance.now() < S.fitUntil;
+    }
+
+    function unfurling(): boolean {
+      return S.unfurlT0 > 0 && performance.now() - S.unfurlT0 < UNFURL_MS + UNFURL_STAGGER_MS;
+    }
+
+    /**
+     * How far an orbit has turned. Inner orbits go round faster, as planets do;
+     * the core turns as one body so its spiral of notes keeps its shape. Every
+     * note on one orbit shares its angle, so notes never close up on each other.
+     */
+    function orbitAngle(t: NonNullable<typeof S.template>, ring: number): number {
+      const R = t.rings.length ? t.rings[t.rings.length - 1] : t.r;
+      const rate = ring > 0 ? Math.pow(R / ring, 1.3) : 2.2;
+      return -((Math.PI * 2) / ORBIT_TURN_S) * Math.min(2.6, rate) * S.orbitClock;
+    }
+
+    /** Turn a point of a tilted shape round its middle, in the shape's own plane. */
+    function turnOnOrbit(t: NonNullable<typeof S.template>, x: number, y: number, angle: number): [number, number] {
+      if (angle === 0) return [x, y];
+      const c = Math.cos(angle);
+      const s = Math.sin(angle);
+      const uy = y / t.squash;
+      return [x * c - uy * s, (x * s + uy * c) * t.squash];
     }
 
     /**
@@ -1221,6 +1450,30 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       }
     }
 
+    /** Flat and Globe: size from links, with room made for a crowded vault. */
+    function sizeByLinks(onGlobe: boolean) {
+      const nodeScale = settingsRef.current.nodeSize;
+      const countScale = Math.min(1, 60 / Math.sqrt(Math.max(1, S.visNodes.length)));
+      for (const n of S.visNodes) {
+        const p = n as Placed;
+        // Hubs skip the crowd shrink so the heavy centres stay heavy-looking.
+        const crowd = n.hub ? 1 : countScale;
+        p.gr = drawRadius(n) * nodeScale * DOT_SCALE * crowd * (onGlobe ? 0.5 + 0.65 * facing(p.gz!) : 1);
+      }
+    }
+
+    /** Notes the title filter matches; null when there is no filter. */
+    function foundNodes(): Set<SimNode> | null {
+      const query = settingsRef.current.search.trim().toLowerCase();
+      const f = S.found;
+      if (f.query !== query || f.nodes !== S.visNodes) {
+        f.query = query;
+        f.nodes = S.visNodes;
+        f.set = query ? new Set(S.visNodes.filter((n) => n.title.toLowerCase().includes(query))) : null;
+      }
+      return f.set;
+    }
+
     function placeFlat() {
       for (const n of S.visNodes) {
         const p = n as Placed;
@@ -1234,12 +1487,14 @@ export function GraphView({ onClose }: { onClose: () => void }) {
     function startMorph() {
       const nodes = S.visNodes;
       const from = new Float32Array(nodes.length * 2);
+      const fromR = new Float32Array(nodes.length);
       for (let i = 0; i < nodes.length; i++) {
         const p = nodes[i] as Placed;
         from[i * 2] = p.gx ?? p.x;
         from[i * 2 + 1] = p.gy ?? p.y;
+        fromR[i] = p.gr ?? 0;
       }
-      S.morph = { t0: performance.now(), from, nodes };
+      S.morph = { t0: performance.now(), from, fromR, nodes };
     }
 
     /** Blend this frame's spots with where the morph started. */
@@ -1257,6 +1512,7 @@ export function GraphView({ onClose }: { onClose: () => void }) {
         const p = nodes[i] as Placed;
         p.gx = m.from[i * 2] + (p.gx! - m.from[i * 2]) * e;
         p.gy = m.from[i * 2 + 1] + (p.gy! - m.from[i * 2 + 1]) * e;
+        p.gr = m.fromR[i] + (p.gr! - m.fromR[i]) * e;
       }
     }
 
@@ -1445,17 +1701,9 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       const introT =
         S.introStart > 0 ? clamp((nowT - S.introStart) / INTRO_MS, 0, 1) : 1;
       const introEase = 1 - Math.pow(1 - introT, 3); // easeOutCubic
-      const glowBoost = 1 + heartbeatEnvelope(introT) * 0.8;
 
-      const nodeScale = s.nodeSize;
-      const time = nowT / 1000;
+      const nodeScale = s.nodeSize * DOT_SCALE;
       const drawNodes = S.drawOrder;
-      const stamp = (
-        sprite: CanvasImageSource,
-        wx: number,
-        wy: number,
-        dd: number,
-      ) => ctx!.drawImage(sprite, wx - dd / 2, wy - dd / 2, dd, dd);
 
       // ---- Edges: quiet connective threads (source-over, batched) ----
       ctx!.globalCompositeOperation = "source-over";
@@ -1494,29 +1742,7 @@ export function GraphView({ onClose }: { onClose: () => void }) {
         ctx!.stroke();
       }
 
-      // ---- Contact shadows: seat each orb over the void for real depth ----
-      ctx!.globalCompositeOperation = "source-over";
-      for (const node of drawNodes) {
-        if (!matches(node)) continue;
-        const dimmed = hovered != null && !neighbors.has(node.id);
-        const base = drawRadius(node) * nodeScale;
-        ctx!.globalAlpha = dimmed ? 0.12 : 0.4;
-        stamp(shadowSprite, node.x + base * 0.16, node.y + base * 0.5, base * 2.3);
-      }
-
-      // ---- Ambient glow: the soft light each orb sheds, gently breathing ----
-      ctx!.globalCompositeOperation = "lighter";
-      for (let i = 0; i < drawNodes.length; i++) {
-        const node = drawNodes[i];
-        if (!matches(node)) continue;
-        if (hovered != null && !neighbors.has(node.id)) continue;
-        const base = drawRadius(node) * nodeScale;
-        const breathe = 0.82 + 0.18 * Math.sin(time * 0.8 + i * 0.7);
-        ctx!.globalAlpha = clamp(0.15 * glowBoost * breathe, 0, 0.7);
-        stamp(glowSprite, node.x, node.y, base * 3);
-      }
-
-      // ---- Node bodies: flat color + baked matte 3D shading ----
+      // ---- Node bodies: one flat colour each, no shadow or glow ----
       ctx!.globalCompositeOperation = "source-over";
       for (const node of drawNodes) {
         const isOpen = node.path === openNotePathRef.current;
@@ -1593,12 +1819,24 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       const cam = S.camera;
       const w = canvas!.clientWidth;
       const h = canvas!.clientHeight;
-      const toScreen = (n: SimNode) => {
+      // Middle of a note's tag: outward on Ring, where a tag underneath would lie
+      // across the links and its neighbours; below the note elsewhere.
+      const tagAt = (n: SimNode, main: boolean) => {
         const at = viewPos(n);
-        return { x: w / 2 + cam.x + at.x * cam.k, y: h / 2 + cam.y + at.y * cam.k };
+        const { w: tw, h: th } = tipSize(n.title, main);
+        const x = w / 2 + cam.x + at.x * cam.k;
+        const y = h / 2 + cam.y + at.y * cam.k;
+        const gap = ((n as Placed).gr ?? 0) * (main ? 1.3 : 1.1) * cam.k + 6;
+        const d = Math.hypot(at.x, at.y) || 1;
+        const mid = S.view === "ring"
+          ? outward(x, y, at.x / d, at.y / d, gap, tw, th)
+          : { x, y: y + gap + th / 2 };
+        const box = { x0: mid.x - tw / 2 - 2, x1: mid.x + tw / 2 + 2, y0: mid.y - th / 2 - 1, y1: mid.y + th / 2 + 1 };
+        return { box, tip: { id: n.id, title: n.title, main, x: mid.x, y: mid.y } };
       };
-      const tips = [{ id: hit.id, title: hit.title, main: true, ...toScreen(hit) }];
-      const taken = [tipBox(tips[0].x, tips[0].y, hit.title, true)];
+      const first = tagAt(hit, true);
+      const tips = [first.tip];
+      const taken = [first.box];
       const ids = graphRef.current ? neighborhoodIds(graphRef.current, hit.id, 1) : new Set<string>();
       // S.indexById is only filled for the worker path, so scan the visible nodes.
       // Busiest neighbours first, and a tag that would cover one already placed
@@ -1608,17 +1846,24 @@ export function GraphView({ onClose }: { onClose: () => void }) {
         .sort((a, b) => b.linkCount - a.linkCount);
       for (const n of linked) {
         if (tips.length > HOVER_TIP_CAP) break;
-        const pos = toScreen(n);
-        const box = tipBox(pos.x, pos.y, n.title, false);
+        const { box, tip } = tagAt(n, false);
         if (taken.some((t) => boxesOverlap(t, box))) continue;
         taken.push(box);
-        tips.push({ id: n.id, title: n.title, main: false, ...pos });
+        tips.push(tip);
       }
       return tips;
     }
 
     // The tags sit at screen positions, so a pan or zoom would leave them
     // behind; drop them and let the next pointer move hover afresh.
+    /** Light up `node` and its links as on hover, and name them. */
+    function holdHover(node: SimNode) {
+      if (S.hoveredId === node.id) return;
+      S.hoveredId = node.id;
+      canvas!.classList.add("is-hovering-node");
+      setHoverTips(hoverTipsFor(node));
+    }
+
     function clearHoverTips() {
       if (S.hoveredId == null) return;
       S.hoveredId = null;
@@ -1633,7 +1878,7 @@ export function GraphView({ onClose }: { onClose: () => void }) {
      * GPU canvas's opaque backdrop hid it completely.)
      */
     function drawSphere(fr: GlobeFrame, cam: Camera) {
-      // Coming from Flat / Radial / Ring the sphere fades and swells in with the
+      // Coming from Flat / Orbit / Radial / Ring the sphere fades and swells in with the
       // notes' glide, so the switch reads as one motion instead of a pop.
       const t = S.morph && morphing() ? clamp((performance.now() - S.morph.t0) / MORPH_MS, 0, 1) : 1;
       const appear = 1 - Math.pow(1 - t, 3);
@@ -1683,6 +1928,7 @@ export function GraphView({ onClose }: { onClose: () => void }) {
     let highlightKey = "";
     const curveScratch = new Float32Array(CURVE_SEGMENTS * 4);
     let edgePositions = new Float32Array(0);
+    let edgeTints = new Uint8Array(0);
     function drawWebGL() {
       if (!webgl || !webglCanvas) return;
       // Wipe the 2D canvas the first time the GPU renderer paints. Both canvases
@@ -1696,15 +1942,6 @@ export function GraphView({ onClose }: { onClose: () => void }) {
         S.cleared2d = true;
       }
       const fallback = S.colors.nodeFallback;
-      const nodeScale = settingsRef.current.nodeSize;
-      // Shrink nodes as the graph grows so a bigger vault reads as "smaller
-      // dots, more space" rather than a compacted pile. The layout also spreads
-      // (repulsion scales with n), so together the graph expands and keeps
-      // breathing room. The constant is generous — it used to kick in at a few
-      // hundred notes and stack on top of the on-screen minimum, which between
-      // them squashed every node in a mid-size vault to the same floor size and
-      // erased the hub-vs-leaf hierarchy entirely.
-      const countScale = Math.min(1, 60 / Math.sqrt(Math.max(1, S.visNodes.length)));
       // Hover: light up the hovered node + its direct neighbors, dim the rest,
       // so you can see a note's connections at a glance.
       const hoveredId = S.hoveredId;
@@ -1717,6 +1954,7 @@ export function GraphView({ onClose }: { onClose: () => void }) {
           hoveredId && graphRef.current ? neighborhoodIds(graphRef.current, hoveredId, 1) : null;
       }
       const hlSet = hoverCache.set;
+      const found = foundNodes();
       const bg = GRAPH_THEME.mid ?? [1, 1, 1];
       const view = viewWanted();
       if (view !== S.view) {
@@ -1732,8 +1970,9 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       const onGlobe = view === "globe";
       S.globe.on = onGlobe;
       if (onGlobe) placeOnGlobe();
-      else if (view === "radial" || view === "ring") placeTemplate(view);
+      else if (isTemplate(view)) placeTemplate(view);
       else placeFlat();
+      if (view === "flat" || onGlobe) sizeByLinks(onGlobe);
       if (view !== "flat") applyDragOffsets();
       applyMorph();
       // On the globe the far side paints first, so the near side covers it.
@@ -1743,17 +1982,21 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       // not drawn past it. While the globe forms or unfolds, everything shows.
       const solidGlobe = onGlobe && !morphing();
       let j = 0;
+      const shineNodes: RenderNode[] = [];
+      const topNodes: RenderNode[] = [];
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
       for (let k = 0; k < S.visNodes.length; k++) {
         const i = order ? order[k] : k;
         const n = S.visNodes[i] as Placed;
+        const c = getRgb(S.colorById.get(n.id) ?? fallback);
+        n.rgb = c;
         const rim = solidGlobe ? clamp((n.gz! - GLOBE_HIDE_Z) / GLOBE_RIM_FADE, 0, 1) : 1;
         if (rim <= 0) continue;
-        const c = getRgb(S.colorById.get(n.id) ?? fallback);
         // Facing the viewer: 1 at the front of the globe, 0 at the back.
         const face = onGlobe ? facing(n.gz!) : 1;
         const depthFade = onGlobe ? (0.12 + 0.88 * face * face) * rim : 1;
-        const dim = (hlSet && !hlSet.has(n.id) ? 0.16 : 1) * depthFade;
+        const faded = hlSet ? !hlSet.has(n.id) : found != null && !found.has(n);
+        const dim = (faded ? 0.16 : 1) * depthFade;
         const big =
           n.id === hoveredId ? 1.3 : hlSet && hlSet.has(n.id) ? 1.1 : 1;
         let rn = nodePool[j];
@@ -1762,13 +2005,13 @@ export function GraphView({ onClose }: { onClose: () => void }) {
           nodePool[j] = rn;
         }
         webglNodes[j] = rn;
+        if (n.hub && !faded) shineNodes.push(rn);
+        if (hlSet && !faded) topNodes.push(rn);
         const px = n.gx!;
         const py = n.gy!;
         rn.x = px;
         rn.y = py;
-        // Hubs skip the crowd shrink so the heavy centres stay heavy-looking.
-        const crowd = n.hub ? 1 : countScale;
-        rn.r = drawRadius(n) * nodeScale * crowd * big * (onGlobe ? 0.5 + 0.65 * face : 1);
+        rn.r = n.gr! * big;
         // Dim toward the canvas, not toward black: on the cream light theme a
         // plain multiply turned every unrelated note into a black dot.
         const to = solidGlobe ? GLOBE_BODY : bg;
@@ -1783,19 +2026,25 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       }
       webglNodes.length = j;
       webgl.setNodes(webglNodes);
+      webgl.setShineNodes(shineNodes, HUB_SHINE);
+      webgl.setTopNodes(topNodes);
       // Edges: two world-space vertices per link (source → target), read from
       // the sim nodes forceLink resolved in place.
       const edges = S.visEdges;
-      const curved = view === "radial" || view === "ring" ? (view as TemplateShape) : null;
-      const per = curved ? CURVE_SEGMENTS * 4 : 4;
-      if (edgePositions.length < edges.length * per) {
-        edgePositions = new Float32Array(edges.length * per);
+      const curved = isTemplate(view) ? view : null;
+      const segs = curveSegmentsFor(edges.length);
+      const per = curved ? segs * 4 : 4;
+      const ringCount = view === "orbit" && S.template ? S.template.rings.length : 0;
+      const room = edges.length * per + ringCount * RING_SEGMENTS * 4;
+      if (edgePositions.length < room) {
+        edgePositions = new Float32Array(room);
+        edgeTints = new Uint8Array(room);
       }
       // On the globe only links with both ends on the front are drawn; the far
       // side is hidden behind the sphere, which is what reads as a solid globe.
       // Radial and Ring bend each link toward the middle (Ring bundles the
       // links between folders across it).
-      const moving = morphing() || S.assemble != null || globeEasing();
+      const moving = morphing() || S.assemble != null || globeEasing() || unfurling() || (view === "orbit" && orbitTurning());
       const nextEdgeKey = onGlobe
         ? `g${S.layoutRev}:${S.globe.rot.yaw}:${S.globe.rot.pitch}:${moving ? performance.now() : 0}`
         : `${view}${S.layoutRev}:${edges.length}:${moving ? performance.now() : 0}:${curved ? S.template?.pos.length : 0}`;
@@ -1803,6 +2052,20 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       edgeKey = nextEdgeKey;
       let w = 0;
       const tpl = curved ? S.template : null;
+      const pieces = per / 4;
+      // Each piece of a link blends from one end's folder colour to the other's,
+      // so a bundle of links says which folders it joins. One segment is four
+      // floats and four tint bytes, so both arrays share an offset.
+      const tint = (a: [number, number, number], b: [number, number, number], end: number) => {
+        for (let q = 0; q < pieces; q++) {
+          const t = (q + 0.5) / pieces;
+          const o = end - (pieces - q) * 4;
+          edgeTints[o] = a[0] + (b[0] - a[0]) * t;
+          edgeTints[o + 1] = a[1] + (b[1] - a[1]) * t;
+          edgeTints[o + 2] = a[2] + (b[2] - a[2]) * t;
+          edgeTints[o + 3] = view === "orbit" ? EDGE_TINT_ORBIT : EDGE_TINT;
+        }
+      };
       for (let i = 0; edgesChanged && i < edges.length; i++) {
         const src = edges[i].source as Placed;
         const tgt = edges[i].target as Placed;
@@ -1811,15 +2074,42 @@ export function GraphView({ onClose }: { onClose: () => void }) {
           const a = tpl.index.get(src);
           const b = tpl.index.get(tgt);
           const same = a !== undefined && b !== undefined && tpl.group[a] === tpl.group[b];
-          w = writeCurve(src.gx!, src.gy!, tgt.gx!, tgt.gy!, curvePull(curved, same), edgePositions, w);
+          w = writeCurve(src.gx!, src.gy!, tgt.gx!, tgt.gy!, curvePull(curved, same), edgePositions, w, segs);
+          tint(src.rgb!, tgt.rgb!, w);
           continue;
         }
         edgePositions[w++] = src.gx!;
         edgePositions[w++] = src.gy!;
         edgePositions[w++] = tgt.gx!;
         edgePositions[w++] = tgt.gy!;
+        tint(src.rgb!, tgt.rgb!, w);
       }
-      if (edgesChanged) webgl.setEdges(edgePositions.subarray(0, w));
+      // Orbit's orbits, as faint ellipses under the notes. They grow in with the
+      // entrance; a turning orbit is the same ellipse, so only that moves them.
+      if (edgesChanged && ringCount && S.template) {
+        const tpl0 = S.template;
+        const line = GRAPH_THEME.line ?? [0.5, 0.6, 0.8, 0.3];
+        // The links' blue, lifted toward white: a guide, quieter than any note.
+        const rgb = [0, 1, 2].map((c) => Math.round((line[c] + (1 - line[c]) * 0.25) * 255));
+        const grow = unfurling() ? clamp((performance.now() - S.unfurlT0) / (UNFURL_MS + UNFURL_STAGGER_MS), 0, 1) : 1;
+        const g = 1 - Math.pow(1 - grow, 3);
+        for (const ring of tpl0.rings) {
+          for (let q = 0; q < RING_SEGMENTS; q++) {
+            const a0 = (q / RING_SEGMENTS) * Math.PI * 2;
+            const a1 = ((q + 1) / RING_SEGMENTS) * Math.PI * 2;
+            edgePositions[w] = Math.cos(a0) * ring * g;
+            edgePositions[w + 1] = Math.sin(a0) * ring * g * tpl0.squash;
+            edgePositions[w + 2] = Math.cos(a1) * ring * g;
+            edgePositions[w + 3] = Math.sin(a1) * ring * g * tpl0.squash;
+            edgeTints[w] = rgb[0];
+            edgeTints[w + 1] = rgb[1];
+            edgeTints[w + 2] = rgb[2];
+            edgeTints[w + 3] = 255;
+            w += 4;
+          }
+        }
+      }
+      if (edgesChanged) webgl.setEdges(edgePositions.subarray(0, w), edgeTints.subarray(0, w));
       // Hover: bright rays from the hovered node to each of its neighbors, so
       // connections are traceable even in a huge cloud.
       const nextHighlightKey = `${hoveredId}|${edgeKey}`;
@@ -1836,7 +2126,11 @@ export function GraphView({ onClose }: { onClose: () => void }) {
             const b = viewPos(t);
             if (a.z < 0 || b.z < 0) continue;
             if (curved) {
-              writeCurve(a.x, a.y, b.x, b.y, curvePull(curved, false), curveScratch, 0);
+              // The same curve the link itself is drawn with.
+              const ia = tpl?.index.get(s);
+              const ib = tpl?.index.get(t);
+              const same = ia !== undefined && ib !== undefined && tpl!.group[ia] === tpl!.group[ib];
+              writeCurve(a.x, a.y, b.x, b.y, curvePull(curved, same), curveScratch, 0);
               for (const v of curveScratch) hl.push(v);
             } else {
               hl.push(a.x, a.y, b.x, b.y);
@@ -1866,9 +2160,11 @@ export function GraphView({ onClose }: { onClose: () => void }) {
           maxY = fr.cy + R;
         } else if (curved && S.template) {
           // The finished shape, so the camera does not chase the glide.
-          const R = S.template.r * 1.14;
-          minX = minY = -R;
-          maxX = maxY = R;
+          const R = S.template.outer;
+          minX = -R;
+          maxX = R;
+          minY = -R * S.template.squash;
+          maxY = -minY;
         } else if (S.assemble) {
           const to = S.assemble.to;
           minX = minY = Infinity;
@@ -1885,7 +2181,12 @@ export function GraphView({ onClose }: { onClose: () => void }) {
         const bh = Math.max(1, maxY - minY);
         // Ease toward the fit rather than snapping: as the clusters bloom the
         // box grows every frame, and a snap turns that into a jittery zoom.
-        const fit = Math.min((width - 80) / bw, (height - 80) / bh);
+        // Radial and Ring leave room around them for note and folder names.
+        // Orbit's names sit between its orbits, so it can run nearly edge to edge.
+        const named = curved != null && curved !== "orbit";
+        const padX = named ? Math.min(230, width * 0.2) : 40;
+        const padY = named ? Math.min(70, height * 0.1) : 40;
+        const fit = Math.min((width - padX * 2) / bw, (height - padY * 2) / bh);
         const k = onGlobe ? clamp(fit * S.globe.zoom, MIN_SCALE, MAX_SCALE) : fit;
         const x = -((minX + maxX) / 2) * k;
         const y = -((minY + maxY) / 2) * k;
@@ -1900,30 +2201,127 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       const cam = S.camera;
       if (onGlobe && S.globe.frame) drawSphere(S.globe.frame, cam);
       else webgl.setSphere(0, 0, 0, 0);
-      // Hub tags, busiest first; one that would cover a tag already placed (or
-      // a hover tag) is hidden this frame rather than drawn on top of it.
+      // Folder names first, then notes, busiest first; one that would cover a
+      // name already placed is hidden this frame rather than drawn on top of it.
       const placed: Box[] = [];
-      for (const label of S.hubLabels) {
-        const { node, el } = label;
-        const at = viewPos(node);
-        const sx = width / 2 + cam.x + at.x * cam.k;
-        const sy = height / 2 + cam.y + at.y * cam.k + drawRadius(node) * nodeScale * cam.k + 6;
-        el.style.transform = `translate(${sx}px, ${sy}px) translateX(-50%)`;
-        const box = {
-          x0: sx - label.w / 2,
-          x1: sx + label.w / 2,
-          y0: sy,
-          y1: sy + label.h,
-        };
-        const hidden =
-          (hlSet != null && node.id !== hoveredId) ||
-          // Round the side of the globe a tag would float over nothing.
-          (onGlobe && at.z < 0.35) ||
-          placed.some((b) => boxesOverlap(b, box));
-        if (!hidden) placed.push(box);
-        el.style.opacity = hidden ? "0" : "1";
+      // w and h are the size on screen; s scales the tag about its middle.
+      const setTag = (el: HTMLDivElement, x: number, y: number, w: number, h: number, show: boolean, s = 1): boolean => {
+        el.style.transform = `translate(${x - w / s / 2}px, ${y - h / s / 2}px)${s === 1 ? "" : ` scale(${s})`}`;
+        const box = { x0: x - w / 2, x1: x + w / 2, y0: y - h / 2, y1: y + h / 2 };
+        const visible = show && !placed.some((b) => boxesOverlap(b, box));
+        if (visible) placed.push(box);
+        el.style.opacity = visible ? "1" : "0";
+        return visible;
+      };
+      const midX = width / 2 + cam.x;
+      const midY = height / 2 + cam.y;
+      const tplNow = S.template;
+      for (const tag of S.folderLabels) {
+        if (view === "orbit" && tplNow && tag.ring) {
+          [tag.x, tag.y] = turnOnOrbit(tplNow, tag.x0, tag.y0, orbitAngle(tplNow, tag.ring));
+        }
+        const d = Math.hypot(tag.x, tag.y) || 1;
+        const dx = tag.x / d;
+        const dy = tag.y / d;
+        const x = midX + tag.x * cam.k;
+        const y = midY + tag.y * cam.k;
+        // Ring: past the note names, which reach further at the sides than above.
+        const gap = view === "ring" ? 20 + Math.abs(dx) * Math.min(110, width * 0.07) : 10;
+        // On Orbit the layout gives the name's own place, between two orbits.
+        const at = view === "orbit"
+          ? { x, y }
+          : outward(x, y, dx, dy, gap, tag.w, tag.h);
+        setTag(tag.el, at.x, at.y, tag.w, tag.h, curved != null && hlSet == null && !morphing() && !unfurling());
       }
-      webgl.setTheme(themeForEdges(S.visEdges.length));
+      // A name looks for a side where it covers no dot: none at all in a vault
+      // of ordinary size, else at least not another named note's.
+      const boxOf = (n: SimNode): Box => {
+        const at = viewPos(n);
+        const rad = ((n as Placed).gr ?? 0) * cam.k;
+        const x = midX + at.x * cam.k;
+        const y = midY + at.y * cam.k;
+        return { x0: x - rad, x1: x + rad, y0: y - rad, y1: y + rad };
+      };
+      // Zoomed in, name the notes on screen as well, once the camera has
+      // rested a moment (and about once a second while the notes move).
+      {
+        const now = performance.now();
+        const key = `${Math.round(cam.k * 50)}:${Math.round(cam.x / 24)}:${Math.round(cam.y / 24)}:${width}:${height}`;
+        if (key !== S.zoomKey) {
+          S.zoomKey = key;
+          S.zoomMovedAt = now;
+          S.zoomDirty = true;
+          // A resting graph draws no frames: ask for one once the camera has settled.
+          window.clearTimeout(S.zoomTimer);
+          S.zoomTimer = window.setTimeout(() => requestDrawRef.current?.(), 220);
+        }
+        const drifting = morphing() || unfurling() || onGlobe || (view === "orbit" && orbitTurning());
+        if (now - S.zoomMovedAt > 180 && (S.zoomDirty || (drifting && now - S.zoomBuiltAt > 1000))) {
+          S.zoomDirty = false;
+          S.zoomBuiltAt = now;
+          const seen: SimNode[] = [];
+          // Round the back of the globe a note is out of view however far out
+          // you are, so only the front counts: counted against every note, the
+          // globe always read as zoomed in and named up to 150 more.
+          let front = 0;
+          for (const n of S.visNodes) {
+            if (onGlobe && ((n as Placed).gz ?? 1) < 0.35) continue;
+            front++;
+            const at = viewPos(n);
+            const x = midX + at.x * cam.k;
+            const y = midY + at.y * cam.k;
+            if (x < 0 || y < 0 || x > width || y > height) continue;
+            seen.push(n);
+          }
+          const zoomed = seen.length < front * ZOOM_NAMES_SHARE;
+          const extra = zoomed
+            ? seen.sort((a, b) => b.linkCount - a.linkCount).slice(0, ZOOM_NAMES_MAX)
+            : [];
+          const same = extra.length === S.zoomExtra.length && extra.every((n, i) => n === S.zoomExtra[i]);
+          if (!same) {
+            S.zoomExtra = extra;
+            S.hubLabels = syncHubLabels(hubLayerRef.current, S.visNodes, settingsRef.current.labelScale, extra, S.hubLabels);
+          }
+        }
+      }
+      const beside = view !== "ring" && S.hubLabels.length > 0;
+      const named = beside ? S.hubLabels.map((tag) => boxOf(tag.node)) : [];
+      const dots = beside && S.visNodes.length <= CLEAR_NAMES_MAX ? S.visNodes.map(boxOf) : named;
+      // How big the graph is drawn decides how many names it gets and their size.
+      // Zoomed in, the notes on screen are named as before.
+      const drawnW = clamp((maxX - minX) * cam.k, 0, width);
+      const drawnH = clamp((maxY - minY) * cam.k, 0, height);
+      const nameScale = clamp(Math.sqrt(drawnW * drawnH) / 700, NAME_MIN_SCALE, 1);
+      const nameBudget = S.zoomExtra.length > 0 ? Infinity : Math.max(6, Math.round((drawnW * drawnH) / NAME_AREA_PX));
+      let namesShown = 0;
+      for (const tag of S.hubLabels) {
+        tag.w = tag.w0 * nameScale;
+        tag.h = tag.h0 * nameScale;
+        if (namesShown >= nameBudget) {
+          tag.el.style.opacity = "0";
+          continue;
+        }
+        const at = viewPos(tag.node);
+        const x = midX + at.x * cam.k;
+        const y = midY + at.y * cam.k;
+        const gap = ((tag.node as Placed).gr ?? 0) * cam.k + 4;
+        const d = Math.hypot(at.x, at.y) || 1;
+        const mid = view === "ring"
+          ? outward(x, y, at.x / d, at.y / d, gap, tag.w, tag.h)
+          : freeSide(tag, x, y, gap, placed, dots, named);
+        // While a note is hovered its own tags name it and its neighbours. Round
+        // the side of the globe a tag would float over nothing.
+        // Names wait for the entrance, so none floats over a note still on its way.
+        const show = hlSet == null && !(found && !found.has(tag.node)) && !(onGlobe && at.z < 0.35) && !unfurling();
+        if (mid && setTag(tag.el, mid.x, mid.y, tag.w, tag.h, show, nameScale)) namesShown++;
+        else if (!mid) tag.el.style.opacity = "0";
+      }
+      const theme = themeForEdges(S.visEdges.length);
+      const L = theme.line!;
+      const quiet = (hlSet || found ? EDGE_DIM : 1) * (view === "orbit" ? ORBIT_LINK_FADE : 1);
+      webgl.setTheme({ ...theme, line: [L[0], L[1], L[2], L[3] * quiet] });
+      webgl.setRingAlpha(view === "orbit" ? ORBIT_RING_ALPHA * (hlSet || found ? 0.5 : 1) : 0);
+      webgl.setLineWidth(settingsRef.current.edgeThickness * 0.4);
       webgl.draw(
         cam.k * dpr,
         (width / 2 + cam.x) * dpr,
@@ -1932,7 +2330,9 @@ export function GraphView({ onClose }: { onClose: () => void }) {
         // quadrature, not as a hard clamp, so this lifts the leaves to a
         // legible dot without flattening the hubs down onto them.
         MIN_NODE_PX * dpr,
-        performance.now() / 1000,
+        // No breathing: a resting graph draws no frames, so a moving phase would
+        // jump each time something else asked for one.
+        0,
         // Halos are additive, so they SUM: a glow that looks right on 200 nodes
         // turns a 50k-node cluster into one white blob. Dial it back as the
         // field fills up. Tuned against rendered frames at 800 / 3.4k nodes —
@@ -1942,12 +2342,12 @@ export function GraphView({ onClose }: { onClose: () => void }) {
         // The entrance rides on top: the whole field brightens on each beat and
         // the swell fades out with the extra motion, so the light and the
         // movement are one heartbeat rather than two effects.
-        // Redesign: no halos. A calm, matte field reads cleaner and skips a pass.
-        0,
+        (view === "orbit" ? GLOW_ORBIT : GLOW) * Math.min(1, 40 / Math.sqrt(Math.max(1, S.visNodes.length))),
         dpr,
       );
-      if (showDiag) diagRef.current =
-        `webgl ✓ · nodes ${webglNodes.length} · buf ${webglCanvas.width}×${webglCanvas.height} · ` +
+      // Twice a second at most: reading the GL error waits for the GPU to finish.
+      if (showDiag && performance.now() - S.diagAt > 500 && (S.diagAt = performance.now())) diagRef.current =
+        `webgl ✓ · nodes ${webglNodes.length} · shine ${shineNodes.length} · buf ${webglCanvas.width}×${webglCanvas.height} · ` +
         `k ${cam.k.toFixed(3)} · cam ${Math.round(cam.x)},${Math.round(cam.y)} · ` +
         `bounds ${Math.round(minX)},${Math.round(minY)}..${Math.round(maxX)},${Math.round(maxY)} · ` +
         `gl ${webgl.glError()}`;
@@ -1985,7 +2385,7 @@ export function GraphView({ onClose }: { onClose: () => void }) {
         S.easeLast = 0;
         return false;
       }
-      if (S.view === "radial" || S.view === "ring") {
+      if (isTemplate(S.view)) {
         // Fixed spots: nothing on screen follows these positions, so take them
         // as they are without redrawing the links every frame.
         for (let i = 0; i < vn.length; i++) {
@@ -2028,6 +2428,7 @@ export function GraphView({ onClose }: { onClose: () => void }) {
 
     function loop() {
       S.rafId = null;
+      if (disposed) return;
       const introActive =
         S.introStart > 0 && performance.now() - S.introStart < INTRO_MS;
       // When the Web Worker owns the layout (big global graph) we NEVER tick the
@@ -2049,18 +2450,23 @@ export function GraphView({ onClose }: { onClose: () => void }) {
         // Redesign: let a settled graph rest. Once the layout has cooled to the
         // idle floor with nothing dragged and the intro over, stop ticking and
         // repainting; a drag, reheat or hover wakes it (see the idle check below).
-        if (S.bloom && bloomStep(sim, S.bloom)) S.bloom = null;
+        // Orbit, Radial and Ring draw from their own layout, so the physics has
+        // nothing to show there: it waits, and picks up where it was on Flat or
+        // Globe. (Ticking it anyway cost most of each frame in a big vault.)
+        const fixed = isTemplate(viewWanted());
+        if (!fixed && S.bloom && bloomStep(sim, S.bloom)) S.bloom = null;
         const assembling = S.assemble != null && stepAssemble();
-        const forming = S.bloom != null || assembling;
-        const settled =
-          !forming && !S.drag && !introActive && sim.alpha() <= REST_ALPHA;
+        const forming = (!fixed && S.bloom != null) || assembling;
+        const settled = fixed
+          ? !assembling && !S.drag && !introActive && S.templateSprings.size === 0
+          : !forming && !S.drag && !introActive && sim.alpha() <= REST_ALPHA;
         S.restFrames = settled ? (S.restFrames ?? 0) + 1 : 0;
         active = S.restFrames < 45;
         // Resting also ends the camera's auto-fit, or a later wake would re-fit
         // and nudge the whole view. The globe's frame keeps easing after that, so
         // its fit runs until the person moves the camera.
         if (!active && !S.globe.on) webglNeedsFitRef.current = false;
-        if (active && !assembling) {
+        if (active && !assembling && !fixed) {
           sim.tick();
           S.layoutRev++;
         }
@@ -2073,7 +2479,7 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       }
       // The globe keeps turning after the layout rests. That costs drawing only:
       // the physics stays asleep, so an idle spin never re-runs the layout.
-      const spinning = globeMoving() || globeEasing() || morphing();
+      const spinning = globeMoving() || globeEasing() || morphing() || unfurling() || orbitTurning() || refitOwed();
       // The idle spin alone is slow enough to draw at 30 fps; anything else
       // (settling, a turn, a morph, a hover) draws every frame.
       const idleSpinOnly =
@@ -2093,6 +2499,14 @@ export function GraphView({ onClose }: { onClose: () => void }) {
         draw();
       }
       S.needsDraw = false;
+      // Hover tags sit at screen positions worked out when the hover began. While
+      // the notes under them move (a note dragged, the layout settling after it,
+      // the globe turning), place them again, ten times a second at most.
+      if (S.hoveredId != null && (active || spinning) && nowMs - S.tipsAt > 100) {
+        S.tipsAt = nowMs;
+        const hovered = S.visNodes.find((n) => n.id === S.hoveredId);
+        setHoverTips(hovered ? hoverTipsFor(hovered) : []);
+      }
       if (!spinning) S.globe.lastT = 0;
       if (active || spinning) {
         S.rafId = requestAnimationFrame(loop);
@@ -2101,7 +2515,9 @@ export function GraphView({ onClose }: { onClose: () => void }) {
         // a reheat (data refresh, rearrange) that didn't come with a draw request.
         window.clearTimeout(S.idleTimer);
         S.idleTimer = window.setTimeout(() => {
-          if (S.rafId == null && (sim.alpha() > REST_ALPHA || S.drag || globeMoving() || globeEasing() || morphing())) {
+          const waking = isTemplate(viewWanted()) ? S.templateSprings.size > 0 : sim.alpha() > REST_ALPHA;
+          if (disposed) return;
+          if (S.rafId == null && (waking || S.drag || globeMoving() || globeEasing() || morphing() || orbitTurning() || refitOwed())) {
             S.restFrames = 0;
             S.rafId = requestAnimationFrame(loop);
           } else if (S.rafId == null) {
@@ -2112,6 +2528,7 @@ export function GraphView({ onClose }: { onClose: () => void }) {
     }
 
     function requestDraw() {
+      if (disposed) return;
       S.needsDraw = true;
       if (S.rafId == null) S.rafId = requestAnimationFrame(loop);
     }
@@ -2126,6 +2543,8 @@ export function GraphView({ onClose }: { onClose: () => void }) {
     function handleWheel(e: WheelEvent) {
       e.preventDefault();
       webglNeedsFitRef.current = false; // user is driving the camera now
+      S.userCamera = true;
+      S.fitUntil = 0;
       clearHoverTips();
       if (S.globe.on) {
         S.globe.zoom = clamp(S.globe.zoom * Math.exp(-e.deltaY * 0.0015), GLOBE_ZOOM_MIN, GLOBE_ZOOM_MAX);
@@ -2152,7 +2571,7 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       canvas!.setPointerCapture(e.pointerId);
       canvas!.classList.add("is-dragging");
       if (S.view !== "flat" && hit && (!S.globe.on || viewPos(hit).z >= GLOBE_FACE_TO_OPEN)) {
-        // Radial / Ring / the front of the globe: a press on a note moves that
+        // Orbit / Radial / Ring / the front of the globe: a press on a note moves that
         // note (it springs back on release); empty space pans or spins.
         S.globe.target = null;
         S.globe.lastTouch = performance.now();
@@ -2167,10 +2586,13 @@ export function GraphView({ onClose }: { onClose: () => void }) {
           fromDy: off?.dy ?? 0,
           moved: false,
         };
+        // The note in hand stays lit with its links, as on hover (a touch press
+        // never hovered it first).
+        holdHover(hit);
         return;
       }
       if (S.view !== "flat") {
-        // A press on the globe spins it, and on Radial / Ring empty space pans:
+        // A press on the globe spins it, and on Orbit / Radial / Ring empty space pans:
         // those shapes are fixed, so nothing is pinned or pulled.
         S.globe.target = null;
         S.globe.lastTouch = performance.now();
@@ -2217,6 +2639,8 @@ export function GraphView({ onClose }: { onClose: () => void }) {
             } else {
               S.camera.x += dx;
               S.camera.y += dy;
+              S.userCamera = true;
+              S.fitUntil = 0;
             }
             clearHoverTips();
             drag.lastX = e.clientX;
@@ -2232,7 +2656,8 @@ export function GraphView({ onClose }: { onClose: () => void }) {
               dx: drag.fromDx + dx / S.camera.k,
               dy: drag.fromDy + dy / S.camera.k,
             });
-            clearHoverTips();
+            // Its tags follow it: the frame loop places them again while it moves.
+            holdHover(drag.node);
             requestDraw();
           }
         } else {
@@ -2271,6 +2696,13 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       }
     }
 
+    /** The pointer went onto the panel or out of the window: nothing is hovered. */
+    function handlePointerLeave() {
+      if (S.drag) return;
+      clearHoverTips();
+      requestDraw();
+    }
+
     function endDrag(e: PointerEvent) {
       const drag = S.drag;
       canvas!.classList.remove("is-dragging");
@@ -2287,6 +2719,9 @@ export function GraphView({ onClose }: { onClose: () => void }) {
         requestDraw();
       }
       if (drag?.type === "spot") {
+        // The hover held while it was in hand ends with the drag (a touch has
+        // no pointer left to move it on).
+        if (e.pointerType !== "mouse") clearHoverTips();
         if (!drag.moved) {
           useStore.getState().openNoteByPath(drag.node.path).then(onClose);
         } else {
@@ -2295,7 +2730,7 @@ export function GraphView({ onClose }: { onClose: () => void }) {
           if (off) {
             S.templateSprings.set(drag.node, { dx: off.dx, dy: off.dy, t0: performance.now() });
             const tick = () => {
-              if (!S.templateSprings.size) return;
+              if (disposed || !S.templateSprings.size) return;
               requestDraw();
               requestAnimationFrame(tick);
             };
@@ -2345,13 +2780,16 @@ export function GraphView({ onClose }: { onClose: () => void }) {
     canvas.addEventListener("pointermove", handlePointerMove);
     canvas.addEventListener("pointerup", endDrag);
     canvas.addEventListener("pointercancel", endDrag);
+    canvas.addEventListener("pointerleave", handlePointerLeave);
 
     requestDraw();
 
     return () => {
+      disposed = true;
       ro.disconnect();
       themeObserver.disconnect();
       window.clearTimeout(S.idleTimer);
+      window.clearTimeout(S.zoomTimer);
       if (S.rafId != null) {
         cancelAnimationFrame(S.rafId);
       }
@@ -2367,6 +2805,7 @@ export function GraphView({ onClose }: { onClose: () => void }) {
       canvas.removeEventListener("pointermove", handlePointerMove);
       canvas.removeEventListener("pointerup", endDrag);
       canvas.removeEventListener("pointercancel", endDrag);
+      canvas.removeEventListener("pointerleave", handlePointerLeave);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -2514,8 +2953,8 @@ export function GraphView({ onClose }: { onClose: () => void }) {
               style={{
                 position: "absolute",
                 left: t.x,
-                top: t.y + 10,
-                transform: "translateX(-50%)",
+                top: t.y,
+                transform: "translate(-50%, -50%)",
                 maxWidth: 220,
                 padding: t.main ? "3px 8px" : "2px 6px",
                 borderRadius: 6,
@@ -2540,6 +2979,7 @@ export function GraphView({ onClose }: { onClose: () => void }) {
             onChange={applyPatch}
             onReset={onReset}
             legend={legend}
+            drawsFlat={webglError != null}
           />
         )}
 

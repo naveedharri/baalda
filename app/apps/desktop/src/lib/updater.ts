@@ -105,7 +105,7 @@ export function isReleaseNotReadyError(message: string): boolean {
 }
 
 /** A network blip rather than a verdict about the release. */
-function isTransientCheckError(message: string): boolean {
+export function isTransientCheckError(message: string): boolean {
   if (/signature/i.test(message)) return false;
   return (
     isReleaseNotReadyError(message) ||

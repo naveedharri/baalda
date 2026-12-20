@@ -58,6 +58,7 @@ import { createShareRoutes, type ShareDeps } from "./routes/shares.js";
 import { createOrgRoutes } from "./routes/orgs.js";
 import { createVaultTransferRoutes, VAULT_TRANSFER_FEATURE } from "./routes/vault-transfer.js";
 import { createAccountDeleteRoutes, DELETE_ACCOUNT_FEATURE } from "./routes/account-delete.js";
+import { createSignupAnswerRoutes } from "./routes/signup-answers.js";
 import { AGENT_ACCOUNTS_FEATURE, createAgentRoutes } from "./routes/agents.js";
 import { TOKEN_COPY_FEATURE } from "../mcp/token-secret.js";
 import { createVaultKeyRoutes } from "./routes/vault-keys.js";
@@ -416,6 +417,8 @@ export function createApp(given: AppDeps): Hono {
       version: SERVER_VERSION,
       minDesktopVersion: clientVersionPolicy().minRaw,
       desktopRelease: desktopReleaseStatus(),
+      // The guide "Set up with your AI" points the AI at (AI_SETUP_URL).
+      aiSetupUrl: config.aiSetupUrl,
       features: [
         NOTES_WITH_STATE_FEATURE,
         BOOTSTRAP_ONLY_FEATURE,
@@ -788,6 +791,7 @@ export function createApp(given: AppDeps): Hono {
     }),
   );
   app.route("/api", createVaultTransferRoutes({ disconnectDoc: deps.disconnectDoc, onAclChanged: deps.onAclChanged }));
+  app.route("/api", createSignupAnswerRoutes());
   app.route("/api", createAccountDeleteRoutes({ disconnectDoc: deps.disconnectDoc, onAclChanged: deps.onAclChanged, billingProvider }));
   app.route(
     "/api",

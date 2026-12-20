@@ -643,6 +643,7 @@ memberRoutes.post("/orgs/:orgId/invitations", async (c) => {
         message: "member_limit_reached",
         ...(typeof limitError?.limit === "number" ? { limit: limitError.limit } : {}),
         ...(limitError?.scope === "account" ? { scope: "account" } : {}),
+        ...(limitError?.plan === "plus" || limitError?.plan === "free" ? { plan: limitError.plan } : {}),
         results,
       },
       402,

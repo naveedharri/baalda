@@ -80,6 +80,7 @@ export function knownAvatarImage(userId: string | null | undefined): string | nu
 export function resetAvatarImages(): void {
   images.clear();
   agentIds.clear();
+  namesByVault.clear();
   version++;
   for (const l of listeners) l();
 }
@@ -89,6 +90,45 @@ const getVersion = () => version;
 function subscribe(l: () => void): () => void {
   listeners.add(l);
   return () => listeners.delete(l);
+}
+
+/** Called whenever the directory learns something (a picture, an agent, a vault's names). */
+export function subscribeAvatarDirectory(l: () => void): () => void {
+  return subscribe(l);
+}
+
+// ---- who is called what, per vault -------------------------------------------
+// A comment in a note (`%%Name: text%%`) carries only a name, so its face is
+// found by matching that name against the open vault's members. Fed by the
+// members overview; a name two members share matches nobody.
+
+const namesByVault = new Map<string, Map<string, string | null>>();
+
+/** The form a name takes inside `%%Name: …%%` (see `comments.ts cleanAuthor`), lower-cased. */
+export function commentNameKey(name: string | null | undefined): string {
+  return (name ?? "").replace(/[%:\r\n]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60).toLowerCase();
+}
+
+/** Record a vault's members by name (replaces what was known for that vault). */
+export function rememberMemberNames(orgId: string | null | undefined, members: readonly { userId: string; name: string | null }[]): void {
+  if (!orgId) return;
+  const next = new Map<string, string | null>();
+  for (const m of members) {
+    const key = commentNameKey(m.name);
+    if (!key) continue;
+    next.set(key, next.has(key) && next.get(key) !== m.userId ? null : m.userId);
+  }
+  const prev = namesByVault.get(orgId);
+  if (prev && prev.size === next.size && [...next].every(([k, v]) => prev.get(k) === v)) return;
+  namesByVault.set(orgId, next);
+  version++;
+  for (const l of listeners) l();
+}
+
+/** The member of a vault with this name: their id, null when two share it, undefined when none. */
+export function memberIdForName(orgId: string | null | undefined, name: string): string | null | undefined {
+  if (!orgId) return undefined;
+  return namesByVault.get(orgId)?.get(commentNameKey(name));
 }
 
 /** Resolve a person's avatar, filling a missing `image` from the directory and

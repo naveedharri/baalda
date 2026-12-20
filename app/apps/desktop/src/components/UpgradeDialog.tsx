@@ -4,9 +4,17 @@ import { createPortal } from "react-dom";
 import { authManager } from "../lib/auth/authManager";
 import * as ipc from "../lib/ipc";
 import { useStore } from "../store";
+import { syncManager } from "../lib/sync/docSession";
 import type { MyBillingAccount } from "../lib/api";
 import {
-  FREE_PLAN_INCLUDES,
+  upgradeHeadline,
+  freeControlsLine,
+  freePlanIncludes,
+  plusPerMonth,
+  plusPlanIncludes,
+  perSeatPerMonth,
+  checkoutPlanLine,
+  planPriceText,
   LEGACY_PRO_BENEFITS,
   legacyFreePlanExplanation,
   TEAM_BENEFITS,
@@ -15,8 +23,12 @@ import {
   yearlySavingsLabel,
   checkoutPollDelay,
   teamCheckoutPaid,
+  billingErrorText,
 } from "../lib/billing";
 import { CheckIcon } from "./CheckIcon";
+import { toast } from "../lib/toast";
+import { celebrateOverWindow } from "../lib/celebrate/celebrate";
+import { LazyAvatar } from "./Face";
 
 /** Poll budget while waiting for the checkout to be paid (cadence: `checkoutPollDelay`). */
 const POLL_BUDGET_MS = 10 * 60 * 1000;
@@ -78,7 +90,7 @@ export function UpgradeDialog({
     if (!orgId) return false;
     // Team model: the vault's billing account turned Team (the deep-link
     // hand-back refreshes this list).
-    if (s.myBilling?.vaults.some((v) => v.orgId === orgId && v.accountPlan === "team")) return true;
+    if (s.myBilling?.vaults.some((v) => v.orgId === orgId && (v.accountPlan === "team" || v.accountPlan === "plus"))) return true;
     if (s.myBilling?.vaults.some((v) => v.orgId === orgId && v.plan === "pro")) return true;
     return orgId === activeOrgId && s.orgBilling?.status === "active";
   });
@@ -95,12 +107,22 @@ export function UpgradeDialog({
   const monthly = plans.find((p) => p.interval === "month");
   const yearly = plans.find((p) => p.interval === "year");
   const minSeats = team?.minSeats ?? 3;
+  // Plus (one price for the whole account) shows only when the server offers it.
+  const plus = teamMode ? (billingConfig?.plus ?? null) : null;
 
   const [account, setAccount] = useState<MyBillingAccount | null>(null);
   const used = account?.seats.used ?? 0;
   // No seat picker here: the checkout page lets the buyer change the count.
   // We send the default (plan minimum, or everyone already counted).
   const seats = defaultSeats(used, minSeats);
+  const currentPlan = account?.plan ?? "free";
+  const onPlus = currentPlan === "plus";
+  // Plus → Team keeps the subscription and its interval; seats cover everyone
+  // on the account and every invitation that holds one.
+  const switchSeats = defaultSeats(used + (account?.seats.reserved ?? 0), minSeats);
+  const switchInterval: "month" | "year" = account?.interval ?? "month";
+  // Which plan the last checkout or move was for (the success words).
+  const [bought, setBought] = useState<"plus" | "team">("team");
   useEffect(() => {
     if (!teamMode) return;
     let live = true;
@@ -118,9 +140,12 @@ export function UpgradeDialog({
     };
   }, [teamMode, minSeats]);
 
-  const [interval, setInterval] = useState<"month" | "year">(monthly || !yearly ? "month" : "year");
-  const [phase, setPhase] = useState<"plan" | "waiting" | "success" | "timeout">("plan");
+  const [interval, setInterval] = useState<"month" | "year">(yearly || !monthly ? "year" : "month");
+  const [phase, setPhase] = useState<"plan" | "waiting" | "success" | "timeout" | "switch">("plan");
+  const headline = upgradeHeadline(reason);
+  const [busyPlan, setBusyPlan] = useState<"plus" | "team" | null>(null);
   const [busy, setBusy] = useState(false);
+  const [switchedAlready, setSwitchedAlready] = useState(false);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The checkout URL the waiting screen's "Open checkout again" reopens.
@@ -148,6 +173,25 @@ export function UpgradeDialog({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+
+  // Paid: notes this computer held back for the note limit can go now, not
+  // when their hold runs out.
+  useEffect(() => {
+    if (phase === "success") syncManager.retryNoteLimitHolds();
+  }, [phase]);
+
+  // A plan for the whole account leaves no screen to dismiss: the window
+  // closes into Account Settings → Plan & Billing, which shows the new plan,
+  // and a toast names it. Per-vault Pro (older servers) keeps its own screen.
+  const landedRef = useRef(false);
+  useEffect(() => {
+    if (phase !== "success" || !teamMode || landedRef.current) return;
+    landedRef.current = true;
+    toast(bought === "plus" ? "Welcome to Plus! Your vaults have more room now." : "Welcome to Team! Your seats are ready.");
+    onClose();
+    useStore.getState().requestAccountSettings("plan");
+    celebrateOverWindow();
+  }, [phase, teamMode, bought, onClose]);
 
   // Stop any in-flight poll when the dialog unmounts.
   useEffect(() => {
@@ -225,24 +269,59 @@ export function UpgradeDialog({
     timerRef.current = window.setTimeout(() => void tick(), checkoutPollDelay(0));
   };
 
-  const startCheckout = async () => {
+  const startCheckout = async (product: "plus" | "team" = "team") => {
     if ((!teamMode && !orgId) || busy) return;
     setBusy(true);
+    setBusyPlan(product);
     setError(null);
+    setBought(product);
     try {
       const res: { url: string; checkoutId?: string } = teamMode
-        ? await authManager.api.teamCheckout({ seats, interval })
+        ? await authManager.api.teamCheckout(
+            product === "plus" ? { plan: "plus", interval } : { seats, interval },
+          )
         : await authManager.api.createBillingCheckout(orgId!, interval);
       const { url } = res;
       checkoutIdRef.current = res.checkoutId ?? null;
       setCheckoutUrl(url);
-      await ipc.openExternal(url);
+      // The checkout exists now: a browser that won't open still goes to the
+      // waiting screen, which offers the link again.
       setPhase("waiting");
       startPolling();
+      try {
+        await ipc.openExternal(url);
+      } catch (e) {
+        setError(billingErrorText(e, "browser"));
+      }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(billingErrorText(e, "checkout"));
     } finally {
       setBusy(false);
+      setBusyPlan(null);
+    }
+  };
+
+  /** Plus → Team on the same subscription (after the "switch" screen). */
+  const switchToTeam = async () => {
+    if (busy || switchedAlready) return;
+    setBusy(true);
+    setError(null);
+    setBought("team");
+    try {
+      await authManager.api.switchToTeam({ seats: switchSeats });
+      setPhase("success");
+    } catch (e) {
+      setError(billingErrorText(e, "switch"));
+      // Already on Team (only the seat count failed, or another computer moved
+      // it): asking again would only be refused, so the screen stops offering it.
+      const code = (e as { body?: { code?: unknown } })?.body?.code;
+      if (code === "seats_after_switch_failed" || code === "not_on_plus") setSwitchedAlready(true);
+    } finally {
+      setBusy(false);
+      // Either way the plan may have moved: every screen reads it again.
+      void useStore.getState().refreshOrgBilling();
+      void useStore.getState().refreshMyBilling();
+      void useStore.getState().refreshLocks();
     }
   };
 
@@ -262,7 +341,7 @@ export function UpgradeDialog({
     try {
       await ipc.openExternal(checkoutUrl);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(billingErrorText(e, "browser"));
     }
   };
 
@@ -297,6 +376,9 @@ export function UpgradeDialog({
         }`}
         onClick={(e) => e.stopPropagation()}
       >
+        {/* Team mode opens as a full page (2026-12-18): it covers the whole
+            window, so this strip keeps the window draggable by its top. */}
+        {teamMode && <div className="upgrade-drag" data-tauri-drag-region aria-hidden="true" />}
         <div className="modal-header">
           <span>{teamMode ? "Upgrade" : "Upgrade to Pro"}</span>
           <button className="icon-btn" onClick={onClose} aria-label="Close">
@@ -308,15 +390,41 @@ export function UpgradeDialog({
 
         {phase === "plan" && teamMode && (
           <>
-            <h2 className="upgrade-tiers-heading">Plans that grow with your team</h2>
-            {reason && <p className="upgrade-reason muted">{reason}</p>}
-            <div className="upgrade-tiers">
+            {/* Opened by a limit: say why they are here. From Settings: the usual heading. */}
+            <h2 className="upgrade-tiers-heading">{headline.heading ?? "Get your whole team on the same page"}</h2>
+            {headline.line && <p className="upgrade-reason muted">{headline.line}</p>}
+            {(monthly && yearly) || (plus?.prices.length ?? 0) > 1 ? (
+              <div className="upgrade-interval">
+                <div className="segmented upgrade-tier-toggle" role="radiogroup" aria-label="Billing interval">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={interval === "month"}
+                    className={interval === "month" ? "active" : ""}
+                    onClick={() => setInterval("month")}
+                  >
+                    Monthly
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={interval === "year"}
+                    className={interval === "year" ? "active" : ""}
+                    onClick={() => setInterval("year")}
+                  >
+                    Yearly
+                    {saveLabel && <span className="upgrade-tier-save">{saveLabel}</span>}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+            <div className={`upgrade-tiers${plus ? " has-three" : ""}`}>
               <section className="upgrade-tier" aria-label="Free plan">
                 {/* Every card has the same eight rows (icon, head, tagline,
                     price, controls, action, list head, list) so the subgrid
                     lines them up; Free fills Team-only rows with placeholders. */}
-                <div className="upgrade-tier-icon">
-                  <TierIcon kind="free" />
+                <div className="upgrade-tier-people">
+                  <TierFaces count={2} />
                 </div>
                 <div className="upgrade-tier-head">
                   <span className="upgrade-tier-name">Free</span>
@@ -330,97 +438,140 @@ export function UpgradeDialog({
                   </span>
                 </div>
                 <div className="upgrade-tier-controls upgrade-tier-muted">
-                  Up to 2 people · 1 synced vault
+                  {freeControlsLine(billingConfig)}
                 </div>
                 <div className="upgrade-tier-action">
-                  <button type="button" className="ghost-pill upgrade-tier-cta" disabled>
+                  <button
+                    type="button"
+                    className="ghost-pill upgrade-tier-cta is-current"
+                    disabled
+                    style={currentPlan === "free" ? undefined : { visibility: "hidden" }}
+                    aria-hidden={currentPlan === "free" ? undefined : true}
+                  >
                     Your current plan
                   </button>
-                  <div className="upgrade-tier-footnote upgrade-tier-centered" aria-hidden="true">
-                    {"\u00a0"}
-                  </div>
                 </div>
-                <div className="upgrade-tier-list-head is-placeholder" aria-hidden="true">
-                  {"\u00a0"}
-                </div>
+                <div className="upgrade-tier-list-head">Free includes:</div>
                 <ul className="upgrade-features">
-                  {FREE_PLAN_INCLUDES.map((item) => (
-                    <li key={item}>{item}</li>
+                  {freePlanIncludes(billingConfig).map((item) => (
+                    <li key={item} className="has-icon">
+                      <FeatureIcon text={item} />
+                      {item}
+                    </li>
                   ))}
                 </ul>
               </section>
 
+              {plus && (
+                <section className="upgrade-tier" aria-label="Plus plan">
+                  <div className="upgrade-tier-people">
+                    <TierFaces count={2} />
+                  </div>
+                  <div className="upgrade-tier-head">
+                    <span className="upgrade-tier-name">Plus</span>
+                  </div>
+                  <div className="upgrade-tier-tagline">More room for you and one teammate</div>
+                  <div className="upgrade-tier-price">
+                    {plusPerMonth(plus, interval) != null && (
+                      <>
+                        {/* Per month for the whole account; a yearly price is
+                            shown spread over its 12 months. */}
+                        <span className="upgrade-amount">
+                          {formatMoney(plusPerMonth(plus, interval)!, plus.currency)}
+                        </span>
+                        <span className="upgrade-tier-unit">
+                          <span>{plus.currency.toUpperCase()}</span>
+                          <span>/ month</span>
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  <div className="upgrade-tier-controls upgrade-tier-muted" aria-hidden="true" />
+                  <div className="upgrade-tier-action">
+                    {onPlus ? (
+                      <button type="button" className="ghost-pill upgrade-tier-cta is-current" disabled>
+                        Your current plan
+                      </button>
+                    ) : (
+                      <button
+                        className="ghost-pill upgrade-tier-cta is-buy"
+                        disabled={busy || plusPerMonth(plus, interval) == null || currentPlan === "team"}
+                        aria-busy={busyPlan === "plus"}
+                        onClick={() => void startCheckout("plus")}
+                      >
+                        {busyPlan === "plus" && <span className="btn-spinner" aria-hidden="true" />}
+                        <span>Get Plus</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="upgrade-tier-list-head">Everything in Free, and:</div>
+                  <ul className="upgrade-features">
+                    {plusPlanIncludes(billingConfig).map((item) => (
+                      <li key={item} className="has-icon">
+                        <FeatureIcon text={item} />
+                        {item}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+
               <section className="upgrade-tier is-featured" aria-label="Team plan">
-                <div className="upgrade-tier-icon">
-                  <TierIcon kind="team" />
+                <div className="upgrade-tier-people">
+                  {/* Three and a plus: three people or more. */}
+                  <TierFaces count={3} plus />
+                  <span className="upgrade-tier-badge">Most popular</span>
                 </div>
                 <div className="upgrade-tier-head">
                   <span className="upgrade-tier-name">Team</span>
-                  {monthly && yearly && (
-                    <div className="segmented upgrade-tier-toggle" role="radiogroup" aria-label="Billing interval">
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={interval === "month"}
-                        className={interval === "month" ? "active" : ""}
-                        onClick={() => setInterval("month")}
-                      >
-                        Monthly
-                      </button>
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={interval === "year"}
-                        className={interval === "year" ? "active" : ""}
-                        onClick={() => setInterval("year")}
-                      >
-                        Yearly
-                        {saveLabel && <span className="upgrade-tier-save"> · {saveLabel}</span>}
-                      </button>
-                    </div>
-                  )}
                 </div>
                 <div className="upgrade-tier-tagline">For teams of {minSeats} or more</div>
                 <div className="upgrade-tier-price">
                   {selected && (
                     <>
-                      <span className="upgrade-amount">{formatMoney(selected.amount, currency)}</span>
+                      {/* Always per seat per month: a yearly price is shown
+                          spread over its 12 months. The checkout shows the total. */}
+                      <span className="upgrade-amount">{formatMoney(perSeatPerMonth(selected), currency)}</span>
                       <span className="upgrade-tier-unit">
                         <span>{currency.toUpperCase()}</span>
-                        <span>/ seat / {selected.interval === "year" ? "year" : "month"}</span>
+                        <span>/ seat / month</span>
                       </span>
                     </>
                   )}
                 </div>
 
-                {/* The seat count is picked on the checkout page, which also
-                    shows the total; this row only keeps the subgrid aligned. */}
-                <div className="upgrade-tier-controls upgrade-tier-muted">
-                  Choose the number of seats at checkout
-                </div>
+                {/* Empty on purpose (2026-12-18): the seat count and the total are
+                    on the checkout page; the row only keeps the two cards'
+                    buttons level. */}
+                <div className="upgrade-tier-controls upgrade-tier-muted" aria-hidden="true" />
 
                 <div className="upgrade-tier-action">
                   <button
                     className="primary upgrade-tier-cta"
-                    disabled={busy || !selected}
-                    aria-busy={busy}
-                    onClick={() => void startCheckout()}
+                    disabled={busy || (!onPlus && !selected)}
+                    aria-busy={busyPlan === "team"}
+                    onClick={() => {
+                      if (onPlus) {
+                        setError(null);
+                        setPhase("switch");
+                      } else void startCheckout("team");
+                    }}
                   >
-                    {busy && <span className="btn-spinner" aria-hidden="true" />}
-                    <span>
-                      Get Team
-                    </span>
+                    {busyPlan === "team" && <span className="btn-spinner" aria-hidden="true" />}
+                    <span>{onPlus ? "Switch to Team" : "Get Team"}</span>
                   </button>
-                  <div className="upgrade-tier-footnote upgrade-tier-centered">
-                    No commitment · Cancel anytime
-                  </div>
                   {error && <div className="auth-error">{error}</div>}
                 </div>
 
-                <div className="upgrade-tier-list-head">Everything in Free, and:</div>
+                <div className="upgrade-tier-list-head">
+                  {plus ? "Everything in Plus, and:" : "Everything in Free, and:"}
+                </div>
                 <ul className="upgrade-features">
-                  {TEAM_BENEFITS.map((benefit) => (
-                    <li key={benefit}>{benefit}</li>
+                  {(plus ? TEAM_BENEFITS.filter((b) => b !== "Standalone file sync") : TEAM_BENEFITS).map((benefit) => (
+                    <li key={benefit} className="has-icon">
+                      <FeatureIcon text={benefit} />
+                      {benefit}
+                    </li>
                   ))}
                 </ul>
               </section>
@@ -503,49 +654,165 @@ export function UpgradeDialog({
           </>
         )}
 
-        {phase === "waiting" && (
-          <div className="upgrade-waiting">
-            <span className="btn-spinner accent" aria-hidden="true" />
-            <div className="subhead">Waiting for payment…</div>
-            <div className="muted">
-              Complete the checkout in your browser. This unlocks automatically once
-              your payment is confirmed. You can leave this open.
+        {phase === "switch" && (
+          <div className="upgrade-switch">
+            <div className="upgrade-pay-title big">Switch to Team?</div>
+            <p className="upgrade-pay-text">Your plan changes right away.</p>
+            <div className="upgrade-switch-plans">
+              <div className="upgrade-switch-tile">
+                <span className="upgrade-switch-tag">Now</span>
+                <span className="upgrade-switch-name">Plus</span>
+                <span className="upgrade-switch-price">
+                  {planPriceText({
+                    plan: "plus",
+                    cents: plus?.prices.find((p) => p.interval === switchInterval)?.amount,
+                    currency: plus?.currency ?? currency,
+                    interval: switchInterval,
+                  })}
+                </span>
+                {plus && (
+                  <span className="upgrade-switch-note">
+                    Up to {plus.people} {plus.people === 1 ? "person" : "people"}
+                  </span>
+                )}
+              </div>
+              <span className="upgrade-switch-arrow" aria-hidden="true">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M3 8h10M9 4l4 4-4 4" />
+                </svg>
+              </span>
+              <div className="upgrade-switch-tile new">
+                <span className="upgrade-switch-tag">New</span>
+                <span className="upgrade-switch-name">Team</span>
+                <span className="upgrade-switch-price">
+                  {planPriceText({
+                    plan: "team",
+                    cents: team?.prices.find((p) => p.interval === switchInterval)?.perSeat,
+                    currency,
+                    interval: switchInterval,
+                  })}
+                </span>
+                <span className="upgrade-switch-note">
+                  {switchSeats} {switchSeats === 1 ? "seat" : "seats"} to start
+                </span>
+              </div>
+            </div>
+            <div className="upgrade-switch-info">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+                <circle cx="10" cy="10" r="7.5" />
+                <path d="M10 9v4.5" />
+                <circle cx="10" cy="6.4" r=".5" fill="currentColor" />
+              </svg>
+              <span>Today you pay only the difference for the rest of this billing period.</span>
             </div>
             {error && <div className="auth-error">{error}</div>}
             <div className="upgrade-waiting-actions">
-              {checkoutUrl && (
-                <button className="primary sm" onClick={() => void reopenCheckout()}>
-                  Open checkout again
+              {switchedAlready ? (
+                <button className="primary sm" onClick={onClose}>
+                  Close
                 </button>
+              ) : (
+                <>
+                  <button
+                    className="primary sm"
+                    disabled={busy}
+                    aria-busy={busy}
+                    onClick={() => void switchToTeam()}
+                  >
+                    {busy && <span className="btn-spinner" aria-hidden="true" />}
+                    <span>Switch to Team</span>
+                  </button>
+                  <button className="ghost-pill sm" disabled={busy} onClick={backToPlans}>
+                    Back
+                  </button>
+                </>
               )}
-              <button className="ghost-pill sm" onClick={backToPlans}>
-                Cancel
-              </button>
             </div>
+            <div className="upgrade-switch-foot">You can cancel anytime.</div>
           </div>
         )}
 
-        {phase === "timeout" && (
-          <div className="upgrade-waiting">
-            <div className="subhead">Still waiting on payment</div>
-            <div className="muted">
-              We haven't seen the payment confirmed yet. If you finished checkout, it
-              can take a moment. Check again below.
+        {(phase === "waiting" || phase === "timeout") && (
+          <div className="upgrade-pay">
+            <div className="upgrade-steps">
+              <div className="upgrade-step done">
+                <span className="upgrade-step-dot">
+                  <CheckIcon size={14} />
+                </span>
+                Pick a plan
+              </div>
+              <span className="upgrade-step-line done" aria-hidden="true" />
+              <div className="upgrade-step now" aria-current="step">
+                <span className="upgrade-step-dot">
+                  <span className="btn-spinner accent" aria-hidden="true" />
+                </span>
+                Pay in your browser
+              </div>
+              <span className="upgrade-step-line" aria-hidden="true" />
+              <div className="upgrade-step">
+                <span className="upgrade-step-dot">3</span>
+                All set
+              </div>
             </div>
-            {error && <div className="auth-error">{error}</div>}
-            <div className="upgrade-waiting-actions">
-              <button
-                className="primary sm"
-                disabled={checking}
-                aria-busy={checking}
-                onClick={() => void checkAgain()}
-              >
-                {checking && <span className="btn-spinner" aria-hidden="true" />}
-                <span>Check again</span>
-              </button>
-              <button className="ghost-pill sm" onClick={backToPlans}>
-                Back
-              </button>
+            <div className="upgrade-pay-card">
+              <span className="upgrade-pay-chip">
+                {checkoutPlanLine(
+                  !teamMode
+                    ? { plan: "pro", cents: selected?.amount, currency: selected?.currency ?? currency, interval }
+                    : bought === "plus"
+                      ? {
+                          plan: "plus",
+                          cents: plus?.prices.find((p) => p.interval === interval)?.amount,
+                          currency: plus?.currency ?? currency,
+                          interval,
+                        }
+                      : { plan: "team", cents: selected?.amount, currency, interval },
+                )}
+              </span>
+              <div className="upgrade-pay-title">
+                {phase === "waiting" ? "Waiting for your payment" : "Still waiting on payment"}
+              </div>
+              <p className="upgrade-pay-text">
+                {phase === "waiting"
+                  ? "Finish the checkout in your browser. You can leave this window open: it moves on by itself when the payment goes through."
+                  : "We haven't seen the payment yet. If you finished the checkout, it can take a moment. Check again below."}
+              </p>
+              {phase === "waiting" && (
+                <div className="upgrade-pay-status">
+                  <span className="btn-spinner accent" aria-hidden="true" />
+                  Looking for your payment…
+                </div>
+              )}
+              {error && <div className="auth-error">{error}</div>}
+              <div className="upgrade-pay-actions">
+                {phase === "waiting" ? (
+                  <>
+                    <button className="ghost-pill sm" onClick={backToPlans}>
+                      Cancel
+                    </button>
+                    {checkoutUrl && (
+                      <button className="primary sm" onClick={() => void reopenCheckout()}>
+                        Open checkout again
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <button className="ghost-pill sm" onClick={backToPlans}>
+                      Back
+                    </button>
+                    <button
+                      className="primary sm"
+                      disabled={checking}
+                      aria-busy={checking}
+                      onClick={() => void checkAgain()}
+                    >
+                      {checking && <span className="btn-spinner" aria-hidden="true" />}
+                      <span>Check again</span>
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -555,11 +822,15 @@ export function UpgradeDialog({
             <div className="upgrade-success-mark" aria-hidden="true">
               <CheckIcon size={22} />
             </div>
-            <div className="subhead">{teamMode ? "You're on Team" : "You're on Pro"}</div>
+            <div className="subhead">
+              {!teamMode ? "You're on Pro" : bought === "plus" ? "You're on Plus" : "You're on Team"}
+            </div>
             <div className="muted">
-              {teamMode
-                ? "Your vaults now sync standalone files, and your seats are ready for your team."
-                : "This vault now has unlimited members and standalone file sync."}
+              {!teamMode
+                ? "This vault now has unlimited members and standalone file sync."
+                : bought === "plus"
+                  ? "Your vaults now sync standalone files, with more room for notes and attachments."
+                  : "Your vaults now sync standalone files, and your seats are ready for your team."}
             </div>
             <button className="primary sm" onClick={onClose}>
               Done
@@ -579,29 +850,53 @@ export function UpgradeDialog({
  * folder row icon (the member Access board) and the people icon (Vault Settings
  * → Members and access), drawn thinner at this size.
  */
-function TierIcon({ kind }: { kind: "free" | "team" }) {
+/** A line icon for each plan feature, picked by what the line is about (the
+ *  lines come from the server's limits, so by words, not position). */
+function FeatureIcon({ text }: { text: string }) {
+  const t = text.toLowerCase();
+  const paths =
+    t.includes("agent") ? (
+      <><rect x="4" y="8" width="16" height="12" rx="3" /><path d="M12 8V4M9 13h.01M15 13h.01M9.5 17h5" /></>
+    ) : t.includes("people") ? (
+      <><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" /></>
+    ) : t.includes("vault") && !t.includes("per vault") ? (
+      <><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /></>
+    ) : t.includes("notes") ? (
+      <><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5M9 13h6M9 17h4" /></>
+    ) : t.includes("attachment") || t.includes("file") ? (
+      <><path d="m21.4 11.6-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5" /></>
+    ) : t.includes("mcp") || t.includes("ai") ? (
+      <><path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9z" /><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" /></>
+    ) : t.includes("collaboration") ? (
+      <><path d="M4 4l7 17 2.5-7.5L21 11z" /></>
+    ) : t.includes("support") ? (
+      <><path d="M21 12a9 9 0 1 1-3.5-7.1L21 4v5h-5" /><path d="M12 7v5l3 2" /></>
+    ) : (
+      <path d="M5 12.5l4.5 4.5L19 7.5" />
+    );
   return (
-    <svg
-      width="40"
-      height="40"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.25"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      {kind === "free" ? (
-        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
-      ) : (
-        <>
-          <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-          <circle cx="9" cy="7" r="4" />
-          <path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
-        </>
-      )}
+    <svg className="upgrade-feature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {paths}
     </svg>
+  );
+}
+
+/** Fixed seeds: the same three characters on every computer. */
+const TIER_FACES = ["baalda-plan-ana", "baalda-plan-ben", "baalda-plan-cleo"] as const;
+
+/**
+ * The faces at the top of each plan card (the app's
+ * own people instead of line icons): Free and Plus two people, Team three and
+ * a plus (three or more). The same illustrated characters as every profile picture.
+ */
+function TierFaces({ count, plus = false }: { count: number; plus?: boolean }) {
+  return (
+    <span className="upgrade-tier-faces" aria-hidden="true">
+      {TIER_FACES.slice(0, count).map((seed, i) => (
+        <LazyAvatar key={seed} label={"ABC"[i]!} userId={seed} />
+      ))}
+      {plus && <span className="upgrade-tier-faces-plus">+</span>}
+    </span>
   );
 }
 

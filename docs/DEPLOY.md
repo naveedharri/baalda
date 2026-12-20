@@ -401,9 +401,19 @@ confirm `/health` and a real sync round-trip, then promote.
 | `BILLING_MODEL` | no | `vault` | `vault` = per-vault Pro with the `FREE_MAX_*` caps; `team` = one Team account per owner, sold per seat, with Free at 2 people and 1 synced vault. Only meaningful with billing on. |
 | `POLAR_PRODUCT_TEAM_MONTHLY_ID` | with `team` | unset | Polar seat-based product, per seat per month. |
 | `POLAR_PRODUCT_TEAM_YEARLY_ID` | with `team` | unset | Polar seat-based product, per seat per year. |
-| `TEAM_PRICE_MONTHLY_CENTS` / `TEAM_PRICE_YEARLY_CENTS` | no | `1000` / `11000` | Per-seat prices shown in the app and seat previews. Polar's product price is what is charged. |
+| `TEAM_PRICE_MONTHLY_CENTS` / `TEAM_PRICE_YEARLY_CENTS` | no | `1000` / `9600` | Per-seat prices shown in the app and seat previews. Polar's product price is what is charged. |
 | `TEAM_MIN_SEATS` | no | `3` | Smallest seat count a Team checkout accepts. |
-| `ABUSE_MAX_NOTES` / `ABUSE_MAX_STORAGE_MB` | no | `100000` / `10240` | Team model: per-vault ceilings on live notes and attachment storage for Free accounts (402 `note_limit_reached` / `storage_limit_reached`). Never applied with billing off. |
+| `POLAR_PRODUCT_PLUS_MONTHLY_ID` / `POLAR_PRODUCT_PLUS_YEARLY_ID` | no | unset | Team model: Polar products for the Plus plan (one price for the account, no seats). Plus is offered only when both are set. |
+| `PLUS_PRICE_MONTHLY_CENTS` / `PLUS_PRICE_YEARLY_CENTS` | no | `800` / `7200` | Plus prices shown in the app. Polar's product price is what is charged. |
+| `PLUS_PEOPLE` / `PLUS_AGENTS` | no | `2` / `10` | Plus: people (the owner counts) and agent accounts on the account. |
+| `PLUS_SYNCED_VAULTS` | no | `0` | Plus: synced vaults on the account; `0` = no limit. |
+| `PLUS_NOTES` / `PLUS_STORAGE_MB` | no | `100000` / `10240` | Plus: live notes and attachment storage, counted across every vault of the account; `0` notes = no limit. |
+| `FREE_PEOPLE` / `FREE_SYNCED_VAULTS` / `FREE_AGENTS` | no | `2` / `1` / `1` | Team model, Free plan: people, synced vaults and agent accounts per account. Accounts that already hold more keep what they have. |
+| `ABUSE_MAX_NOTES` / `ABUSE_MAX_STORAGE_MB` | no | `1000` / `500` | Team model: the Free plan's per-vault limits on live notes and attachment storage (402 `note_limit_reached` / `storage_limit_reached`). The app reads them from `GET /api/billing/config` and shows them in the Upgrade window, so changing them needs no new release. Team vaults have no limit. Never applied with billing off. |
+| `FREE_STORAGE_EXISTING_EXTRA_MB` | no | `500` | Team model, Free plan: a vault that already existed when the attachment limit came in keeps every file it had and may add this many MB more before the limit applies to it. Vaults made later get `ABUSE_MAX_STORAGE_MB`. Files already on the server are never refused, and a new version of a file the server already holds is never held back. |
+| `AI_SETUP_URL` | no | `https://baalda.com/skills/setup.md` | The guide the app's "Set up with your AI" prompt points an AI at. The app reads it from `GET /health`; only an http(s) address is used. |
+| `UPGRADE_REMINDER_HOURS` | no | `168` | Team model, Free plan: after someone chooses "Not now" on the full-vault card, how many hours pass before it shows again. Another note held back for the limit brings it back at once. The app reads it from `GET /api/billing/config`, so changing it needs no new release. |
+| `FREE_NOTES_EXISTING_EXTRA` | no | `1000` | Team model, Free plan: a vault that already existed when the note limit came in keeps every note it had and may add this many more before the limit applies to it. Vaults made later get `ABUSE_MAX_NOTES`. Notes already on the server are never refused, whatever the numbers. |
 | `POLAR_SERVER` | no | `sandbox` | `sandbox` or `production` Polar environment. |
 | `FREE_MAX_VAULTS` | no | `2` | Per-vault model only. Free-tier cap on unsubscribed vaults for new accounts (only enforced when billing is enabled). Migration 031 records the previous three-vault allowance for accounts that already exist. |
 | `FREE_MAX_MEMBERS` | no | `3` | Per-vault model only. Free-tier cap on members + pending invitations per unsubscribed vault (only enforced when billing is enabled). Gates new invitations and join-code redemptions only; lowering it never removes existing members. |
@@ -845,15 +855,14 @@ set `BAALDA_ADMIN_TOKEN` (at least 32 random characters) and create messages wit
 
 An account belongs to **one server**. A teammate who signs up on the managed
 instance by mistake gets an account and a vault there, and nobody notices until
-you cannot see them in Members — so the app asks which server before it takes a
-password.
+you cannot see them in Members — so the sign-in card always names the server it
+is about to post to.
 
-**On first run**, the sign-in dialog opens on *"Where do your notes live?"* with
-two options: the managed service, or **Your own server**. Choosing your own asks
-for the URL and checks `GET <url>/health` before it goes any further, so a typo
-is one inline sentence instead of a `Load failed` three screens later. The
-sign-in form that follows names the server it is about to post to, with a
-**Change** link back.
+**On first run**, the sign-in card opens on the managed service, with **Use a
+self-hosted server** at the bottom. That step asks for the address and checks
+`GET <url>/health` before it goes any further, so a typo is one inline sentence
+instead of a `Load failed` three screens later. The card then names your server,
+with a **Change** link back.
 
 **Later**, or on a device already signed in somewhere else: **Account settings →
 Connection**. Same health check, same rules. Changing the server is a de-facto

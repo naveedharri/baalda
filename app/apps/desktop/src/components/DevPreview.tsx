@@ -10,7 +10,8 @@
  *
  * (vite.config.ts relays those as an HMR event), or
  * `__baaldaPreview("whats-new")` from the devtools console. Escape closes.
- * Option-Shift-U and Option-Shift-W open them from the keyboard.
+ * Option-Shift-U, Option-Shift-F (the failed install) and Option-Shift-W open
+ * them from the keyboard.
  *
  * A test build made with `VITE_DESIGN_PREVIEW=1` (no Vite server to relay
  * from) opens on the update card; Escape moves on to What's New.
@@ -63,7 +64,12 @@ function PretendUpdate({ failed }: { failed: boolean }) {
     return () => window.clearInterval(id);
   }, [failed]);
   const update: UpdateState = failed
-    ? { phase: "failed", version: VERSION, message: "the download was interrupted" }
+    ? {
+        phase: "failed",
+        version: VERSION,
+        message:
+          "failed to unpack `Baalda.app/Contents/Resources/icon.icns` into `/var/folders/7d/8h4zmglj7mb6z_70yj3b4vzm0000gn/T/tauri_updated_appVIpeu/Contents/Resources/icon.icns`",
+      }
     : phaseAt(ms);
   return (
     <UpdateGateView
@@ -97,6 +103,7 @@ export default function DevPreview() {
       if (!e.altKey || !e.shiftKey) return;
       if (e.code === "KeyU") setReq({ screen: "update" });
       else if (e.code === "KeyW") setReq({ screen: "whats-new" });
+      else if (e.code === "KeyF") setReq({ screen: "update-failed" });
       else return;
       e.preventDefault();
     };

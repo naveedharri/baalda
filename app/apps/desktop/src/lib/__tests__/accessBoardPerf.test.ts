@@ -44,24 +44,33 @@ function buildBoard(n: number): number {
   return drawn;
 }
 
-function fastest(n: number, runs = 3): number {
-  let best = Infinity;
+/** Fastest of `runs` builds at each size, taken in turns so a busy moment on
+ *  the machine slows both sizes alike instead of only one. */
+function fastestPair(a: number, b: number, runs = 3): [number, number] {
+  let bestA = Infinity;
+  let bestB = Infinity;
   for (let i = 0; i < runs; i++) {
-    const t = performance.now();
-    buildBoard(n);
-    best = Math.min(best, performance.now() - t);
+    let t = performance.now();
+    buildBoard(a);
+    bestA = Math.min(bestA, performance.now() - t);
+    t = performance.now();
+    buildBoard(b);
+    bestB = Math.min(bestB, performance.now() - t);
   }
-  return best;
+  return [bestA, bestB];
 }
 
 describe("Access board model at scale", () => {
   it("builds a 15,000-row board well under the bound, and grows linearly", () => {
     buildBoard(2000); // warm the JIT
-    const small = fastest(15_000);
-    const large = fastest(30_000);
+    // Four times the rows: linear takes about 4x as long (about 5 measured, with
+    // the fixed costs), quadratic about 16x.
+    // (A 2x step put linear at about 2 and quadratic at 4 with the line at 3,
+    // which a busy machine crossed on linear code.)
+    const [small, large] = fastestPair(15_000, 60_000);
     // eslint-disable-next-line no-console
-    console.log(`[accessBoardPerf] 15k rows ${small.toFixed(1)} ms, 30k rows ${large.toFixed(1)} ms`);
+    console.log(`[accessBoardPerf] 15k rows ${small.toFixed(1)} ms, 60k rows ${large.toFixed(1)} ms`);
     expect(small).toBeLessThan(400);
-    expect(large / small).toBeLessThan(3);
+    expect(large / small).toBeLessThan(10);
   });
 });

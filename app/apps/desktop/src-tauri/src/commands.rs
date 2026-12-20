@@ -723,6 +723,31 @@ fn move_dir_to_trash(dir: &Path) -> AppResult<()> {
     })
 }
 
+/// Let go of `dir` when it is the folder in the open slot: the watcher and the
+/// index's SQLite file keep handles inside it, and Windows refuses to move a
+/// folder that has any ("Some operations were aborted"), so deleting the vault
+/// you were just in always failed there. The UI has closed it already.
+fn release_if_open(state: &AppState, dir: &Path) {
+    let (watcher, index) = {
+        let mut inner = state.inner.lock().unwrap();
+        let same = inner.vault.as_deref().is_some_and(|open| {
+            match (std::fs::canonicalize(open), std::fs::canonicalize(dir)) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => open == dir,
+            }
+        });
+        if !same {
+            return;
+        }
+        inner.vault = None;
+        (inner.watcher.take(), inner.index.take())
+    };
+    // Dropped outside the lock: the watcher's drop joins its threads, which
+    // may need that lock themselves.
+    drop(watcher);
+    drop(index);
+}
+
 /// Move a local vault's folder — and all its notes — to the OS trash, then
 /// forget it from the recents list. Used by the local-vault "Delete vault"
 /// action. This is the only copy of a local vault (no server), so we trash
@@ -747,6 +772,7 @@ pub async fn delete_vault(
         return Err(AppError::new("refusing to delete a filesystem root"));
     }
     if !missing {
+        release_if_open(&state, &dir);
         // Off the async runtime: the retry sleeps between attempts.
         let target = dir.clone();
         tauri::async_runtime::spawn_blocking(move || move_dir_to_trash(&target))
@@ -3761,6 +3787,32 @@ fn read_external_capped(path: &str, max_bytes: Option<u64>) -> AppResult<Vec<u8>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows won't move a folder with open handles inside it, and the trash
+    /// is a move: deleting the open vault has to let go of its index first.
+    #[test]
+    fn deleting_the_open_vault_lets_go_of_its_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("Fresh");
+        let other = tmp.path().join("Other");
+        std::fs::create_dir_all(&vault).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let state = AppState::default();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.vault = Some(vault.clone());
+            inner.index = Some(Arc::new(Mutex::new(Index::open(&vault).unwrap())));
+        }
+        // Another vault being deleted leaves the open one alone.
+        release_if_open(&state, &other);
+        assert!(state.inner.lock().unwrap().index.is_some());
+        #[cfg(windows)]
+        assert!(std::fs::rename(&vault, tmp.path().join("Moved")).is_err());
+
+        release_if_open(&state, &vault);
+        assert!(state.inner.lock().unwrap().vault.is_none());
+        std::fs::rename(&vault, tmp.path().join("Moved")).unwrap();
+    }
 
     #[test]
     fn an_external_file_over_its_limit_is_refused_before_it_is_read() {

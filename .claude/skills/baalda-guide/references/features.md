@@ -24,6 +24,22 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   that Baalda downloads to your machine).
 - Create a new vault, open any existing folder, or type a path (even a whole drive) on the
   welcome screen. Recent vaults are listed for quick switching.
+- Every new vault you make asks how you want to start: **With your AI** (copy one prompt into Claude Code,
+  Codex, Cursor or the Claude desktop app, and it builds the vault with you; its last step shows
+  how to come back to the vault each day and gives prompts to copy and try), **From a template**
+  (8 ready-made setups, then a prompt to copy so an AI fills it in for your work; nothing waits on it) or **With starter notes**. A small **Get started** list in the top bar then
+  walks through a first note (already ticked when the starter notes, a template or the AI wrote
+  some), sync, connecting an AI and inviting someone. Every new vault you make
+  gets its own list (sync, inviting and AI are set up per vault), not vaults you join or open.
+  Someone who used Baalda before this list existed, and has only vaults on their own computer that
+  never synced, gets the same list as **Next steps** (their first step already ticked, sync next).
+  The start question has to be answered: it can't be closed, only gone back from (which removes
+  the empty vault, unless a prompt naming it was already copied to an AI: then the folder stays).
+  Closing a template's last step opens the vault, like "Open my vault". "Hide for good" hides the list in that vault only; the X only folds it away
+  into the top bar. Don't want any of this? Account Settings → Appearance → "Help when making a vault"
+  turns it off on that computer: new vaults then start with the starter notes, with no start question and no list.
+  The start question's first screen has a small "Turn this off?" link (top right) that goes straight
+  there; signed out, it asks them to sign in first. The setting belongs to the computer, not the account.
 - Default location for new vaults: `~/Documents/Baalda Vaults/<vault name>` (under Documents so it
   shows in the Finder/Explorer sidebar). Change the root in settings; existing vaults stay put.
   A `current` shortcut inside that root always points at the vault you have open, handy for
@@ -301,7 +317,7 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
 - **Local agents** (Claude Code, Codex, any script): nothing to configure. They edit the `.md`
   files; Baalda notices and syncs. A human typing and an AI rewriting the same note merge.
   **Comments**: anyone (and any AI) can leave a comment in a note: Cmd/Ctrl+Shift+M or /Comment
-  writes `%%Name: text%%`, shown as a lavender bubble with the name. A reply is another comment right
+  writes `%%Name: text%%`, shown as a yellow note with the name and that person's picture (or the AI tool's logo, for Claude, Codex, Cursor, Gemini or Grok). A reply is another comment right
   after it. Comments are part of the note's text (they sync, and anyone who can open the note sees them),
   same syntax as Obsidian comments; public links leave them out.
   While someone is signed in to a synced vault, Baalda keeps `.context/whoami.md` in the vault
@@ -380,9 +396,8 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
 
 - **Local only**: no server, no account, free.
 - **Self-hosted server**: Node + Postgres. Railway one-click, Docker Compose, or plain Docker.
-  The app asks which server before your first sign-in ("Baalda managed service" or "Your own
-  server"), and the URL is checked against the server before it is saved; you can change it
-  later in Account settings → Connection. An account belongs to one server, so the sign-in form
+  On the sign-in card, **Use a self-hosted server** takes the address; the URL is checked against
+  the server before it is saved, and you can change it later in Account settings → Connection. An account belongs to one server, so the sign-in form
   always names the server it is signing you in to. Admins can send teammates one link,
   `https://<your-server>/open/connect`, which opens the app and asks them to confirm.
   No plan limits, and Google / Microsoft sign-in and billing are optional switches.
@@ -390,14 +405,28 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   self-hosted server. It is live and self-serve today: a team can sign up, sync and collaborate
   right away on Free, and upgrade to Team from inside the app when they need more people.
   - **Free**: $0, forever. Up to 2 people on the account (the owner counts) and 1 synced vault.
-    Notes and storage are unlimited for normal use. The AI connection point (MCP) is included,
+    Each vault can hold a set number of notes and a set amount of attachment storage; the app's
+    Upgrade window shows the current numbers. A vault that was already in use before the note
+    limit came in keeps all its notes and can add a set number more on top. When a vault is
+    full, every note already synced keeps syncing; new notes stay on that computer only, with a
+    notice on the note and in the sidebar, until there is room again. The app stops asking
+    for each new note once the vault is full: it checks again now and then with a single
+    note, and sends them all as soon as the owner upgrades or notes are deleted. When the attachment
+    storage is full, a new file, or a new version that makes a file bigger, waits on that
+    computer; every other file keeps syncing both ways. The AI connection point (MCP) is included,
     and so is one agent account (on top of the 2 people).
     Images and files embedded in notes (the `attachments/` folder) sync; standalone files in the
     sidebar need Team. Accounts that already had more vaults or members
     keep what they have; they just cannot add more without Team.
-  - **Team**: $10 per seat per month, or $110 per seat per year, with a minimum of 3 seats.
+  - **Plus**: $8 a month, or $72 a year ($6 a month), one price for the whole account. Up to 2
+    people (the owner counts), 10 agent accounts, unlimited synced vaults, 100,000 notes and 10 GB
+    of attachments in total across the account, and standalone file sync. Every limit counts
+    across all the account's vaults. Moving from Plus to Team happens at once on the same plan:
+    only the difference for the time left is charged. A Plus vault can be given only to someone
+    on Plus or Team.
+  - **Team** (shown as "Most popular"): $10 per seat per month, or $96 per seat per year ($8 a month), with a minimum of 3 seats.
     Every person is a seat, the owner included; agent accounts are unlimited and take no seat. One Team account covers every vault the owner
-    has, with unlimited vaults and unlimited people within the seats bought. Adds the Baalda
+    has, with unlimited vaults, unlimited notes and attachments, and unlimited people within the seats bought. Adds the Baalda
     Assistant and standalone file sync.
   - **How to buy**: Account Settings → Plan & Billing (the owner). Pick the number of seats and
     monthly or yearly; checkout opens in the browser. Seats can be added later from the same

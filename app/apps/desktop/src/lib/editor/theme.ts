@@ -701,17 +701,59 @@ export const editorThemeSpec: Record<string, Record<string, string>> = {
 
   // ---- Comments (#391, see lib/editor/comments.ts) -------------------------
   //
-  // A soft lavender bubble around `%%Name: text%%`, the author's name upright
-  // and in the accent colour, the text staying faint and italic.
+  // A warm yellow note around `%%Name: text%%` (`--comment-*` in tokens.css),
+  // like a sticky note on the page: nothing else in a note is yellow, so it
+  // reads as a comment, never a link or a tag. The text is upright and full
+  // strength inside it (the faint italic of `tags.comment` was hard to read),
+  // the author's name bold and darker, after their face (`comments.ts`).
   ".cm-ofm-comment": {
-    backgroundColor: "var(--rd-fill, var(--accent-soft))",
+    backgroundColor: "var(--comment-bg)",
     borderRadius: "6px",
-    padding: "0.05em 0.35em",
+    padding: "0.1em 0.4em",
+    WebkitBoxDecorationBreak: "clone",
+    boxDecorationBreak: "clone",
   },
-  ".cm-ofm-comment-author": {
+  ".cm-ofm-comment, .cm-ofm-comment *": {
+    color: "var(--comment-fg)",
     fontStyle: "normal",
-    fontWeight: "600",
-    color: "var(--accent)",
+  },
+  ".cm-ofm-comment .cm-ofm-comment-author, .cm-ofm-comment-author": {
+    fontWeight: "650",
+    color: "var(--comment-author)",
+  },
+  // The face, centred on the name's capital letters. Its picture is placed
+  // absolutely, so the box has nothing in the line and sits on the text by its
+  // own bottom edge whatever it holds (a flex box sat by its logo's bottom,
+  // a fifth of a letter lower than a person's face). -0.21em centres a 1.2em
+  // circle on the capitals (measured in WebKit).
+  ".cm-comment-face": {
+    display: "inline-block",
+    position: "relative",
+    width: "1.2em",
+    height: "1.2em",
+    borderRadius: "50%",
+    overflow: "hidden",
+    verticalAlign: "-0.21em",
+    marginRight: "0.3em",
+  },
+  ".cm-comment-face svg, .cm-comment-face img": {
+    position: "absolute",
+    left: "0",
+    top: "0",
+    width: "100%",
+    height: "100%",
+    objectFit: "cover",
+  },
+  ".cm-comment-face.is-tool": {
+    backgroundColor: "var(--bg-surface)",
+    boxShadow: "inset 0 0 0 1px var(--comment-face-ring)",
+  },
+  ".cm-comment-face.is-tool img": {
+    left: "16%",
+    top: "16%",
+    width: "68%",
+    height: "68%",
+    objectFit: "contain",
   },
 
   // ---- Folding (see lib/editor/folding.ts) ----
@@ -874,15 +916,17 @@ export const editorThemeSpec: Record<string, Record<string, string>> = {
     padding: "0 8px",
     border: "0",
     borderRadius: "7px",
-    background: "var(--bg-subtle)",
+    // White at rest, the lavender fill on hover (decided 2026-12-19; it was
+    // the other way round).
+    background: "var(--bg-hover)",
     cursor: "pointer",
     fontSize: "12px",
-    color: "var(--text-tertiary)",
+    color: "var(--text-primary)",
     transition: "background 120ms ease, color 120ms ease",
   },
   ".inline-title-add svg": { width: "12px", height: "12px", flex: "none" },
   ".inline-title-add:hover, .inline-title-add:focus-visible": {
-    background: "var(--bg-hover)",
+    background: "var(--bg-subtle)",
     color: "var(--text-primary)",
   },
 
@@ -1043,7 +1087,7 @@ export const editorThemeSpec: Record<string, Record<string, string>> = {
     backgroundColor: "transparent",
   },
   ".cm-tooltip.cm-tooltip-autocomplete": {
-    backgroundColor: "var(--bg-surface)",
+    backgroundColor: "var(--bg-app)",
     border: "1px solid var(--border)",
     borderRadius: "var(--radius-md)",
     boxShadow: "var(--shadow-lg)",
@@ -1061,8 +1105,11 @@ export const editorThemeSpec: Record<string, Record<string, string>> = {
     color: "var(--text-primary)",
     lineHeight: "1.8",
   },
+  // The highlighted suggestion is the app's active row: white with the soft
+  // hairline, never the light purple (2026-12-18).
   ".cm-tooltip-autocomplete > ul > li[aria-selected]": {
-    backgroundColor: "var(--accent-soft)",
+    backgroundColor: "var(--bg-hover)",
+    boxShadow: "var(--hover-ring, none)",
     color: "var(--text-primary)",
   },
   ".cm-completionLabel": { color: "inherit" },

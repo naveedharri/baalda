@@ -1,6 +1,7 @@
 import appIcon from "../assets/brand/app-icon.png";
 import { BRAND_NAME } from "../lib/brand";
-import type { UpdateState } from "../lib/updater";
+import { useState } from "react";
+import { isReleaseNotReadyError, isTransientCheckError, type UpdateState } from "../lib/updater";
 import { AsyncButton } from "./AsyncButton";
 
 /** The three steps the card ticks through: download, install, restart. */
@@ -41,6 +42,33 @@ export function updateGateProgress(update: UpdateState): { step: 0 | 1 | 2; text
 }
 
 /**
+ * Why the install stopped, in one or two everyday sentences. The updater's own
+ * text (file paths, OS error codes) never goes in the sentence: it sits behind
+ * "Show details". Only a network failure is blamed on the connection.
+ */
+export const STILL_PUBLISHING_TEXT = "This update is still being published. Try again in a few minutes.";
+
+export function updateFailureText(message: string): string {
+  const m = message.trim();
+  if (/signature/i.test(m)) {
+    return "The update didn\u2019t pass the safety check, so nothing was installed. Use Download manually to get it.";
+  }
+  if (isReleaseNotReadyError(m)) {
+    return STILL_PUBLISHING_TEXT;
+  }
+  if (/failed to unpack|no space|disk full|os error 28|enospc/i.test(m)) {
+    return "The update downloaded, but it couldn\u2019t be unpacked on this computer. Make sure your disk has some free space, then try again, or use Download manually.";
+  }
+  if (/permission denied|not permitted|os error 13|os error 1\b|eacces|eperm/i.test(m)) {
+    return "The update downloaded, but this computer didn\u2019t allow it to replace the app. Use Download manually to install it yourself.";
+  }
+  if (isTransientCheckError(m)) {
+    return "It couldn\u2019t download the update. Check your internet connection and try again.";
+  }
+  return "Something went wrong while installing it. Try again, or use Download manually.";
+}
+
+/**
  * The update wall's card (UpdateGate in App.tsx owns when it shows): the app
  * icon on the welcome screen's glow, a frosted card, the version, one line of
  * progress and three step chips. When it can't install, the same card says so
@@ -67,6 +95,8 @@ export function UpdateGateView({
 }) {
   const title = launching ? `Updating ${BRAND_NAME}` : "Update required";
   const progress = updateGateProgress(update);
+  const [showDetails, setShowDetails] = useState(false);
+  const detail = "message" in update && update.message ? update.message : "";
   return (
     <div className="update-gate" role="alertdialog" aria-modal="true" aria-label={title}>
       <div className={`update-gate-card${working ? "" : " is-stopped"}`}>
@@ -97,10 +127,8 @@ export function UpdateGateView({
           <>
             {required ? (
               <p>
-                {BRAND_NAME} couldn&rsquo;t install the update to <strong>v{required}</strong>
-                {"message" in update && update.message ? ` (${update.message})` : ""}. It tried
-                twice on its own. Check your connection and try again. Your notes stay right
-                where they are, on your disk.
+                {BRAND_NAME} couldn&rsquo;t install the update to <strong>v{required}</strong>.{" "}
+                {update.phase === "pending" ? STILL_PUBLISHING_TEXT : updateFailureText(detail)} Your notes stay right where they are, on your disk.
               </p>
             ) : (
               <p>
@@ -108,6 +136,19 @@ export function UpdateGateView({
                 Your notes and edits stay right where they are, on your disk, and sync as
                 soon as the update is in.
               </p>
+            )}
+            {required && detail && (
+              <div className="update-gate-details">
+                <button
+                  type="button"
+                  className="update-gate-details-toggle"
+                  aria-expanded={showDetails}
+                  onClick={() => setShowDetails((v) => !v)}
+                >
+                  {showDetails ? "Hide details" : "Show details"}
+                </button>
+                {showDetails && <pre className="update-gate-details-text">{detail}</pre>}
+              </div>
             )}
             <div className="update-gate-actions">
               <AsyncButton className="primary update-gate-cta" onClick={onRetry}>

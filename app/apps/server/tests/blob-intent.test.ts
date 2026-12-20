@@ -357,7 +357,10 @@ describe("blob intent → PUT → complete", () => {
     // Tampered signature.
     const url = new URL(plan.upload!.url.replace(/^https?:\/\/[^/]+/, "http://local"));
     const good = url.searchParams.get("t") as string;
-    url.searchParams.set("t", good.slice(0, -2) + (good.endsWith("aa") ? "bb" : "aa"));
+    // Changed well inside the signature: its last base64 character carries
+    // unused bits, so changing only the end could decode to the same bytes.
+    const at = good.length - 6;
+    url.searchParams.set("t", good.slice(0, at) + (good[at] === "A" ? "B" : "A") + good.slice(at + 1));
     const forged = await putData(url.toString(), PNG, plan.upload!.headers);
     expect(forged.status).toBe(401);
 

@@ -24,3 +24,33 @@ export function characterSeed(image: string | null | undefined): string | null {
   const seed = image.slice(CHARACTER_PREFIX.length);
   return seed.length > 0 ? seed : null;
 }
+
+/**
+ * What a profile save sends. A picture alone goes with the current name:
+ * servers before the fix for #462 refused every save without one
+ * (`invalid_name`), so a self-hosted server not yet updated still takes it.
+ */
+export function profileUpdateBody(
+  patch: { name?: string; image?: string | null },
+  currentName: string | null | undefined,
+): { name?: string; image?: string | null } {
+  if (patch.name !== undefined || patch.image === undefined || !currentName) return patch;
+  return { name: currentName, image: patch.image };
+}
+
+/** A failed vault icon save, in words. */
+export function vaultIconSaveError(e: unknown): string {
+  const raw = e instanceof Error ? e.message : String(e);
+  if (/invalid_vault_icon/.test(raw)) return "That icon can't be saved. Pick one of the icons, or upload a smaller PNG, JPEG or WebP picture.";
+  return `Couldn't change the vault icon: ${raw}`;
+}
+
+/** A failed profile save, in words (the server answers with a code). */
+export function profileSaveError(e: unknown): string {
+  const raw = e instanceof Error ? e.message : String(e);
+  if (/invalid_name/.test(raw)) return "That name can't be saved. Use at most 255 characters, on one line.";
+  if (/invalid_profile_image/.test(raw)) {
+    return "That picture can't be saved. Pick a character, or upload a smaller PNG, JPEG or WebP picture.";
+  }
+  return raw;
+}

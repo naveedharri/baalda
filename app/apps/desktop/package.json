@@ -1,7 +1,7 @@
 {
   "name": "desktop",
   "private": true,
-  "version": "0.1.124",
+  "version": "0.1.125",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
@@ -84,7 +84,7 @@
     "@vitejs/plugin-react": "^4.6.0",
     "jsdom": "^29.1.1",
     "typescript": "catalog:",
-    "vite": "^7.3.7",
+    "vite": "^7.3.8",
     "vitest": "catalog:",
     "ws": "^8.23.0"
   }

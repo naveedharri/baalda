@@ -4,6 +4,13 @@
    CodeMirror into the startup bundle. Their styles are in `editor.css`, which
    `cssCodeSplit: false` keeps in the one eager stylesheet. */
 
+import { useEffect } from "react";
+import { useStore } from "../store";
+import { EmptyVaultStart } from "./onboarding/EmptyVaultStart";
+import { useStartGuidesOff } from "./onboarding/GettingStarted";
+import { openStartAgain, startShownFor } from "./onboarding/StartScreen";
+import { madeHere, startDone } from "../lib/gettingStarted";
+import { vaultIsEmpty } from "../lib/vault/seed";
 import {
   NOTHING_SHARED_TITLE,
   editorEmptyPrompt,
@@ -67,9 +74,46 @@ const SKELETON_PARAGRAPHS: readonly (readonly number[])[] = [
   [90, 58],
 ];
 
+/** How long an empty new vault waits before asking how to start again, so a
+ *  pop-up opening with it (Create vault) is never shown twice. */
+export const ASK_START_AGAIN_MS = 1000;
+
 /** No note open: the editor column's resting state. */
 export function EditorEmpty() {
   const view = useEmptyVaultView();
+  // No notes and no folders at all: offer the ways to start, in any vault (each
+  // new vault asks how to start, 2026-12-19). A synced folder is only empty once the
+  // server has said so: someone who just joined a team's vault is looking at
+  // notes that are still on their way.
+  const vaultEmpty = useStore((s) => s.tree !== null && (s.tree.children ?? []).length === 0);
+  const knownEmpty = useStore((s) => s.openFolderIsSynced === false) || view.state === "empty-vault";
+  const vaultPath = useStore((s) => s.vault?.path ?? null);
+  const vaultEpoch = useStore((s) => s.vault?.epoch);
+  const startChoice = useStore((s) => s.startChoice);
+  // Start help switched off (Account Settings): the plain empty page.
+  const guidesOff = useStartGuidesOff();
+  const canStart = vaultEmpty && knownEmpty && view.canCreateRoot !== false && !guidesOff;
+  // A vault this app made that never got a way to start (the app was quit while
+  // its pop-up showed) asks again: every new vault goes through it once.
+  useEffect(() => {
+    // Once per opening: never again right after Back (the vault is on its way
+    // out) or after the pop-up from the cards was closed.
+    if (!canStart || startChoice || !vaultPath || !madeHere(vaultPath) || startDone(vaultPath) || startShownFor(vaultEpoch)) return;
+    const t = setTimeout(() => {
+      const st = useStore.getState();
+      if (st.vault?.path !== vaultPath || st.startChoice || !st.tree || !vaultIsEmpty(st.tree) || startDone(vaultPath)) return;
+      if (startShownFor(st.vault?.epoch)) return;
+      openStartAgain();
+    }, ASK_START_AGAIN_MS);
+    return () => clearTimeout(t);
+  }, [canStart, startChoice, vaultPath, vaultEpoch]);
+  if (canStart) {
+    return (
+      <div className="editor-empty">
+        <EmptyVaultStart />
+      </div>
+    );
+  }
   if (view.state === "nothing-shared") {
     return (
       <div className="editor-empty">

@@ -1,7 +1,7 @@
 import { Polar } from "@polar-sh/sdk";
 import { HTTPClient } from "@polar-sh/sdk/lib/http.js";
 import { Webhook, WebhookVerificationError } from "standardwebhooks";
-import { config, teamMinSeats, teamPricePerSeatCents, teamProductId } from "../config.js";
+import { config, isPlusProduct, plusProductId, teamMinSeats, teamPricePerSeatCents, teamProductId } from "../config.js";
 import {
   SubscriptionCancelingError,
   WebhookSignatureError,
@@ -350,6 +350,28 @@ type SeatFields = Pick<
  * else (legacy product, or no seats) the charged amount plus a fixed discount
  * when one is attached, else null.
  */
+/**
+ * The per-seat list price a subscription's own seat-based price sets for
+ * `seats` (volume tiers: the tier holding that count), or null when the
+ * payload carries no seat tiers. Read from the live subscription, never from
+ * our configuration.
+ */
+export function seatPriceOf(prices: unknown, seats: number): number | null {
+  if (!Array.isArray(prices)) return null;
+  for (const p of prices as Array<Record<string, unknown>>) {
+    const tiers = ((p?.seat_tiers ?? p?.seatTiers) as Record<string, unknown> | undefined)?.tiers;
+    if (!Array.isArray(tiers)) continue;
+    for (const t of tiers as Array<Record<string, unknown>>) {
+      const min = Number(t.min_seats ?? t.minSeats ?? 1);
+      const rawMax = t.max_seats ?? t.maxSeats;
+      const max = rawMax === null || rawMax === undefined ? Infinity : Number(rawMax);
+      const per = Number(t.price_per_seat ?? t.pricePerSeat);
+      if (seats >= min && seats <= max && Number.isFinite(per)) return per;
+    }
+  }
+  return null;
+}
+
 function seatFields(sub: Record<string, unknown>): SeatFields {
   const pick = (snake: string, camel: string): unknown => sub[snake] ?? sub[camel];
   const int = (v: unknown): number | null => {
@@ -369,7 +391,13 @@ function seatFields(sub: Record<string, unknown>): SeatFields {
   const isTeam =
     productId !== null &&
     (productId === config.polarProductTeamMonthlyId || productId === config.polarProductTeamYearlyId);
-  if (isTeam && seats !== null && interval) {
+  // The subscription's OWN seat price wins: a customer who joined at an older
+  // price keeps paying it (Polar never moves a running subscription to a new
+  // price), so the configured price would misstate what they are charged.
+  const ownPerSeat = seats !== null ? seatPriceOf(pick("prices", "prices"), seats) : null;
+  if (ownPerSeat !== null && seats !== null) {
+    listAmount = ownPerSeat * seats;
+  } else if (isTeam && seats !== null && interval) {
     listAmount = teamPricePerSeatCents(interval) * seats;
   } else if (amount !== null && discount && String(discount.type ?? "") === "fixed") {
     const off = int(discount.amount);
@@ -427,11 +455,13 @@ function normalizeType(polarType: string): NormalizedBillingEvent["type"] | null
 
 export class PolarBillingProvider implements BillingProvider {
   async createCheckout(args: CreateCheckoutArgs): Promise<{ url: string; id?: string }> {
-    // Team seat products only. The legacy per-vault product ids are kept in
-    // config purely to classify subscriptions bought before the switch.
-    const productId = teamProductId(args.interval);
+    // Team seat products, or the fixed-price Plus products. The legacy
+    // per-vault product ids are kept in config purely to classify
+    // subscriptions bought before the switch.
+    const plus = args.product === "plus";
+    const productId = plus ? plusProductId(args.interval) : teamProductId(args.interval);
     if (!productId) {
-      throw new Error(`No Polar Team product configured for interval "${args.interval}"`);
+      throw new Error(`No Polar ${plus ? "Plus" : "Team"} product configured for interval "${args.interval}"`);
     }
     const minSeats = Math.max(args.minSeats, teamMinSeats());
     const seats = Math.max(args.seats, minSeats);
@@ -446,8 +476,8 @@ export class PolarBillingProvider implements BillingProvider {
         products: [productId],
         successUrl: args.successUrl,
         ...(customerEmail ? { customerEmail } : {}),
-        seats,
-        minSeats,
+        // Plus is one price for the account: no seats.
+        ...(plus ? {} : { seats, minSeats }),
         metadata,
       });
     const email = checkoutEmailFor(args.email);
@@ -569,7 +599,12 @@ export class PolarBillingProvider implements BillingProvider {
     // the seat delta x per-seat x the fraction of the period left.
     const snap = await this.getSubscription(providerSubscriptionId);
     if (!snap) throw new PolarNotFoundError(`Polar subscriptions.get: not found (HTTP 404)`);
-    const perSeat = snap.interval ? teamPricePerSeatCents(snap.interval) : null;
+    // Per seat = this subscription's own list price (list / seats), so a
+    // customer on an older price is quoted theirs; the configured Team price
+    // only when the subscription doesn't say.
+    const ownPerSeat =
+      snap.interval && snap.listAmount !== null && snap.seats ? Math.round(snap.listAmount / snap.seats) : null;
+    const perSeat = ownPerSeat ?? (snap.interval ? teamPricePerSeatCents(snap.interval) : null);
     let newAmount: number | null = null;
     let proratedNow: number | null = null;
     if (perSeat !== null) {
@@ -971,7 +1006,8 @@ export class PolarBillingProvider implements BillingProvider {
       userId: userIdRaw || null,
       providerCustomerId: nonEmpty(pick("customer_id", "customerId")),
       providerSubscriptionId: String(sub.id ?? ""),
-      plan: "pro",
+      // Plus is told apart by its product; every other subscription is Team or legacy.
+      plan: isPlusProduct(nonEmpty(pick("product_id", "productId"))) ? "plus" : "pro",
       status,
       currentPeriodEnd: currentPeriodEnd ? new Date(currentPeriodEnd) : null,
       cancelAtPeriodEnd: Boolean(pick("cancel_at_period_end", "cancelAtPeriodEnd")),

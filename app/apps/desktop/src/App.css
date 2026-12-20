@@ -940,15 +940,16 @@ html[data-platform="windows"]:has(.right-panel) .windows-controls {
   stroke: currentColor;
   stroke-width: 1;
 }
+/* Over the graph (dark in every theme) the buttons sit on its black, no strip. */
 html[data-platform="windows"]:has(.graph-view) .windows-controls {
   color: white;
-  background: #080910;
+  background: transparent;
 }
 html[data-platform="windows"]:has(.graph-view) .windows-controls button {
   color: white;
 }
 html[data-platform="windows"]:has(.graph-view) .windows-controls button:not(.windows-close):hover {
-  background: #282b35;
+  background: rgba(255, 255, 255, 0.1);
 }
 .windows-boot-drag {
   display: none;
@@ -985,6 +986,12 @@ html[data-platform="windows"]:has(.booting):not(:has(.app)) .windows-boot-drag {
 }
 /* While dragging, the pointer owns the window: the resize cursor holds as it
    passes over the editor, and nothing anywhere can be selected by the sweep. */
+/* A menu that reaches over the seam wins: the handle sits on a layer above the
+   sidebar's, so without this the pointer turned into the resize arrows over a
+   right-click menu and a click there started a drag. */
+body:has(.context-menu) .sidebar-resizer {
+  pointer-events: none;
+}
 body:has(.sidebar-resizer.dragging) {
   cursor: col-resize;
   user-select: none;
@@ -4413,6 +4420,11 @@ button.secondary.about-update-btn:disabled {
   color: var(--accent);
   background: var(--accent-soft);
 }
+/* The welcome screen's vault list: the state is plain coloured text, no fill. */
+.recent-card .ws-badge {
+  background: none;
+  padding: 0;
+}
 .menu-item.subtle {
   color: var(--text-secondary);
 }
@@ -4517,29 +4529,6 @@ button.secondary.about-update-btn:disabled {
 }
 
 /* ---- Auth + members dialogs ---- */
-/* Roomier than the stock 420px `.modal`: the server-choice cards carry an
-   icon tile + two lines each, and the sign-in form has a Google button, a
-   divider and a caption — both breathe better with a little more width. */
-.auth-dialog {
-  width: 468px;
-  padding: var(--sp-8);
-}
-.auth-dialog .modal-header {
-  margin-bottom: var(--sp-6);
-}
-.auth-dialog .segmented {
-  margin-bottom: var(--sp-4);
-}
-.auth-dialog .auth-error {
-  margin-top: var(--sp-3);
-}
-/* The sign-in error's optional second line, inside the same box. */
-.auth-error-hint {
-  display: block;
-  margin-top: var(--sp-1);
-  color: var(--text-secondary);
-  font-size: var(--fs-xs);
-}
 /* ---- Account & vault settings — a centered modal over the app ----
    Both surfaces render through `components/SettingsModal.tsx`: a dimmed
    `.settings-backdrop` with this card inside it. `.settings-page` stays the
@@ -5051,61 +5040,7 @@ button.secondary.about-update-btn:disabled {
   font-size: var(--fs-sm);
   line-height: var(--lh-body);
 }
-
-.auth-form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-}
-
-/* Social sign-in (Google) button + "or" divider above the email/password form */
-.oauth-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--sp-2);
-  width: 100%;
-  padding: var(--sp-2) var(--sp-3);
-  background: var(--bg-surface);
-  color: var(--text-primary);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  font-size: var(--fs-sm);
-  font-weight: 500;
-  transition:
-    background var(--t-fast) var(--ease),
-    border-color var(--t-fast) var(--ease);
-}
-.oauth-btn:hover:not(:disabled) {
-  background: var(--bg-hover);
-  border-color: var(--border-strong, var(--border));
-}
-.oauth-btn:disabled {
-  opacity: 0.6;
-}
 /* Guidance shown while the Google flow waits on the system browser. */
-.auth-hint {
-  margin: calc(-1 * var(--sp-1)) 0 0;
-  color: var(--text-secondary);
-  font-size: var(--fs-sm);
-  line-height: var(--lh-body);
-  text-align: center;
-}
-.auth-divider {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  color: var(--text-secondary);
-  font-size: var(--fs-sm);
-  margin: var(--sp-1) 0;
-}
-.auth-divider::before,
-.auth-divider::after {
-  content: "";
-  flex: 1;
-  height: 1px;
-  background: var(--border);
-}
 .row {
   display: flex;
   gap: var(--sp-2);
@@ -5201,256 +5136,6 @@ button.secondary.about-update-btn:disabled {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg, 12px);
   box-shadow: var(--shadow-lg, 0 8px 32px rgba(0, 0, 0, 0.3));
-}
-
-/* ---- Server choice — the auth dialog's first step (#91) ----
-   The server URL used to be a collapsed <details> "Server settings" at the
-   bottom of this card, which is why self-hosting teams' members kept signing
-   up on the managed instance: it was the only option with any visual weight.
-   The two options here deliberately share one class so neither can read as
-   the default. */
-.server-choice {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-3);
-}
-.server-choice-lede {
-  margin: 0 0 var(--sp-1);
-  color: var(--text-secondary);
-  font-size: var(--fs-sm);
-  line-height: var(--lh-body);
-}
-/* One card = an icon tile, a title + hint, and a trailing chevron. `.server-option`
-   is the card shell (a <button> for managed, a <div> for self-hosted so the URL
-   form can live inside it); `.server-option-head` is the clickable row. */
-.server-option {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  padding: 0;
-  text-align: left;
-  background: var(--bg-subtle);
-  color: var(--text-primary);
-  border: 1px solid transparent;
-  border-radius: var(--radius-lg);
-  overflow: hidden;
-  transition:
-    background var(--t-fast) var(--ease),
-    border-color var(--t-fast) var(--ease),
-    box-shadow var(--t-fast) var(--ease);
-}
-.server-option:hover {
-  background: var(--bg-hover);
-  border-color: var(--border);
-}
-.server-option:focus-visible,
-.server-option-head:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
-}
-.server-option.active {
-  background: var(--accent-soft);
-  border-color: var(--accent);
-}
-.server-option-head {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-3);
-  width: 100%;
-  padding: var(--sp-4);
-  background: none;
-  border: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  border-radius: var(--radius-lg);
-}
-.server-option-icon {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  border-radius: var(--radius-md);
-  background: var(--bg-surface);
-  color: var(--text-secondary);
-  box-shadow: var(--shadow-sm);
-  transition:
-    background var(--t-fast) var(--ease),
-    color var(--t-fast) var(--ease);
-}
-.server-option:hover .server-option-icon,
-.server-option.active .server-option-icon {
-  color: var(--accent);
-}
-.server-option-text {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.server-option-title {
-  font-size: var(--fs-md);
-  font-weight: 600;
-  line-height: var(--lh-tight);
-}
-.server-option-hint {
-  color: var(--text-secondary);
-  font-size: var(--fs-sm);
-  line-height: var(--lh-tight);
-}
-.server-option-chevron {
-  flex: none;
-  display: grid;
-  place-items: center;
-  color: var(--text-tertiary);
-  transition:
-    transform var(--t-fast) var(--ease),
-    color var(--t-fast) var(--ease);
-}
-.server-option:hover .server-option-chevron {
-  color: var(--text-secondary);
-}
-.server-option.active .server-option-chevron {
-  transform: rotate(90deg);
-  color: var(--accent);
-}
-/* The self-hosted card's URL form, revealed inside the card so the input can
-   only read as belonging to that option. */
-.server-option-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-  padding: 0 var(--sp-4) var(--sp-4);
-  animation: fade-in var(--t-med) var(--ease) both;
-}
-.server-option-body input {
-  background: var(--bg-surface);
-  border-color: var(--border);
-  padding: var(--sp-2) var(--sp-3);
-}
-.server-option-body input:hover {
-  border-color: var(--border-strong);
-}
-.server-option-body input:focus {
-  border-color: var(--accent);
-}
-.server-option-body .auth-error {
-  margin: 0;
-}
-.server-connect-row {
-  margin-top: var(--sp-1);
-}
-.server-connect-row .primary {
-  flex: none;
-}
-/* The address an invite link is offering. Wraps rather than truncating: the
-   whole point of this card is that the user can read the URL before saying
-   yes to it. */
-.server-link-url {
-  display: block;
-  overflow-wrap: anywhere;
-  padding: var(--sp-2) var(--sp-3);
-  background: var(--bg-subtle);
-  border-radius: var(--radius-md);
-  color: var(--text-primary);
-  font-size: var(--fs-sm);
-}
-/* Caption under the sign-in form naming the server it is about to post to. */
-.auth-server-note {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--sp-2);
-  flex-wrap: wrap;
-  margin: var(--sp-3) 0 0;
-  color: var(--text-secondary);
-  font-size: var(--fs-sm);
-  line-height: var(--lh-body);
-}
-.auth-server-note strong {
-  color: var(--text-primary);
-  font-weight: 600;
-}
-
-/* Why the sign-in card is on screen when a team invitation raised it. */
-.auth-invite-lede {
-  margin: 0 0 var(--sp-3);
-  padding: var(--sp-3);
-  background: var(--accent-soft);
-  border-radius: var(--radius-md);
-  color: var(--text-secondary);
-  font-size: var(--fs-sm);
-  line-height: var(--lh-body);
-}
-.auth-invite-lede strong {
-  color: var(--text-primary);
-  font-weight: 600;
-}
-
-/* The row under the password field: "Remember password" on the left,
-   "Forgot password?" right-aligned, so the link still reads as belonging to the
-   field above it rather than as a second submit action. The row keeps its right
-   edge when the switch is the only thing in it. */
-.auth-form-options {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-2);
-  margin: calc(-1 * var(--sp-1)) 0 0;
-  font-size: var(--fs-sm);
-}
-.auth-remember {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  color: var(--text-secondary);
-  cursor: pointer;
-  user-select: none;
-}
-/* The settings-sized 40×24 switch is a control among controls there; next to
-   one line of 14px text under a field it read as a big grey pill, and its left
-   edge sat flush with the field's border while the field's text was inset. A
-   compact 32×18 track, indented to the field's text. */
-.auth-form-options {
-  padding: 0 var(--sp-2);
-}
-.auth-remember .switch {
-  width: 32px;
-  height: 18px;
-}
-.auth-remember .switch-knob {
-  top: 2px;
-  left: 2px;
-  width: 14px;
-  height: 14px;
-}
-.auth-remember .switch.on .switch-knob {
-  transform: translateX(14px);
-}
-.auth-reset-lede {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: var(--fs-sm);
-  line-height: var(--lh-body);
-}
-/* The reset form's terminal state: no form left, just what happens next. */
-.auth-reset-done {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--sp-2);
-  color: var(--text-secondary);
-  font-size: var(--fs-sm);
-  line-height: var(--lh-body);
-}
-.auth-reset-done p {
-  margin: 0;
-}
-.auth-reset-done strong {
-  color: var(--text-primary);
-  font-weight: 600;
 }
 
 /* Members + shares lists */
@@ -7971,6 +7656,50 @@ button.is-done:disabled {
   color: var(--text-primary);
   font-weight: 600;
 }
+/* The card's sentences never overflow; the updater's raw text (long paths)
+   waits behind "Show details" and wraps anywhere. */
+.update-gate-card p {
+  overflow-wrap: anywhere;
+}
+.update-gate-details {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  min-width: 0;
+}
+.update-gate-details-toggle {
+  border: 0;
+  background: none;
+  padding: 2px 6px;
+  font-size: var(--fs-sm);
+  color: var(--text-tertiary);
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+.update-gate-details-toggle:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+.update-gate-details-text {
+  box-sizing: border-box;
+  width: 100%;
+  max-height: 120px;
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  overflow: auto;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  background: var(--bg-hover);
+  border-radius: var(--radius-sm);
+  user-select: text;
+}
 /* Download · Install · Restart, ticking over as they finish. */
 .update-gate-steps {
   display: flex;
@@ -8957,6 +8686,39 @@ button.secondary:active:not(:disabled),
   width: 32px;
   height: 32px;
   border-radius: var(--radius-sm);
+}
+/* A recent upload's ✕: shown on hover or keyboard focus, takes it off this
+   computer's list only. */
+.vault-icon-recent-item {
+  position: relative;
+  display: inline-flex;
+}
+.vault-icon-recent-remove {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-sm);
+  color: var(--text-secondary);
+  font-size: 8px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.vault-icon-recent-item:hover .vault-icon-recent-remove,
+.vault-icon-recent-remove:focus-visible {
+  opacity: 1;
+}
+.vault-icon-recent-remove:hover {
+  color: var(--text-primary);
 }
 .vault-icon-colors {
   display: flex;

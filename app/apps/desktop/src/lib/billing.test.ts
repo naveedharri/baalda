@@ -22,6 +22,9 @@ import {
   TEAM_BENEFITS,
   FREE_PLAN_LACKS,
   FREE_PLAN_INCLUDES,
+  freePlanIncludes,
+  formatStorageMb,
+  perSeatPerMonth,
   LIMIT_CODES,
   seatLimitFromError,
   seatBounds,
@@ -47,12 +50,15 @@ import {
   invitedVaultAction,
   invitedVaultFallbackToast,
   invitedVaults,
+  billingErrorText,
 } from "./billing";
 
 describe("plan benefits copy", () => {
   it("explains the Free note allowance and Team benefits", () => {
     expect(PRO_BENEFITS).toContain("Standalone file sync");
-    expect(PRO_BENEFITS.join(" ")).not.toMatch(/unlimited notes|AI edits/i);
+    // Free now has note and attachment limits, so Team names the unlimited ones.
+    expect(PRO_BENEFITS).toContain("Unlimited notes and attachments");
+    expect(PRO_BENEFITS.join(" ")).not.toMatch(/AI edits/i);
     expect(FREE_PLAN_EXPLANATION).toMatch(/note sync, embedded attachments/i);
     expect(FREE_PLAN_EXPLANATION).toMatch(/embedded attachments/i);
     expect(FREE_PLAN_EXPLANATION).toMatch(/standalone file sync/i);
@@ -280,6 +286,7 @@ describe("Team plan copy", () => {
       "Unlimited people, one seat each",
       "Unlimited agent accounts",
       "Unlimited synced vaults",
+      "Unlimited notes and attachments",
       "Standalone file sync",
       "Priority support",
     ]);
@@ -287,10 +294,11 @@ describe("Team plan copy", () => {
       "2 people",
       "1 agent account",
       "1 synced vault",
-      "Unlimited notes and attachments",
       "MCP for your AI tools",
       "Real-time collaboration",
     ]);
+    // Free has note and attachment limits: nothing may call them unlimited.
+    expect(FREE_PLAN_INCLUDES.join(" ")).not.toMatch(/unlimited/i);
     expect(FREE_PLAN_EXPLANATION).toMatch(/2 people/);
     expect(seatsFullCopy(5)).toBe("All 5 seats are in use.");
     expect(seatsFullCopy(null)).toBe("All seats are in use.");
@@ -669,13 +677,23 @@ describe("team-model vault limit copy", () => {
   it("names the account's synced-vault allowance and the Team upgrade", async () => {
     const { teamVaultLimitCopy, vaultLimitReason, PEOPLE_LIMIT_REASON } = await import("./billing");
     expect(teamVaultLimitCopy(1)).toBe(
-      "Free includes 1 synced vault on your account. Upgrade to Team for unlimited synced vaults.",
+      "Free includes 1 synced vault on your account. Upgrade to Team to sync more vaults.",
     );
     // A grandfathered account's server limit is above the default.
     expect(teamVaultLimitCopy(3)).toBe(
-      "Free includes 3 synced vaults on your account. Upgrade to Team for unlimited synced vaults.",
+      "Free includes 3 synced vaults on your account. Upgrade to Team to sync more vaults.",
     );
-    expect(vaultLimitReason(1)).toBe("Free includes 1 synced vault. Team has no limit.");
+    expect(vaultLimitReason(1)).toBe("Free includes 1 synced vault. To sync another vault, upgrade to Team.");
+    // Plus is named when it is offered and syncs more than Free.
+    expect(vaultLimitReason(1, { syncedVaults: null })).toBe("Free includes 1 synced vault. To sync another vault, upgrade to Plus or Team.");
+    expect(vaultLimitReason(1, { syncedVaults: 5 })).toContain("Plus or Team");
+    expect(vaultLimitReason(1, { syncedVaults: 1 })).toContain("upgrade to Team.");
+    expect(vaultLimitReason(1, null)).toContain("upgrade to Team.");
+    // The nudge that opens the window says the same as the window's line.
+    expect(teamVaultLimitCopy(1, { syncedVaults: null })).toBe(
+      "Free includes 1 synced vault on your account. Upgrade to Plus or Team to sync more vaults.",
+    );
+    expect(teamVaultLimitCopy(1, { syncedVaults: 1 })).toContain("Upgrade to Team to");
     expect(PEOPLE_LIMIT_REASON).toBe("Free includes 2 people. Team has no limit.");
   });
 });
@@ -962,5 +980,76 @@ describe("invited-seat vaults", () => {
 
   it("tells the user to open the vault when it is not on this device", () => {
     expect(invitedVaultFallbackToast("Design")).toBe("Open Design to manage its invitations.");
+  });
+});
+
+describe("Free plan limits on the Upgrade window", () => {
+  it("lists the note and attachment limits the server reports", () => {
+    expect(freePlanIncludes({ free: { people: 2, syncedVaults: 1, notesPerVault: 240, storageMbPerVault: 1024 } })).toEqual([
+      "2 people",
+      "1 agent account",
+      "1 synced vault",
+      "Up to 240 notes per vault",
+      "1 GB of attachments per vault",
+      "MCP for your AI tools",
+      "Real-time collaboration",
+    ]);
+  });
+  it("reads freeLimits when an older server sends only that, and groups thousands", () => {
+    const items = freePlanIncludes({ freeLimits: { vaultsPerUser: 1, membersPerVault: 2, notesPerVault: 100000 } });
+    expect(items).toContain("Up to 100,000 notes per vault");
+    expect(items.some((i) => /attachments per vault/.test(i))).toBe(false);
+  });
+  it("leaves out a limit the server does not report", () => {
+    expect(freePlanIncludes(null)).toEqual(FREE_PLAN_INCLUDES.slice());
+  });
+  it("formats sizes given in MB", () => {
+    expect(formatStorageMb(1024)).toBe("1 GB");
+    expect(formatStorageMb(1536)).toBe("1.5 GB");
+    expect(formatStorageMb(10240)).toBe("10 GB");
+    expect(formatStorageMb(500)).toBe("500 MB");
+  });
+  it("shows a yearly price per seat per month", () => {
+    expect(perSeatPerMonth({ interval: "year", amount: 11000 })).toBe(917);
+    expect(perSeatPerMonth({ interval: "month", amount: 1000 })).toBe(1000);
+  });
+});
+
+describe("billingErrorText", () => {
+  const apiErr = (status: number, body?: unknown) => Object.assign(new Error("raw"), { status, body });
+  const raw = 'API error occurred: Status 401 Body: {"error": "invalid_token", "error_description": "expired"}';
+  it("never shows the raw provider answer", () => {
+    for (const e of [apiErr(502, { error: raw }), apiErr(500, raw), new Error(raw), apiErr(401, { error: raw }), apiErr(0), new TypeError("Failed to fetch"), "x", null]) {
+      const t = billingErrorText(e);
+      expect(t).not.toMatch(/API error|invalid_token|Status|Body|\{|HTTP/);
+      expect(t.length).toBeLessThan(120);
+      expect(t).toMatch(/\.$/);
+    }
+  });
+  it("names the cause the person can act on", () => {
+    expect(billingErrorText(apiErr(401))).toMatch(/signed out/);
+    expect(billingErrorText(apiErr(409, { error: "already_subscribed" }))).toMatch(/already have a paid plan/);
+    expect(billingErrorText(apiErr(429))).toMatch(/Wait a minute/);
+    expect(billingErrorText(new TypeError("Failed to fetch"))).toMatch(/internet connection/);
+    expect(billingErrorText(apiErr(502, { code: "provider_unavailable" }))).toMatch(/Nothing was charged/);
+    expect(billingErrorText(new Error("x"), "browser")).toMatch(/web browser/);
+  });
+});
+
+describe("upgradeHeadline: the Upgrade window says why it opened", () => {
+  it("opened from Settings: no reason, the usual heading", async () => {
+    const { upgradeHeadline } = await import("./billing");
+    expect(upgradeHeadline(undefined)).toEqual({ heading: null, line: null });
+    expect(upgradeHeadline("  ")).toEqual({ heading: null, line: null });
+  });
+  it("opened by a limit: the first sentence says why, the rest goes under it", async () => {
+    const { upgradeHeadline, vaultLimitReason, PEOPLE_LIMIT_REASON } = await import("./billing");
+    expect(upgradeHeadline(vaultLimitReason(1, { syncedVaults: null }))).toEqual({
+      heading: "Free includes 1 synced vault",
+      line: "To sync another vault, upgrade to Plus or Team.",
+    });
+    expect(upgradeHeadline(PEOPLE_LIMIT_REASON)).toEqual({ heading: "Free includes 2 people", line: "Team has no limit." });
+    expect(upgradeHeadline("Free includes 1,000 notes per vault. Team has no limit.").heading).toBe("Free includes 1,000 notes per vault");
+    expect(upgradeHeadline("Team has no note limit.")).toEqual({ heading: "Team has no note limit", line: null });
   });
 });

@@ -11,6 +11,7 @@ import { resolveOAuthMcpAuth } from "../../mcp/oauth.js";
 import {
   bumpMcpTokenUsage,
   createMcpToken,
+  listMcpConnectors,
   listMcpTokens,
   revokeMcpToken,
   verifyMcpToken,
@@ -314,10 +315,12 @@ export function createMcpRoutes(deps: McpDeps): Hono {
     if (!(await orgRole(org, session.userId))) {
       return c.json({ error: "Not a member of this vault" }, 403);
     }
-    const tokens = await listMcpTokens({ userId: session.userId, organizationId: org });
+    const auth = { userId: session.userId, organizationId: org };
+    const [tokens, connectors] = await Promise.all([listMcpTokens(auth), listMcpConnectors(auth)]);
     // `tools` is the catalog every connection can reach — the desktop shows it
-    // as "tools it has access to" per connection.
-    return c.json({ tokens, tools: TOOL_CATALOG });
+    // as "tools it has access to" per connection. `connectors`: AI apps that
+    // signed in themselves (no token), so the app can see an AI is connected.
+    return c.json({ tokens, connectors, tools: TOOL_CATALOG });
   });
 
   app.post("/mcp/tokens", async (c) => {

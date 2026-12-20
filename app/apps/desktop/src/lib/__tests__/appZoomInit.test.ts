@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const setWebviewZoom = vi.hoisted(() => vi.fn(async () => {}));
 const toast = vi.hoisted(() => vi.fn(() => 1));
 const webviewWidthPx = vi.hoisted(() => vi.fn(async () => 0));
-vi.mock("../ipc", () => ({ setWebviewZoom, webviewWidthPx }));
+const windowScaleFactor = vi.hoisted(() => vi.fn(async () => 1));
+vi.mock("../ipc", () => ({ setWebviewZoom, webviewWidthPx, windowScaleFactor }));
 vi.mock("../toast", () => ({ toast, dismissToast: vi.fn() }));
 
 const key = (k: string, init: KeyboardEventInit = {}) =>
@@ -120,22 +121,23 @@ describe("zoom helpers", () => {
     expect(toLogicalBounds({ x: 10, y: 20, width: 300, height: 200 }, 1)).toEqual({ x: 10, y: 20, width: 300, height: 200 });
   });
 
-  it("a file drop's physical position becomes page px with the zoom included", async () => {
+  it("a file drop's position (points on a Mac) becomes page px with the zoom included", async () => {
     vi.resetModules();
     const { measurePhysicalPerCss, physicalToCss } = await import("../appZoom");
-    // Not measured yet: devicePixelRatio, as before.
+    // Not measured yet on a Mac: the app zoom (100%), never devicePixelRatio,
+    // since a Mac reports points, not physical px.
     vi.stubGlobal("devicePixelRatio", 2);
-    expect(physicalToCss(300)).toBe(150);
-    // A Retina Mac at 150%: devicePixelRatio stays 2, but the page is 1/3 of the
-    // webview's physical width (1200 css px in a 3600 px webview).
+    expect(physicalToCss(300)).toBe(300);
+    // A Retina Mac at 150%: 1200 page px in a 3600 physical px (1800 point) webview.
     vi.stubGlobal("innerWidth", 1200);
     webviewWidthPx.mockResolvedValueOnce(3600);
+    windowScaleFactor.mockResolvedValueOnce(2);
     await measurePhysicalPerCss();
-    expect(physicalToCss(300)).toBe(100);
+    expect(physicalToCss(300)).toBe(200);
     // Outside Tauri the measure fails and the fallback holds.
     webviewWidthPx.mockRejectedValueOnce(new Error("no tauri"));
     await measurePhysicalPerCss();
-    expect(physicalToCss(300)).toBe(150);
+    expect(physicalToCss(300)).toBe(300);
     vi.unstubAllGlobals();
   });
 

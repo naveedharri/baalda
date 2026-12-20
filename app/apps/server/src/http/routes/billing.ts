@@ -9,6 +9,17 @@ import {
   teamPricePerSeatCents,
   teamProductId,
   abuseMaxNotes,
+  isPlusProduct,
+  plusEnabled,
+  plusPriceCents,
+  plusPeople,
+  plusSyncedVaults,
+  plusAgents,
+  plusStorageBytes,
+  plusNotes,
+  freePeople,
+  freeSyncedVaults,
+  freeAgents,
 } from "../../config.js";
 import {
   ensureAccountForOrg,
@@ -52,6 +63,7 @@ import {
 } from "../../billing/store.js";
 import { successPageHtml } from "./billing-success.js";
 import { recheckAccount } from "../../billing/lapse.js";
+import { checkAccountTotals, TransferError } from "../../members/vault-transfer.js";
 
 /** What the success page learns from confirming a checkout. */
 interface ConfirmedCheckout {
@@ -94,6 +106,21 @@ function clientSchemeFrom(body: { client?: unknown }): string | null {
 function checkoutSuccessUrl(scheme: string | null): string {
   const base = `${config.betterAuthUrl}/api/billing/success?checkout_id={CHECKOUT_ID}`;
   return scheme ? `${base}&app=${encodeURIComponent(scheme)}` : base;
+}
+
+/**
+ * The payment provider failed. Its own error (a status, a body, sometimes an
+ * internal token message) goes to the server log only; the person gets one
+ * plain sentence. `error` stays a sentence for older desktops, which show it
+ * as is; `code` is what newer ones branch on.
+ */
+const PROVIDER_FAILED_TEXT = "Payments are not answering right now. Nothing was charged. Please try again in a few minutes.";
+function providerFailureText(what: string, err: unknown): string {
+  console.warn(`billing: provider ${what}:`, (err as Error)?.message ?? err);
+  return PROVIDER_FAILED_TEXT;
+}
+function providerFailed(c: Context, what: string, err: unknown): Response {
+  return c.json({ error: providerFailureText(what, err), code: "provider_unavailable" }, 502);
 }
 
 /** Is this provider product one of the configured Team seat products? */
@@ -178,10 +205,11 @@ function renewalAmount(row: SubscriptionRow, renewalSeats: number | null = null)
   // seats: 5 seats at $50 with $20 off dropping to 3 renews at $30 − $20 = $10,
   // not $30 × 3/5 = $18. A percentage (or no discount) scales proportionally.
   const list = row.list_amount === null ? null : Number(row.list_amount);
-  const interval = row.interval === "month" || row.interval === "year" ? row.interval : null;
-  if (discounted && row.discount_basis_points === null && list !== null && interval) {
+  // The list price per seat is the subscription's OWN (list / seats), never the
+  // configured price: a customer who joined at an older price renews at theirs.
+  if (discounted && row.discount_basis_points === null && list !== null) {
     const fixedOff = Math.max(0, list - amount);
-    return Math.max(0, teamPricePerSeatCents(interval) * renewalSeats - fixedOff);
+    return Math.max(0, Math.round((list * renewalSeats) / seats) - fixedOff);
   }
   return Math.round((amount * renewalSeats) / seats);
 }
@@ -226,7 +254,8 @@ export function stateFromSnapshot(
     organizationId: orgId,
     providerCustomerId: snap.providerCustomerId || null,
     providerSubscriptionId: snap.providerSubscriptionId || null,
-    plan: "pro",
+    // Plus is told apart by its product; every other subscription is Team or legacy.
+    plan: isPlusProduct(snap.productId) ? "plus" : "pro",
     status: snap.status,
     currentPeriodEnd: snap.currentPeriodEnd,
     cancelAtPeriodEnd: snap.cancelAtPeriodEnd,
@@ -337,7 +366,17 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       return c.json({
         enabled: true,
         model: "team",
-        free: { people: 2, syncedVaults: 1 },
+        // Free's note and attachment limits come from the server's settings
+        // (ABUSE_MAX_NOTES, ABUSE_MAX_STORAGE_MB), so the app shows the real ones.
+        free: {
+          people: freePeople(),
+          syncedVaults: freeSyncedVaults(),
+          agents: freeAgents(),
+          notesPerVault: abuseMaxNotes(),
+          storageMbPerVault: config.abuseMaxStorageMb,
+          // How long "Not now" hides the full-vault card (a new held-back note brings it back sooner).
+          reminderHours: config.upgradeReminderHours,
+        },
         team: {
           minSeats: teamMinSeats(),
           currency: "usd",
@@ -346,9 +385,28 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
             { interval: "year", perSeat: teamPricePerSeatCents("year") },
           ],
         },
+        // Plus (2026-12-18): one price for the account; only when its products
+        // are set up, so a server without them still offers Free and Team only.
+        ...(plusEnabled()
+          ? {
+              plus: {
+                currency: "usd",
+                prices: [
+                  { interval: "month", amount: plusPriceCents("month") },
+                  { interval: "year", amount: plusPriceCents("year") },
+                ],
+                // Every Plus limit counts across the whole account; null = no limit.
+                people: plusPeople(),
+                syncedVaults: plusSyncedVaults(),
+                storageMb: plusStorageBytes() / (1024 * 1024),
+                notes: plusNotes(),
+                agents: plusAgents(),
+              },
+            }
+          : {}),
         // One monthly entry so an old desktop still renders an upgrade card.
         plans: [{ id: "team-monthly", label: "Team", amount: perMonth, currency: "usd", interval: "month" }],
-        freeLimits: { vaultsPerUser: 1, membersPerVault: 2, notesPerVault: abuseMaxNotes() },
+        freeLimits: { vaultsPerUser: freeSyncedVaults(), membersPerVault: freePeople(), notesPerVault: abuseMaxNotes(), storageMbPerVault: config.abuseMaxStorageMb },
       });
     }
     return c.json({
@@ -402,6 +460,26 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
     return result;
   };
 
+  // The success page's "What <plan> gives you" list, from this server's own
+  // limits (never hard-coded numbers: Plus's are settings).
+  const successBenefits = (plan: "plus" | "team" | "vault"): string[] => {
+    const files = "Your files sync too, not just notes";
+    if (plan === "vault") return ["Unlimited team members", files];
+    if (plan === "team") {
+      return ["Unlimited people, one seat each", "Unlimited synced vaults", "Unlimited notes and attachments", files];
+    }
+    const people = plusPeople();
+    const notes = plusNotes();
+    const mb = plusStorageBytes() / (1024 * 1024);
+    const storage = mb >= 1024 ? `${+(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
+    return [
+      files,
+      notes === null ? "Unlimited notes" : `Up to ${notes.toLocaleString("en-US")} notes`,
+      `${storage} for attachments`,
+      `Up to ${people} ${people === 1 ? "person" : "people"}`,
+    ];
+  };
+
   billing.get("/billing/success", async (c) => {
     if (!billingEnabled()) return c.json({ error: "Not found" }, 404);
     const checkoutId = c.req.query("checkout_id") ?? "";
@@ -410,6 +488,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
     // subscription is on a Team seat product (a team checkout on a server
     // still flagged "vault"); seats only ever come from the provider.
     let team = billingModel() === "team";
+    let plus = false;
     let seats: number | null = null;
     if (CHECKOUT_ID_RE.test(checkoutId)) {
       // Best-effort and never fatal: the page is the customer's receipt and
@@ -422,6 +501,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
         orgId = confirmed.orgId;
         seats = confirmed.seats;
         if (confirmed.productId && isTeamProduct(confirmed.productId)) team = true;
+        if (isPlusProduct(confirmed.productId)) plus = true;
       } catch (err) {
         console.warn(
           `billing success: could not confirm checkout ${checkoutId}:`,
@@ -439,7 +519,11 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
         ? null
         : `${scheme}://billing/upgraded` + (orgId ? `?org=${encodeURIComponent(orgId)}` : "");
     return c.html(
-      successPageHtml({ deepLink, plan: team ? { kind: "team", seats } : { kind: "vault" } }),
+      successPageHtml({
+        deepLink,
+        plan: plus ? { kind: "plus" } : team ? { kind: "team", seats } : { kind: "vault" },
+        benefits: successBenefits(plus ? "plus" : team ? "team" : "vault"),
+      }),
     );
   });
 
@@ -788,7 +872,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       const row = subsByOrg.get(m.org_id);
       const acct = accountPlans.get(m.org_id);
       // Team mode: an old desktop's "Pro" pill means "this vault's account pays".
-      const active = team ? acct?.plan === "team" : !!row && isActiveStatus(row.status);
+      const active = team ? acct?.plan === "team" || acct?.plan === "plus" : !!row && isActiveStatus(row.status);
       const role = (m.role === "owner" || m.role === "admin" ? m.role : "member") as
         | "owner"
         | "admin"
@@ -818,7 +902,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
         // live to move.
         canTransfer: !team && role === "owner" && active,
         ...(team
-          ? { accountPlan: (acct?.plan ?? "free") as "team" | "free", accountId: acct?.accountId ?? null }
+          ? { accountPlan: (acct?.plan ?? "free") as "team" | "plus" | "free", accountId: acct?.accountId ?? null }
           : {}),
       };
     });
@@ -937,7 +1021,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       });
       return c.json({ url });
     } catch (err) {
-      return c.json({ error: (err as Error).message || "checkout failed" }, 502);
+      return providerFailed(c, "checkout failed", err);
     }
   });
 
@@ -972,7 +1056,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       });
       return c.json({ url });
     } catch (err) {
-      return c.json({ error: (err as Error).message || "portal failed" }, 502);
+      return providerFailed(c, "portal failed", err);
     }
   });
 
@@ -1009,7 +1093,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       return c.json(
         {
           error: "subscription_cancel_failed",
-          message: (err as Error).message || "provider cancel failed",
+          message: providerFailureText("provider cancel failed", err),
         },
         502,
       );
@@ -1087,7 +1171,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
         return c.json(
           {
             error: "subscription_resume_failed",
-            message: (err as Error).message || "provider resume failed",
+            message: providerFailureText("provider resume failed", err),
           },
           502,
         );
@@ -1200,7 +1284,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       const { url } = await deps.provider.getPortalUrl({ customerId });
       return c.json({ url });
     } catch (err) {
-      return c.json({ error: (err as Error).message || "portal failed" }, 502);
+      return providerFailed(c, "portal failed", err);
     }
   }
 
@@ -1219,7 +1303,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       snap = await deps.provider.cancelSubscription(row.provider_subscription_id, mode);
     } catch (err) {
       return c.json(
-        { error: "subscription_cancel_failed", message: (err as Error).message || "provider cancel failed" },
+        { error: "subscription_cancel_failed", message: providerFailureText("provider cancel failed", err) },
         502,
       );
     }
@@ -1283,7 +1367,10 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       return c.json(SUBSCRIPTION_CANCELING_BODY, 409);
     }
     if (legacySub(row)) return c.json(LEGACY_PLAN_BODY, 409);
-    if (row && isActiveStatus(row.status) && row.provider_subscription_id) {
+    // On Plus: what Team would cost at this many seats (the switch charges
+    // only the difference for the time left, which Polar works out).
+    const onPlus = !!row && isActiveStatus(row.status) && row.plan === "plus";
+    if (row && isActiveStatus(row.status) && row.provider_subscription_id && !onPlus) {
       try {
         const preview = await deps.provider.previewSeatChange(row.provider_subscription_id, seats, {
           discountId: row.discount_id,
@@ -1294,11 +1381,13 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
         });
         return c.json({ ...preview, floor });
       } catch (err) {
-        return c.json({ error: (err as Error).message || "preview failed" }, 502);
+        return providerFailed(c, "preview failed", err);
       }
     }
-    // No subscription yet: price a fresh checkout from the configured list price.
-    const interval: BillingInterval = c.req.query("interval") === "year" ? "year" : "month";
+    // No subscription yet (or Plus): price Team from the configured list price.
+    const interval: BillingInterval = onPlus
+      ? normalizeIntervalForApi(row!.interval) === "year" ? "year" : "month"
+      : c.req.query("interval") === "year" ? "year" : "month";
     const perSeat = teamPricePerSeatCents(interval);
     return c.json({
       currentSeats: null,
@@ -1327,6 +1416,8 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
     // Scheduled to cancel: Polar refuses a seat change until it is resumed.
     if (row.cancel_at_period_end) return c.json(SUBSCRIPTION_CANCELING_BODY, 409);
     if (legacySub(row)) return c.json(LEGACY_PLAN_BODY, 409);
+    // Plus has no seats: more people means moving to Team.
+    if (row.plan === "plus") return c.json(ON_PLUS_BODY, 409);
     const plan = await resolveAccountPlan(pool, { accountId: ctx.accountId });
     const floor = Math.max(teamMinSeats(), plan.seatsUsed);
     if (seats < floor) return c.json({ error: "below_floor", code: "below_floor", floor }, 400);
@@ -1344,7 +1435,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       // A cancel that raced this request (or one our row has not heard of yet).
       if (err instanceof SubscriptionCancelingError) return c.json(SUBSCRIPTION_CANCELING_BODY, 409);
       return c.json(
-        { error: "seat_update_failed", message: (err as Error).message || "provider seat update failed" },
+        { error: "seat_update_failed", message: providerFailureText("provider seat update failed", err) },
         502,
       );
     }
@@ -1370,10 +1461,20 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       seats?: unknown;
       interval?: unknown;
       client?: unknown;
+      plan?: unknown;
     };
     const interval: BillingInterval = body.interval === "year" ? "year" : "month";
     const clientScheme = clientSchemeFrom(body);
     const plan = await resolveAccountPlan(pool, { accountId: ctx.accountId });
+    const product = body.plan === "plus" ? "plus" : "team";
+    if (product === "plus") {
+      if (!plusEnabled()) return c.json({ error: "plus_unavailable", code: "plus_unavailable" }, 400);
+      // Plus is for up to PLUS_PEOPLE people: an account already past what it
+      // includes is told to take Team, before anything is charged.
+      const usage = await accountUsage(pool, ctx.accountId);
+      const tooBig = plusTooSmallFor(plan, { notes: usage.totals.notes, storageBytes: usage.totals.storageBytes });
+      if (tooBig) return c.json(tooBig, 409);
+    }
     const floor = Math.max(teamMinSeats(), plan.seatsUsed);
     const asked = Number(body.seats);
     const seats = Number.isInteger(asked) ? Math.max(floor, asked) : floor;
@@ -1387,17 +1488,90 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
         ...(orgId ? { orgId } : {}),
         userId: ctx.session.userId,
         email: ctx.session.email,
+        product,
         seats,
         minSeats: teamMinSeats(),
         interval,
         successUrl,
         ...(clientScheme ? { clientScheme } : {}),
       });
-      return c.json({ url, seats, ...(id ? { checkoutId: id } : {}) });
+      return c.json({ url, ...(product === "plus" ? { plan: "plus" } : { seats }), ...(id ? { checkoutId: id } : {}) });
     } catch (err) {
-      return c.json({ error: (err as Error).message || "checkout failed" }, 502);
+      return providerFailed(c, "checkout failed", err);
     }
   });
+
+  // Plus → Team (decided 2026-12-18): the SAME subscription moves to the Team
+  // product at once and Polar charges only the difference for the time left;
+  // never a second checkout (two subscriptions would charge twice). Polar's
+  // update takes the product and the seats in two calls (its body is one or the
+  // other), both billed now, as the legacy move did.
+  const switching = new Set<string>();
+  billing.post("/billing/account/switch-to-team", async (c) => {
+    const ctx = await sessionAccount(c);
+    if (ctx instanceof Response) return ctx;
+    // One move at a time per account, claimed before the row is read: a second
+    // click landing as the first one ends must read the row it left (Team).
+    if (switching.has(ctx.accountId)) return c.json({ error: "switch_in_progress", code: "switch_in_progress" }, 409);
+    switching.add(ctx.accountId);
+    try {
+      return await switchToTeam(c, ctx);
+    } finally {
+      switching.delete(ctx.accountId);
+    }
+  });
+
+  async function switchToTeam(c: Context, ctx: Exclude<Awaited<ReturnType<typeof sessionAccount>>, Response>): Promise<Response> {
+    const row = await accountSubscription(ctx.accountId);
+    if (!row || !isActiveStatus(row.status) || !row.provider_subscription_id) {
+      return c.json({ error: "no_subscription", code: "no_subscription" }, 409);
+    }
+    if (row.plan !== "plus") return c.json({ error: "not_on_plus", code: "not_on_plus" }, 409);
+    // Scheduled to cancel: Polar refuses a change until it is resumed.
+    if (row.cancel_at_period_end) return c.json(SUBSCRIPTION_CANCELING_BODY, 409);
+    const interval: BillingInterval = normalizeIntervalForApi(row.interval) === "year" ? "year" : "month";
+    const productId = teamProductId(interval);
+    if (!productId) return c.json({ error: "team_unavailable", code: "team_unavailable" }, 503);
+    const body = (await c.req.json().catch(() => ({}))) as { seats?: unknown };
+    const plan = await resolveAccountPlan(pool, { accountId: ctx.accountId });
+    const floor = Math.max(teamMinSeats(), plan.seatsUsed + plan.seatsReserved);
+    const asked = Number(body.seats);
+    const seats = Number.isInteger(asked) ? Math.max(floor, asked) : floor;
+    const subId = row.provider_subscription_id;
+    let snap: SubscriptionSnapshot;
+    try {
+      snap = await deps.provider.changeProduct(subId, productId, "invoice");
+    } catch (err) {
+      if (err instanceof SubscriptionCancelingError) return c.json(SUBSCRIPTION_CANCELING_BODY, 409);
+      return c.json({ error: "switch_failed", code: "switch_failed", message: providerFailureText("provider product change failed", err) }, 502);
+    }
+    // The product change can come back before the provider has put seats on
+    // it. Stored with no seats the row would read as an old per-vault plan
+    // (no seat picker, no limit on people), so it records the floor until the
+    // seat update below (or the provider's next event) says otherwise.
+    const switched = snap.seats == null ? { ...snap, seats: floor } : snap;
+    await applySubscriptionState(pool, stateFromSnapshot(row.organization_id, switched, { accountId: ctx.accountId }));
+    if (snap.seats !== seats) {
+      try {
+        snap = await deps.provider.updateSeats(subId, seats, "invoice");
+        await applySubscriptionState(pool, stateFromSnapshot(row.organization_id, snap, { accountId: ctx.accountId }));
+      } catch (err) {
+        // On Team already (and its first charge made); only the seat count is
+        // short. Never the generic "Nothing was charged" text here.
+        console.warn("billing: provider seat update after switch failed:", (err as Error)?.message ?? err);
+        return c.json(
+          {
+            error: "seats_after_switch_failed",
+            code: "seats_after_switch_failed",
+            message: "You're on Team now, but the number of seats wasn't changed. Set it under Plan, or try again in a few minutes.",
+            account: await readAccountBody(ctx.accountId, true),
+          },
+          502,
+        );
+      }
+    }
+    return c.json(await readAccountBody(ctx.accountId, true));
+  }
 
   // The desktop's "Waiting for payment…" screen polls this with the checkout
   // id it got from the checkout route. It reads the checkout back from the
@@ -1416,7 +1590,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
     try {
       checkout = await deps.provider.getCheckout(checkoutId);
     } catch (err) {
-      return c.json({ error: (err as Error).message || "provider unavailable" }, 502);
+      return providerFailed(c, "provider unavailable", err);
     }
     // Only the account the checkout was started for may reconcile it; anyone
     // else learns nothing about whether the id exists.
@@ -1452,7 +1626,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       snap = await deps.provider.resumeSubscription(row.provider_subscription_id);
     } catch (err) {
       return c.json(
-        { error: "subscription_resume_failed", message: (err as Error).message || "provider resume failed" },
+        { error: "subscription_resume_failed", message: providerFailureText("provider resume failed", err) },
         502,
       );
     }
@@ -1494,10 +1668,18 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
           error: "vault_limit_reached",
           code: "vault_limit_reached",
           limit: dest.limits.vaults,
-          message: "That account is on Free and already has its synced vault. Upgrade it to Team first.",
+          message: dest.plan === "plus"
+            ? "That account's Plus plan has all its synced vaults in use. Upgrade it to Team first."
+            : "That account is on Free and already has its synced vault. Upgrade it to Team first.",
         },
         409,
       );
+    }
+    try {
+      await checkAccountTotals(pool, dest, toAccountId, orgId, "move");
+    } catch (err) {
+      if (err instanceof TransferError) return c.json({ error: err.code, code: err.code, message: err.message, ...err.extra }, 409);
+      throw err;
     }
 
     const client = await pool.connect();
@@ -1613,6 +1795,48 @@ const SUBSCRIPTION_CANCELING_BODY = {
 } as const;
 
 /** A seat change on a legacy (pre-Team) subscription: it has no seats to change. */
+/**
+ * Plus fits only an account within what it includes; one already past it is
+ * told to take Team before anything is charged. Pending invitations count as
+ * people, as they do for seats.
+ */
+export function plusTooSmallFor(
+  plan: Pick<AccountPlan, "seatsUsed" | "seatsReserved" | "vaultsAttached" | "agentsUsed">,
+  held: { notes?: number; storageBytes?: number } = {},
+): Record<string, unknown> | null {
+  const people = plan.seatsUsed + plan.seatsReserved;
+  const maxPeople = plusPeople();
+  const maxVaults = plusSyncedVaults();
+  const maxNotes = plusNotes();
+  const maxStorage = plusStorageBytes();
+  const maxAgents = plusAgents();
+  const refuse = (reason: string, limit: number, message: string) => ({ error: "plus_too_small", code: "plus_too_small", reason, limit, message });
+  if (people > maxPeople) {
+    return refuse("people", maxPeople, `Plus is for up to ${maxPeople} people, and you have ${people}, counting invitations. Choose Team instead.`);
+  }
+  if (maxVaults !== null && plan.vaultsAttached > maxVaults) {
+    return refuse("vaults", maxVaults, `Plus includes ${maxVaults} synced vaults, and you have ${plan.vaultsAttached}. Choose Team instead.`);
+  }
+  if (plan.agentsUsed > maxAgents) {
+    return refuse("agents", maxAgents, `Plus includes ${maxAgents} agent accounts, and you have ${plan.agentsUsed}. Choose Team instead.`);
+  }
+  // A vault that kept a larger allowance from before the Free limits may hold
+  // more than Plus includes: Plus must never leave anyone with less room.
+  if (maxNotes !== null && (held.notes ?? 0) > maxNotes) {
+    return refuse("notes", maxNotes, `Plus includes ${maxNotes.toLocaleString("en-US")} notes, and you have ${(held.notes ?? 0).toLocaleString("en-US")}. Choose Team instead.`);
+  }
+  if ((held.storageBytes ?? 0) > maxStorage) {
+    return refuse("storage", maxStorage, `Plus includes ${Math.round(maxStorage / (1024 * 1024 * 1024))} GB of files, and you have more. Choose Team instead.`);
+  }
+  return null;
+}
+
+const ON_PLUS_BODY = {
+  error: "on_plus",
+  code: "on_plus",
+  message: "Plus has no seats. To add more people, move to Team.",
+} as const;
+
 const LEGACY_PLAN_BODY = {
   error: "legacy_plan",
   code: "legacy_plan",
@@ -1621,11 +1845,13 @@ const LEGACY_PLAN_BODY = {
 
 /**
  * A live subscription on a legacy (pre-Team) product. Every Team-product row has
- * `seats` set (polar.ts seatFields), so `seats IS NULL` on an active row is the signal.
+ * `seats` set (polar.ts seatFields), so `seats IS NULL` on an active row is the
+ * signal; Plus has no seats either and is told apart by its stored plan.
  */
 const legacySub = (
-  row: { status: string; provider_subscription_id: string | null; seats: number | null } | null | undefined,
-): boolean => !!row && isActiveStatus(row.status) && !!row.provider_subscription_id && row.seats === null;
+  row: { status: string; provider_subscription_id: string | null; seats: number | null; plan?: string } | null | undefined,
+): boolean =>
+  !!row && isActiveStatus(row.status) && !!row.provider_subscription_id && row.seats === null && row.plan !== "plus";
 
 async function accountSubscription(accountId: string): Promise<SubscriptionRow | null> {
   const { rows } = await pool.query<SubscriptionRow>(
@@ -1690,6 +1916,7 @@ async function legacyCharges(accountId: string) {
       WHERE s.billing_account_id = $1
         AND s.deleted_at IS NULL
         AND s.seats IS NULL
+        AND s.plan <> 'plus'
         AND s.provider_subscription_id IS NOT NULL
         AND s.status IN ('active', 'past_due')
       ORDER BY s.created_at, s.id`,
@@ -1841,6 +2068,10 @@ async function readAccountBody(accountId: string, canManage: boolean) {
       people: plan.limits.people,
       vaults: plan.limits.vaults,
       fileSync: plan.limits.fileSync,
+      // Plus counts attachments across the whole account (null elsewhere).
+      accountStorageBytes: plan.limits.accountStorageBytes,
+      accountNotes: plan.limits.accountNotes,
+      agents: plan.limits.agents,
     },
     lapsed: plan.lapsed,
     canManage,

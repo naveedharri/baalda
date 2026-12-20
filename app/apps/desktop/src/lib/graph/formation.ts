@@ -1,66 +1,54 @@
 import type { Force, Simulation } from "d3-force";
-import type { Graph } from "./buildGraph";
-import { layoutScale, type SimLink, type SimNode } from "./simulation";
+import { clearance, folderOf, layoutScale, type SimLink, type SimNode } from "./simulation";
+
+const GOLDEN = 2.399963;
 
 /**
- * Redesign entrance seed: start every note where its cluster will be, so the
- * live simulation only has to bloom the clusters open rather than untangle a
- * spiral. Hubs go on a wide golden spiral spaced by how much they hold; each
- * other note starts beside its busiest already-placed neighbour; notes with no
- * placed neighbour go on an outer ring.
+ * Entrance seed: start the notes already sorted, so the live simulation only has
+ * to relax the picture. Each top-level folder gets a disc, its subfolders sit in
+ * discs inside it, and a subfolder's notes fill theirs with the busiest in the
+ * middle. Nothing is random, so a reopen forms the same way.
  */
-export function seedByCluster(nodes: SimNode[], graph: Graph): void {
-  const byId = new Map(nodes.map((n) => [n.id, n]));
-  const adj = new Map<string, SimNode[]>();
-  for (const e of graph.edges) {
-    const a = byId.get(e.source);
-    const b = byId.get(e.target);
-    if (!a || !b) continue;
-    (adj.get(a.id) ?? adj.set(a.id, []).get(a.id)!).push(b);
-    (adj.get(b.id) ?? adj.set(b.id, []).get(b.id)!).push(a);
+export function seedByFolder(nodes: SimNode[]): void {
+  const tops = new Map<string, Map<string, SimNode[]>>();
+  for (const n of nodes) {
+    const dir = folderOf(n);
+    const top = dir.split("/")[0];
+    let subs = tops.get(top);
+    if (!subs) tops.set(top, (subs = new Map()));
+    const list = subs.get(dir);
+    if (list) list.push(n);
+    else subs.set(dir, [n]);
   }
-  const order = [...nodes].sort((a, b) => b.linkCount - a.linkCount);
-  const hubs = order.filter((n) => n.hub);
-  const reach = (n: SimNode) => n.radius + 34 + 11 * Math.sqrt(n.linkCount);
-  const step = hubs.length
-    ? (hubs.reduce((sum, h) => sum + reach(h), 0) / hubs.length) * 1.15
-    : 60;
-  const placed = new Set<string>();
-  hubs.forEach((h, k) => {
-    const a = k * 2.399963;
-    const r = Math.sqrt(k + 0.5) * step;
-    h.x = Math.cos(a) * r;
-    h.y = Math.sin(a) * r;
-    placed.add(h.id);
-  });
-  // Deterministic jitter so a reopen forms the same way.
-  const jitter = (i: number) => {
-    const a = i * 2.399963;
-    const d = 14 + ((i * 9301 + 49297) % 233280) / 233280 * 22;
-    return [Math.cos(a) * d, Math.sin(a) * d];
-  };
-  let pending = order.filter((n) => !placed.has(n.id));
-  for (let pass = 0; pass < 4 && pending.length; pass++) {
-    const next: SimNode[] = [];
-    pending.forEach((n, i) => {
-      let anchor: SimNode | null = null;
-      for (const m of adj.get(n.id) ?? []) {
-        if (placed.has(m.id) && (!anchor || m.linkCount > anchor.linkCount)) anchor = m;
-      }
-      if (!anchor) return void next.push(n);
-      const [jx, jy] = jitter(i + pass * 7919);
-      n.x = anchor.x + jx;
-      n.y = anchor.y + jy;
-      n.cluster = anchor.hub ? anchor : anchor.cluster;
-      placed.add(n.id);
+  const reach = (list: SimNode[]) => 1.1 * Math.sqrt(list.reduce((sum, n) => sum + clearance(n) ** 2, 0)) + 10;
+  /** Middles for discs of these radii, biggest first from the centre out. */
+  const spiral = (radii: number[]) => {
+    let filled = 0;
+    return radii.map((rad, k) => {
+      const d = k === 0 ? 0 : Math.sqrt(filled) + rad;
+      filled += rad * rad * 1.3;
+      return { x: Math.cos(k * GOLDEN) * d, y: Math.sin(k * GOLDEN) * d };
     });
-    pending = next;
-  }
-  const outer = (Math.sqrt(hubs.length + 1) + 1) * step;
-  pending.forEach((n, i) => {
-    const a = i * 2.399963;
-    n.x = Math.cos(a) * outer;
-    n.y = Math.sin(a) * outer;
+  };
+  const discs = [...tops.values()].map((subs) => {
+    const parts = [...subs.values()]
+      .map((list) => ({ list, rad: reach(list) }))
+      .sort((a, b) => b.rad - a.rad);
+    return { parts, rad: Math.sqrt(parts.reduce((sum, p) => sum + p.rad * p.rad * 1.3, 0)) + 20 };
+  });
+  discs.sort((a, b) => b.rad - a.rad);
+  const middles = spiral(discs.map((d) => d.rad));
+  discs.forEach(({ parts }, k) => {
+    const inner = spiral(parts.map((p) => p.rad));
+    parts.forEach(({ list, rad }, j) => {
+      list.sort((a, b) => b.linkCount - a.linkCount);
+      list.forEach((n, i) => {
+        const d = rad * Math.sqrt(i / list.length);
+        n.x = middles[k].x + inner[j].x + Math.cos(i * GOLDEN) * d;
+        n.y = middles[k].y + inner[j].y + Math.sin(i * GOLDEN) * d;
+        n.vx = n.vy = 0;
+      });
+    });
   });
 }
 

@@ -85,7 +85,14 @@ describe("account billing routes (team model)", () => {
   it("config advertises the team model; vault mode keeps today's shape", async () => {
     const team = await (await req("GET", "/api/billing/config")).json();
     expect(team.model).toBe("team");
-    expect(team.free).toEqual({ people: 2, syncedVaults: 1 });
+    expect(team.free).toEqual({
+      people: 2,
+      syncedVaults: 1,
+      agents: 1,
+      notesPerVault: config.abuseMaxNotes,
+      storageMbPerVault: config.abuseMaxStorageMb,
+      reminderHours: config.upgradeReminderHours,
+    });
     expect(team.team.minSeats).toBe(3);
     expect(team.team.prices.map((p: { interval: string }) => p.interval)).toEqual(["month", "year"]);
     expect(team.plans).toHaveLength(1);
@@ -96,6 +103,21 @@ describe("account billing routes (team model)", () => {
     expect(old.model).toBe("vault");
     expect(old.plans).toHaveLength(2);
     expect(old.freeLimits.vaultsPerUser).toBe(config.freeMaxVaults);
+  });
+
+  it("config reports the Free note and attachment limits from the server's settings", async () => {
+    const limits = config as unknown as { abuseMaxNotes: number; abuseMaxStorageMb: number };
+    const before = { notes: limits.abuseMaxNotes, mb: limits.abuseMaxStorageMb };
+    try {
+      limits.abuseMaxNotes = 240;
+      limits.abuseMaxStorageMb = 1024;
+      const body = await (await req("GET", "/api/billing/config")).json();
+      expect(body.free).toMatchObject({ notesPerVault: 240, storageMbPerVault: 1024 });
+      expect(body.freeLimits).toMatchObject({ notesPerVault: 240, storageMbPerVault: 1024 });
+    } finally {
+      limits.abuseMaxNotes = before.notes;
+      limits.abuseMaxStorageMb = before.mb;
+    }
   });
 
   it("account read: owner sees people and price, a member only the plan", async () => {
@@ -732,10 +754,14 @@ describe("account billing routes (team model)", () => {
     const org = await vault(a);
     const account = (await ensureAccountForUser(pool, a.userId))!;
     await subscribe(account, org, 5);
-    fakeProvider.failSeats = new Error("polar down");
+    fakeProvider.failSeats = new Error('API error occurred: Status 401 Body: {"error": "invalid_token"}');
     const bad = await req("PATCH", "/api/billing/account/seats", { token: a.token, body: { seats: 6 } });
     expect(bad.status).toBe(502);
-    expect((await bad.json()).error).toBe("seat_update_failed");
+    const badBody = (await bad.json()) as { error: string; message: string };
+    expect(badBody.error).toBe("seat_update_failed");
+    // The provider's own answer stays in the server log; the person gets a plain sentence.
+    expect(badBody.message).toMatch(/Nothing was charged/);
+    expect(JSON.stringify(badBody)).not.toMatch(/invalid_token|Status 401|API error/);
     fakeProvider.failSeats = null;
     const before = fakeProvider.seatUpdates.length;
     const keep = await req("PATCH", "/api/billing/account/seats", { token: a.token, body: { seats: 5 } });

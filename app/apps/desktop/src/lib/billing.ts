@@ -41,6 +41,7 @@ export const TEAM_BENEFITS = [
   "Unlimited people, one seat each",
   "Unlimited agent accounts",
   "Unlimited synced vaults",
+  "Unlimited notes and attachments",
   "Standalone file sync",
   "Priority support",
 ] as const;
@@ -50,10 +51,114 @@ export const FREE_PLAN_INCLUDES = [
   "2 people",
   "1 agent account",
   "1 synced vault",
-  "Unlimited notes and attachments",
   "MCP for your AI tools",
   "Real-time collaboration",
 ] as const;
+
+/** "1 GB", "1.5 GB", "500 MB" for a size the server gives in MB. */
+export function formatStorageMb(mb: number): string {
+  if (mb >= 1024) {
+    const gb = mb / 1024;
+    return `${Number.isInteger(gb) ? gb : gb.toFixed(1)} GB`;
+  }
+  return `${mb} MB`;
+}
+
+/**
+ * The Free card's list, with the note and attachment limits the server reports
+ * (`billingConfig.free`, or `freeLimits` from servers that send only that).
+ * A limit the server does not report is left out rather than guessed.
+ */
+export function freePlanIncludes(
+  cfg: Pick<BillingConfig, "free" | "freeLimits"> | null | undefined,
+): string[] {
+  const notes = cfg?.free?.notesPerVault ?? cfg?.freeLimits?.notesPerVault;
+  const storageMb = cfg?.free?.storageMbPerVault ?? cfg?.freeLimits?.storageMbPerVault;
+  // People, agents and vaults from the server's settings when it sends them.
+  const nPeople = cfg?.free?.people ?? cfg?.freeLimits?.membersPerVault;
+  const nAgents = cfg?.free?.agents;
+  const nVaults = cfg?.free?.syncedVaults ?? cfg?.freeLimits?.vaultsPerUser;
+  const [people, agents, vaults, ...rest] = FREE_PLAN_INCLUDES;
+  return [
+    nPeople != null ? countLabel(nPeople, "person", "people") : people!,
+    nAgents != null ? countLabel(nAgents, "agent account", "agent accounts") : agents!,
+    nVaults != null ? countLabel(nVaults, "synced vault", "synced vaults") : vaults!,
+    ...(notes != null ? [`Up to ${notes.toLocaleString("en-US")} notes per vault`] : []),
+    ...(storageMb != null ? [`${formatStorageMb(storageMb)} of attachments per vault`] : []),
+    ...rest,
+  ];
+}
+
+function countLabel(n: number, one: string, many: string): string {
+  return `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+}
+
+/**
+ * The Plus card's list, from the limits the server reports. Every Plus limit
+ * counts across the whole account; a null limit reads "Unlimited". Empty when
+ * the server offers no Plus plan.
+ */
+export function plusPlanIncludes(cfg: Pick<BillingConfig, "plus"> | null | undefined): string[] {
+  const p = cfg?.plus;
+  if (!p) return [];
+  return [
+    countLabel(p.people, "person", "people"),
+    countLabel(p.agents, "agent account", "agent accounts"),
+    p.syncedVaults == null ? "Unlimited synced vaults" : countLabel(p.syncedVaults, "synced vault", "synced vaults"),
+    p.notes == null ? "Unlimited notes" : `Up to ${p.notes.toLocaleString("en-US")} notes`,
+    `${formatStorageMb(p.storageMb)} of attachments`,
+    "Standalone file sync",
+  ];
+}
+
+/** The Free card's short line: "Up to 2 people · 1 synced vault", from the
+ *  server's settings when it sends them. */
+export function freeControlsLine(cfg: Pick<BillingConfig, "free"> | null | undefined): string {
+  const people = cfg?.free?.people ?? 2;
+  const vaults = cfg?.free?.syncedVaults ?? 1;
+  return `Up to ${countLabel(people, "person", "people")} · ${countLabel(vaults, "synced vault", "synced vaults")}`;
+}
+
+/** What a Plus plan costs per month on the chosen interval (a yearly price
+ *  spread over 12 months), or null when that interval has no price. */
+export function plusPerMonth(
+  plus: Pick<NonNullable<BillingConfig["plus"]>, "prices"> | null | undefined,
+  interval: "month" | "year",
+): number | null {
+  const price = plus?.prices.find((p) => p.interval === interval);
+  if (!price) return null;
+  return interval === "year" ? Math.round(price.amount / 12) : price.amount;
+}
+
+/** The plan line on the Upgrade window's waiting screen and Switch to Team
+ *  tiles: "Plus · $72 a year", "Team · $96 per seat a year"; just the name
+ *  when the price is unknown. */
+export function checkoutPlanLine(input: {
+  plan: "plus" | "team" | "pro";
+  cents: number | null | undefined;
+  currency: string;
+  interval: "month" | "year";
+}): string {
+  const name = input.plan === "plus" ? "Plus" : input.plan === "team" ? "Team" : "Pro";
+  if (input.cents == null) return name;
+  return `${name} · ${planPriceText(input)}`;
+}
+
+/** "$72 a year" (Plus, Pro) or "$96 per seat a year" (Team). */
+export function planPriceText(input: {
+  plan: "plus" | "team" | "pro";
+  cents: number | null | undefined;
+  currency: string;
+  interval: "month" | "year";
+}): string {
+  if (input.cents == null) return "";
+  return `${formatMoney(input.cents, input.currency)} ${input.plan === "team" ? "per seat " : ""}a ${input.interval}`;
+}
+
+/** What one seat costs per month on the chosen interval (a yearly price spread over 12 months). */
+export function perSeatPerMonth(price: { interval: "month" | "year"; amount: number }): number {
+  return price.interval === "year" ? Math.round(price.amount / 12) : price.amount;
+}
 
 /** @deprecated Use {@link TEAM_BENEFITS}. Kept for older imports. */
 export const PRO_BENEFITS = TEAM_BENEFITS;
@@ -93,14 +198,22 @@ export const FREE_PLAN_EXPLANATION =
 
 /** "Free includes N people": N is the account's own Free limit (grandfathered
  *  accounts hold more than the default 2). */
-export const freePeopleIncluded = (n: number): string => `Free includes ${n} ${n === 1 ? "person" : "people"}.`;
-export function freePeopleCopy(n: number | null = null): string {
-  return `${freePeopleIncluded(n ?? 2)} Upgrade to Team to add more.`;
+export type PeoplePlan = "free" | "plus";
+export const freePeopleIncluded = (n: number, plan: PeoplePlan = "free"): string =>
+  `${plan === "plus" ? "Plus" : "Free"} includes ${n} ${n === 1 ? "person" : "people"}.`;
+/** Which plan a people-limit refusal came from, when the server says (newer servers). */
+export function peoplePlanFromError(e: unknown): PeoplePlan | null {
+  if (!(e instanceof ApiError)) return null;
+  const v = e.body && typeof e.body === "object" ? (e.body as { plan?: unknown }).plan : undefined;
+  return v === "plus" || v === "free" ? v : null;
+}
+export function freePeopleCopy(n: number | null = null, plan: PeoplePlan = "free"): string {
+  return `${freePeopleIncluded(n ?? 2, plan)} Upgrade to Team to add more.`;
 }
 export const FREE_PEOPLE_COPY = freePeopleCopy(2);
 /** The Upgrade dialog's reason line when a people limit sent the user there. */
-export function peopleLimitReason(n: number | null = null): string {
-  return `${freePeopleIncluded(n ?? 2)} Team has no limit.`;
+export function peopleLimitReason(n: number | null = null, plan: PeoplePlan = "free"): string {
+  return `${freePeopleIncluded(n ?? 2, plan)} Team has no limit.`;
 }
 export const PEOPLE_LIMIT_REASON = peopleLimitReason(2);
 /** An admin's line: whom to ask to add seats (or upgrade). */
@@ -114,13 +227,36 @@ const syncedVaults = (n: number) => `${n} synced vault${n === 1 ? "" : "s"}`;
  * Team-model nudge for a refused vault (`vault_limit_reached`). `n` is the
  * server's `limit`, which is above the default for a grandfathered account.
  */
-export function teamVaultLimitCopy(n: number): string {
-  return `Free includes ${syncedVaults(n)} on your account. Upgrade to Team for unlimited synced vaults.`;
+export function teamVaultLimitCopy(n: number, plus?: { syncedVaults: number | null } | null): string {
+  return `Free includes ${syncedVaults(n)} on your account. Upgrade to ${vaultUpgradeTarget(n, plus)} to sync more vaults.`;
 }
 
-/** The Upgrade dialog's reason line for a refused vault. */
-export function vaultLimitReason(n: number): string {
-  return `Free includes ${syncedVaults(n)}. Team has no limit.`;
+/** Which plans sync more vaults than Free's n: Plus only when it is offered and
+ *  syncs more (it is the cheaper way to more synced vaults), always Team. */
+export function vaultUpgradeTarget(n: number, plus?: { syncedVaults: number | null } | null): "Plus or Team" | "Team" {
+  return plus && (plus.syncedVaults == null || plus.syncedVaults > n) ? "Plus or Team" : "Team";
+}
+
+/**
+ * Why the Upgrade window opened for a refused vault: someone on Free already
+ * syncs as many vaults as it includes. Plus is named only when it is offered and
+ * syncs more than Free.
+ */
+export function vaultLimitReason(n: number, plus?: { syncedVaults: number | null } | null): string {
+  return `Free includes ${syncedVaults(n)}. To sync another vault, upgrade to ${vaultUpgradeTarget(n, plus)}.`;
+}
+
+/**
+ * The Upgrade window's heading when a limit opened it: the reason's first
+ * sentence is the heading (why they see the window) and the rest goes under it.
+ * No reason (opened from Settings → Upgrade) keeps the usual heading.
+ */
+export function upgradeHeadline(reason: string | null | undefined): { heading: string | null; line: string | null } {
+  const text = reason?.trim();
+  if (!text) return { heading: null, line: null };
+  const m = /^(.+?[.!?])\s+(\S[\s\S]*)$/.exec(text);
+  const first = m ? m[1] : text;
+  return { heading: first.replace(/\.$/, ""), line: m ? m[2] : null };
 }
 export const ASK_OWNER_SEATS_COPY = "Ask the vault owner to add seats.";
 
@@ -187,13 +323,19 @@ export function seatTotalCents(seats: number, perSeat: number): number {
 
 /** "Save 8%" from the two configured per-seat prices, or null when there is no
  *  yearly price (or no monthly one to compare it with, or no saving). */
-export function yearlySavingsLabel(cfg: Pick<BillingConfig, "team"> | null | undefined): string | null {
-  const prices = cfg?.team?.prices ?? [];
-  const month = prices.find((p) => p.interval === "month")?.perSeat;
-  const year = prices.find((p) => p.interval === "year")?.perSeat;
-  if (month == null || year == null || month <= 0) return null;
-  const pct = Math.round((1 - year / (month * 12)) * 100);
-  return pct > 0 ? `Save ${pct}%` : null;
+export function yearlySavingsLabel(cfg: Pick<BillingConfig, "team" | "plus"> | null | undefined): string | null {
+  const pct = (month: number | undefined, year: number | undefined): number | null =>
+    month == null || year == null || month <= 0 ? null : Math.round((1 - year / (month * 12)) * 100);
+  const team = cfg?.team?.prices ?? [];
+  const plus = cfg?.plus?.prices ?? [];
+  const savings = [
+    pct(team.find((p) => p.interval === "month")?.perSeat, team.find((p) => p.interval === "year")?.perSeat),
+    pct(plus.find((p) => p.interval === "month")?.amount, plus.find((p) => p.interval === "year")?.amount),
+  ].filter((n): n is number => n != null && n > 0);
+  if (savings.length === 0) return null;
+  const best = Math.max(...savings);
+  // Plus and Team can save different amounts a year: name the bigger one.
+  return savings.every((n) => n === best) ? `Save ${best}%` : `Save up to ${best}%`;
 }
 
 /** "$10" / "$10.50" / "€110". Fixed `en-US` grouping so it is testable. */
@@ -441,18 +583,18 @@ export function vaultPlanLine(input: {
     "id" | "plan" | "status" | "cancelAtPeriodEnd" | "currentPeriodEnd" | "lapsed"
   > | null;
   vaultAccountId: string | null;
-  fallbackPlan: "free" | "pro" | "team";
+  fallbackPlan: "free" | "pro" | "plus" | "team";
   isOwner: boolean;
   /** The vault owner's display name, for a member's "Billed on X's account". */
   ownerName?: string | null;
   fmtDate: (iso: string) => string;
-}): { plan: "Team" | "Free"; status: PlanStatusPill | null; billedOn: string | null } {
+}): { plan: "Team" | "Plus" | "Free"; status: PlanStatusPill | null; billedOn: string | null } {
   const a = input.account;
   if (input.isOwner && a && (!input.vaultAccountId || input.vaultAccountId === a.id)) {
-    return { plan: a.plan === "free" ? "Free" : "Team", status: planStatusPill(a, input.fmtDate), billedOn: null };
+    return { plan: planName(a.plan), status: planStatusPill(a, input.fmtDate), billedOn: null };
   }
   const isFree = input.fallbackPlan === "free";
-  const plan = isFree ? "Free" : "Team";
+  const plan = isFree ? "Free" : input.fallbackPlan === "plus" ? "Plus" : "Team";
   const status: PlanStatusPill | null = isFree ? null : { label: "Active", tone: "active" };
   if (!input.isOwner) {
     const name = input.ownerName?.trim();
@@ -594,11 +736,17 @@ export function usageAgainstLimit(
 
 /** The price line on the Plan card: "Free" or "$10 per seat / month". */
 export function planPriceLine(
-  plan: "free" | "team",
+  plan: "free" | "plus" | "team",
   interval: "month" | "year" | null,
   team: { currency: string; prices: { interval: "month" | "year"; perSeat: number }[] } | null | undefined,
+  plus?: { currency: string; prices: { interval: "month" | "year"; amount: number }[] } | null,
 ): string {
   if (plan === "free") return "Free";
+  if (plan === "plus") {
+    const iv = interval ?? "month";
+    const price = plus?.prices.find((p) => p.interval === iv);
+    return price && plus ? `${formatMoney(price.amount, plus.currency)} / ${iv}` : "Plus";
+  }
   const iv = interval ?? "month";
   const price = team?.prices.find((p) => p.interval === iv);
   if (!price || !team) return "Team";
@@ -607,7 +755,7 @@ export function planPriceLine(
 
 /** The account fields the legacy-plan checks read. */
 export type LegacyPlanAccountLike = {
-  plan: "free" | "team";
+  plan: "free" | "plus" | "team";
   status: string;
   interval: "month" | "year" | null;
   currentPeriodEnd: string | null;
@@ -669,7 +817,7 @@ export function legacyPlanLine(
  * has unlimited people, so it gets no Seat column. Free gets neither.
  */
 export function peopleTableCopy(account: {
-  plan: "free" | "team";
+  plan: "free" | "plus" | "team";
   seats: { purchased: number | null };
   legacyPlan?: boolean;
 }): { note: string | null; seatColumn: boolean } {
@@ -696,7 +844,7 @@ export function seatUsageLines(
 }
 
 export const LAPSED_COPY =
-  "Subscription ended. Sync is read-only until you resume or reduce to 2 people.";
+  "Your plan ended. Sync is read-only until you resume it, or until your account fits what Free includes.";
 
 /** The Plan card's seat breakdown: Seats · Claimed · Invited · Available. */
 export interface SeatBreakdown {
@@ -725,7 +873,7 @@ export function seatBreakdown(seats: {
 
 /** The slice of `MyBillingAccount` the seat line and invite warning read. */
 export type SeatAccountLike = {
-  plan: "free" | "team";
+  plan: "free" | "plus" | "team";
   seats: { purchased: number | null; used: number; reserved: number };
   limits?: { people: number | null } | null;
 };
@@ -758,7 +906,8 @@ export function membersSeatLine(
     return `Team · unlimited people on ${owner} account (${n} ${n === 1 ? "person" : "people"})`;
   }
   const cap = freeLimitOf(account);
-  return `Free includes ${cap} ${cap === 1 ? "person" : "people"} on this account (${account.seats.used} of ${cap} used)`;
+  const name = account.plan === "plus" ? "Plus" : "Free";
+  return `${name} includes ${cap} ${cap === 1 ? "person" : "people"} on this account (${account.seats.used} of ${cap} used)`;
 }
 
 /**
@@ -784,8 +933,8 @@ export function invitePrewarning(
       : { title, text: `Someone new needs another seat.${held} ${askOwnerTo(ownerName, "add one")} ${already}`, action: null };
   }
   const cap = freeLimitOf(account);
-  if (account.plan === "free" && account.seats.used + account.seats.reserved >= cap) {
-    const title = freePeopleIncluded(cap).replace(/\.$/, "");
+  if ((account.plan === "free" || account.plan === "plus") && account.seats.used + account.seats.reserved >= cap) {
+    const title = freePeopleIncluded(cap, account.plan === "plus" ? "plus" : "free").replace(/\.$/, "");
     return viewerIsOwner
       ? { title, text: "Upgrade to Team to invite more people.", action: "upgrade" }
       : { title, text: askOwnerTo(ownerName, "upgrade to Team"), action: null };
@@ -827,7 +976,12 @@ export function teamCheckoutPaid(
   account: { plan?: string | null; status?: string | null } | null | undefined,
 ): boolean {
   if (!account) return false;
-  return account.plan === "team" || account.status === "active" || account.status === "past_due";
+  return account.plan === "team" || account.plan === "plus" || account.status === "active" || account.status === "past_due";
+}
+
+/** The plan's name as people read it. */
+export function planName(plan: "free" | "plus" | "team" | string | null | undefined): "Free" | "Plus" | "Team" {
+  return plan === "plus" ? "Plus" : plan === "team" ? "Team" : "Free";
 }
 
 /** Poll delay while waiting for a checkout: every 3 s for the first minute,
@@ -888,4 +1042,40 @@ export function invitedVaultAction(input: {
 /** The toast for the Vaults-tab fallback. */
 export function invitedVaultFallbackToast(name: string): string {
   return `Open ${name} to manage its invitations.`;
+}
+
+/**
+ * One short, plain sentence for a billing step that failed, never the raw
+ * error: a payment provider's answer can carry a status, a JSON body or an
+ * internal token message, none of which helps the person in front of it.
+ * `step` says what was being tried, so the sentence can name it.
+ */
+export function billingErrorText(e: unknown, step: "checkout" | "browser" | "manage" | "switch" = "checkout"): string {
+  if (step === "browser") return "Your web browser didn't open. Try again, or open the checkout link from the next screen.";
+  const status = typeof (e as { status?: unknown })?.status === "number" ? (e as { status: number }).status : null;
+  const body = (e as { body?: unknown })?.body;
+  const code =
+    body && typeof body === "object"
+      ? String((body as { code?: unknown }).code ?? (body as { error?: unknown }).error ?? "")
+      : "";
+  const what =
+    step === "checkout" ? "open checkout" : step === "switch" ? "move you to Team" : "open your billing page";
+  const message =
+    body && typeof body === "object" && typeof (body as { message?: unknown }).message === "string"
+      ? (body as { message: string }).message.trim()
+      : "";
+  if (code === "already_subscribed") return "You already have a paid plan. Close this window to see your plan.";
+  // Refusals whose own sentence says what to do (Plus too small for this
+  // account, the seats not set after a move to Team).
+  if ((code === "plus_too_small" || code === "seats_after_switch_failed") && message) return message;
+  if (code === "plus_unavailable") return "Plus isn't available right now. Choose Team, or try again later.";
+  if (code === "subscription_canceling") return "Your plan is set to end. Resume it first, then try again.";
+  if (code === "not_on_plus") return "You're already on Team. Close this window to see your plan.";
+  if (code === "switch_in_progress") return "Your move to Team is already under way. Wait a moment, then look at your plan.";
+  if (status === 401) return "You've been signed out. Sign in again, then try once more.";
+  if (status === 403) return "Only the person who pays for this account can do this.";
+  if (status === 429) return "Too many tries in a row. Wait a minute, then try again.";
+  if (status === 0 || status === null || (e instanceof TypeError))
+    return `We couldn't reach Baalda to ${what}. Check your internet connection and try again.`;
+  return `We couldn't ${what} right now. Nothing was charged. Please try again in a few minutes.`;
 }

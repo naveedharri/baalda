@@ -11,8 +11,8 @@
 // page leaves comments out (server `render/note-html.ts stripComments`).
 
 import { syntaxTree } from "@codemirror/language";
-import { EditorSelection, RangeSetBuilder, type Extension } from "@codemirror/state";
-import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import { EditorSelection, StateEffect, type Extension, type Range } from "@codemirror/state";
+import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 
 /** `Name: ` at the start of a comment's text: who wrote it. */
 const AUTHOR_RE = /^([^:%\n]{1,60}):\s/;
@@ -71,11 +71,73 @@ export function addComment(view: EditorView): boolean {
   return true;
 }
 
+/**
+ * Faces before each author's name: the app hands the editor a way to draw them
+ * (`Editor.tsx`, where the avatar drawing is already loaded). Without one, as
+ * in tests, comments show no face.
+ */
+export interface CommentFaces {
+  /** Equal for two names that draw the same face. */
+  key(name: string): string;
+  /** The face for a name: an element the editor puts before the name. */
+  render(name: string): HTMLElement;
+  /** Called when what a name draws may have changed (a teammate's picture arrived). */
+  subscribe(changed: () => void): () => void;
+}
+
+const facesChanged = StateEffect.define<null>();
+const liveViews = new Set<EditorView>();
+let faces: CommentFaces | null = null;
+let unsubscribeFaces: (() => void) | null = null;
+let redrawQueued = false;
+
+function redrawFaces(): void {
+  if (redrawQueued) return;
+  redrawQueued = true;
+  // After whatever update is running has unwound (see effectDispatch.ts).
+  queueMicrotask(() => {
+    redrawQueued = false;
+    for (const v of liveViews) v.dispatch({ effects: facesChanged.of(null) });
+  });
+}
+
+/** Set (or clear) how comment faces are drawn. Returns the undo. */
+export function setCommentFaces(next: CommentFaces | null): () => void {
+  unsubscribeFaces?.();
+  faces = next;
+  unsubscribeFaces = next ? next.subscribe(redrawFaces) : null;
+  redrawFaces();
+  return () => {
+    if (faces === next) setCommentFaces(null);
+  };
+}
+
+class CommentFaceWidget extends WidgetType {
+  constructor(
+    readonly name: string,
+    readonly key: string,
+  ) {
+    super();
+  }
+  eq(other: CommentFaceWidget): boolean {
+    return other.key === this.key;
+  }
+  toDOM(): HTMLElement {
+    const el = faces?.render(this.name) ?? document.createElement("span");
+    el.classList.add("cm-comment-face");
+    el.setAttribute("aria-hidden", "true");
+    return el;
+  }
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
 const bubble = Decoration.mark({ class: "cm-ofm-comment" });
 const authorMark = Decoration.mark({ class: "cm-ofm-comment-author" });
 
 function build(view: EditorView): DecorationSet {
-  const b = new RangeSetBuilder<Decoration>();
+  const b: Range<Decoration>[] = [];
   const { doc } = view.state;
   for (const { from, to } of view.visibleRanges) {
     syntaxTree(view.state).iterate({
@@ -84,28 +146,44 @@ function build(view: EditorView): DecorationSet {
       enter: (node) => {
         if (node.name !== "OfmComment") return;
         if (node.to - node.from < 4) return false;
-        b.add(node.from, node.to, bubble);
+        b.push(bubble.range(node.from, node.to));
         const body = doc.sliceString(node.from + 2, node.to - 2);
         const who = AUTHOR_RE.exec(body);
-        if (who) b.add(node.from + 2, node.from + 2 + who[1].length + 1, authorMark);
+        if (who) {
+          const name = who[1].trim();
+          if (faces && name) {
+            const face = Decoration.widget({ widget: new CommentFaceWidget(name, faces.key(name)), side: -1 });
+            b.push(face.range(node.from + 2));
+          }
+          b.push(authorMark.range(node.from + 2, node.from + 2 + who[1].length + 1));
+        }
         return false;
       },
     });
   }
-  return b.finish();
+  return Decoration.set(b, true);
 }
 
 /** Comment bubbles with their author's name (markdown notes only). */
 export const commentBubbles: Extension = ViewPlugin.fromClass(
   class {
     decorations: DecorationSet;
-    constructor(view: EditorView) {
+    constructor(readonly view: EditorView) {
+      liveViews.add(view);
       this.decorations = build(view);
     }
     update(u: ViewUpdate) {
-      if (u.docChanged || u.viewportChanged || syntaxTree(u.state) !== syntaxTree(u.startState)) {
+      if (
+        u.docChanged ||
+        u.viewportChanged ||
+        syntaxTree(u.state) !== syntaxTree(u.startState) ||
+        u.transactions.some((tr) => tr.effects.some((e) => e.is(facesChanged)))
+      ) {
         this.decorations = build(u.view);
       }
+    }
+    destroy() {
+      liveViews.delete(this.view);
     }
   },
   { decorations: (v) => v.decorations },

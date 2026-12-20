@@ -215,11 +215,33 @@ describe("block walks skip inline-only blocks without changing results", () => {
         const atoms = state.field(tableAtomicRanges[0] as never) as RangeSet<RangeValue>;
         const ref = spans(referenceTableRanges(state), doc.length);
         expect(spans(atoms, doc.length)).toEqual(ref);
-        expect(ref.length).toBeGreaterThan(0);
+        // The corpus has tables: counted on the whole parse, since the state's own
+        // tree covers only what its first parse reached in time (less under load).
+        let tables = 0;
+        full.iterate({ enter: (n) => { if (n.name === "Table") tables++; } });
+        expect(tables).toBeGreaterThan(0);
+        // And on a state holding the whole parse (a no-op update takes it in; the
+        // field recomputes on an edit, and one at the very end reuses the rest).
+        // The edit's own parse is time-boxed too: a busy machine may leave its end
+        // unparsed, so take an edit whose tree reached the end (a few tries).
+        let edited = state;
+        for (let i = 0; i < 5; i++) {
+          let base = edited.update({}).state;
+          ensureSyntaxTree(base, base.doc.length, 5000);
+          base = base.update({}).state;
+          edited = base.update({ changes: { from: base.doc.length, insert: " " } }).state;
+          if (syntaxTree(edited).length === edited.doc.length) break;
+        }
+        expect(syntaxTree(edited).length).toBe(edited.doc.length);
+        const editedRef = spans(referenceTableRanges(edited), edited.doc.length);
+        expect(editedRef).toHaveLength(tables);
+        expect(spans(edited.field(tableAtomicRanges[0] as never) as RangeSet<RangeValue>, edited.doc.length)).toEqual(editedRef);
 
-        // Block widgets: the live field vs the old full walk.
-        const expected = referenceBlockWidgets(state, full).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-        expect(actualBlockWidgets(state)).toEqual(expected);
+        // Block widgets: the live field vs the old full walk, on the state holding
+        // the whole parse (the field gives its parse 100 ms, which a busy machine
+        // can run out of on the first state, leaving the note's end unwalked).
+        const expected = referenceBlockWidgets(edited, syntaxTree(edited)).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+        expect(actualBlockWidgets(edited)).toEqual(expected);
         expect(new Set(expected.map((e) => e[2]))).toEqual(WIDGETS);
       });
     }

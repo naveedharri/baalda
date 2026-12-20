@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import * as ipc from "../lib/ipc";
-import { readOrgVaults, useStore } from "../store";
+import { createVaultWithStart, readOrgVaults, useStore } from "../store";
 import { POPOVER_VAULT_ROWS, recentVaultRows, type VaultRow } from "../lib/vaultRows";
 import { ITEM_COLORS, vaultTileColor } from "../lib/appearance";
 import {
@@ -340,7 +340,7 @@ function NewVaultItem({ onDone }: { onDone: () => void }) {
     setError(null);
     try {
       const root = await ipc.getVaultsRoot();
-      const v = await ipc.createVault(root, trimmed);
+      const v = await createVaultWithStart(root, trimmed);
       // `seed`: a just-created vault gets first-run starter content (adopting
       // an existing folder never does).
       await useStore.getState().adoptOpenedVault(v, { seed: true });

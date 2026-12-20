@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
+import { AI_CONNECT } from "../lib/gettingStarted";
 import { syncManager } from "../lib/sync/docSession";
 import { createPortal } from "react-dom";
 import type { McpToolInfo, McpTokenRow } from "../lib/api";
 import { authManager } from "../lib/auth/authManager";
 import * as ipc from "../lib/ipc";
 import { isManagedServer, serverFeatures } from "../lib/serverFeatures";
+import { APP_CHANNEL } from "../lib/deepLinkScheme";
 import { AGENT_ACCOUNTS_FEATURE } from "../lib/agents";
 import { toast } from "../lib/toast";
 import { copySensitiveText, SENSITIVE_COPIED_MESSAGE } from "../lib/clipboard";
@@ -126,11 +128,11 @@ export function McpTab({ onAddAgent, manager = true }: { onAddAgent?: () => void
       <p className="mcp-lede">Connect an AI app to this vault. It can do everything you can.</p>
 
       <div className="profile-rows mcp-rows">
-        {isManagedServer(serverUrl) && (
-          <div className="profile-row">
+        {(isManagedServer(serverUrl) || APP_CHANNEL === "staging") && (
+          <div className="profile-row mcp-claude-row">
             <div className="profile-row-label">
               <span className="profile-row-title mcp-row-title">
-                <ToolLogo tool="claude" size={15} title="" />
+                <ToolLogo tool="claude" size={20} title="" />
                 Claude
                 <span className="mcp-official">Official connector</span>
               </span>
@@ -169,18 +171,11 @@ export function McpTab({ onAddAgent, manager = true }: { onAddAgent?: () => void
         )}
       </div>
 
+      {/* No tokens yet: no section at all. "New token" at the top makes the first one. */}
+      {!loading && tokens.length > 0 && (
       <section className="mcp-tokens" aria-label="Access tokens">
         <h3 className="mcp-section-title">Access tokens</h3>
-        {loading ? (
-          <div className="mcp-empty">Loading…</div>
-        ) : tokens.length === 0 ? (
-          <div className="mcp-empty mcp-empty-start">
-            <span>No tokens yet. Make one to connect an AI app to this vault.</span>
-            <button type="button" className="primary members-invite-btn" onClick={() => setCreating(true)}>
-              Connect an AI app
-            </button>
-          </div>
-        ) : (
+        {(
           <ul className="mcp-conn-list">
             {tokens.map((t) => {
               const live = isConnected(t.lastUsedAt);
@@ -255,6 +250,7 @@ export function McpTab({ onAddAgent, manager = true }: { onAddAgent?: () => void
           </ul>
         )}
       </section>
+      )}
 
       {creating && (
         <NewMcpTokenDialog
@@ -279,7 +275,8 @@ export function McpTab({ onAddAgent, manager = true }: { onAddAgent?: () => void
   );
 }
 
-/** The directory listing points at the managed server, so self-hosters never see it. */
+/** The directory listing points at the managed server, so self-hosters never see it.
+ *  The Staging app shows it too, so the row can be seen and tried there. */
 const CLAUDE_DIRECTORY_URL = "https://claude.ai/directory/baalda";
 
 function ClaudeDirectoryButton() {
@@ -370,6 +367,8 @@ export function NewMcpTokenDialog({
       const { token, ...row } = minted;
       setCreated({ name: minted.name, token, copyable: minted.copyable });
       onCreated(row);
+      // Getting started ticks "Connect your AI": a token is what an AI app uses.
+      window.dispatchEvent(new Event(AI_CONNECT));
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       setError(message);

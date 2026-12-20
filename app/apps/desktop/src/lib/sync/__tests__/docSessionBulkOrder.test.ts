@@ -2014,6 +2014,18 @@ describe("SyncManager — structure changes made outside the app (#221)", () => 
     }
   }
 
+  /** `drain`, then real turns until `done` holds (bounded), then a few more for
+   *  whatever follows it: a busy machine can need more than sixteen turns for
+   *  the digests to land, and the test then read an empty call list. */
+  async function drainUntil(done: () => boolean, maxTurns = 200) {
+    await drain();
+    for (let i = 0; i < maxTurns && !done(); i++) {
+      await vi.advanceTimersByTimeAsync(300);
+      await realTick();
+    }
+    await drain(4);
+  }
+
     /** Map `notes` (all pushed) and register their folders. */
   function mapNotes(notes: Array<{ docId: string; relPath: string }>, folders: string[] = []) {
     const byPath = new Map(notes.map((n) => [n.relPath, n]));
@@ -2063,7 +2075,7 @@ describe("SyncManager — structure changes made outside the app (#221)", () => 
     // The pull waits for the drain: pulling first registers Archive/* as new.
     await vi.advanceTimersByTimeAsync(1_000);
     expect(fakeRegistry.pull).not.toHaveBeenCalled();
-    await drain();
+    await drainUntil(() => fakeRegistry.renamePath.mock.calls.length > 0);
 
     // ONE server folder move, nothing per note, nothing deleted.
     expect(fakeRegistry.renamePath.mock.calls).toEqual([["Old", "Archive"]]);
@@ -2095,7 +2107,7 @@ describe("SyncManager — structure changes made outside the app (#221)", () => 
       { path: "Box", kind: "tree", gone: false },
       { path: "Old", kind: "tree", gone: true },
     ]);
-    await drain();
+    await drainUntil(() => fakeRegistry.renamePath.mock.calls.length > 0);
 
     expect(fakeRegistry.renamePath.mock.calls).toEqual([["Old", "Box/Old"]]);
     expect(fakeRegistry.deletePath).not.toHaveBeenCalled();
@@ -2120,7 +2132,7 @@ describe("SyncManager — structure changes made outside the app (#221)", () => 
       { path: "Top2", kind: "tree", gone: false },
       { path: "Top", kind: "tree", gone: true },
     ]);
-    await drain();
+    await drainUntil(() => fakeRegistry.renamePath.mock.calls.length > 0);
 
     expect(fakeRegistry.renamePath.mock.calls).toEqual([["Top", "Top2"]]);
     expect(fakeRegistry.deletePath).not.toHaveBeenCalled();
@@ -2149,7 +2161,7 @@ describe("SyncManager — structure changes made outside the app (#221)", () => 
       { path: "B", kind: "tree", gone: false },
       { path: "A", kind: "tree", gone: true },
     ]);
-    await drain();
+    await drainUntil(() => fakeRegistry.renamePath.mock.calls.length > 0);
 
     expect(fakeRegistry.renamePath.mock.calls).toEqual([
       ["B", "C"],
@@ -2224,7 +2236,7 @@ describe("SyncManager — structure changes made outside the app (#221)", () => 
       { path: "Archive", kind: "tree", gone: false },
       { path: "Old", kind: "tree", gone: true },
     ]);
-    await drain();
+    await drainUntil(() => fakeRegistry.renamePath.mock.calls.length > 0);
 
     expect(fakeRegistry.renamePath.mock.calls).toEqual([
       ["Old", "Archive"],
@@ -2251,7 +2263,7 @@ describe("SyncManager — structure changes made outside the app (#221)", () => 
       { path: "Sub", kind: "tree", gone: false },
       { path: "Old", kind: "tree", gone: true },
     ]);
-    await drain();
+    await drainUntil(() => fakeRegistry.renamePath.mock.calls.length > 0);
 
     expect(fakeRegistry.renamePath.mock.calls).toEqual([["Old/sub", "Sub"]]);
     expect(fakeRegistry.deletePath).not.toHaveBeenCalledWith("Old/sub/x.md");
@@ -2458,7 +2470,7 @@ describe("SyncManager — structure changes made outside the app (#221)", () => 
     fakeDisk.binaries.set("Archive/d.pdf", "sha-rewritten");
 
     folderMoved(sm);
-    await drain();
+    await drainUntil(() => fakeRegistry.renamePath.mock.calls.length > 0);
 
     expect(fakeRegistry.renamePath.mock.calls).toEqual([["Old", "Archive"]]);
     expect(fakeRegistry.deletePath).not.toHaveBeenCalled();
@@ -2505,7 +2517,7 @@ describe("SyncManager — structure changes made outside the app (#221)", () => 
     moveBinaries(pdfs);
 
     folderMoved(sm);
-    await drain();
+    await drainUntil(() => fakeRegistry.renamePath.mock.calls.length > 0);
 
     expect(fakeRegistry.renamePath.mock.calls).toEqual([["Old", "Archive"]]);
     expect(fakeRegistry.deletePath).not.toHaveBeenCalled();

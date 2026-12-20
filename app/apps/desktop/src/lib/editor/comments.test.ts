@@ -5,7 +5,7 @@ import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { createEditorState } from "./index";
-import { addComment, cleanAuthor, commentAuthorOf, commentInsert, setCommentAuthorSource } from "./comments";
+import { addComment, cleanAuthor, commentAuthorOf, commentInsert, setCommentAuthorSource, setCommentFaces, type CommentFaces } from "./comments";
 
 beforeAll(() => {
   Range.prototype.getBoundingClientRect = () => new DOMRect();
@@ -73,5 +73,76 @@ describe("comments", () => {
     const view = mount("x", 1);
     addComment(view);
     expect(view.state.doc.toString()).toBe("x %%Me: %%");
+  });
+});
+
+describe("comment faces", () => {
+  function fakeFaces(): CommentFaces & { fire(): void; rendered: string[] } {
+    let listener: (() => void) | null = null;
+    const rendered: string[] = [];
+    return {
+      rendered,
+      key: (name) => name.toLowerCase(),
+      render: (name) => {
+        rendered.push(name);
+        const el = document.createElement("span");
+        el.dataset.face = name;
+        return el;
+      },
+      subscribe: (l) => {
+        listener = l;
+        return () => {
+          listener = null;
+        };
+      },
+      fire: () => listener?.(),
+    };
+  }
+  const faceNames = (view: EditorView) =>
+    [...view.contentDOM.querySelectorAll(".cm-comment-face")].map((e) => (e as HTMLElement).dataset.face);
+
+  it("draws one face before each signed comment's name, inside its bubble", () => {
+    const off = setCommentFaces(fakeFaces());
+    try {
+    const view = mount("Plan %%Mia Chen: ready?%% %%Claude: yes%% %%no name here%% end", 0);
+    expect(faceNames(view)).toEqual(["Mia Chen", "Claude"]);
+    for (const el of view.contentDOM.querySelectorAll(".cm-comment-face")) {
+      expect(el.closest(".cm-ofm-comment")).not.toBeNull();
+      expect(el.getAttribute("aria-hidden")).toBe("true");
+      // The face comes before its author's name within the bubble.
+      const bubbleText = el.closest(".cm-ofm-comment")!.textContent ?? "";
+      expect(bubbleText).toContain(`${(el as HTMLElement).dataset.face}:`);
+    }
+    // The face is drawn, never typed: the note's text is unchanged.
+    expect(view.state.doc.toString()).toBe("Plan %%Mia Chen: ready?%% %%Claude: yes%% %%no name here%% end");
+    // Before the name: the face's position is the comment's start + 2.
+    const at = view.posAtDOM(view.contentDOM.querySelector(".cm-comment-face")!);
+    expect(at).toBe("Plan %%".length);
+    view.destroy();
+    } finally {
+      off();
+    }
+  });
+
+  it("shows no faces when the app gave no way to draw them", () => {
+    const view = mount("Plan %%Mia: ready?%% end", 0);
+    expect(faceNames(view)).toEqual([]);
+    view.destroy();
+  });
+
+  it("keeps a drawn face while typing, and redraws when what it shows changes", async () => {
+    const faces = fakeFaces();
+    const off = setCommentFaces(faces);
+    await Promise.resolve();
+    const view = mount("Plan %%Mia: ready?%% end", 0);
+    const before = faces.rendered.length;
+    view.dispatch({ changes: { from: 18, insert: " now" } });
+    expect(faces.rendered.length).toBe(before);
+    faces.fire();
+    await Promise.resolve();
+    expect(faceNames(view)).toEqual(["Mia"]);
+    view.destroy();
+    off();
+    await Promise.resolve();
   });
 });

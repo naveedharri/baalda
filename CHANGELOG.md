@@ -8,6 +8,18 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
+- **A Plus plan**, between Free and Team, for one or two people who need more room: one price for the account,
+  unlimited synced vaults, more notes and attachments, and standalone file sync. Moving from Plus to Team happens
+  at once, paying only the difference. The Upgrade window shows all three plans, with Team marked as the most popular.
+- **A notice when a vault is full on Free.** A card at the bottom of the sidebar says when a vault on Free
+  is almost full or full, and a note that stays on this computer because the vault is full says so at its top,
+  with a way to upgrade. Notes already in the vault keep syncing. A vault that was in use before the limit came
+  in keeps all its notes and gets extra room on top.
+- **A better start for new vaults.** Each new vault asks how you want to start: with your AI (copy one prompt and
+  it builds the vault around your work), from one of 8 templates, or with starter notes. An empty vault offers the
+  same three.
+- **Getting started.** A small list, opened from the top bar, for a first note, sync, connecting an AI and inviting
+  someone. Each step ticks itself when you do it, and you can fold the list or hide it for good.
 - **Comments (#391).** Leave a comment in a note with Cmd/Ctrl+Shift+M or /Comment: it is written as
   `%%Your name: text%%` and shows as a small bubble with your name. Reply by adding one right after it. AI tools
   read and answer comments the same way, by editing the note. Public pages leave comments out.
@@ -60,7 +72,13 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   too on Windows and Linux. A short message says the new size and offers Reset. Each computer remembers its own
   level, also set in Account Settings → Appearance → Zoom.
 
+### Changed
+- **New sign-in card.** It says why it is open (turning on sync, joining a vault, accepting an invitation), shows the
+  vault it is about, and keeps the self-hosted server one click away. The top bar is flat, with a line under it.
+
 ### Fixed
+- **Deleting the vault you have open works on Windows.** Windows refused to move the folder while Baalda still had
+  files open in it.
 - **Notes an AI moves land in one place on Windows.** When a note or folder was moved by someone else (or an AI
   tool) while another program on a Windows computer had the file open, that computer kept the old copy, wrote the
   note a second time at its new place, and could bring a deleted folder back for everyone ("Folder was kept").
@@ -143,11 +161,15 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   panel's own greys instead of a blue tint.
 
 ### Changed
+- **Upgrade window.** The Free plan card lists its real note and attachment limits, which come from
+  the server; the yearly price is shown per seat per month; feature lists show ticks; the plans sit in the
+  middle of the window. Adding a second agent on Free offers the upgrade right there.
 - **A deleted vault leaves every member's computer.** When the owner deletes a vault, it is removed from the other
   members' computers too, the same as being removed from it; a computer that was closed does it when it next opens.
   "Make local only" still leaves everyone's copy.
 - **The graph opens on Ring.** Ring is the default shape; saved graph settings keep their tuned values and move to
   Ring once.
+- **0.1.125 (silent).** A Plus plan, a better start for new vaults with templates and Getting started, clearer limits on Free, and more reliable drag and drop in the sidebar.
 - **0.1.124 (silent).** More reliable sync when another program has a note or file open, and when an AI tool moves notes and folders.
 - **0.1.123 (silent).** Comments in notes, AI tools told who they work for, giving a vault to someone else, deleting your own account, and self-host options for sign-up domains and secrets from files.
 - **0.1.123 (silent).** Comments in notes, AI tools know who they work for, delete your account, give a vault to someone else, agent tokens in one step, quieter and faster server restarts, more reliable sync.

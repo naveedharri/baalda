@@ -8,7 +8,7 @@ import { useStore } from "../../store";
 import { saveRememberedPassword } from "../../lib/rememberedPassword";
 vi.mock("../../store", async () => {
   const { create } = await import("zustand");
-  return { useStore: create(() => ({})) };
+  return { useStore: create(() => ({})), isTurnOnSyncAfterAuthRequested: () => false };
 });
 vi.mock("../../lib/auth/authManager", () => ({ authManager: { api: { getAuthMethods: async () => ({ google: false, passwordReset: false }) } } }));
 vi.mock("../../lib/prefs", () => ({ readServerChoice: () => "custom", writeServerChoice: vi.fn() }));

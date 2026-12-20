@@ -278,7 +278,9 @@ export interface CreateCheckoutArgs {
   orgId?: string;
   userId: string;
   email: string;
-  /** Seats bought upfront (manual seat mode). */
+  /** Which plan to buy; absent = Team. */
+  product?: "team" | "plus";
+  /** Seats bought upfront (manual seat mode). Ignored for Plus. */
   seats: number;
   /** Minimum seats the checkout allows (TEAM_MIN_SEATS). */
   minSeats: number;

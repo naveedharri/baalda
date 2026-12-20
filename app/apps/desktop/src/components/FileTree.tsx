@@ -14,6 +14,7 @@ import {
 } from "react";
 import { StatusMoment } from "./StatusMoment";
 import { NOT_CREATOR_MESSAGE, canDeleteItem } from "../lib/sync/deletePolicy";
+import { dropFolderOfRow } from "../lib/treeDrop";
 import {
   Tree,
   type NodeApi,
@@ -65,6 +66,8 @@ import { iconKeyForPath, type TreeIconKey } from "../lib/treeIcons";
 import { toast } from "../lib/toast";
 import { deletePaths } from "../lib/vault/mutatePaths";
 import { AsyncButton } from "./AsyncButton";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { setOpenFoldersSource, takeFolders } from "../lib/reloadRestore";
 import { OpeningGlyph } from "./OpeningGlyph";
 import {
   activeNoteEditable,
@@ -158,12 +161,12 @@ function basename(path: string): string {
   return path.split("/").pop() ?? path;
 }
 
-/** Resolve a client (CSS px) point to the vault-relative dir under it, using the
- *  `data-tree-dir` attribute each tree row carries. Falls back to the vault root. */
-function dirAtClientPoint(x: number, y: number): string {
+/** The folder an outside drop at this client (CSS px) point goes into: the
+ *  folder row under it, else the vault root ("") — see `lib/treeDrop.ts`. */
+function folderAtClientPoint(x: number, y: number): string {
   const el = document.elementFromPoint(x, y);
   const row = el?.closest("[data-tree-dir]") as HTMLElement | null;
-  return row?.dataset.treeDir ?? "";
+  return dropFolderOfRow(row?.dataset.treeDir, row?.dataset.treePath);
 }
 
 /**
@@ -424,6 +427,9 @@ export function FileTree() {
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // A folder goes with everything in it and can't be brought back, so the
+  // menu's Delete asks first (a single note still goes at once).
+  const [folderToDelete, setFolderToDelete] = useState<NodeApi<TreeNode> | null>(null);
   // While a bulk delete runs: {done,total} drives a progress bar in the
   // selectbar so a large delete reads as "working", not "frozen".
   const [bulkProgress, setBulkProgress] = useState<{
@@ -693,6 +699,46 @@ export function FileTree() {
     // Redesign: the folder's children fade in as they appear (redesign.css).
     fadeInChildren(id);
   };
+
+  // A reload of the window keeps the open folders (lib/reloadRestore.ts): the
+  // tree names them as the page goes, and opens them again once this vault's
+  // tree is back, parents first so every listing has its folder in place.
+  useEffect(
+    () =>
+      setOpenFoldersSource(() =>
+        (treeRef.current?.visibleNodes ?? []).filter((n) => n.isInternal && n.isOpen).map((n) => n.id),
+      ),
+    [],
+  );
+  const foldersRestoredFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!vaultPath || data.length === 0 || foldersRestoredFor.current === vaultPath) return;
+    foldersRestoredFor.current = vaultPath;
+    const folders = takeFolders(vaultPath);
+    if (folders.length === 0) return;
+    // No cleanup cancel: each listing changes `data` and re-runs this effect,
+    // which must not stop the walk. Leaving the vault is what stops it.
+    void (async () => {
+      const opened: string[] = [];
+      for (const dir of folders) {
+        if (useStore.getState().vault?.path !== vaultPath) return;
+        const node = useStore.getState().tree ? nodeAt(useStore.getState().tree!, dir) : null;
+        if (!node?.isDir) continue;
+        if (node.childrenLoaded !== true) {
+          try {
+            await useStore.getState().loadChildren(dir);
+          } catch {
+            continue;
+          }
+        }
+        opened.push(dir);
+      }
+      if (useStore.getState().vault?.path !== vaultPath) return;
+      for (const dir of opened) treeRef.current?.open(dir);
+      requestAnimationFrame(() => setTreeCollapsed(!anyFolderOpen()));
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vaultPath, data]);
 
   // Stable: it goes into the row context (`rowShared`), whose identity must
   // only change when a row-visible value does.
@@ -975,11 +1021,16 @@ export function FileTree() {
         // or been zoomed since the last one.
         if (p.type === "enter") await measurePhysicalPerCss();
         if (p.type === "enter" || p.type === "over") {
-          setDropActive(insideTree(p.position.x, p.position.y) !== null);
+          const at = insideTree(p.position.x, p.position.y);
+          setDropActive(at !== null);
+          // Light the folder it would land in, as a drag inside the tree does.
+          setDropInto(at ? folderAtClientPoint(at.x, at.y) || null : null);
         } else if (p.type === "leave") {
           setDropActive(false);
+          setDropInto(null);
         } else if (p.type === "drop") {
           setDropActive(false);
+          setDropInto(null);
           if (!p.paths?.length) return;
           const pt = insideTree(p.position.x, p.position.y);
           // Dropped onto the open note (outside the tree, an editable editor is
@@ -1010,10 +1061,10 @@ export function FileTree() {
             }
             return;
           }
-          // Otherwise it's an import: into the folder under the pointer (a
-          // sidebar drop) or the vault root (dropped on the main area with no
-          // note open). Same import the menu uses — files or whole folders.
-          const dest = pt ? dirAtClientPoint(pt.x, pt.y) : "";
+          // Otherwise it's an import: into the folder row under the pointer,
+          // else the vault root (over a note, empty space, or the main area
+          // with no note open). Same import the menu uses — files or whole folders.
+          const dest = pt ? folderAtClientPoint(pt.x, pt.y) : "";
           // Read fresh: this listener is registered once, so the render's own
           // view of locks and the root latch would be the first frame's.
           const refused = createBlockReasonFor(useStore.getState(), dest);
@@ -2361,7 +2412,10 @@ export function FileTree() {
           })()}
           {menu.node &&
             (canDeletePath(menu.node.data.path, menu.node.data.isDir) ? (
-              <li className="danger" onClick={() => handleDelete(menu.node!)}>
+              <li
+                className="danger"
+                onClick={() => (menu.node!.data.isDir ? setFolderToDelete(menu.node!) : void handleDelete(menu.node!))}
+              >
                 Delete
               </li>
             ) : (
@@ -2374,6 +2428,24 @@ export function FileTree() {
               </li>
             ))}
         </ul>
+      )}
+
+      {folderToDelete && (
+        <ConfirmDialog
+          title={`Delete “${folderToDelete.data.name}”?`}
+          confirmLabel="Delete folder"
+          onCancel={() => setFolderToDelete(null)}
+          onConfirm={async () => {
+            await handleDelete(folderToDelete);
+            setFolderToDelete(null);
+          }}
+        >
+          <p>
+            {syncEnabled
+              ? "The folder and everything in it will be deleted for everyone in this vault. This can't be undone."
+              : "The folder and everything in it will be deleted from this computer. This can't be undone."}
+          </p>
+        </ConfirmDialog>
       )}
 
       {menu && sub && (

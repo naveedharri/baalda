@@ -76,12 +76,21 @@ n/a = synchronous or sub-100ms by construction.
 | Action | Work | Latency | Feedback |
 | --- | --- | --- | --- |
 | New vault | read vaults root | fast | n/a |
-| Create vault | mkdir + open + seed ~20 notes | 1–3s | ✅ label + spinner |
+| Create vault | mkdir + open (+ seed ~20 notes, unless it is the person's first vault) | 1–3s | ✅ label + spinner |
 | Open existing | native picker → open + reconcile | 1–5s | ✅ label + spinner |
 | Recent vault row | full vault open (+ switch if remote) | 1–5s | ✅ per-row spinner, "Opening…" |
 | Remove from recents | local list write | fast | n/a (row leaves) |
 | Sign in (link) | opens the modal | instant | n/a |
 | *post-sign-in landing* | resolve/create vault, folder, seed | 1–5s | ✅ "Opening your vault…" |
+
+### Start pop-up — `components/onboarding/StartScreen.tsx`
+
+| Action | Work | Latency | Feedback |
+| --- | --- | --- | --- |
+| Copy the AI prompt | clipboard | instant | ✅ "Copied"; the steps tick when the AI's first file appears |
+| Use this template | write the template's notes, open its Welcome note | 0.5–2s | ✅ "Adding…" + spinner |
+| Add starter notes | seed ~20 notes, open Welcome | 1–3s | cards disabled until it closes |
+| Back (on step 1) | move the still-empty vault to the trash | 0.2–1s | n/a (returns to the welcome screen) |
 
 ### Auth — `components/AccountMenu.tsx` (`AuthDialog`)
 

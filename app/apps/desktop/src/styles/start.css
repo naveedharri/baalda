@@ -1,0 +1,191 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* ============================================================
+   The onboarding steps: where you are across
+   the top, one thing to do, Back and Next along the bottom. Same close and
+   main button as the sign-in card (.ad-*), one fixed size.
+   ============================================================ */
+.st-card {
+  position: relative; width: min(960px, calc(100vw - 48px)); height: min(660px, calc(100vh - 48px)); overflow: hidden;
+  display: flex; flex-direction: column;
+  border-radius: 20px; background: var(--rd-surface, #fff); color: var(--text-primary);
+  box-shadow: 0 0 0 1px rgba(11, 10, 16, 0.06), 0 36px 80px -24px rgba(11, 10, 16, 0.42);
+}
+html[data-theme="dark"] .st-card { box-shadow: 0 0 0 1px rgba(255, 248, 236, 0.09), 0 36px 80px -24px rgba(0, 0, 0, 0.8); }
+.st-card:focus { outline: none; }
+.st-card button:focus-visible { outline: 2px solid rgba(124, 92, 255, 0.6); outline-offset: 2px; }
+.st-card > .ad-close { z-index: 2; color: var(--text-secondary); }
+
+/* ---- Where you are ---- */
+.st-bar { flex: none; display: flex; align-items: center; gap: 14px; height: 62px; box-sizing: border-box; padding: 0 64px 0 36px; }
+.st-count { font-size: 13px; line-height: 18px; font-weight: 500; color: var(--text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.st-segs { display: inline-flex; gap: 5px; }
+.st-segs i { width: 28px; height: 4px; border-radius: 2px; background: rgba(var(--rd-ink, 11, 10, 16), 0.1); transition: background-color .24s ease; }
+.st-segs i.is-on { background: var(--accent, #7c5cff); }
+
+/* ---- The step ---- */
+.st-scroll { flex: 1; min-height: 0; overflow: hidden auto; align-items: start; }
+.st-pane { box-sizing: border-box; padding: 10px 36px 24px; min-height: 100%; display: flex; flex-direction: column; }
+.st-head h2 { margin: 0; font: 600 22px/28px "Radio Canada Big", var(--font-body); letter-spacing: -0.012em; color: var(--text-primary); }
+.st-head h2 .st-head-pill { margin-left: 10px; height: 22px; padding: 0 9px; font: 500 12px/22px var(--font-body); letter-spacing: 0; vertical-align: 3px; }
+.st-head p { margin: 3px 0 0; font-size: 14px; line-height: 20px; color: var(--text-secondary); }
+.st-opt-icon { flex: none; width: 46px; height: 46px; border-radius: 13px; display: grid; place-items: center; }
+.st-opt-icon svg { width: 25px; height: 25px; }
+.st-opt-title { display: flex; align-items: center; gap: 8px; min-height: 22px; font-size: 15px; line-height: 20px; font-weight: 600; }
+.st-opt-title .ob-pill { height: 20px; padding: 0 8px; font-size: 11px; }
+.st-opt-text { display: block; margin-top: 1px; font-size: 13px; line-height: 18px; color: var(--text-secondary); }
+.st-error { margin: 10px 0 0; font-size: 12.5px; line-height: 17px; color: #b42318; }
+html[data-theme="dark"] .st-error { color: #ffb4ab; }
+
+.st-field {
+  align-self: stretch; flex: none; margin-top: 22px; display: flex; align-items: center; gap: 14px; height: 58px; box-sizing: border-box; padding: 0 9px 0 20px; border-radius: 18px;
+  background: var(--rd-cream, #faf9f8); box-shadow: inset 0 0 0 1px rgba(var(--rd-ink, 11, 10, 16), 0.1); text-align: left;
+}
+html[data-theme="dark"] .st-field { background: #262421; }
+.st-field > span { flex: 1; min-width: 0; font-size: 14px; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+button.ad-primary.st-copy { flex: none; width: auto; min-width: 104px; margin: 0; padding: 0 18px; border-radius: 12px; transition: background-color .15s ease, color .15s ease; }
+button.ad-primary.st-copy.is-done { background: #e8f7ec; color: #1f6a3a; box-shadow: inset 0 0 0 1px rgba(31, 106, 58, 0.22); }
+button.ad-primary.st-copy.is-again { background: var(--rd-surface, #fff); color: var(--text-primary); font-weight: 500; box-shadow: inset 0 0 0 1px rgba(var(--rd-ink, 11, 10, 16), 0.14); }
+html[data-theme="dark"] button.ad-primary.st-copy.is-done { background: rgba(110, 200, 140, 0.18); color: #8fd3a6; box-shadow: none; }
+html[data-theme="dark"] button.ad-primary.st-copy.is-again { background: transparent; box-shadow: inset 0 0 0 1px rgba(255, 248, 236, 0.16); }
+.st-logos { display: inline-flex; gap: 7px; }
+.st-logos img { width: 17px; height: 17px; display: block; }
+html[data-theme="dark"] .st-logos img.is-mono { filter: invert(1); }
+
+/* ---- Back and Next ---- */
+.st-foot { flex: none; display: flex; align-items: center; height: 74px; box-sizing: border-box; padding: 0 36px; border-top: 1px solid rgba(var(--rd-ink, 11, 10, 16), 0.08); }
+.st-back { display: inline-flex; align-items: center; gap: 7px; height: 38px; margin-left: -12px; padding: 0 12px; border: 0; border-radius: 10px; background: none; color: var(--text-secondary); font: 500 14px var(--font-body); cursor: pointer; }
+.st-back:hover:not(:disabled) { background: rgba(var(--rd-ink, 11, 10, 16), 0.05); color: var(--text-primary); }
+/* Small plain text, no button look, at the top right (left of the X when
+   there is one; the bar keeps room for it). */
+.st-bar.no-close { padding-right: 36px; }
+.st-aside { margin: 0 0 0 auto; padding: 0; border: 0; background: none; color: var(--text-tertiary); font: 400 12.5px var(--font-body); cursor: pointer; }
+.st-aside:hover:not(:disabled) { color: var(--text-secondary); text-decoration: underline; text-underline-offset: 2px; }
+button.ad-primary.st-next { width: auto; min-width: 124px; height: 40px; margin: 0 0 0 auto; padding: 0 22px; }
+button.ad-primary.st-next:disabled { opacity: 1; background: rgba(var(--rd-ink, 11, 10, 16), 0.07); color: var(--text-tertiary); box-shadow: none; }
+
+@media (max-width: 480px) { .st-bar, .st-pane, .st-foot { padding-left: 20px; padding-right: 20px; } }
+
+/* A question the app asks (Connect ChatGPT?) goes over the onboarding
+   pop-ups: hidden behind one, it could never be answered. */
+html .modal-backdrop:has(> .confirm-dialog) { z-index: 1100 !important; }
+html .modal-backdrop:has(> .upgrade-dialog) { z-index: 1100 !important; }
+
+/* What the AI has really done: ticked by events only. */
+.st-progress { list-style: none; margin: 22px 0 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
+.st-progress li { display: flex; align-items: flex-start; gap: 12px; font-size: 15px; line-height: 22px; color: var(--text-primary); }
+.st-progress li.is-todo { color: var(--text-tertiary); }
+.st-progress li.is-done .st-progress-label { color: var(--text-secondary); }
+.st-progress-dot { flex: none; width: 20px; height: 20px; margin-top: 1px; box-sizing: border-box; border-radius: 50%; display: grid; place-items: center; border: 1.5px solid rgba(var(--rd-ink, 11, 10, 16), 0.2); color: #fff; }
+.st-progress li.is-done .st-progress-dot { border: 0; background: var(--accent, #7c5cff); }
+html[data-theme="dark"] .st-progress li.is-done .st-progress-dot { background: #5f50c4; }
+.st-progress li.is-now .st-progress-dot { border: 2px solid var(--accent, #7c5cff); }
+/* Waiting: a ring turns around the step's number, which stays still. */
+.st-progress li.is-wait .st-progress-dot { position: relative; border: 2px solid rgba(124, 92, 255, 0.22); }
+.st-progress li.is-wait .st-progress-dot::after { content: ""; position: absolute; inset: -2px; border-radius: 50%; border: 2px solid transparent; border-top-color: var(--accent, #7c5cff); }
+@media (prefers-reduced-motion: no-preference) { .st-progress li.is-wait .st-progress-dot::after { animation: st-spin .9s linear infinite; } }
+.st-progress-num { font-size: 11px; line-height: 1; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-tertiary); }
+.st-progress li:is(.is-now, .is-wait) .st-progress-num { color: var(--accent, #7c5cff); }
+/* Example prompts to try: the prompt field, smaller. */
+/* The prompt sits inside the step that copies it. */
+.st-guide-help > .st-field { margin: 4px 0 10px; }
+.st-guide-head.is-static { cursor: default; }
+/* Both rows stay open; only the step to do now is tinted, as on the AI screen. */
+.st-progress.st-guide.st-tpl-steps > li.is-open { background: none; }
+.st-progress.st-guide.st-tpl-steps > li.is-now { background: rgba(124, 92, 255, 0.045); }
+html[data-theme="dark"] .st-progress.st-guide.st-tpl-steps > li.is-now { background: rgba(124, 92, 255, 0.09); }
+.st-tpl-steps .st-guide-help > .st-field { margin: 0; }
+.st-examples { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.st-field.st-example { margin: 0; height: 46px; gap: 10px; padding: 0 6px 0 14px; border-radius: 12px; background: var(--rd-surface, #fff); }
+html[data-theme="dark"] .st-field.st-example { background: #262421; }
+.st-field.st-example > span { font-size: 13.5px; }
+.st-example button.ad-primary.st-copy { min-width: 86px; height: 34px; padding: 0 12px; border-radius: 9px; font-size: 13px; }
+@keyframes st-spin { to { transform: rotate(360deg); } }
+.st-progress-words { display: flex; flex-direction: column; min-width: 0; }
+.st-progress-label { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; }
+.st-progress-label .st-logos img { width: 14px; height: 14px; }
+.st-progress li.is-todo .st-logos { opacity: 0.5; }
+.st-progress-sub { font-size: 12.5px; line-height: 17px; color: var(--text-secondary); }
+
+/* Three ways to start, each card is the button. */
+.st-ways { flex: 1; margin-top: 26px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.st-way { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; min-height: 220px; padding: 26px 26px 24px; border: 0; border-radius: 18px; background: var(--rd-surface, #fff); color: inherit; font: inherit; text-align: left; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(var(--rd-ink, 11, 10, 16), 0.12); transition: box-shadow .16s ease, background-color .16s ease, transform .16s ease; }
+.st-way:hover:not(:disabled) { box-shadow: inset 0 0 0 1.5px var(--accent, #7c5cff); background: rgba(124, 92, 255, 0.04); }
+.st-way:active:not(:disabled) { transform: scale(0.985); }
+.st-way:disabled { cursor: default; opacity: 0.6; }
+.st-way:focus-visible { outline: 2px solid rgba(124, 92, 255, 0.6); outline-offset: 2px; }
+.st-way-top { width: 100%; display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.st-way .st-opt-icon { width: 54px; height: 54px; border-radius: 14px; }
+.st-way .st-opt-title { font-size: 18px; line-height: 24px; }
+.st-way .st-opt-text { font-size: 14.5px; line-height: 22px; }
+.st-way .st-opt-icon svg { width: 25px; height: 25px; }
+.st-way .ob-pill { height: 20px; padding: 0 8px; font-size: 11px; }
+.st-way .st-opt-text { margin-top: 0; }
+/* The button drawn in each card (the whole card is the real one). */
+.st-way-points + .st-way-btn { margin-top: auto; }
+.st-way-btn { margin-top: 10px; align-self: stretch; box-sizing: border-box; height: 44px; padding: 0 16px; display: flex; align-items: center; justify-content: center; gap: 7px; border-radius: 12px; font-size: 14.5px; line-height: 18px; font-weight: 600; color: var(--text-primary); background: var(--rd-surface, #fff); box-shadow: inset 0 0 0 1px rgba(var(--rd-ink, 11, 10, 16), 0.16); transition: background-color .16s ease, box-shadow .16s ease, color .16s ease; }
+.st-way-btn svg { flex: none; transition: transform .16s ease; }
+.st-way-btn.is-main { background: var(--accent, #7c5cff); color: #fff; box-shadow: none; }
+html[data-theme="dark"] .st-way-btn.is-main { background: #5f50c4; color: #ece8ff; }
+:is(.st-way, .ob-empty-card):hover:not(:disabled) .st-way-btn svg { transform: translateX(2px); }
+:is(.st-way, .ob-empty-card):hover:not(:disabled) .st-way-btn:not(.is-main) { color: var(--accent, #7c5cff); box-shadow: inset 0 0 0 1.5px var(--accent, #7c5cff); }
+:is(.st-way, .ob-empty-card):hover:not(:disabled) .st-way-btn.is-main { background: var(--accent-hover, #6a4fe0); }
+html[data-theme="dark"] :is(.st-way, .ob-empty-card):hover:not(:disabled) .st-way-btn.is-main { background: #6b5cd0; }
+.ob-tile-amber { background: #fbe9cf; color: #8a5a14; }
+html[data-theme="dark"] .ob-tile-amber { background: rgba(232, 170, 90, 0.16); color: #f0c58a; }
+
+/* The 8 templates: pick one, then the button at the bottom right. */
+/* Roomy and calm (2026-12-19): each card is its name and one line, with air
+   between them; the folders it makes are in the card's tooltip. */
+.st-tpls { margin-top: 26px; display: grid; grid-template-columns: 1fr 1fr; gap: 16px 18px; }
+.st-tpl { display: flex; align-items: center; gap: 11px; min-width: 0; height: 86px; padding: 0 20px 0 16px; gap: 16px; border: 0; border-radius: 12px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(var(--rd-ink, 11, 10, 16), 0.1); transition: box-shadow .16s ease, background-color .16s ease; }
+.st-tpl:hover:not(:disabled) { box-shadow: inset 0 0 0 1.5px var(--accent, #7c5cff); background: rgba(124, 92, 255, 0.04); }
+.st-tpl.is-on, .st-tpl.is-on:hover:not(:disabled) { background: rgba(124, 92, 255, 0.06); box-shadow: inset 0 0 0 2px var(--accent, #7c5cff); }
+.st-tpl:disabled { cursor: default; opacity: 0.6; }
+.st-tpl-mark { flex: none; margin-left: auto; width: 20px; height: 20px; box-sizing: border-box; border-radius: 50%; display: grid; place-items: center; border: 1.5px solid rgba(var(--rd-ink, 11, 10, 16), 0.22); color: #fff; transition: border-color .16s ease, background-color .16s ease; }
+.st-tpl:hover:not(:disabled) .st-tpl-mark { border-color: var(--accent, #7c5cff); }
+.st-tpl.is-on .st-tpl-mark { border-color: var(--accent, #7c5cff); background: var(--accent, #7c5cff); }
+html[data-theme="dark"] .st-tpl.is-on .st-tpl-mark { border-color: #5f50c4; background: #5f50c4; }
+.st-tpl-icon { flex: none; width: 46px; height: 46px; border-radius: 12px; display: grid; place-items: center; }
+.st-tpl-icon svg { width: 21px; height: 21px; }
+html[data-theme="dark"] .st-tpl-icon { filter: saturate(0.8) brightness(0.85); }
+.st-tpl-words { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.st-tpl-words { gap: 3px; }
+.st-tpl-words b { font-size: 15px; line-height: 20px; font-weight: 600; }
+.st-tpl-words .st-tpl-blurb { color: var(--text-primary); opacity: 0.78; }
+.st-tpl-words span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; line-height: 18px; color: var(--text-secondary); }
+.st-way-points { margin-top: 4px; padding-top: 20px; display: flex; flex-direction: column; gap: 11px; width: 100%; border-top: 1px solid rgba(var(--rd-ink, 11, 10, 16), 0.08); font-size: 14px; line-height: 20px; color: var(--text-secondary); }
+.st-way-points > span { display: flex; align-items: flex-start; gap: 8px; }
+.st-way-points svg { flex: none; margin-top: 3px; color: var(--accent, #7c5cff); }
+.st-way-top + .st-opt-title { margin-top: 2px; }
+.st-way .st-opt-text { margin-bottom: 20px; }
+.st-progress-sub { font-size: 13.5px; line-height: 19px; }
+html[data-theme="dark"] .st-way .ob-tile-green { background: rgba(80, 190, 120, 0.16); color: #8fdcaa; }
+html[data-theme="dark"] .st-way .ob-tile-blue { background: rgba(110, 150, 240, 0.16); color: #a9c1f5; }
+/* The icons are drawn in their dark inks; on dark tiles they take the tile's. */
+html[data-theme="dark"] .ob-empty-card .ob-tile-green { background: rgba(80, 190, 120, 0.16); color: #8fdcaa; }
+html[data-theme="dark"] .ob-empty-card .ob-tile-blue { background: rgba(110, 150, 240, 0.16); color: #a9c1f5; }
+html[data-theme="dark"] :is(.st-way, .ob-empty-card) :is(.st-opt-icon, .ob-start-icon) svg [stroke] { stroke: currentColor; }
+html[data-theme="dark"] :is(.st-way, .ob-empty-card) :is(.st-opt-icon, .ob-start-icon) svg [fill]:not([fill="none"]) { fill: currentColor; }
+
+/* "Set up with your AI": the three steps as one card, each opening to say how. */
+.st-progress.st-guide { gap: 0; margin-top: 20px; border: 1px solid var(--border); border-radius: 16px; background: var(--bg-surface, #fff); overflow: hidden; }
+.st-guide > li { display: block; border-top: 1px solid var(--border); }
+.st-guide > li:first-child { border-top: 0; }
+.st-guide > li.is-open { background: rgba(124, 92, 255, 0.045); }
+html[data-theme="dark"] .st-guide > li.is-open { background: rgba(124, 92, 255, 0.09); }
+.st-guide-head { all: unset; box-sizing: border-box; width: 100%; display: flex; align-items: flex-start; gap: 14px; padding: 14px 20px; cursor: pointer; font-size: 15px; line-height: 22px; color: inherit; }
+.st-guide-head:focus-visible { outline: 2px solid var(--accent, #7c5cff); outline-offset: -2px; border-radius: 12px; }
+.st-guide-head .st-progress-words { flex: 1; }
+.st-guide-head .st-progress-dot { margin-top: 1px; }
+.st-guide-more { flex: none; align-self: center; font-size: 13px; font-weight: 500; color: var(--accent, #7c5cff); }
+.st-guide-chev { flex: none; align-self: center; color: var(--accent, #7c5cff); transition: transform .15s ease; }
+.st-guide > li.is-open .st-guide-chev { transform: rotate(180deg); }
+.st-guide-head:hover .st-guide-more { text-decoration: underline; }
+.st-guide-help { padding: 0 20px 16px 54px; font-size: 14px; line-height: 21px; color: var(--text-secondary); }
+.st-guide-help p { margin: 0 0 8px; }
+.st-guide-help p:last-child { margin-bottom: 0; }
+.st-guide-help b { color: var(--text-primary); font-weight: 600; }
+.st-help-steps { margin: 0 0 10px; padding-left: 20px; list-style: decimal; display: flex; flex-direction: column; gap: 5px; }
+.st-guide .st-help-steps li { display: list-item; padding-left: 4px; font-size: 14px; line-height: 21px; color: var(--text-secondary); }
+.st-guide .st-help-steps li::marker { color: var(--accent, #7c5cff); font-weight: 600; }
+.st-help-note { font-size: 13px; color: var(--text-tertiary); }

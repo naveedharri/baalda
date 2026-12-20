@@ -9,7 +9,7 @@ import type { Share } from "../lib/api";
 import { useStore } from "../store";
 
 export const ACCOUNT_LAPSED_COPY =
-  "Your Team subscription ended. This vault syncs read-only; your files still edit locally.";
+  "Your subscription ended. This vault syncs read-only; your files still edit locally.";
 export const ACCOUNT_LAPSED_MEMBER_COPY = "Ask the vault owner to resume the plan.";
 
 /**
@@ -121,9 +121,10 @@ export function AccountLapsedNotice() {
     try {
       await authManager.api.accountResume();
       await useStore.getState().refreshLocks();
-      toast("Team plan resumed");
+      toast("Plan resumed");
     } catch (e) {
-      toast(`Couldn't resume the plan: ${e instanceof Error ? e.message : String(e)}`, "error");
+      void e;
+      toast("We couldn't turn your plan back on right now. Please try again in a few minutes.", "error");
     } finally {
       setBusy(false);
     }

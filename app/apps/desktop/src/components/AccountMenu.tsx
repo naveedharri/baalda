@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { useSyncedFolder } from "../lib/syncedFolder";
 import * as ipc from "../lib/ipc";
 import { requestTurnOnSyncAfterAuth, useStore } from "../store";
 import { authManager } from "../lib/auth/authManager";
@@ -135,6 +136,8 @@ export function AccountMenu() {
   const userInvitations = useStore((s) => s.userInvitations);
   const syncStatus = useStore((s) => s.syncStatus);
   const syncEnabled = useStore((s) => s.syncEnabled);
+  // A synced vault between two sync retries is offline, never "Local only".
+  const syncedFolder = useSyncedFolder();
   const activityStatus = useStore((s) => s.activityStatus);
   const vault = useStore((s) => s.vault);
   // "Open Vault Settings on this page", asked for from anywhere in the app (the
@@ -461,7 +464,7 @@ export function AccountMenu() {
             ? "Idle"
             : presence === "blocked"
               ? "No access"
-              : syncEnabled
+              : syncedFolder
                 ? "Offline"
                 : "Local only";
 
@@ -765,7 +768,7 @@ function AccountPopover({
           <circle cx="12" cy="7" r="4" />
         </MenuIcon>
         <span className="menu-item-label">Account settings</span>
-        <span className="menu-hint">Profile, status, theme</span>
+        <span className="menu-hint">Profile, status</span>
       </button>
       {/* Shortcuts straight to a page of Account settings, through the same
           request the rest of the app uses (it closes this popover too). */}
@@ -778,7 +781,7 @@ function AccountPopover({
           <path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor" stroke="none" />
         </MenuIcon>
         <span className="menu-item-label">Appearance</span>
-        <span className="menu-hint">Theme, colours</span>
+        <span className="menu-hint">Colours, text size</span>
       </button>
       <button
         className="menu-item"

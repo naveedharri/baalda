@@ -38,7 +38,7 @@ export const MESSAGES_ADMIN_HEADER = "x-baalda-admin-token";
 
 const EVENTS: ReceiptEvent[] = ["shown", "snooze", "dismiss", "done"];
 
-function adminAllowed(c: Context): boolean {
+export function adminAllowed(c: Context): boolean {
   const expected = (process.env.BAALDA_ADMIN_TOKEN ?? "").trim();
   const given = c.req.header(MESSAGES_ADMIN_HEADER) ?? "";
   if (expected.length < 32 || !given) return false;

@@ -119,6 +119,37 @@ async function setup(paths: string[], oddCode: string | null = null) {
   return { api, reg };
 }
 
+describe("VaultRegistry — notes held back for the note limit", () => {
+  it("are counted for the vault-full card, though not listed as access refusals", async () => {
+    const { reg } = await setup(["Odd/a.md", "Odd/b.md", "ok.md"], "note_limit_reached");
+    // The card used to count these through heldRefusals(), which never lists them.
+    expect(reg.heldRefusals().filter((f) => f.code === "note_limit_reached")).toHaveLength(0);
+    expect(reg.noteLimitRefusalCount()).toBe(2);
+    expect(reg.isNoteLimitRefused("Odd/a.md")).toBe(true);
+  });
+
+  it("go up as soon as the vault has room again, while access refusals keep their hold", async () => {
+    const { api, reg } = await setup(["Odd/a.md", "Odd/b.md", "Reports/r.md", "ok.md"], "note_limit_reached");
+    const sends = (prefix: string) => api.createNote.mock.calls.filter((c) => c[0].relPath.startsWith(prefix)).length;
+    const oddBefore = sends("Odd/");
+    const reportsBefore = sends("Reports/");
+    // Held: another pass does not ask again.
+    await reg.pull();
+    expect(sends("Odd/")).toBe(oddBefore);
+    // An upgrade (no access change) frees room.
+    api.refuseOdd(null);
+    expect(reg.retryNoteLimitRefusals()).toBe(true);
+    await reg.pull();
+    expect(reg.getMapping("Odd/a.md")).not.toBeNull();
+    expect(reg.getMapping("Odd/b.md")).not.toBeNull();
+    expect(reg.noteLimitRefusalCount()).toBe(0);
+    // The access refusal was not asked again.
+    expect(sends("Reports/")).toBe(reportsBefore);
+    expect(reg.heldRefusals().map((f) => f.path)).toEqual(["Reports/r.md"]);
+    expect(reg.retryNoteLimitRefusals()).toBe(false);
+  });
+});
+
 describe("VaultRegistry — creates refused for access", () => {
   it("classifies each refusal by code and keeps it across passes", async () => {
     const { reg } = await setup(["Reports/a.md", "Reports/b.md", "ok.md"]);

@@ -121,7 +121,10 @@ import type { PropertiesMode } from "./lib/editor/frontmatter";
 import { renameInFolderSorts, type FolderSorts, type TreeSort } from "./lib/tree/sort";
 import type { AccountSettingsTab, SettingsTab } from "./lib/settingsTabs";
 import type { BackendStatus } from "./lib/serverFeatures";
-import { seedWelcomeContent, vaultIsEmpty, WELCOME_NOTE_PATH } from "./lib/vault/seed";
+import { announceInvited, forgetGettingStarted, markMadeHere, startGuidesOff } from "./lib/gettingStarted";
+import { profileUpdateBody } from "./lib/profileAvatar";
+import { isNewAccount } from "./lib/signupQuestions";
+import { seedWelcomeContent, setStartChoiceHandler, vaultIsEmpty, WELCOME_NOTE_PATH } from "./lib/vault/seed";
 import { planLanding } from "./lib/vault/landing";
 import { foreignFolderMessage, planTurnOnSync } from "./lib/vault/turnOnSync";
 import { planUnsyncStamp } from "./lib/vault/unsyncPlan";
@@ -412,6 +415,14 @@ interface AppStore {
    */
   newVaultPrompt: boolean;
   clearNewVaultPrompt: () => void;
+  /** A just-created vault is empty and waits on "How do you want to start?"
+   *  (components/onboarding/StartScreen). Set from `seedWelcomeContent`. */
+  startChoice: boolean;
+  setStartChoice: (open: boolean) => void;
+  /** A new account was just made: ask the two sign up questions
+   *  (components/onboarding/SignupQuestions). Not when joining a vault. */
+  signupQuestions: boolean;
+  setSignupQuestions: (open: boolean) => void;
   /** `turnOnSyncNow` is running, so every "Turn on sync" button can say so. */
   turningOnSync: boolean;
   /**
@@ -1208,12 +1219,16 @@ function uniqueFolderSlug(
  * existing copy — so anything still standing in the way belongs to something
  * else.
  */
-async function freeVaultFolder(name: string): Promise<string> {
+export async function freeVaultFolder(name: string): Promise<string> {
   const [root, onDisk] = await Promise.all([
     ipc.getVaultsRoot(),
     ipc.listVaultsRootDirs().catch(() => [] as string[]),
   ]);
-  return `${root}/${uniqueFolderSlug(name, readOrgVaults(), onDisk)}`;
+  const folder = `${root}/${uniqueFolderSlug(name, readOrgVaults(), onDisk)}`;
+  // No folder there now: a Getting started list saved under this path is from
+  // one deleted outside the app, and must not show in the vault that lands here.
+  forgetGettingStarted(folder);
+  return folder;
 }
 
 function rememberOrgVault(orgId: string, vaultPath: string): void {
@@ -1390,6 +1405,7 @@ async function clearVaultStamp(vault: ipc.VaultInfo, orgId: string): Promise<boo
  * nothing tries to reopen a path that went to the Trash.
  */
 export function forgetVaultPath(path: string): void {
+  forgetGettingStarted(path);
   for (const [orgId, p] of Object.entries(readOrgVaults())) {
     if (p !== path) continue;
     forgetOrgVault(orgId);
@@ -1485,6 +1501,10 @@ export function requestJoinWithCode(on: boolean): void {
 // sign-in/sign-up flow finishes the job once the account is loaded (the open
 // local folder stays put through the landing, so it is the one that syncs).
 let turnOnSyncAfterAuth = false;
+/** Whether a "Turn on sync" is waiting on this sign-in (AuthDialog names the vault). */
+export function isTurnOnSyncAfterAuthRequested(): boolean {
+  return turnOnSyncAfterAuth;
+}
 // The folder it was pressed for: sync turns on only if that folder is still the
 // open one once the account is loaded, never for another the landing opened.
 let turnOnSyncAfterAuthPath: string | null = null;
@@ -2112,6 +2132,7 @@ function signedOutLanding(closeVault: boolean) {
           // files on screen after sign-out.
           vault: null,
           tree: null,
+          startChoice: false,
           openNote: null,
           backlinks: [],
           noteRemoved: false,
@@ -2429,6 +2450,10 @@ export const useStore = create<AppStore>((set, get) => ({
   landingVault: false,
   newVaultPrompt: false,
   clearNewVaultPrompt: () => set({ newVaultPrompt: false }),
+  startChoice: false,
+  setStartChoice: (open) => set({ startChoice: open }),
+  signupQuestions: false,
+  setSignupQuestions: (open) => set({ signupQuestions: open }),
   turningOnSync: false,
   switchingVault: null,
   organizations: [],
@@ -2578,7 +2603,12 @@ export const useStore = create<AppStore>((set, get) => ({
     if (switched) armSyncGate();
     // The last vault's "nothing shared with you" answer is not this one's.
     if (switched) vaultVisibility.publish(null);
+    // A vault just created whose start pop-up was decided beforehand: it
+    // appears WITH the pop-up, never its page first (see `prepareStartChoice`).
+    const startNow = switched && v ? preparedStartFor(v.path) : null;
+    if (startNow !== null && v) rememberStartDecision(v.epoch, startNow);
     set({
+      ...(startNow ? { startChoice: true } : {}),
       vault: v,
       personalPins: readPersonalPins(v?.path),
       personalHomeDocId: readPersonalHome(v?.path, get().homeSectionHidden),
@@ -3809,6 +3839,10 @@ export const useStore = create<AppStore>((set, get) => ({
       if (!joined) await get().openWelcomeIfPresent();
       await consumeQueuedNoteLink(get);
       await consumeTurnOnSyncAfterAuth(get, joined);
+      // One button signs in and signs up here, so a new account is told by age.
+      if (!joined && !joiningWithCode && isNewAccount(session.user.createdAt)) {
+        set({ signupQuestions: true });
+      }
     }
   },
 
@@ -3854,6 +3888,7 @@ export const useStore = create<AppStore>((set, get) => ({
         if (!joined && !joiningWithCode && !get().vault && get().organizations.length === 0) {
           set({ newVaultPrompt: true });
         }
+        if (!joined && !joiningWithCode) set({ signupQuestions: true });
         // The dialog closes the instant the session lands, so this is the only
         // place the person hears that a confirmation email went out. Raised
         // AFTER landing, because <Toasts /> only mounts once a vault is open —
@@ -4050,12 +4085,19 @@ export const useStore = create<AppStore>((set, get) => ({
     }
   },
 
-  updateProfile: async ({ name, image }) => {
-    await authManager.api.updateUser({ name, image });
-    // Better Auth's update-user returns a status flag, not the user — re-fetch
-    // the session so the store (and every avatar/name in the UI) updates.
-    const session = await authManager.currentSession();
-    set({ session });
+  updateProfile: (patch) => {
+    // One save at a time: a picture-only save carries the current name (for
+    // older servers, #462), so it is built only after an earlier name save
+    // landed and the session was re-read, or it would undo the rename.
+    const run = profileSaves.then(async () => {
+      await authManager.api.updateUser(profileUpdateBody(patch, get().session?.user.name));
+      // Better Auth's update-user returns a status flag, not the user — re-fetch
+      // the session so the store (and every avatar/name in the UI) updates.
+      const session = await authManager.currentSession();
+      set({ session });
+    });
+    profileSaves = run.catch(() => {});
+    return run;
   },
 
   setActivityStatus: (status, until = null) => {
@@ -4437,7 +4479,7 @@ export const useStore = create<AppStore>((set, get) => ({
         get().requestUpgradeDialog({
           reason:
             kind === "vault_limit"
-              ? vaultLimitReason(limit ?? get().billingConfig?.freeLimits?.vaultsPerUser ?? 1)
+              ? vaultLimitReason(limit ?? get().billingConfig?.freeLimits?.vaultsPerUser ?? 1, get().billingConfig?.plus)
               : undefined,
         });
       } else {
@@ -4776,6 +4818,8 @@ export const useStore = create<AppStore>((set, get) => ({
       }
     }
     await get().refreshVault();
+    // Getting started ticks "Invite a teammate" on this, in that vault's folder.
+    announceInvited(orgId);
     // Returned, not just refreshed into `pendingInvitations`: the caller needs
     // THIS invitation's id to build its link, and the roster list is keyed by
     // email with no promise about which row is the one just created.
@@ -4826,6 +4870,8 @@ export const useStore = create<AppStore>((set, get) => ({
     // Subscriptions list. The Upgrade dialog, if it is still open, watches
     // these and flips to its success screen on its own.
     await Promise.all([get().refreshOrgBilling(), get().refreshMyBilling()]);
+    // Notes held back here for the note limit can go now.
+    syncManager.retryNoteLimitHolds();
     const active = get().session?.activeOrganizationId ?? null;
     const target = orgId ?? active;
     const row = target ? get().myBilling?.vaults.find((v) => v.orgId === target) : undefined;
@@ -5253,7 +5299,14 @@ export const useStore = create<AppStore>((set, get) => ({
     // so without this a new local vault kept the previous vault's answer and
     // every note open waited out the sync gate.
     armSyncGate();
+    // Decided before the folder was made (`createVaultWithStart`), so the new
+    // vault appears with its start pop-up, never its empty page first. With no
+    // answer ready it is asked once the vault is open, as before.
+    const decided = opts.seed && !opts.resync ? preparedStartFor(info.path) : null;
+    const offerStart = decided === true;
+    if (decided !== null) rememberStartDecision(info.epoch, decided);
     set({
+      ...(offerStart ? { startChoice: true } : {}),
       vault: info,
       personalPins: readPersonalPins(info.path),
       personalHomeDocId: readPersonalHome(info.path, get().homeSectionHidden),
@@ -5273,6 +5326,9 @@ export const useStore = create<AppStore>((set, get) => ({
     if (opts.resync && get().session?.activeOrganizationId) {
       await get().enableSyncForVault();
     } else if (opts.seed) {
+      // Not empty after all: the pop-up is only for an empty vault.
+      const tree = get().tree;
+      if (offerStart && tree && !vaultIsEmpty(tree)) get().setStartChoice(false);
       // Give a brand-new empty folder its first-run welcome content. Only the
       // "New vault" flows pass `seed` — a folder the user picked via "Open
       // existing" is theirs as-is, even when it's empty.
@@ -5911,11 +5967,13 @@ export const useStore = create<AppStore>((set, get) => ({
             if (stale()) return;
             // The vault DOES sync and this device knows its doc ids. Say so
             // now: the badge stops reading "Local", and a click on a mapped
-            // note gets a provider instead of seeding from disk.
-            set({ syncEnabled: true });
-            syncManager.setPresenceStatus(get().activityStatus);
+            // note gets a provider instead of seeding from disk. The folder is
+            // bound first: whatever reacts to `syncEnabled` (Getting started)
+            // asks which folder the vault opens with.
             rememberOrgVault(orgId, vault.path);
             rememberLastVault(orgId);
+            set({ syncEnabled: true });
+            syncManager.setPresenceStatus(get().activityStatus);
             perf.mark("sync-primed");
             resolveSyncGate();
             resolvePrimed();
@@ -5928,6 +5986,12 @@ export const useStore = create<AppStore>((set, get) => ({
       // A newer enable for this same vault replaced this one while it waited
       // on the server: that one owns the state, the gate and any retry.
       if (!result.ok && result.superseded) return;
+      // This folder is now the one this vault opens with (bound before the
+      // store says so, as above).
+      if (result.ok) {
+        rememberOrgVault(orgId, vault.path);
+        rememberLastVault(orgId);
+      }
       set({ syncEnabled: result.ok });
       // Either outcome is an answer: nothing is left for a waiting open to
       // gain by waiting longer.
@@ -5937,9 +6001,6 @@ export const useStore = create<AppStore>((set, get) => ({
         perf.mark("sync-enabled");
         // Broadcast the user's current activity status on this session's presence.
         syncManager.setPresenceStatus(get().activityStatus);
-        // This folder is now the one this vault opens with.
-        rememberOrgVault(orgId, vault.path);
-        rememberLastVault(orgId);
         // Reconcile may have materialized server-only notes onto disk; refresh so
         // the sidebar reflects the full vault, not just what was already local.
         // Independent reads (disk tree, index titles, server locks, server
@@ -5954,7 +6015,8 @@ export const useStore = create<AppStore>((set, get) => ({
         if (stale()) return;
         // A brand-new vault was just seeded with welcome content — greet the
         // user with the welcome note if nothing else is open.
-        if (result.seeded && !get().openNote) {
+        // Not when the start pop-up took the vault instead: nothing is written yet.
+        if (result.seeded && !get().openNote && get().titles.some((t) => t.path === WELCOME_NOTE_PATH)) {
           await get().openNoteByPath(WELCOME_NOTE_PATH);
         }
       } else {
@@ -6038,6 +6100,9 @@ async function launchPasswordUnlock(serverUrl: string, userId: string, email: st
     unlock: (password) => vaultKeysPasswordUnlock(userId, password),
   });
 }
+
+/** Profile saves, one after another (see updateProfile). */
+let profileSaves: Promise<void> = Promise.resolve();
 
 function errMsg(e: unknown): string {
   if (e instanceof ApiError) return e.message;
@@ -6134,3 +6199,107 @@ vaultVisibility.subscribe((v) => useStore.setState({ vaultVisibility: v }));
 
 // A timed status set before a restart still clears on time.
 scheduleStatusClear(useStore.getState().activityStatusUntil);
+
+/** The start pop-up was gone through on this computer (a record only: every
+ *  new vault asks again since 2026-12-19). */
+export const ONBOARDING_SEEN_KEY = "baalda.onboardingSeen";
+
+// Per account: another account signing in here must not inherit the mark.
+const markOwedKey = () => `context.onboarding.markOwed.${useStore.getState().session?.user.id ?? ""}`;
+function sendSeenMark(): void {
+  const key = markOwedKey();
+  void authManager.api.markOnboardingSeen().then(
+    () => { try { localStorage.removeItem(key); } catch { /* blocked */ } },
+    () => { try { localStorage.setItem(key, "1"); } catch { /* blocked */ } },
+  );
+}
+
+/** It was gone through (a way chosen, or the pop-up closed): recorded for the
+ *  account and on this computer. Nothing reads it to hide the pop-up any more:
+ *  each new vault asks how to start. */
+export function rememberOnboardingSeen(): void {
+  try {
+    localStorage.setItem(ONBOARDING_SEEN_KEY, "1");
+  } catch {
+    /* storage blocked: the account mark still holds */
+  }
+  if (useStore.getState().authStatus === "signed-in") sendSeenMark();
+}
+
+
+let startDecision: { epoch: ipc.VaultEpoch; offer: boolean } | null = null;
+/** The answer for a vault just opened, so seeding doesn't ask the account again. */
+export function rememberStartDecision(epoch: ipc.VaultEpoch, offer: boolean): void {
+  startDecision = { epoch, offer };
+}
+
+/**
+ * Asked BEFORE a new vault's folder is made: Rust opens it as part of creating
+ * it and announces it at once (`vault-opened` → `setVault`), so a decision
+ * taken afterwards let its page show first, the pop-up a moment later. The
+ * answer is used by the first vault opened in the next 15 s (path from
+ * `createVault`).
+ */
+let pendingStart: { offer: boolean; at: number; path: string | null } | null = null;
+const PENDING_START_MS = 15_000;
+export async function prepareStartChoice(_parent: string, _name: string): Promise<void> {
+  // Every vault made here asks how to start (decided 2026-12-19), unless the
+  // person switched that help off in Account Settings.
+  pendingStart = { offer: !startGuidesOff(), at: Date.now(), path: null };
+}
+/**
+ * Make a new vault's folder (Rust opens it as it makes it) with its start
+ * pop-up decided first. A failed create leaves nothing prepared, or the next
+ * vault opened (an existing folder) could claim it.
+ */
+export async function createVaultWithStart(parent: string, name: string): Promise<ipc.VaultInfo> {
+  await prepareStartChoice(parent, name);
+  try {
+    const made = await ipc.createVault(parent, name);
+    // Always a folder that didn't exist: anything saved here under its path is
+    // from an earlier vault there, deleted outside the app (a finished or hidden
+    // list, a way already picked), and would leave this one without its list.
+    forgetGettingStarted(made.path);
+    // New, whatever it holds once seeded: never offered the list for vaults
+    // used before it existed.
+    markMadeHere(made.path);
+    return made;
+  } catch (e) {
+    pendingStart = null;
+    throw e;
+  }
+}
+/** The answer prepared for this vault, if any (the first vault opened claims it). */
+function preparedStartFor(path: string): boolean | null {
+  const p = pendingStart;
+  if (!p || Date.now() - p.at > PENDING_START_MS) return null;
+  if (p.path === null) p.path = path;
+  return p.path === path ? p.offer : null;
+}
+
+/**
+ * A new, empty vault: show "How do you want to start?" (then Getting started).
+ * Every vault made here gets it, signed in or out, whatever other vaults the
+ * person has (decided 2026-12-19; it was once per account). True when it is
+ * shown; false seeds the starter notes straight away (lib/vault/seed.ts).
+ */
+export async function offerStartChoice(): Promise<boolean> {
+  const epoch = useStore.getState().vault?.epoch;
+  // Help switched off: nothing to go through, so the vault starts with the
+  // starter notes (false = seed them now), never empty.
+  if (startGuidesOff()) {
+    startDecision = null;
+    return false;
+  }
+  // Decided as the vault opened (and shown with it, when offered).
+  if (startDecision && epoch !== undefined && startDecision.epoch === epoch) {
+    const offered = startDecision.offer;
+    startDecision = null;
+    return offered;
+  }
+  if (!sameVault(useStore.getState, epoch)) return true;
+  useStore.getState().setStartChoice(true);
+  return true;
+}
+
+setStartChoiceHandler(offerStartChoice);
