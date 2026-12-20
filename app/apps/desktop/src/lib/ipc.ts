@@ -43,6 +43,10 @@ export const mountDashboardLink = (url: string, bounds: DashboardLinkBounds, onL
 };
 export const updateDashboardLink = (label: string, bounds: DashboardLinkBounds, visible: boolean): Promise<void> => invoke("update_dashboard_link", { label, bounds, visible });
 export const unmountDashboardLink = (label: string): Promise<void> => invoke("unmount_dashboard_link", { label });
+/** The start video plays in a native view of its own on this computer (start_video.rs). */
+export const startVideoNative = (): Promise<boolean> => invoke("start_video_native");
+export const showStartVideo = (bounds: DashboardLinkBounds, visible: boolean): Promise<void> => invoke("show_start_video", { bounds, visible });
+export const closeStartVideo = (): Promise<void> => invoke("close_start_video");
 
 /**
  * Show a vault folder in the OS file manager (Finder / Explorer / xdg).

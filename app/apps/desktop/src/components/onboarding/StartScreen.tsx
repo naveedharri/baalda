@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { StartVideoHost, WatchVideoButton } from "./StartVideo";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence } from "motion/react";
@@ -130,6 +131,8 @@ export function StartScreen() {
     setCtx(null);
   }
   return (
+    <>
+    <StartVideoHost />
     <AnimatePresence>
       {open && ctx && (
         <StartModal
@@ -146,6 +149,7 @@ export function StartScreen() {
         />
       )}
     </AnimatePresence>
+    </>
   );
 }
 
@@ -380,7 +384,10 @@ function StartModal({ initial, fromEmpty, again = false, onDone }: { initial: St
         <>
           {screen === "choose" && (
             <>
-              <StepHead id="st-title" title="How do you want to start?" sub="Pick one. You can change everything later." />
+              <div className="st-head-row">
+                <StepHead id="st-title" title="How do you want to start?" sub="Pick one. You can change everything later." />
+                <WatchVideoButton />
+              </div>
               <div className="st-ways">
                 <Way
                   onPick={() => {

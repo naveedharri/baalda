@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Baalda video</title>
+<style>
+html,body{margin:0;height:100%;background:#0d0c18;overflow:hidden;font:500 13px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#fff;user-select:none;-webkit-user-select:none}
+#wrap{position:fixed;inset:0}
+#player,#player iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+#shield{position:absolute;inset:0;cursor:none}
+body.awake #shield{cursor:default}
+#ui{position:absolute;left:0;right:0;bottom:0;padding:48px 16px 14px;background:linear-gradient(180deg,rgba(0,0,0,0),rgba(0,0,0,.72));display:flex;align-items:center;gap:12px;opacity:0;transition:opacity .25s ease;pointer-events:none}
+body.awake #ui,body.paused #ui{opacity:1;pointer-events:auto}
+button{all:unset;display:grid;place-items:center;width:34px;height:34px;border-radius:8px;cursor:pointer;color:#fff}
+button:hover{background:rgba(255,255,255,.14)}
+button:focus-visible{outline:2px solid rgba(166,156,255,.9)}
+button.off{opacity:.55}
+svg{width:20px;height:20px;fill:currentColor}
+#time{font-variant-numeric:tabular-nums;white-space:nowrap;opacity:.92}
+#track{flex:1;height:18px;display:flex;align-items:center;cursor:pointer}
+#bar{position:relative;flex:1;height:4px;border-radius:2px;background:rgba(255,255,255,.28)}
+#track:hover #bar{height:6px}
+#fill{position:absolute;left:0;top:0;bottom:0;width:0;border-radius:inherit;background:#ff0033}
+#big{position:absolute;left:50%;top:50%;width:76px;height:76px;margin:-38px 0 0 -38px;border-radius:50%;background:rgba(13,12,24,.72);box-shadow:0 0 0 1px rgba(255,255,255,.18);display:none}
+#big svg{width:34px;height:34px;margin-left:4px}
+body.paused #big{display:grid}
+</style></head>
+<body class="awake">
+<div id="wrap">
+<div id="player"></div>
+<div id="shield"></div>
+<button id="big" aria-label="Play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></button>
+<div id="ui">
+<button id="play" aria-label="Pause"><svg viewBox="0 0 24 24"><path id="playIcon" d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg></button>
+<span id="time">0:00 / 0:00</span>
+<div id="track"><div id="bar"><div id="fill"></div></div></div>
+<button id="cc" class="off" aria-label="Captions" title="Captions"><svg viewBox="0 0 24 24"><path d="M19 5H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm-8.5 8.5c-.3.6-1 1-1.8 1-1.3 0-2.2-1-2.2-2.5S7.4 9.5 8.7 9.5c.8 0 1.5.4 1.8 1l-1 .5c-.2-.3-.5-.5-.8-.5-.6 0-1 .6-1 1.5s.4 1.5 1 1.5c.3 0 .6-.2.8-.5zm7 0c-.3.6-1 1-1.8 1-1.3 0-2.2-1-2.2-2.5s.9-2.5 2.2-2.5c.8 0 1.5.4 1.8 1l-1 .5c-.2-.3-.5-.5-.8-.5-.6 0-1 .6-1 1.5s.4 1.5 1 1.5c.3 0 .6-.2.8-.5z"/></svg></button>
+<button id="mute" aria-label="Mute" title="Sound"><svg viewBox="0 0 24 24"><path id="muteIcon" d="M4 9v6h4l5 5V4L8 9zm12.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg></button>
+</div>
+</div>
+<script>
+(function(){
+var VIDEO="{VIDEO_ID}";
+var PAUSE="M6 5h4v14H6zM14 5h4v14h-4z", PLAY="M8 5v14l11-7z";
+var SOUND="M4 9v6h4l5 5V4L8 9zm12.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z";
+var MUTED="M4 9v6h4l5 5V4L8 9zm12.6 3 2.7-2.7-1.4-1.4-2.7 2.7-2.7-2.7-1.4 1.4 2.7 2.7-2.7 2.7 1.4 1.4 2.7-2.7 2.7 2.7 1.4-1.4z";
+var $=function(id){return document.getElementById(id)};
+var body=document.body, player=null, captions=false, started=false, idle=0;
+function fmt(s){s=Math.max(0,Math.floor(s||0));var m=Math.floor(s/60),r=s%60;return m+":"+(r<10?"0":"")+r}
+// Only the video until the mouse moves; the controls go again when it rests.
+function wake(){body.classList.add("awake");clearTimeout(idle);idle=setTimeout(function(){body.classList.remove("awake")},2200)}
+function sleep(){clearTimeout(idle);body.classList.remove("awake")}
+document.addEventListener("mousemove",wake);
+document.addEventListener("mouseleave",sleep);
+setTimeout(function(){if(started)sleep()},1200);
+function playing(){return player&&player.getPlayerState&&player.getPlayerState()===1}
+function toggle(){if(!player)return;if(playing())player.pauseVideo();else player.playVideo()}
+function noCaptions(){try{player.unloadModule("captions");player.setOption("captions","track",{})}catch(e){}}
+function paint(){
+  var p=playing();
+  body.classList.toggle("paused",!p&&started!==null);
+  $("playIcon").setAttribute("d",p?PAUSE:PLAY);
+  $("play").setAttribute("aria-label",p?"Pause":"Play");
+}
+$("shield").addEventListener("click",function(){toggle();wake()});
+$("big").addEventListener("click",function(){toggle()});
+$("play").addEventListener("click",toggle);
+$("mute").addEventListener("click",function(){
+  if(!player)return;
+  if(player.isMuted()){player.unMute();$("muteIcon").setAttribute("d",SOUND)}else{player.mute();$("muteIcon").setAttribute("d",MUTED)}
+});
+$("cc").addEventListener("click",function(){
+  if(!player)return;
+  captions=!captions;
+  if(captions){player.loadModule("captions")}else{noCaptions()}
+  $("cc").classList.toggle("off",!captions);
+});
+var seeking=false;
+function seekTo(ev){
+  if(!player)return;var r=$("bar").getBoundingClientRect();
+  var f=Math.min(1,Math.max(0,(ev.clientX-r.left)/r.width));
+  player.seekTo(f*(player.getDuration()||0),true);$("fill").style.width=(f*100)+"%";
+}
+$("track").addEventListener("mousedown",function(e){seeking=true;seekTo(e)});
+document.addEventListener("mousemove",function(e){if(seeking)seekTo(e)});
+document.addEventListener("mouseup",function(){seeking=false});
+document.addEventListener("keydown",function(e){
+  if(e.key===" "||e.key==="k"){e.preventDefault();toggle();wake()}
+  else if(e.key==="m"){$("mute").click()}
+  else if(e.key==="ArrowRight"&&player){player.seekTo(player.getCurrentTime()+5,true);wake()}
+  else if(e.key==="ArrowLeft"&&player){player.seekTo(Math.max(0,player.getCurrentTime()-5),true);wake()}
+});
+setInterval(function(){
+  if(!player||!player.getDuration)return;
+  var d=player.getDuration()||0,t=player.getCurrentTime()||0;
+  $("time").textContent=fmt(t)+" / "+fmt(d);
+  if(!seeking&&d)$("fill").style.width=(t/d*100)+"%";
+},250);
+window.onYouTubeIframeAPIReady=function(){
+  player=new YT.Player("player",{
+    host:"https://www.youtube-nocookie.com",
+    videoId:VIDEO,
+    playerVars:{autoplay:1,controls:0,rel:0,playsinline:1,cc_load_policy:0,iv_load_policy:3,disablekb:1,fs:0,modestbranding:1,enablejsapi:1,origin:location.origin},
+    events:{
+      onReady:function(e){noCaptions();e.target.playVideo();
+        // Sound may not start by itself: then it waits, paused, with a big play button.
+        setTimeout(function(){if(!playing()){started=true;paint();body.classList.add("awake")}},1800)},
+      onStateChange:function(e){
+        if(e.data===1&&!started){started=true;noCaptions();setTimeout(noCaptions,600);sleep()}
+        if(e.data===1&&!captions)noCaptions();
+        paint();
+      },
+      onApiChange:function(){if(!captions)noCaptions()}
+    }
+  });
+};
+var s=document.createElement("script");s.src="https://www.youtube.com/iframe_api";document.head.appendChild(s);
+})();
+</script>
+</body></html>
