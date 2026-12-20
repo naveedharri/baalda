@@ -307,8 +307,12 @@ export function AuthDialog({
     : openVaultIdentity
       ? { identity: openVaultIdentity, name: vaultName ?? "" }
       : null;
+  // Read once, when the card opens: signing in uses the request up (it is
+  // cleared before the card closes), and reading it on every redraw switched
+  // the card to the plain sign-up look while the account was still being made.
+  const [syncAtOpen] = useState(isTurnOnSyncAfterAuthRequested);
   const context: AuthContext | undefined =
-    contextProp ?? (isTurnOnSyncAfterAuthRequested() ? { kind: "sync", vaultName: vaultName ?? undefined } : undefined);
+    contextProp ?? (syncAtOpen ? { kind: "sync", vaultName: vaultName ?? undefined } : undefined);
   // Inline, never a toast: `<Toasts />` is only mounted in the vault-open
   // branch of App, so anything raised from the welcome screen's sign-in would
   // never render at all.
