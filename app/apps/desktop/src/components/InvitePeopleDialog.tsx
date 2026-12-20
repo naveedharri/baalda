@@ -400,7 +400,7 @@ export function InvitePeopleDialog({ orgId, vaultName = "this vault", newMembers
                     ))}
                   </div>
                   {shortCode !== code && (
-                    <p className="invite-code-note">Copy it to share: the copied code includes a key, so they get in right away.</p>
+                    <p className="invite-code-note">Use Copy code to share it, so they get in right away.</p>
                   )}
                 </>
               ) : (

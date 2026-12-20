@@ -4,7 +4,6 @@
 // - "Approve this device from your other computer" while linking.
 // - "A new device is signing in as you" on an existing device.
 // - "<person>'s security key changed": the one human override of a pin.
-// - "Gave <person> the vault key" toast with the key's short fingerprint.
 
 import { useEffect, useState } from "react";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -92,9 +91,8 @@ export function VaultKeyPrompts() {
       } else if (e.kind === "pending-devices") {
         for (const device of e.devices) push({ kind: "approve-device", device });
       } else if (e.kind === "serviced") {
-        for (const s of e.result.sealed) {
-          toast(`Gave ${e.names?.[s.userId] ?? nameOf(s.userId)} the vault key · ${s.fingerprint}`);
-        }
+        // Handing a teammate the key happens quietly: a toast about keys and
+        // fingerprints meant nothing to the person inviting them.
         for (const change of e.result.keyChanged) push({ kind: "key-changed", vaultId: e.vaultId, change });
       }
     });
