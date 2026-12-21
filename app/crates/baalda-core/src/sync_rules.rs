@@ -399,7 +399,7 @@ mod tests {
     /// the two implementations fails here or there, never silently.
     #[test]
     fn shared_fixtures() {
-        let raw = include_str!("../../src/lib/syncRules/fixtures.json");
+        let raw = include_str!("../../../apps/desktop/src/lib/syncRules/fixtures.json");
         let fixtures: Vec<Fixture> = serde_json::from_str(raw).unwrap();
         assert!(!fixtures.is_empty());
         for f in fixtures {
@@ -527,7 +527,7 @@ mod tests {
         let dir = vault_with_code_checkout();
         let v = dir.path();
         rule(v, "code/\n");
-        let out = crate::commands::excluded_hashes_impl(
+        let out = crate::ops::excluded_hashes_impl(
             v,
             &["projects/my-app/code".to_string(), "projects/my-app/context.md".to_string()],
         );

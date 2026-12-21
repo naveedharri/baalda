@@ -230,7 +230,9 @@ function NotSyncingBanner() {
   const folderIsSynced = useStore((s) => s.openFolderIsSynced);
   const noteOpen = useStore((s) => s.openNote != null);
   const authOffline = useStore((s) => s.authOffline);
+  const takenBy = useStore((s) => (s.syncTakenBy && s.syncTakenBy.epoch === s.vault?.epoch ? s.syncTakenBy : null));
   const reason = notSyncingReason({
+    takenByOtherApp: takenBy != null,
     authOffline,
     authStatus,
     hasSession,
@@ -244,6 +246,7 @@ function NotSyncingBanner() {
   return (
     <NotSyncingBannerView
       reason={visible ? reason : null}
+      otherAppHost={takenBy?.host ?? null}
       onSignIn={() => useStore.getState().setAuthPrompt("sign-in")}
       onRetry={() => useStore.getState().retryAuth()}
     />
@@ -1254,7 +1257,8 @@ export default function App() {
               opened = await ipc.openVault(last.path);
               break;
             } catch (err) {
-              if (attempt >= 3) throw err;
+              // The command line keeps this folder: asking again won't help.
+              if (attempt >= 3 || ipc.isFolderInUse(err)) throw err;
               await new Promise((r) => setTimeout(r, 400));
             }
           }
@@ -1285,6 +1289,8 @@ export default function App() {
         }
       } catch (e) {
         console.error("auto-reopen failed", e);
+        // Said, or the vault list shows with no word why the vault isn't open.
+        if (ipc.isFolderInUse(e)) toast(String(e).replace(/^Error:\s*/, ""), "error");
       } finally {
         // The tree is in the store; NOTHING below this line may gate the paint.
         setOpeningLastVault(false);
@@ -1394,6 +1400,7 @@ export default function App() {
   useEffect(() => {
     let unlistenFile: (() => void) | undefined;
     let unlistenVault: (() => void) | undefined;
+    let unlistenLockLost: (() => void) | undefined;
     let unlistenIndex: (() => void) | undefined;
     let unlistenIndexed: (() => void) | undefined;
     // Coalesce sidebar refreshes: a bulk change (e.g. importing a folder) emits
@@ -1553,6 +1560,13 @@ export default function App() {
       unlistenVault = await ipc.onVaultOpened((v) => {
         useStore.getState().setVault(v);
       });
+      unlistenLockLost = await ipc.onSyncLockLost((holder) => {
+        // Two desktop builds on one folder is allowed (sync_lock.rs); only the
+        // command line taking the folder stops sync here.
+        if (holder.app !== "cli") return;
+        console.warn("[lock] the command line keeps this vault's folder now; sync stopped here");
+        useStore.getState().stopSyncForOtherApp(holder.host ?? null);
+      });
       // Rust finished pulling the words out of these binaries. The sync layer
       // offers them to the server as search fuel (never as content) — already
       // coalesced in Rust, and debounced again there.
@@ -1574,6 +1588,7 @@ export default function App() {
     return () => {
       unlistenFile?.();
       unlistenVault?.();
+      unlistenLockLost?.();
       unlistenIndex?.();
       unlistenIndexed?.();
       if (refreshTimer) clearTimeout(refreshTimer);

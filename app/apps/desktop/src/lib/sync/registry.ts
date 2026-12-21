@@ -5352,9 +5352,20 @@ export class VaultRegistry {
       },
     );
     this.pullChain = run.catch(() => false);
+    this.pullsOwed++;
+    void this.pullChain.then(() => {
+      this.pullsOwed--;
+    });
     const tracked = this.trackRegistration(run);
     this.queuedPull = tracked;
     return tracked;
+  }
+
+  /** Pulls asked for and not yet finished (running or queued). */
+  private pullsOwed = 0;
+  /** True while a pull runs or waits its turn (`SyncManager.pendingWork`). */
+  isPulling(): boolean {
+    return this.pullsOwed > 0;
   }
 
   /** The pull queued behind the running one and not yet started; later

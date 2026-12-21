@@ -355,7 +355,8 @@ impl Index {
         Ok(idx)
     }
 
-    #[cfg(test)]
+    /// An index with no file behind it, for tests (here and in the desktop crate).
+    #[doc(hidden)]
     pub fn open_in_memory() -> AppResult<Self> {
         let conn = Connection::open_in_memory()?;
         let idx = Index::new(conn);

@@ -34,7 +34,7 @@ function literals(source: string, pattern: RegExp): string[] {
   return Array.from(stripped.matchAll(/"([^"]*)"/g), (m) => m[1]);
 }
 
-const vaultRs = read("src-tauri/src/vault.rs");
+const vaultRs = read("../../crates/baalda-core/src/vault.rs");
 const registryTs = read("src/lib/sync/registry.ts");
 const inboundTs = read("src/lib/sync/inbound.ts");
 const foldersTs = read("src/lib/syncRules/folders.ts");
@@ -102,7 +102,7 @@ describe("format lockstep", () => {
   // nobody taught it about — and a LIE for the three the registry says have
   // real text inside. Those three are pinned; the rest are free to default.
   it("agrees with Rust's extractor on the formats that carry text", () => {
-    const extractRs = read("src-tauri/src/extract.rs");
+    const extractRs = read("../../crates/baalda-core/src/extract.rs");
     const body = extractRs.match(
       /pub fn extractor_for\(ext: &str\) -> Extractor \{([\s\S]*?)\n\}/,
     )?.[1];

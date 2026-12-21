@@ -17,6 +17,18 @@ jobs:
       - name: Check default and optional MinIO Compose configurations
         run: python3 scripts/test-compose-config.py
 
+  # The command line: every native part builds, the bundle passes its tests and
+  # the packages lay out. Nothing is published from here.
+  cli:
+    # cli.yml's publish job asks for this; it never runs from here (publish: false),
+    # and npm trusts only release.yml.
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/cli.yml
+    with:
+      publish: false
+
   test:
     runs-on: ubuntu-latest
     defaults:

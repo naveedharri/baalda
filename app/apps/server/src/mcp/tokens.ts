@@ -312,6 +312,63 @@ export async function verifyMcpToken(
   return auth;
 }
 
+/** Who a token speaks for, as sync over HTTP needs it (`http/token-sync.ts`). */
+export interface SyncTokenAuth {
+  tokenId: string;
+  userId: string;
+  email: string;
+  name: string | null;
+  organizationId: string;
+  role: string;
+  agent: boolean;
+}
+
+/**
+ * Check a token for the sync routes (#435): the same token, the same
+ * membership check in the same statement as `verifyMcpToken`, without the
+ * vault-key work an MCP call needs (sync reads content with the key the server
+ * holds). `client` names what used it, for the Tokens tab.
+ */
+export async function verifyTokenForSync(
+  token: string,
+  client: string | null,
+  db: Queryable = defaultPool,
+): Promise<SyncTokenAuth | null> {
+  if (!token || !token.startsWith(PREFIX)) return null;
+  const { rows } = await db.query<{
+    id: string;
+    user_id: string;
+    organization_id: string;
+    role: string | null;
+    email: string;
+    name: string | null;
+    agent: boolean;
+  }>(
+    `SELECT t.id, t.user_id, t.organization_id, m.role, u.email, u.name,
+            EXISTS (SELECT 1 FROM agent_accounts a WHERE a.user_id = t.user_id) AS agent
+       FROM mcp_tokens t
+       JOIN "user" u ON u.id = t.user_id
+       LEFT JOIN LATERAL (
+         SELECT role FROM member
+          WHERE "organizationId" = t.organization_id AND "userId" = t.user_id LIMIT 1
+       ) m ON true
+      WHERE t.token_hash = $1`,
+    [hashToken(token)],
+  );
+  const row = rows[0];
+  if (!row || !row.role) return null;
+  noteUse(row.id, { usedAt: Date.now(), client: client ? client.slice(0, CLIENT_MAX) : null }, db);
+  return {
+    tokenId: row.id,
+    userId: row.user_id,
+    email: row.email,
+    name: row.name,
+    organizationId: row.organization_id,
+    role: row.role,
+    agent: row.agent,
+  };
+}
+
 /**
  * Attribute `count` tool calls to a token (best-effort; never blocks the reply).
  * Called by the MCP route after a request so the desktop's usage figure tracks

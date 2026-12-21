@@ -2,7 +2,7 @@
 // never syncs. One setting per vault, written by owners/admins, the same on
 // every device.
 //
-// ONE CONTRACT with Rust's `src-tauri/src/sync_rules.rs`: both compile each
+// ONE CONTRACT with Rust's `crates/baalda-core/src/sync_rules.rs`: both compile each
 // line to the same regular expression, and both run `fixtures.json` in their
 // tests. Change one, change both.
 //

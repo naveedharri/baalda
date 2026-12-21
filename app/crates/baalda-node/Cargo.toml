@@ -1,0 +1,20 @@
+[package]
+name = "baalda-node"
+version = "0.1.126"
+description = "Node binding of baalda-core for the Baalda command line"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+baalda-core = { path = "../baalda-core" }
+napi = { version = "3", default-features = false, features = ["napi8", "tokio_rt"] }
+napi-derive = "3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[build-dependencies]
+napi-build = "2"

@@ -2,7 +2,7 @@ import { tagColor } from "../../tagColor";
 // `#tag` — inline tags, parsed and drawn as pills.
 //
 // The rule has to agree, character for character, with Rust's `TAG_RE`
-// (`src-tauri/src/parse.rs`), because that is what actually fills the index: a
+// (`crates/baalda-core/src/parse.rs`), because that is what actually fills the index: a
 // word the editor pills but the index ignores is a tag that does not exist when
 // you search for it. Both sides say:
 //

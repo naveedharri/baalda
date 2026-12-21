@@ -8,6 +8,7 @@ import { deviceKind, deviceMeta, deviceName, sortComputers, type DeviceKind } fr
 import { signOutSignIn } from "../lib/signIns";
 import { useStore } from "../store";
 import { AsyncButton } from "./AsyncButton";
+import { COMPUTERS_CHANGED_EVENT } from "./SignInCommandLine";
 
 function DeviceIcon({ kind }: { kind: DeviceKind }) {
   const common = { width: 18, height: 18, viewBox: "0 0 24 24", "aria-hidden": true } as const;
@@ -61,6 +62,13 @@ export function YourComputers() {
   useEffect(() => {
     if (userId) void load();
   }, [userId, load]);
+  useEffect(() => {
+    // A command line allowed from this app shows up once it first asks the
+    // server, a moment after it collects its sign-in.
+    const later = () => setTimeout(() => void load(), 4000);
+    window.addEventListener(COMPUTERS_CHANGED_EVENT, later);
+    return () => window.removeEventListener(COMPUTERS_CHANGED_EVENT, later);
+  }, [load]);
   if (!rows || rows.length === 0) return null;
   const now = Date.now();
   return (

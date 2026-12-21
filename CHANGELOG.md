@@ -8,6 +8,10 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
+- **The Baalda command line (beta, #435).** `baalda` keeps a vault in sync with a folder on a computer with no
+  screen, such as a server: for AI agents, backups and team folders. Sign in as yourself with a short code you
+  allow in the app or a browser, or use an agent's token. It syncs both ways by default, or keeps a read-only copy
+  with `--mode mirror`. See `docs/CLI.md`.
 - **Watch video on the start screen.** A "Watch video" button beside the start question opens a short how-to video
   inside the app. It can be made small in a corner or closed at any time.
 - **A Plus plan**, between Free and Team, for one or two people who need more room: one price for the account,

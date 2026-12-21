@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 //
 // The frontmatter region as the editor sees it. The first half is a parity table
-// with Rust's `src-tauri/src/parse.rs split_frontmatter` — the index, the search
+// with Rust's `crates/baalda-core/src/parse.rs split_frontmatter` — the index, the search
 // body and `notes.frontmatter` all come from that function, so a disagreement
 // here dims text the index treats as body (or leaves real YAML rendered as a
 // giant Setext heading). The second half exercises the decorations through a real

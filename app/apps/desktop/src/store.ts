@@ -480,6 +480,9 @@ interface AppStore {
   /** The server's shrink burst brake is pausing OUR writes in this vault
    *  (#252): "Sync paused" on the pill, Health and a banner. Null otherwise. */
   syncPause: SyncPause | null;
+  /** The command line took this open vault's folder (`stopSyncForOtherApp`):
+   *  sync stays off for that opening (its `epoch`); reopening the vault asks again. */
+  syncTakenBy: { epoch: number; host: string | null } | null;
   /** The `since` of the pause whose banner was dismissed (the pill and Health
    *  keep saying it until it lifts). */
   syncPauseDismissed: number | null;
@@ -1033,6 +1036,8 @@ interface AppStore {
   deleteLocalVault: (path: string) => Promise<void>;
   /** Detach from the open local folder and drop to the empty/welcome state. */
   closeLocalVault: () => void;
+  /** Another app (the command line) took this vault's folder: stop syncing it here. */
+  stopSyncForOtherApp: (host: string | null) => void;
   /** Bumped whenever a vault delete changes this device's recents, so every
    *  recents list (welcome screen, Vaults tab) re-reads after the folder is
    *  gone instead of keeping a row read while it still existed. */
@@ -2339,6 +2344,7 @@ export const REGISTRY_SERVER_MAX_WAIT_MS = 5_000;
 
 export const useStore = create<AppStore>((set, get) => ({
   vault: null,
+  syncTakenBy: null,
   tree: null,
   openVirtualTab: (tab) =>
     set((s) => ({ virtualTabs: upsertTab(s.virtualTabs, tab), activeVirtualTab: tab.id, homeActivation: null })),
@@ -5400,6 +5406,17 @@ export const useStore = create<AppStore>((set, get) => ({
     forgetVaultPath(path);
   },
 
+  stopSyncForOtherApp: (host) => {
+    // Two apps syncing one folder would each send the other's writes as their
+    // own. The notes stay open and editable: whatever is written here now
+    // reaches the team through the app that holds the folder. The not-syncing
+    // strip says so until the vault is opened again.
+    const vault = get().vault;
+    if (!vault) return;
+    leaveVaultSync();
+    set({ syncEnabled: false, syncTakenBy: { epoch: vault.epoch, host } });
+  },
+
   closeLocalVault: () => {
     // Detach from the open local folder and drop to the welcome/empty state.
     leaveVaultSync();
@@ -5904,6 +5921,13 @@ export const useStore = create<AppStore>((set, get) => ({
     // each one releases the open gate rather than leaving the first click to
     // time out against it.
     if (!session || !vault) {
+      set({ syncEnabled: false });
+      resolveSyncGate();
+      return;
+    }
+    // The command line keeps this folder now: nothing here turns sync back on
+    // until the vault is opened again (a new epoch).
+    if (get().syncTakenBy?.epoch === vault.epoch) {
       set({ syncEnabled: false });
       resolveSyncGate();
       return;

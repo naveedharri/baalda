@@ -2,13 +2,10 @@
 //! watcher handle. Guarded by a single mutex; commands clone out the pieces
 //! they need and release the lock quickly.
 
-use crate::index::Index;
 use crate::oauth::OauthResult;
-use crate::watcher::VaultWatcher;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 #[derive(Default)]
 pub struct AppState {
@@ -32,16 +29,4 @@ pub struct AppState {
     pub(crate) dashboard_views: Mutex<HashMap<String, crate::dashboard::DashboardViewLease>>,
 }
 
-#[derive(Default)]
-pub struct Inner {
-    pub vault: Option<PathBuf>,
-    pub index: Option<Arc<Mutex<Index>>>,
-    pub watcher: Option<VaultWatcher>,
-    /// Monotonic counter bumped on EVERY vault open. There is one global vault
-    /// slot, so a vault-relative command resolves against whatever vault is open
-    /// when it *lands* — not the vault its caller intended. Callers that write
-    /// (or read in order to write) pass the epoch they started under; a mismatch
-    /// is rejected instead of writing vault A's data into vault B's folder.
-    /// An epoch is unambiguous where a path can repeat (reopen, rebind, rename).
-    pub vault_epoch: u64,
-}
+pub use baalda_core::host::Inner;

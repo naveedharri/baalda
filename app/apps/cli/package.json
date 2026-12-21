@@ -1,0 +1,23 @@
+{
+  "name": "@baalda/cli",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Baalda on a computer with no screen: keeps a vault folder in sync from the command line",
+  "type": "module",
+  "bin": {
+    "baalda": "dist/baalda.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

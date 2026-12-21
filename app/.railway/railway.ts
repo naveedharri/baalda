@@ -69,6 +69,8 @@ const SERVER_ENV = [
   "PG_WORK_MEM",
   // MCP tool calls per token: sustained per minute and burst.
   "MCP_RATE_LIMIT_PER_MIN",
+  "TOKEN_SYNC",
+  "CLI_SIGN_IN",
   "MCP_RATE_LIMIT_BURST",
   "MAX_NOTE_MB",
   "MAX_BLOB_BYTES",

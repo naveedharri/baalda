@@ -12,6 +12,8 @@ import { compress } from "hono/compress";
 import { notModified } from "./not-modified.js";
 import { cors } from "hono/cors";
 import { requestBodyLimit } from "./body-limits.js";
+import { TOKEN_SYNC_FEATURE, tokenSessionRoutes, tokenSync, tokenSyncOn } from "./token-sync.js";
+import { READ_ONLY_COPY_FEATURE, readOnlyCopy } from "./read-only-copy.js";
 import { oAuthDiscoveryMetadata, oAuthProtectedResourceMetadata } from "better-auth/plugins";
 import { config } from "../config.js";
 import { auth } from "../auth/auth.js";
@@ -23,6 +25,8 @@ import {
   requireSupportedClient,
 } from "./client-version.js";
 import { oauthConnectRoutes } from "./routes/oauth-connect.js";
+import { CLI_SIGN_IN_FEATURE, cliSignInRoutes } from "./routes/cli-sign-in.js";
+import { cliSignInOn } from "../auth/cli-sign-in.js";
 import { accountPageRoutes } from "./routes/account-pages.js";
 import { invitationRoutes } from "./routes/invitations.js";
 import { createMemberShareRoutes, memberRoutes } from "./routes/members.js";
@@ -395,6 +399,13 @@ export function createApp(given: AppDeps): Hono {
   // to compress (http/not-modified.ts).
   app.use("/api/*", notModified());
 
+  // A token (#435) is let through only to the sync routes, for its own vault
+  // (http/token-sync.ts). Before every route, so none can miss it.
+  app.use("/api/*", tokenSync());
+  // A read-only copy changes nothing (http/read-only-copy.ts), whoever asks.
+  app.use("/api/*", readOnlyCopy());
+  app.route("/api", tokenSessionRoutes);
+
   // `features`: what this server accepts beyond the base protocol, so a desktop
   // can pick a path with one call per server URL instead of wasting a chunk on
   // an old server. `notes-with-state` = `notes/batch` and `POST /api/notes` take
@@ -460,6 +471,10 @@ export function createApp(given: AppDeps): Hono {
         // The server holds every vault key itself: a desktop brings no key,
         // and never waits for one.
         ...(serverKeysOn() ? [SERVER_KEYS_FEATURE] : []),
+        // The sync routes take a token (`baalda` command line, http/token-sync.ts).
+        ...(tokenSyncOn() ? [TOKEN_SYNC_FEATURE] : []),
+        READ_ONLY_COPY_FEATURE,
+        ...(cliSignInOn() ? [CLI_SIGN_IN_FEATURE] : []),
       ],
     }),
   );
@@ -528,6 +543,7 @@ export function createApp(given: AppDeps): Hono {
   app.route("/", createFontRoutes());
   // The human-facing login + consent screens of that OAuth flow.
   app.route("/", oauthConnectRoutes);
+  app.route("/", cliSignInRoutes);
   // Account pages the emails link to: forgot/reset password, email verified,
   // and the invitation landing page (bounces into the app's deep link).
   app.route("/", accountPageRoutes);

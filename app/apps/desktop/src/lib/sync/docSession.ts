@@ -534,6 +534,9 @@ function samePeer(a: VaultPeer, b: VaultPeer): boolean {
   return true;
 }
 
+/** Why a file left this disk ({@link SyncManager.setRemovalListener}). */
+export type RemovalReason = "deleted" | "revoked" | "gone";
+
 export class SyncManager implements InboundHost {
   registry = new VaultRegistry(api);
 
@@ -890,6 +893,8 @@ export class SyncManager implements InboundHost {
   private localDrainWaiters: Array<() => void> = [];
   /** The closed-app edits pass ran for this vault open (#284). */
   private closedEditsScanned = false;
+  /** The closed-app edits pass is running (see {@link pendingWork}). */
+  private closedEditsRunning = false;
   /** Batches of local changes the server failed in a row (localChangeRetry.ts). */
   private localBatchFailedRounds = 0;
   /** The editor's lock view, supplied by the store (#284). */
@@ -2110,6 +2115,11 @@ export class SyncManager implements InboundHost {
     return this.attachments?.localOnlyPaths() ?? [];
   }
 
+  /** Files the server refused for good (`AttachmentSync.refusedPaths`). */
+  refusedFilePaths(): string[] {
+    return this.attachments?.refusedPaths() ?? [];
+  }
+
   /** Changes whenever {@link localOnlyFilePaths} may answer differently. */
   localOnlyFilesVersion(): number {
     return this.attachments?.localOnlyVersion() ?? -1;
@@ -2117,6 +2127,44 @@ export class SyncManager implements InboundHost {
 
   hasPendingAttachmentReconcile(): boolean {
     return this.attachments?.hasPendingReconcile() ?? false;
+  }
+
+  /**
+   * What this session still owes the server or the disk right now, as short
+   * reasons; empty = nothing. A run that syncs once and stops (the command
+   * line's `baalda sync`) waits for this to stay empty, never for a fixed quiet
+   * time: the engine's own waits (delete grace, folder settle, retries, the
+   * deferred arrivals) are longer than any guess. Timers that only tidy up
+   * (CRDT sweep, held re-asks every few minutes, presence) don't count.
+   */
+  pendingWork(): string[] {
+    const out: string[] = [];
+    if (!this.isLive()) out.push("not live yet");
+    if (this.vaultStatus !== "synced") out.push(`vault channel ${this.vaultStatus}`);
+    if (this.registryPullTimer || this.metaPullTimer || this.ownDeletePullTimer) out.push("pull due");
+    if (this.registry.isPulling()) out.push("pulling");
+    if (this.pullRetryTimer) out.push("pull retry due");
+    if (this.rulesFileTimer) out.push("rules file due");
+    if (this.localChanges.size || this.localChangeTimer) out.push(`local changes ${this.localChanges.size}`);
+    if (this.pendingDiskDeletes.size || this.diskDeleteTimer) out.push(`deletes ${this.pendingDiskDeletes.size}`);
+    if (this.binaryDeletes?.hasQueued()) out.push("file deletes");
+    if (this.divergedDocs.size) out.push(`diverged ${this.divergedDocs.size}`);
+    if (this.serverBehind.size) out.push(`server behind ${this.serverBehind.size}`);
+    if (this.pendingMerge.size) out.push(`merges ${this.pendingMerge.size}`);
+    if (this.contentRunInFlight()) out.push("sending notes");
+    if (this.accessRetryTimer) out.push("access check due");
+    if (this.attachments?.isBusy()) out.push("files");
+    if (this.bulkPhase || this.bulkDownloadPending || this.enableReconciling) out.push("first download");
+    if (this.deferredArrivalFlush.armed()) out.push("arrivals due");
+    if (this.deleteDecision) out.push(`held deletes ${this.deleteDecision.length}`);
+    if (this.closedEditsRunning || (this.isLive() && !this.closedEditsScanned && !this.rootMissing)) {
+      out.push("edits made while stopped");
+    }
+    if (this.swapReplay != null || this.swapCheckPending()) out.push("folder swap check");
+    if (this.emptyRefills.size) out.push(`empty files ${this.emptyRefills.size}`);
+    const lagging = this.docStore?.laggingCount() ?? 0;
+    if (lagging) out.push(`disk writes ${lagging}`);
+    return out;
   }
 
   /**
@@ -2149,11 +2197,16 @@ export class SyncManager implements InboundHost {
   private async scanClosedAppEdits(scope: VaultScope): Promise<void> {
     if (this.closedEditsScanned || this.rootMissing) return;
     this.closedEditsScanned = true;
-    // Until it was answered: one refused request used to end it for the session.
-    await runUntilAnswered(() => this.closedEditsPass(scope), {
-      isCurrent: () => scope.isCurrent() && this.enabled,
-      wait: (attempt) => new Promise((resolve) => setTimeout(resolve, enableRetryDelayMs(attempt))),
-    });
+    this.closedEditsRunning = true;
+    try {
+      // Until it was answered: one refused request used to end it for the session.
+      await runUntilAnswered(() => this.closedEditsPass(scope), {
+        isCurrent: () => scope.isCurrent() && this.enabled,
+        wait: (attempt) => new Promise((resolve) => setTimeout(resolve, enableRetryDelayMs(attempt))),
+      });
+    } finally {
+      this.closedEditsRunning = false;
+    }
   }
 
   /** Registered folders still on disk that a `tree` event named: their files
@@ -2378,6 +2431,7 @@ export class SyncManager implements InboundHost {
    * `hello` and stops the server naming it revoked forever.
    */
   fileRemoved(docId: string, path: string, trashedTo: string | null): void {
+    this.tellRemoved(path, "gone");
     this.attachments?.forgetFile(path, docId);
     this.attachments?.scheduleReconcile();
     this.note(
@@ -5625,6 +5679,23 @@ export class SyncManager implements InboundHost {
     }, at - Date.now());
   }
 
+  /**
+   * Told each time a file leaves this disk: a teammate deleted it, access to
+   * it ended, or (`gone`) the server no longer lists a file for this account
+   * and an access check confirmed it: unshared or deleted, the two look alike.
+   */
+  private removalListener: ((path: string, reason: RemovalReason) => void) | null = null;
+  setRemovalListener(cb: ((path: string, reason: RemovalReason) => void) | null): void {
+    this.removalListener = cb;
+  }
+  private tellRemoved(path: string, reason: RemovalReason): void {
+    try {
+      this.removalListener?.(path, reason);
+    } catch (e) {
+      console.warn("[sync] removal listener threw", e);
+    }
+  }
+
   noteRemoved(
     docId: string,
     path: string,
@@ -5632,6 +5703,7 @@ export class SyncManager implements InboundHost {
     reason: "deleted" | "revoked",
     crdtCleared = false,
   ): void {
+    this.tellRemoved(path, reason);
     // Every verdict below described the local incarnation that just left the
     // readable set. Keeping a terminal no-write result across revocation makes
     // the same stable doc_id permanently ineligible for re-evaluation when it
@@ -9101,7 +9173,15 @@ export class SyncManager implements InboundHost {
     const store = this.docStore;
     this.docStore = null;
     void store?.flushStateVectors();
-    void store?.destroyAll();
+    this.storeClosing = store ? store.destroyAll().catch(() => {}) : Promise.resolve();
+  }
+
+  /** The last torn-down doc store's final writes (see {@link whenClosed}). */
+  private storeClosing: Promise<void> = Promise.resolve();
+  /** Resolves once the last `disable()`'s notes are written and its
+   *  manifest saved: a process that is about to end waits for this. */
+  whenClosed(): Promise<void> {
+    return this.storeClosing;
   }
 
   /**
@@ -9290,6 +9370,7 @@ export class SyncManager implements InboundHost {
       isRevokedFile: (fileId) => this.authoritativeRevoked()?.has(fileId) ?? false,
       noAccessFileIds: (fileIds) => this.registry.noAccessIds(fileIds),
       isOwnRemoval: (relPath) => this.registry.isOwnRemoval?.(relPath) === true,
+      fileDeletedHere: (relPath) => this.tellRemoved(relPath, "deleted"),
       readOnlyPaths: () => {
         const check = this.readOnlyPathCheck;
         if (!check) return Promise.reject(new Error("no lock view"));

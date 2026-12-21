@@ -4,6 +4,7 @@ import { pool } from "../../db/pool.js";
 import { config } from "../../config.js";
 import { orgRole } from "../../permissions/lookup.js";
 import { getSession } from "../session.js";
+import { closeUserConnections } from "./computers.js";
 import type { DocWriter } from "../../mcp/doc-writer.js";
 import { handleMcpMessage, type JsonRpcRequest } from "../../mcp/protocol.js";
 import type { McpContext } from "../../mcp/service.js";
@@ -377,6 +378,10 @@ export function createMcpRoutes(deps: McpDeps): Hono {
     if (!session) return c.json({ error: "Authentication required" }, 401);
     const revoked = await revokeMcpToken(session.userId, c.req.param("id"));
     if (!revoked) return c.json({ error: "Token not found" }, 404);
+    // A command line syncing with it (#435) stops now, not when its socket
+    // tokens run out: their live sockets close, and only it fails to
+    // reconnect (the person's apps reconnect at once, as after "Sign it out").
+    closeUserConnections(session.userId);
     return c.json({ revoked: c.req.param("id") });
   });
 

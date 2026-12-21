@@ -1,0 +1,53 @@
+[package]
+name = "baalda-core"
+version = "0.1.126"
+description = "Baalda's vault disk layer: paths, notes, the local index, the folder watcher and file transfers. Shared by the desktop app and the headless client."
+authors = ["Baalda"]
+license = "Apache-2.0"
+edition = "2021"
+
+[lib]
+name = "baalda_core"
+
+# Versions and features match the desktop crate exactly (see its Cargo.toml for
+# why each one is set the way it is), so both resolve to one copy of each.
+[dependencies]
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+rusqlite = { version = "0.32", features = ["bundled"] }
+notify = "8"
+uuid = { version = "1", features = ["v4"] }
+sha2 = "0.10"
+walkdir = "2"
+regex = "1"
+once_cell = "1"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+quick-xml = "0.37"
+reqwest = { version = "0.13", default-features = false, features = [
+    "stream",
+    "rustls-no-provider",
+] }
+# Bundled roots for a computer with no certificate store (attachments.rs HTTP).
+webpki-root-certs = "1"
+rustls = { version = "0.23", default-features = false, features = [
+    "ring",
+    "std",
+    "tls12",
+] }
+tokio = { version = "1", default-features = false, features = ["fs", "io-util", "sync", "process", "time", "rt"] }
+tokio-util = { version = "0.7", default-features = false, features = ["io"] }
+unicode-normalization = "0.1"
+# Only so the desktop app's `?` on a Tauri error keeps working (error.rs).
+tauri = { version = "2", optional = true, default-features = false }
+
+[features]
+tauri = ["dep:tauri"]
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

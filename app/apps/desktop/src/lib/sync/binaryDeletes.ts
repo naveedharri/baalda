@@ -354,6 +354,11 @@ export class BinaryDeleteQueue {
    * without a doc_id for a genuinely new file, which `ensureFileRow` already
    * treats as ordinary (the bytes go either way).
    */
+  /** Anything queued or waiting out its grace (what a run that stops must wait for). */
+  hasQueued(): boolean {
+    return this.pending.size > 0 || this.timer != null;
+  }
+
   hasUnsettled(): boolean {
     for (const item of this.pending.values()) if (item.attempts > 0) return true;
     return false;

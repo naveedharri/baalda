@@ -6,7 +6,7 @@
  * so anything nested has to be detected and refused regardless; a general parser
  * buys expressive power we then throw away, for ~25-30 KB gzipped on a bundle
  * the last release halved. And agreement with Rust matters more than generality
- * here: `notes.frontmatter` comes from `serde_yaml` (`src-tauri/src/parse.rs`),
+ * here: `notes.frontmatter` comes from `serde_yaml` (`crates/baalda-core/src/parse.rs`),
  * and two independent full parsers can disagree at the edges. A subset that
  * REFUSES everything it does not recognise cannot — refusal is the safe
  * direction, because a refusal shows the raw YAML and never rewrites the file.

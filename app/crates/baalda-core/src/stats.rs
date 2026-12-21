@@ -439,7 +439,7 @@ fn index_file_bytes(vault: &Path) -> i64 {
     total
 }
 
-pub(crate) fn now_ms() -> i64 {
+pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)

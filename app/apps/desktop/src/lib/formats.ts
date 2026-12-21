@@ -10,7 +10,7 @@
 //
 // It is ONE CONTRACT with Rust, exactly like the editor's `#tag` rule ↔
 // `parse.rs TAG_RE`: `SURFACED_EXTS` here and `ALLOWED_EXTS` in
-// `src-tauri/src/vault.rs` are the same set, and `NOTE_EXTS` here matches the
+// `crates/baalda-core/src/vault.rs` are the same set, and `NOTE_EXTS` here matches the
 // literals in `vault.rs`, `sync/registry.ts` and `sync/inbound.ts`. Change one,
 // change them all — `__tests__/formatsLockstep.test.ts` reads those source files
 // and fails on any divergence.

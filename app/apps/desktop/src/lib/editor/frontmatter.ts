@@ -3,7 +3,7 @@
  *
  * Deliberately NOT a parser. The region is always a prefix of the document, so a
  * short scan finds it — and finding it the same way Rust does matters more than
- * finding it elegantly: `src-tauri/src/parse.rs split_frontmatter` decides what
+ * finding it elegantly: `crates/baalda-core/src/parse.rs split_frontmatter` decides what
  * the index, the search body and `notes.frontmatter` contain, and a disagreement
  * here would dim text the index treats as body (or leave real frontmatter
  * rendered as a giant Setext heading). Rules copied from there:

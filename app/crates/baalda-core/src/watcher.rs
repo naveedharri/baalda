@@ -40,7 +40,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use crate::events::{self, Sink};
 
 /// Quiet period: flush once nothing has changed for this long.
 const DEBOUNCE: Duration = Duration::from_millis(150);
@@ -228,7 +228,7 @@ pub(crate) fn rebase_event_path(typed_root: &Path, canon_root: &Path, p: PathBuf
 pub fn start(
     vault: PathBuf,
     index: Arc<Mutex<Index>>,
-    app: AppHandle,
+    app: Sink,
 ) -> crate::error::AppResult<VaultWatcher> {
     let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
     let wake = tx.clone();
@@ -501,7 +501,7 @@ pub fn plan_batch<I: IntoIterator<Item = PathBuf>>(vault: &Path, batch: I) -> Pl
 fn process_batch(
     vault: &Path,
     index: &Arc<Mutex<Index>>,
-    app: &AppHandle,
+    app: &Sink,
     queue: &ExtractQueue,
     batch: HashSet<PathBuf>,
     stop: &AtomicBool,
@@ -509,7 +509,7 @@ fn process_batch(
     let plan = plan_batch(vault, batch);
     if plan.changes.is_empty() {
         if !plan.ignored.is_empty() || plan.rules_file {
-            let _ = app.emit(
+            events::emit(&app,
                 "files-changed",
                 FilesChanged {
                     changes: Vec::new(),
@@ -594,7 +594,7 @@ fn process_batch(
 
     // ONE event for the whole batch. The UI used to receive one `file-changed`
     // per path, so a bulk drop turned into a storm of tree refreshes.
-    let _ = app.emit(
+    events::emit(&app,
         "files-changed",
         FilesChanged {
             changes: mark_unchanged(plan.changes, &unchanged),

@@ -2,7 +2,7 @@
 //! Rust owns all disk I/O; the React UI talks to it through the typed commands
 //! registered here and reacts to `files-changed` / `vault-opened` events.
 
-pub mod attachments;
+pub use baalda_core::attachments;
 pub mod checks;
 mod clipboard;
 // `pub` so the integration tests can drive the batch appliers
@@ -14,32 +14,49 @@ pub mod dashboard;
 mod dashboard_remote;
 mod start_video;
 mod agent_runner;
-mod error;
+pub use baalda_core::error;
 pub mod folder_safety;
-pub mod extract;
-pub mod extract_worker;
+pub use baalda_core::extract;
+pub use baalda_core::extract_worker;
 pub mod import_export;
-pub mod index;
+pub use baalda_core::index;
 pub mod keychain;
 pub mod text_export;
-pub mod notefile;
+pub use baalda_core::notefile;
 pub mod oauth;
-pub mod parse;
+pub use baalda_core::parse;
 mod nav_guard;
 mod relaunch;
 pub mod skills_sync;
 mod state;
-pub mod stats;
-pub mod sync_rules;
+pub use baalda_core::stats;
+pub use baalda_core::sync_rules;
 pub mod trash;
-pub mod tree;
-pub mod vault;
-mod watcher;
+pub use baalda_core::tree;
+pub use baalda_core::vault;
+pub use baalda_core::watcher;
+pub use baalda_core::{events, ops};
 #[cfg(windows)]
 mod webview_recovery;
 
 use state::AppState;
 use tauri::Manager;
+
+/// Forwards the watcher's and the extractor's events to the app's windows.
+pub struct TauriSink(pub tauri::AppHandle);
+
+impl TauriSink {
+    pub fn shared(app: &tauri::AppHandle) -> events::Sink {
+        std::sync::Arc::new(TauriSink(app.clone()))
+    }
+}
+
+impl events::EventSink for TauriSink {
+    fn emit_json(&self, event: &str, payload: serde_json::Value) {
+        use tauri::Emitter;
+        let _ = self.0.emit(event, payload);
+    }
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 /// Open the main window at a size that suits the screen it lands on: about
