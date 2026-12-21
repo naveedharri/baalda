@@ -8,6 +8,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
+- **Watch video on the start screen.** A "Watch video" button beside the start question opens a short how-to video
+  inside the app. It can be made small in a corner or closed at any time.
 - **A Plus plan**, between Free and Team, for one or two people who need more room: one price for the account,
   unlimited synced vaults, more notes and attachments, and standalone file sync. Moving from Plus to Team happens
   at once, paying only the difference. The Upgrade window shows all three plans, with Team marked as the most popular.

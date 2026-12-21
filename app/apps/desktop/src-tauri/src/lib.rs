@@ -12,6 +12,7 @@ mod clipboard;
 pub mod commands;
 pub mod dashboard;
 mod dashboard_remote;
+mod start_video;
 mod agent_runner;
 mod error;
 pub mod folder_safety;
@@ -264,6 +265,9 @@ pub fn run() {
             dashboard_remote::mount_dashboard_link,
             dashboard_remote::update_dashboard_link,
             dashboard_remote::unmount_dashboard_link,
+            start_video::start_video_native,
+            start_video::show_start_video,
+            start_video::close_start_video,
             clipboard::clipboard_write,
             clipboard::clipboard_clear_if,
             relaunch::set_background_relaunch,

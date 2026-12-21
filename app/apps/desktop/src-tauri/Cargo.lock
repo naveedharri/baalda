@@ -927,7 +927,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "0.1.125"
+version = "0.1.126"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -935,6 +935,8 @@ dependencies = [
  "libc",
  "log",
  "notify",
+ "objc2-foundation",
+ "objc2-web-kit",
  "once_cell",
  "quick-xml 0.37.5",
  "regex",
@@ -962,6 +964,7 @@ dependencies = [
  "unicode-normalization",
  "uuid",
  "walkdir",
+ "webkit2gtk",
  "webview2-com",
  "windows-sys 0.61.2",
  "zip",

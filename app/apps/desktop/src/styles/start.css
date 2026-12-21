@@ -189,3 +189,32 @@ html[data-theme="dark"] .st-guide > li.is-open { background: rgba(124, 92, 255, 
 .st-guide .st-help-steps li { display: list-item; padding-left: 4px; font-size: 14px; line-height: 21px; color: var(--text-secondary); }
 .st-guide .st-help-steps li::marker { color: var(--accent, #7c5cff); font-weight: 600; }
 .st-help-note { font-size: 13px; color: var(--text-tertiary); }
+
+/* ---- Watch video: beside the title, and the player it opens ---- */
+.st-head-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; }
+.st-head-row > .st-head { min-width: 0; }
+.st-watch { flex: none; display: inline-flex; align-items: center; gap: 9px; height: 44px; padding: 0 16px 0 13px; border: 0; border-radius: 12px; background: var(--rd-surface, #fff); color: var(--text-primary); font: 600 14.5px/18px var(--font-body); white-space: nowrap; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(var(--rd-ink, 11, 10, 16), 0.16); transition: box-shadow .16s ease, color .16s ease, background-color .16s ease; }
+.st-watch:hover { color: var(--accent, #7c5cff); box-shadow: inset 0 0 0 1.5px var(--accent, #7c5cff); }
+.st-watch:active { transform: scale(0.985); }
+.st-watch-yt { flex: none; display: block; }
+.st-watch-meta { font-weight: 500; color: var(--text-tertiary); }
+.sv-layer { position: fixed; inset: 0; z-index: 1060; pointer-events: none; }
+.sv-dim { position: absolute; inset: 0; pointer-events: auto; background: rgba(14, 12, 30, 0.84); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+.sv-frame { position: absolute; pointer-events: auto; background: #0d0c18; box-shadow: 0 40px 120px -20px rgba(0, 0, 0, 0.6); }
+.sv-frame.is-mini { box-shadow: 0 18px 48px -10px rgba(11, 10, 16, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.06); }
+.sv-video { display: block; width: 100%; height: 100%; border: 0; border-radius: inherit; }
+.sv-bar { position: absolute; left: 0; right: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.sv-frame.is-big .sv-bar { bottom: 100%; height: 54px; }
+/* Above the small player, not over it: the video's own view covers its box. */
+.sv-frame.is-mini .sv-bar { bottom: calc(100% + 6px); left: auto; right: 0; }
+.sv-native { display: grid; place-items: center; background: #0d0c18; }
+.sv-native svg { width: 48px; height: 34px; opacity: 0.9; }
+.sv-title { display: inline-flex; align-items: center; gap: 10px; min-width: 0; color: #fff; font: 600 17px/22px "Radio Canada Big", var(--font-body); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sv-actions { display: inline-flex; gap: 8px; }
+.sv-actions button { display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 10px; background: rgba(255, 255, 255, 0.12); color: #fff; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16); transition: background-color .15s ease; }
+.sv-actions button:hover { background: rgba(255, 255, 255, 0.22); }
+.sv-actions button:focus-visible { outline: 2px solid rgba(166, 156, 255, 0.9); outline-offset: 2px; }
+.sv-frame.is-mini .sv-actions { gap: 6px; }
+.sv-frame.is-mini .sv-actions button { width: 30px; height: 30px; border-radius: 8px; background: rgba(20, 18, 40, 0.78); box-shadow: 0 4px 12px rgba(11, 10, 16, 0.25); }
+.sv-hint { position: absolute; left: 0; right: 0; margin: 0; text-align: center; font-size: 13px; line-height: 18px; color: rgba(255, 255, 255, 0.7); }
+.sv-hint a { color: #fff; }
