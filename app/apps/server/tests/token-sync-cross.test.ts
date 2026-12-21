@@ -81,7 +81,7 @@ describe("every listed route, pointed at vault B", () => {
     for (const [key, rule] of Object.entries(TOKEN_ROUTES)) {
       if (rule.kind === "own") continue;
       const [method, pattern] = key.split(" ") as [string, string];
-      const rowId = (t: string) => ({ note: noteB, folder: folderB, file: fileB, blob: blobB })[t]!;
+      const rowId = (t: string) => ({ note: noteB, folder: folderB, file: fileB, blob: blobB, doc: noteB })[t]!;
       const fill: Record<string, string> = {};
       for (const name of Object.keys(paramsOf(pattern, pattern))) fill[name] = randomUUID();
       let query = "";
@@ -167,5 +167,13 @@ describe("a vault-B id inside a request for vault A", () => {
   it("an access check about B's note does not answer for it", async () => {
     const r = await send(tokenA, "POST", `/api/vaults/${vaultA}/access-check`, { docIds: [noteB] });
     expect(JSON.stringify(r.json ?? {})).not.toMatch(/"(edit|view)"/);
+  });
+});
+
+describe("a file of vault B asked for by id", () => {
+  it("never gets a socket token: /sync-token looks ids up among files too", async () => {
+    const r = await send(tokenA, "POST", "/api/sync-token", { docId: fileB });
+    expect(r.status).toBe(403);
+    expect(r.json?.error).toBe("token_wrong_vault");
   });
 });

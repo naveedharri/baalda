@@ -15,11 +15,13 @@ import {
   isVaultKeyBlocked,
   setVaultKeyBlockedHandler,
 } from "./platform/vaultKeys";
-import { listVaults, pickVault, requireSignIn, whoIs, type VaultRow } from "./account";
+import { listVaults, pickVault, requireSignIn, whoIs } from "./account";
 import { CliError, EXIT, NetworkError, loadSaved, save } from "./config";
 import { note, say, sayJson, type Flags } from "./out";
 import { checkFolder, defaultFolder, stampedOrgId } from "./folder";
 import { addonPath } from "./addon";
+import { caseTwinsAlong, caseTwinsMessage, findCaseTwins } from "./caseTwins";
+import { connectionNotices, decideVault, newNotSentLines } from "./runLines";
 import { call } from "./http";
 
 const FOLDER_IN_USE = "This folder is in use";
@@ -56,7 +58,18 @@ export interface CliStatus {
   recent: string[];
 }
 
-async function chooseVault(flags: Flags, server: string, signIn: ReturnType<typeof requireSignIn>["signIn"]) {
+/**
+ * The vault a sign-in syncs: --vault, else the vault the folder already syncs
+ * (this command line synced it with this server, or the folder carries the
+ * stamp of a vault this person can see), else the one set with `baalda use`,
+ * else the only one.
+ */
+async function chooseVault(
+  flags: Flags,
+  server: string,
+  signIn: ReturnType<typeof requireSignIn>["signIn"],
+  folder?: string | null,
+) {
   const who = await whoIs(server, signIn);
   if (signIn.kind === "token") {
     const v = { id: who.vault!.id, name: who.vault!.name ?? who.vault!.id };
@@ -66,28 +79,15 @@ async function chooseVault(flags: Flags, server: string, signIn: ReturnType<type
     return { who, vault: v };
   }
   const rows = await listVaults(server, signIn);
-  let vault: VaultRow;
-  if (flags.vault) vault = pickVault(rows, String(flags.vault));
-  else {
-    const def = loadSaved().servers[server]?.defaultVault;
-    if (def) {
-      const still = rows.find((r) => r.id === def.id);
-      if (!still) {
-        throw new CliError(
-          `You are no longer in the vault "${def.name}". Pick another: baalda vaults, then baalda use <vault>`,
-          EXIT.signedOut,
-        );
-      }
-      vault = still;
-    } else if (rows.length === 1) vault = rows[0];
-    else if (rows.length === 0) throw new CliError("You have no vaults yet. Make one: baalda vault create <name>", EXIT.error);
-    else {
-      throw new CliError(
-        `Which vault? Add --vault <name>, or set one with baalda use <name>:\n${rows.map((r) => `  ${r.name}`).join("\n")}`,
-        EXIT.error,
-      );
-    }
-  }
+  const known = folder ? loadSaved().folders?.[folder] : undefined;
+  const syncedHere = known && known.server === server ? known.orgId : null;
+  const vault = decideVault({
+    rows,
+    flagVault: flags.vault ? String(flags.vault) : undefined,
+    syncedHere,
+    stamped: folder && !syncedHere ? stampedOrgId(folder) : null,
+    defaultVault: loadSaved().servers[server]?.defaultVault ?? null,
+  });
   return { who, vault };
 }
 
@@ -96,6 +96,8 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
     throw new CliError("--mode is two-way or mirror.", EXIT.error);
   }
   const mirror = flags.mode === "mirror";
+  // Checked when the options are read (args.ts).
+  const timeoutMin = flags.timeout === undefined ? 30 : Number(flags.timeout);
   const watch = !!flags.watch;
   const verbose = !!flags.verbose || !!process.env.BAALDA_DEBUG;
   if (verbose) process.env.BAALDA_VERBOSE = "1";
@@ -122,7 +124,8 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
       }
     }
   };
-  const { who, vault } = await untilReachable(() => chooseVault(flags, server, signIn));
+  const folderGiven = folderArg ? resolve(folderArg) : null;
+  const { who, vault } = await untilReachable(() => chooseVault(flags, server, signIn, folderGiven));
   const folder = resolve(folderArg ?? defaultFolder(vault.name));
   const saved = loadSaved();
   checkFolder({
@@ -321,12 +324,23 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
   };
 
   let opened = false;
+  // A run that keeps going says once, on screen, each thing that will not
+  // reach the server and why (a note over the size limit, a refused file):
+  // otherwise only `baalda status` knew. Notes merely waiting to go up are not said.
+  const notSentSaid = new Set<string>();
   const writeStatus = () => {
     if (!opened) return;
     status.updatedAt = new Date().toISOString();
     status.pending = syncManager.pendingWork();
     status.changes = { ...changeCounts };
-    status.notSent = notSentNow().slice(0, 500);
+    const notSent = notSentNow();
+    status.notSent = notSent.slice(0, 500);
+    if (watch) {
+      for (const line of newNotSentLines(notSent, notSentSaid)) {
+        keepLine(line);
+        note(line);
+      }
+    }
     try {
       const p = join(folder, ".context", STATUS_FILE);
       writeFileSync(`${p}.tmp`, JSON.stringify(status, null, 2));
@@ -341,6 +355,7 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
     if (stopping) return;
     stopping = true;
     if (why) note(why);
+    if (flags.json && code !== EXIT.ok) sayJson({ ok: false, error: why ?? "stopped", exitCode: code });
     sayUnshown();
     status.state = code === 0 ? "stopped" : "failed";
     status.stoppedBecause = why;
@@ -384,6 +399,13 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
   if (!session) throw new CliError("The server did not accept this sign-in. Run: baalda login", EXIT.signedOut);
 
   // ---- the folder ----
+  // A pair of names differing only in capitals (only a Linux disk holds one)
+  // would sync as one note, one file's text over the other's: never start.
+  const twins = existsSync(folder) ? findCaseTwins(folder) : null;
+  if (twins) {
+    host.close();
+    throw new CliError(`${caseTwinsMessage(twins)} Nothing was changed.`, EXIT.error);
+  }
   let info: Awaited<ReturnType<typeof ipc.openVault>>;
   // A run that keeps going waits for another command line run to let go (a
   // container restarted on another host name can't see the old one is gone,
@@ -426,7 +448,16 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
   await ipc.onFilesChanged((changes, ignored, rulesFile) => {
     if (ignored.length > 0) syncManager.noteIgnoredPaths(ignored);
     if (rulesFile) syncManager.rulesFileChanged();
-    if (changes.length === 0) return;
+    if (changes.length === 0 || stopping) return;
+    // Such a pair made while running stops the run before the engine sees it.
+    const pair = caseTwinsAlong(
+      folder,
+      changes.map((c) => c.path),
+    );
+    if (pair) {
+      fatal(EXIT.error, `${caseTwinsMessage(pair)} Stopped; neither file was sent or changed.`);
+      return;
+    }
     syncManager.noteSwapCandidates(changes);
     const forSync: typeof changes = [];
     for (const e of changes) {
@@ -491,9 +522,13 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
   syncManager.setSyncPauseListener((pause: unknown) => {
     if (pause) note(`Sync paused: ${JSON.stringify(pause)}`);
   });
+  // A connection lost for more than half a minute is said once, and its return
+  // too: a server log otherwise shows nothing through an outage.
+  const connection = connectionNotices(note, () => stopping);
   syncManager.setVaultStatusListener((s: string) => {
     status.vaultChannel = s;
     if (s === "synced") status.lastSyncedAt = new Date().toISOString();
+    connection(s);
     if (verbose) note(`[cli] vault ${s}`);
     // The server stopped letting this sign-in sync the vault (the engine asks
     // no more). A removal says so in its own words first; this is the rest:
@@ -511,7 +546,7 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
   note(
     `${mirror ? "Keeping a read-only copy of" : "Syncing"} "${vault.name}" in ${folder}${watch ? " (stop with Ctrl-C)" : ""}`,
   );
-  const deadline = Date.now() + Number(flags.timeout ?? 30) * 60_000;
+  const deadline = Date.now() + timeoutMin * 60_000;
   let wait = 5_000;
   for (;;) {
     const r = await syncManager.enable(
@@ -557,7 +592,7 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
     quiet = pending.length === 0 && everSynced ? quiet + 1 : 0;
     if (quiet >= 3) break;
     if (Date.now() > deadline) {
-      return fatal(EXIT.error, `Stopped after ${flags.timeout ?? 30} minutes with work left: ${pending.join(", ")}.`);
+      return fatal(EXIT.error, `Stopped after ${timeoutMin} minutes with work left: ${pending.join(", ")}.`);
     }
   }
   status.state = "synced";
@@ -584,7 +619,7 @@ export async function statusCmd(flags: Flags, folderArg: string | undefined): Pr
   let folder = folderArg ? resolve(folderArg) : null;
   if (!folder) {
     const { server, signIn } = requireSignIn(flags);
-    const { vault } = await chooseVault(flags, server, signIn);
+    const { vault } = await chooseVault(flags, server, signIn, null);
     folder = defaultFolder(vault.name);
   }
   const p = join(folder, ".context", STATUS_FILE);

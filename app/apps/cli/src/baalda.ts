@@ -1,12 +1,12 @@
 // The Baalda command line. `baalda help` lists the commands.
 
 import "./platform/globals";
-import { CliError, EXIT } from "./config";
+import { CliError, EXIT, failureValue } from "./config";
 import { login, logout, use, vaultCreate, vaults, whoami } from "./account";
 import { statusCmd, sync } from "./sync";
 import { doctor } from "./doctor";
 import { VERSION } from "./http";
-import { note, say } from "./out";
+import { note, say, sayJson } from "./out";
 import { parseArgs } from "./args";
 
 const HELP = `Baalda command line ${VERSION}: keep a Baalda vault in sync with a folder.
@@ -79,11 +79,11 @@ main().then(
     // `sync --watch` keeps running on its own timers and sockets.
   },
   (e: unknown) => {
-    if (e instanceof CliError) {
-      note(e.message);
-      process.exit(e.code);
-    }
-    note(`Something went wrong: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
-    process.exit(EXIT.error);
+    // With --json a failure is one JSON value on stdout too, so a script
+    // reading it never gets nothing.
+    const failed = failureValue(e);
+    note(e instanceof CliError ? e.message : `Something went wrong: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
+    if (process.argv.includes("--json")) sayJson(failed);
+    process.exit(failed.exitCode);
   },
 );

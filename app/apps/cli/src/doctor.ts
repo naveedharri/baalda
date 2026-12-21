@@ -9,6 +9,7 @@ import { whoIs } from "./account";
 import { call, VERSION } from "./http";
 import { addonPath, nativeTarget } from "./addon";
 import { say, sayJson, type Flags } from "./out";
+import { caseTwinsMessage, findCaseTwins } from "./caseTwins";
 
 interface Check {
   name: string;
@@ -133,6 +134,8 @@ export async function doctor(flags: Flags, folderArg: string | undefined): Promi
       } catch {
         add("Other apps", true, "none");
       }
+      const twins = findCaseTwins(folder);
+      add("Names", !twins, twins ? caseTwinsMessage(twins) : "no two names differ only in capitals");
       if (process.platform === "linux") {
         try {
           const max = Number(readFileSync("/proc/sys/fs/inotify/max_user_watches", "utf8").trim());

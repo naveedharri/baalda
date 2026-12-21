@@ -27,7 +27,8 @@ export interface Saved {
 }
 
 export function configDir(): string {
-  if (process.env.BAALDA_CONFIG_DIR) return process.env.BAALDA_CONFIG_DIR;
+  const dir = envSetting("BAALDA_CONFIG_DIR");
+  if (dir) return dir;
   if (process.platform === "win32" && process.env.APPDATA) return join(process.env.APPDATA, "baalda");
   return join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "baalda");
 }
@@ -64,8 +65,44 @@ export function save(s: Saved): void {
 export function normalizeServer(raw: string): string {
   let s = raw.trim();
   if (!/^https?:\/\//i.test(s)) s = `https://${s}`;
-  const u = new URL(s);
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    throw new CliError(`"${raw.trim()}" is not a server address.`, EXIT.error);
+  }
+  if (u.protocol === "http:" && !plainHttpOk(u.hostname) && process.env.BAALDA_ALLOW_HTTP !== "1") {
+    throw new CliError(
+      `${u.host} is a plain http address: your sign-in would cross the network unprotected. ` +
+        `Use https://${u.host}, or set BAALDA_ALLOW_HTTP=1 if you are sure.`,
+      EXIT.error,
+    );
+  }
   return `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, "")}`;
+}
+
+/**
+ * Plain http only where the sign-in never leaves a private network: this
+ * computer, private addresses, and names that can't be on the internet (one
+ * word, as a Docker Compose service is called, or .local / .internal).
+ */
+/** An environment setting, with an empty one (`BAALDA_SERVER=` in a compose file) read as not set. */
+export function envSetting(name: string): string | undefined {
+  const v = process.env[name]?.trim();
+  return v ? v : undefined;
+}
+
+export function plainHttpOk(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (h === "localhost" || h.endsWith(".localhost") || h === "::1") return true;
+  if (h.endsWith(".local") || h.endsWith(".internal") || h.endsWith(".lan")) return true;
+  const ip = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(h);
+  if (ip) {
+    const [a, b] = [Number(ip[1]), Number(ip[2])];
+    return a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254);
+  }
+  if (/^f[cd][0-9a-f]{2}:/.test(h) || h.startsWith("fe80:")) return true;
+  return !h.includes(".") && !h.includes(":");
 }
 
 /** Which server and sign-in to use: environment first, then the saved one. */
@@ -74,9 +111,9 @@ export function resolveSignIn(opts: { server?: string }): {
   signIn: SavedSignIn | null;
   fromEnv: boolean;
 } {
-  const envToken = process.env.BAALDA_TOKEN?.trim();
+  const envToken = envSetting("BAALDA_TOKEN");
   const saved = loadSaved();
-  const server = normalizeServer(opts.server ?? process.env.BAALDA_SERVER ?? saved.current ?? DEFAULT_SERVER);
+  const server = normalizeServer(opts.server ?? envSetting("BAALDA_SERVER") ?? saved.current ?? DEFAULT_SERVER);
   if (envToken) {
     return {
       server,
@@ -127,3 +164,9 @@ export const EXIT = {
   updateNeeded: 4,
   folderInUse: 5,
 } as const;
+
+/** A failed command as one JSON value: what --json prints, so a script reading it never gets nothing. */
+export function failureValue(e: unknown): { ok: false; error: string; exitCode: number } {
+  if (e instanceof CliError) return { ok: false, error: e.message, exitCode: e.code };
+  return { ok: false, error: e instanceof Error ? e.message : String(e), exitCode: EXIT.error };
+}

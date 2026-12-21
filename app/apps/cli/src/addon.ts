@@ -35,7 +35,8 @@ export function nativeTarget(): string | null {
 }
 
 export function addonPath(): string {
-  if (process.env.BAALDA_NODE_ADDON) return resolve(process.env.BAALDA_NODE_ADDON);
+  const own = process.env.BAALDA_NODE_ADDON?.trim();
+  if (own) return resolve(own);
   const beside = join(dirname(fileURLToPath(import.meta.url)), ADDON_FILE);
   if (existsSync(beside)) return beside;
   if (isMusl()) {

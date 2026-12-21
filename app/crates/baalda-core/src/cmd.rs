@@ -138,7 +138,13 @@ pub fn read_context_file(vault: &Path, name: &str) -> AppResult<Option<String>> 
 /// first, so a crash (or a full disk) mid-write leaves a half-written file —
 /// which for `config.json` reads as "this vault knows nothing about its notes"
 /// and re-registers everything. See `notefile::write_atomic_fsync`.
+///
+/// Never makes the vault folder itself: a save landing after the folder
+/// vanished (a disk unplugged, the folder deleted or moved) would otherwise
+/// bring it back with only `.context` in it, and a missing synced folder is
+/// never made again.
 pub fn write_context_file(vault: &Path, name: &str, content: &str) -> AppResult<()> {
+    crate::vault::require_vault_root(vault)?;
     notefile::write_atomic_fsync(&vault.join(".context").join(name), content.as_bytes())
 }
 
@@ -1562,4 +1568,21 @@ pub fn write_tree_binary(
     let (meta, bytes) = split_frame::<WriteBinaryMeta>(frame)?;
     let (vault, _) = require_vault_at(inner, meta.expected_epoch)?;
     attachments::write_tree_binary(&vault, &meta.rel_path, &bytes)
+}
+
+#[cfg(test)]
+mod context_file_tests {
+    use super::*;
+
+    #[test]
+    fn a_vanished_vault_folder_is_never_made_again_by_a_settings_write() {
+        let d = tempfile::tempdir().unwrap();
+        let vault = d.path().join("Vault");
+        std::fs::create_dir(&vault).unwrap();
+        write_context_file(&vault, "config.json", "{}").unwrap();
+        assert_eq!(read_context_file(&vault, "config.json").unwrap().as_deref(), Some("{}"));
+        std::fs::remove_dir_all(&vault).unwrap();
+        assert!(write_context_file(&vault, "config.json", "{}").is_err());
+        assert!(!vault.exists(), "the settings write made the folder again");
+    }
 }

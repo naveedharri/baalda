@@ -44,7 +44,8 @@ type VaultFrom =
   /** Folder swap: `{a, b}` or `{cycle: [...]}`, every folder the token's. */
   | { kind: "folderSwap" };
 
-type RowTable = "note" | "folder" | "file" | "blob";
+/** `doc`: a note OR a file, the way `/sync-token` looks its id up. */
+type RowTable = "note" | "folder" | "file" | "blob" | "doc";
 
 const path = (key: string): VaultFrom => ({ kind: "vault", from: "path", key });
 
@@ -62,7 +63,7 @@ export const TOKEN_ROUTES: Readonly<Record<string, VaultFrom>> = {
   "GET /api/orgs/:orgId/sync-rules": { kind: "org", from: "path", key: "orgId" },
   "PUT /api/orgs/:orgId/sync-rules": { kind: "org", from: "path", key: "orgId" },
   "POST /api/vault-sync-token": { kind: "vault", from: "body", key: "vaultId" },
-  "POST /api/sync-token": { kind: "row", table: "note", from: "body", key: "docId" },
+  "POST /api/sync-token": { kind: "row", table: "doc", from: "body", key: "docId" },
 
   "GET /api/folders": { kind: "vault", from: "query", key: "vaultId" },
   "GET /api/notes": { kind: "vault", from: "query", key: "vaultId" },
@@ -154,6 +155,11 @@ const ROW_ORG: Record<RowTable, string> = {
   file: `SELECT v.organization_id AS org FROM files f JOIN vaults v ON v.id = f.vault_id WHERE f.id = ANY($1)`,
   blob: `SELECT COALESCE(b.org_id, v.organization_id) AS org
            FROM blobs b LEFT JOIN vaults v ON v.id = b.vault_id WHERE b.id = ANY($1)`,
+  // Every table the route's own lookup reads, or an id it finds and this
+  // check doesn't would pass as "not found" here and reach another vault there.
+  doc: `SELECT v.organization_id AS org FROM notes n JOIN vaults v ON v.id = n.vault_id WHERE n.id = ANY($1)
+        UNION ALL
+        SELECT v.organization_id AS org FROM files f JOIN vaults v ON v.id = f.vault_id WHERE f.id = ANY($1)`,
 };
 
 async function orgsOfRows(table: RowTable, ids: string[]): Promise<string[]> {

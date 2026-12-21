@@ -1,13 +1,16 @@
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseArgs } from "../src/args";
-import { pickVault } from "../src/account";
+import { pickVault, signInPage } from "../src/account";
+import { plain } from "../src/out";
 import { checkFolder, defaultFolder } from "../src/folder";
-import { CliError, EXIT, NetworkError, credentialsPath, loadSaved, normalizeServer, resolveSignIn, save } from "../src/config";
-import { call, explain } from "../src/http";
+import { CliError, EXIT, NetworkError, credentialsPath, envSetting, failureValue, loadSaved, normalizeServer, resolveSignIn, save } from "../src/config";
+import { call, explain, whyUnreachable } from "../src/http";
 import { isOlder } from "../src/doctor";
+import { caseTwinsAlong, findCaseTwins, pairAmong } from "../src/caseTwins";
+import { BACK_LINE, LOST_AFTER_MS, LOST_LINE, connectionNotices, decideVault, newNotSentLines } from "../src/runLines";
 
 const codeOf = (f: () => unknown): number | null => {
   try {
@@ -18,6 +21,193 @@ const codeOf = (f: () => unknown): number | null => {
     throw e;
   }
 };
+
+describe("the sign-in page the command line opens", () => {
+  it("is only this server's own /device page with a plain code", () => {
+    const s = "https://api.example.com";
+    expect(signInPage(s, "https://api.example.com/device?user_code=ABCDEFGH")).toBe("https://api.example.com/device?user_code=ABCDEFGH");
+    expect(signInPage(s, "https://evil.example/device?user_code=ABCDEFGH")).toBeNull();
+    expect(signInPage(s, "file:///etc/passwd")).toBeNull();
+    expect(signInPage(s, "https://api.example.com/oauth/x")).toBeNull();
+    expect(signInPage(s, "https://api.example.com/device?user_code=AB&calc")).toBeNull();
+    expect(signInPage(s, "https://api.example.com/device?user_code=AB%26calc")).toBeNull();
+    expect(signInPage(s, "not a url")).toBeNull();
+  });
+  it("terminal text drops control characters but keeps line breaks", () => {
+    expect(plain("a\u001b[31mred\u0007\nnext\tline")).toBe("a[31mred\nnext\tline");
+  });
+});
+
+describe("empty environment settings", () => {
+  afterEach(() => {
+    delete process.env.BAALDA_SERVER;
+    delete process.env.BAALDA_TOKEN;
+  });
+  it("are read as not set", () => {
+    process.env.BAALDA_SERVER = "";
+    process.env.BAALDA_TOKEN = "  ";
+    expect(envSetting("BAALDA_SERVER")).toBeUndefined();
+    expect(envSetting("BAALDA_TOKEN")).toBeUndefined();
+    process.env.BAALDA_SERVER = " https://x.example ";
+    expect(envSetting("BAALDA_SERVER")).toBe("https://x.example");
+  });
+});
+
+describe("which vault a sync uses", () => {
+  const rows = [
+    { id: "a", name: "Alpha" },
+    { id: "b", name: "Beta" },
+  ] as never[];
+  it("takes --vault first, then the folder's vault, then the stamp, then the default", () => {
+    expect(decideVault({ rows, flagVault: "Beta", syncedHere: "a" }).id).toBe("b");
+    expect(decideVault({ rows, syncedHere: "a", defaultVault: { id: "b", name: "Beta" } }).id).toBe("a");
+    expect(decideVault({ rows, stamped: "b", defaultVault: { id: "a", name: "Alpha" } }).id).toBe("b");
+    expect(decideVault({ rows, defaultVault: { id: "b", name: "Beta" } }).id).toBe("b");
+    expect(decideVault({ rows: [rows[0]] }).id).toBe("a");
+  });
+  it("says access ended when the folder's vault is no longer there, files kept", () => {
+    try {
+      decideVault({ rows, syncedHere: "gone", defaultVault: { id: "a", name: "Alpha" } });
+      throw new Error("no refusal");
+    } catch (e) {
+      expect((e as CliError).code).toBe(EXIT.signedOut);
+      expect((e as Error).message).toContain("files are kept");
+    }
+  });
+  it("skips a stamp for a vault this person can't see, and asks when it can't tell", () => {
+    expect(decideVault({ rows, stamped: "other", defaultVault: { id: "a", name: "Alpha" } }).id).toBe("a");
+    expect(() => decideVault({ rows, stamped: "other" })).toThrow(/Which vault/);
+    expect(() => decideVault({ rows: [] })).toThrow(/no vaults yet/);
+  });
+});
+
+describe("what a run that keeps going says", () => {
+  it("lists each thing that will not reach the server once, never notes merely waiting", () => {
+    const said = new Set<string>();
+    const first = newNotSentLines(
+      [
+        { path: "big.md", why: "over the 10 MB limit" },
+        { path: "wait.md", why: "not sent yet" },
+      ],
+      said,
+    );
+    expect(first).toEqual(["[not sent] big.md: over the 10 MB limit"]);
+    expect(newNotSentLines([{ path: "BIG.md", why: "over the 10 MB limit" }], said)).toEqual([]);
+    expect(newNotSentLines([{ path: "big.md", why: "refused" }], said)).toEqual(["[not sent] big.md: refused"]);
+  });
+
+  it("says a lost connection after half a minute, once, and its return", () => {
+    vi.useFakeTimers();
+    try {
+      const lines: string[] = [];
+      const on = connectionNotices((l) => lines.push(l), () => false);
+      on("connecting"); // before the first connection: nothing
+      vi.advanceTimersByTime(LOST_AFTER_MS * 2);
+      expect(lines).toEqual([]);
+      on("synced");
+      on("connecting");
+      vi.advanceTimersByTime(LOST_AFTER_MS - 1);
+      on("synced"); // back in time: nothing said
+      vi.advanceTimersByTime(LOST_AFTER_MS);
+      expect(lines).toEqual([]);
+      on("connecting");
+      on("offline");
+      vi.advanceTimersByTime(LOST_AFTER_MS);
+      on("connecting");
+      vi.advanceTimersByTime(LOST_AFTER_MS * 3);
+      expect(lines).toEqual([LOST_LINE]);
+      on("synced");
+      expect(lines).toEqual([LOST_LINE, BACK_LINE]);
+      on("no-access"); // a refusal ends the run in its own words
+      vi.advanceTimersByTime(LOST_AFTER_MS * 2);
+      expect(lines).toEqual([LOST_LINE, BACK_LINE]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("prints a failure as one JSON value", () => {
+    expect(failureValue(new CliError("Signed out", EXIT.signedOut))).toEqual({ ok: false, error: "Signed out", exitCode: EXIT.signedOut });
+    expect(failureValue(new Error("boom"))).toEqual({ ok: false, error: "boom", exitCode: EXIT.error });
+  });
+});
+
+describe("names that differ only in capitals", () => {
+  it("are found among one folder's names", () => {
+    expect(pairAmong(["Plan.md", "notes.md", "plan.md"])).toEqual(["Plan.md", "plan.md"]);
+    expect(pairAmong(["Docs", "docs"], "a/b")).toEqual(["a/b/Docs", "a/b/docs"]);
+    // Same name in two Unicode forms is one name too.
+    expect(pairAmong(["Caf\u00e9.md", "cafe\u0301.md"])).toEqual(["Caf\u00e9.md", "cafe\u0301.md"]);
+    expect(pairAmong(["Plan.md", "Plan.txt", "other.md"])).toBeNull();
+    // Names Baalda never syncs don't count.
+    expect(pairAmong([".Git", ".git", "Node_modules", "node_modules"])).toBeNull();
+  });
+
+  it("are found on a disk that can hold them, and not otherwise", () => {
+    const root = mkdtempSync(join(tmpdir(), "baalda-twins-"));
+    try {
+      mkdirSync(join(root, "a", "Docs"), { recursive: true });
+      writeFileSync(join(root, "a", "Docs", "x.md"), "1");
+      writeFileSync(join(root, "a", "plan.md"), "1");
+      expect(findCaseTwins(root)).toBeNull();
+      expect(caseTwinsAlong(root, ["a/Docs/x.md"])).toBeNull();
+      writeFileSync(join(root, "a", "Plan.md"), "2");
+      const holdsBoth = readdirSync(join(root, "a")).length === 3;
+      if (holdsBoth) {
+        expect(findCaseTwins(root)?.sort()).toEqual(["a/Plan.md", "a/plan.md"]);
+        expect(caseTwinsAlong(root, ["a/Plan.md"])?.sort()).toEqual(["a/Plan.md", "a/plan.md"]);
+      } else {
+        expect(findCaseTwins(root)).toBeNull();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("why a server could not be reached", () => {
+  it("is said in words", () => {
+    const timeout = Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
+    expect(whyUnreachable(timeout)).toBe("no answer within a minute");
+    const refused = Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+    expect(whyUnreachable(refused)).toContain("nothing answered");
+    const name = Object.assign(new TypeError("fetch failed"), { cause: { code: "ENOTFOUND" } });
+    expect(whyUnreachable(name)).toContain("no server by that name");
+    const cert = Object.assign(new TypeError("fetch failed"), { cause: { code: "CERT_HAS_EXPIRED" } });
+    expect(whyUnreachable(cert)).toContain("certificate");
+  });
+});
+
+describe("server addresses", () => {
+  afterEach(() => {
+    delete process.env.BAALDA_ALLOW_HTTP;
+  });
+  it("refuses plain http to a server on the internet: the sign-in would cross unprotected", () => {
+    expect(codeOf(() => normalizeServer("http://api.example.com"))).toBe(EXIT.error);
+    expect(codeOf(() => normalizeServer("http://8.8.8.8:3010"))).toBe(EXIT.error);
+    process.env.BAALDA_ALLOW_HTTP = "1";
+    expect(normalizeServer("http://api.example.com")).toBe("http://api.example.com");
+  });
+  it("allows plain http on this computer and private networks", () => {
+    for (const s of [
+      "http://localhost:3010",
+      "http://127.0.0.1:3010",
+      "http://[::1]:3010",
+      "http://192.168.1.20:3010",
+      "http://10.0.0.5",
+      "http://172.20.0.3:3010",
+      "http://baalda-server:3010",
+      "http://notes.local",
+    ]) {
+      expect(normalizeServer(s)).toBe(s);
+    }
+    expect(codeOf(() => normalizeServer("http://172.32.0.1"))).toBe(EXIT.error);
+  });
+  it("adds https and drops a trailing slash; nonsense is said plainly", () => {
+    expect(normalizeServer("api.baalda.com/")).toBe("https://api.baalda.com");
+    expect(codeOf(() => normalizeServer("http://"))).toBe(EXIT.error);
+  });
+});
 
 describe("parseArgs", () => {
   it("reads words, options with values and options that stand alone", () => {

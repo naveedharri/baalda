@@ -34,6 +34,19 @@ export interface CallOpts {
   raw?: boolean;
 }
 
+/** Why a request got no answer, in words (Node says "fetch failed" for most). */
+export function whyUnreachable(e: unknown): string {
+  const err = e as { name?: string; message?: string; cause?: { code?: string; message?: string } };
+  if (err?.name === "TimeoutError") return "no answer within a minute";
+  const code = err?.cause?.code ?? "";
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") return "no server by that name; check the address and the network";
+  if (code === "ECONNREFUSED") return "nothing answered at that address; is the server running?";
+  if (code === "ECONNRESET" || code === "UND_ERR_SOCKET") return "the connection was cut";
+  if (code === "ETIMEDOUT" || code === "UND_ERR_CONNECT_TIMEOUT") return "no answer";
+  if (/CERT|SSL|TLS/i.test(code)) return `its security certificate was not accepted: ${code}`;
+  return err?.cause?.message ?? err?.message ?? String(e);
+}
+
 export async function call<T = unknown>(
   server: string,
   method: string,
@@ -62,7 +75,7 @@ export async function call<T = unknown>(
       signal: AbortSignal.timeout(60_000),
     });
   } catch (e) {
-    throw new NetworkError(`Could not reach ${server} (${(e as Error).message}).`, EXIT.error);
+    throw new NetworkError(`Could not reach ${server} (${whyUnreachable(e)}).`, EXIT.error);
   }
   const text = await res.text();
   let body: unknown = null;

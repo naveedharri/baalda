@@ -26,6 +26,13 @@ export function cliSignInOn(): boolean {
 /** Per internet address in `WINDOW_MS`: codes asked for, codes looked up. */
 export const CODES_PER_ADDRESS = 10;
 export const LOOKUPS_PER_ADDRESS = 30;
+/**
+ * A server with no proxy in front names no address: then everyone would share
+ * one per-address count, and ten `baalda login`s anywhere would lock out
+ * every other one for 15 minutes. Without an address only this server-wide
+ * ceiling on new codes applies (it bounds the rows a flood can write).
+ */
+export const CODES_SERVER_WIDE = 600;
 const WINDOW_MS = 15 * 60_000;
 const seen = new Map<string, number[]>();
 
@@ -73,15 +80,17 @@ export async function cliSignInBefore(
   const now = Date.now();
   let wait = 0;
   if (ctx.path === "/device/code") {
-    wait = take(`code:${ip ?? "?"}`, CODES_PER_ADDRESS, now);
+    wait = ip ? take(`code:${ip}`, CODES_PER_ADDRESS, now) : take("code:*", CODES_SERVER_WIDE, now);
     // Codes nobody collected: cleared here, when someone asks for a new one.
     if (!wait) {
       await db
         .query(`DELETE FROM "deviceCode" WHERE "expiresAt" < now() - interval '1 hour'`)
         .catch(() => undefined);
     }
-  } else if (ctx.path === "/device") {
-    wait = take(`look:${ip ?? "?"}`, LOOKUPS_PER_ADDRESS, now);
+  } else if (ctx.path === "/device" && ip) {
+    // Without an address there is no count: a code is 8 letters and numbers,
+    // out of reach of guessing, and allowing one takes a signed-in person.
+    wait = take(`look:${ip}`, LOOKUPS_PER_ADDRESS, now);
   }
   if (wait) {
     throw new APIError("TOO_MANY_REQUESTS", {

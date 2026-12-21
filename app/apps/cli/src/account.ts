@@ -9,11 +9,12 @@ import {
   normalizeServer,
   resolveSignIn,
   save,
+  envSetting,
   DEFAULT_SERVER,
   type SavedSignIn,
 } from "./config";
 import { call, platformName } from "./http";
-import { say, sayJson, type Flags } from "./out";
+import { plain, say, sayJson, type Flags } from "./out";
 
 export const CLI_CLIENT_ID = "baalda-cli";
 
@@ -61,6 +62,26 @@ export function requireSignIn(flags: Flags): { server: string; signIn: SavedSign
   return { server: r.server, signIn: r.signIn, fromEnv: r.fromEnv };
 }
 
+/**
+ * The page to open for a code, only when it is this server's own sign-in page:
+ * the address comes from the server, and opening whatever it names (another
+ * site, a file, an app link, or on Windows text the command shell would run)
+ * is not this program's to do.
+ */
+export function signInPage(server: string, url: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return null;
+  }
+  if (u.origin !== new URL(server).origin || u.pathname !== "/device") return null;
+  if ([...u.searchParams.keys()].some((k) => k !== "user_code")) return null;
+  const code = u.searchParams.get("user_code");
+  if (code !== null && !/^[A-Za-z0-9-]{1,16}$/.test(code)) return null;
+  return u.toString();
+}
+
 function openBrowser(url: string): void {
   const cmd =
     process.platform === "darwin" ? ["open", url] : process.platform === "win32" ? ["cmd", "/c", "start", "", url] : ["xdg-open", url];
@@ -103,7 +124,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export async function login(flags: Flags): Promise<void> {
   const server = normalizeServer(
-    (flags.server as string | undefined) ?? process.env.BAALDA_SERVER ?? loadSaved().current ?? DEFAULT_SERVER,
+    (flags.server as string | undefined) ?? envSetting("BAALDA_SERVER") ?? loadSaved().current ?? DEFAULT_SERVER,
   );
 
   if (flags["with-token"]) {
@@ -156,10 +177,11 @@ export async function login(flags: Flags): Promise<void> {
   }
   const code = `${start.body.user_code.slice(0, 4)}-${start.body.user_code.slice(4)}`;
   process.stderr.write(
-    `\nTo sign in, open this page in a browser:\n\n    ${start.body.verification_uri}\n\nand enter the code:  ${code}\n\n` +
+    plain(`\nTo sign in, open this page in a browser:\n\n    ${start.body.verification_uri}\n\nand enter the code:  ${code}\n\n`) +
       `You can also approve it in the Baalda app: Account Settings, then Sign in a command line.\n\n`,
   );
-  if (canOpenBrowser(flags)) openBrowser(start.body.verification_uri_complete);
+  const page = signInPage(server, start.body.verification_uri_complete);
+  if (page && canOpenBrowser(flags)) openBrowser(page);
   process.stderr.write("Waiting for you to allow it…\n");
 
   let interval = Math.max(1, start.body.interval) * 1000;
@@ -208,7 +230,7 @@ export async function login(flags: Flags): Promise<void> {
 }
 
 export async function logout(flags: Flags): Promise<void> {
-  if (process.env.BAALDA_TOKEN) {
+  if (envSetting("BAALDA_TOKEN")) {
     throw new CliError("This command line uses BAALDA_TOKEN. Remove it from the environment instead.", EXIT.error);
   }
   const { server, signIn } = requireSignIn(flags);

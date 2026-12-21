@@ -353,7 +353,9 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   the team and edits made in that folder are put back. Run it once (from a scheduled job) or keep it
   running (`--watch`). A file deleted while it isn't running comes back on the next run; deleting
   many files at once is never sent. It never runs on a folder the app has open, and the app never opens
-  a folder it is syncing. Full guide: `docs/CLI.md`.
+  a folder it is syncing. On Linux, a folder holding two names that differ only in capitals
+  (`Plan.md` and `plan.md`) is refused until one is renamed, since Baalda counts them as one name.
+  Full guide: `docs/CLI.md`.
 - Bring your own model. Baalda ships no AI model, no API key requirement, and no chat panel.
 - **Planned**: in-app AI panel, AI as a live collaboration peer, richer vector search.
 

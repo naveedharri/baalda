@@ -43,6 +43,8 @@ BAALDA_TOKEN=mcp_… BAALDA_SERVER=https://api.baalda.com baalda sync --watch
 
 A token in `BAALDA_TOKEN` wins over a saved sign-in. Deleting the token in the app, or removing the agent, stops a running command line at once.
 
+A server address without `https://` is refused when it is on the internet, since the sign-in would cross the network unprotected. Plain `http://` works for this computer, private network addresses and one-word names such as a Docker Compose service (`http://baalda-server:3010`). Set `BAALDA_ALLOW_HTTP=1` to allow it anyway.
+
 Sign-ins are kept in `~/.config/baalda/credentials.json`, readable only by you. `BAALDA_CONFIG_DIR` changes the place. `baalda logout` signs out and forgets it.
 
 For your own server, add `--server https://notes.example.com` to `baalda login` once; later commands use the last server you signed in to.
@@ -85,6 +87,8 @@ The folder defaults to `~/Baalda Vaults/<vault name>`, like the desktop app. One
 - A new or empty folder is fine.
 - A folder that already has files and was never synced is refused, so `baalda sync .` in the wrong place can't put your home folder or a code project into a team vault. Add `--upload-folder` when you do mean to upload it.
 - A folder synced with another vault is always refused.
+- Without `--vault`, a folder keeps the vault it already syncs, even after `baalda use` picks another default. A folder you copied from another computer syncs with the vault named in it, when you are in that vault.
+- Two names in one folder that differ only in capitals (`Plan.md` and `plan.md`; only a Linux disk can hold both) are refused: Baalda counts them as one name, as Mac and Windows do. The run doesn't start, or stops if such a pair appears while it runs, and neither file is changed or sent. Rename one and run it again.
 - A folder that was synced before and is now missing is never made again (it may be on a disk that isn't connected). The command line stops and changes nothing.
 - `.context/` inside the folder holds the sync's own state. Never edit it; leave it out of backups you restore over a live folder.
 
@@ -110,7 +114,11 @@ The first ten of each kind are shown, then a count. Every line is also kept in `
 
 Lines starting with `[notice]` say something worth knowing that isn't about one file, for example that a picture you can only view was put back. An error that repeats is printed once every ten minutes.
 
-At the end of a single run, files that did not reach the server are listed with the reason (for example, a file type your plan doesn't sync). `baalda status` shows the same, plus when the folder last synced.
+At the end of a single run, files that did not reach the server are listed with the reason (for example, a file type your plan doesn't sync). A `--watch` run says each one once, as it happens, as a `[not sent] <path>: <why>` line. `baalda status` shows the same, plus when the folder last synced.
+
+A `--watch` run that loses the server for more than half a minute says so once, and says again when it is back. Changes made in the meantime are kept and go up then.
+
+With `--json`, a command that fails also prints one JSON value, `{"ok": false, "error": "…", "exitCode": N}`, so a script always gets an answer.
 
 ## Exit codes
 

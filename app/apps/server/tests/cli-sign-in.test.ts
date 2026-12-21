@@ -20,7 +20,8 @@ const GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 
 const CLI_AGENT = "Baalda-CLI/0.1.126 (X11; Linux; x64)";
 function call(method: string, path: string, opts: { token?: string; body?: unknown; ip?: string; agent?: string } = {}) {
-  const headers: Record<string, string> = { "x-real-ip": opts.ip ?? "10.0.0.1" };
+  // `ip: ""`: a request that names no address (a server with no proxy in front).
+  const headers: Record<string, string> = opts.ip === "" ? {} : { "x-real-ip": opts.ip ?? "10.0.0.1" };
   if (opts.agent) headers["user-agent"] = opts.agent;
   if (opts.token) headers.authorization = `Bearer ${opts.token}`;
   if (opts.body !== undefined) headers["content-type"] = "application/json";
@@ -246,6 +247,10 @@ describe("baalda login", () => {
     }
     const tooMany = await call("GET", "/api/auth/device?user_code=ABCDEFGH", { token: person.token, ip: "10.7.7.7" });
     expect(tooMany.status).toBe(429);
+  });
+
+  it("requests that name no address never share one count (a server with no proxy)", async () => {
+    for (let i = 0; i < CODES_PER_ADDRESS + 5; i++) expect((await start("")).status).toBe(200);
   });
 
   it("codes nobody collected are cleared when a new one is asked for", async () => {

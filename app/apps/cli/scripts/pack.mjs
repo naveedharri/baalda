@@ -65,6 +65,7 @@ for (const t of targets) {
   const dir = join(out, t);
   mkdirSync(dir, { recursive: true });
   cpSync(file, join(dir, "baalda_node.node"));
+  if (existsSync(join(repo, "LICENSE"))) cpSync(join(repo, "LICENSE"), join(dir, "LICENSE"));
   writeFileSync(
     join(dir, "package.json"),
     JSON.stringify(
@@ -76,7 +77,7 @@ for (const t of targets) {
         cpu: [cpu],
         ...(os === "linux" && abi === "gnu" ? { libc: ["glibc"] } : {}),
         main: "baalda_node.node",
-        files: ["baalda_node.node"],
+        files: ["baalda_node.node", "LICENSE"],
       },
       null,
       2,

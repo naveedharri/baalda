@@ -161,6 +161,11 @@ fn is_live(root: &Path, info: &LockInfo) -> bool {
 }
 
 fn write(root: &Path, info: &LockInfo) -> AppResult<()> {
+    // Never the vault folder itself: one that vanished (a disk unplugged, the
+    // folder deleted) is never made again by a lock, here or by a heartbeat.
+    if !root.is_dir() {
+        return Err(AppError::new(format!("{} is missing", root.display())));
+    }
     let dir = root.join(".context");
     std::fs::create_dir_all(&dir)?;
     let tmp = dir.join(format!(".{LOCK_FILE}.{}.tmp", std::process::id()));
@@ -512,6 +517,23 @@ mod tests {
         // And a command line that takes it later is still noticed.
         stamp(d.path(), "cli", 3, "server", 0);
         assert!(matches!(beat(d.path(), LockApp::Desktop, &mine).unwrap(), Beat::Lost(_)));
+    }
+
+    #[test]
+    fn a_vanished_folder_is_never_made_again_by_a_heartbeat() {
+        // An unplugged disk or a deleted vault: writing the lock back would
+        // re-create the folder (with only `.context` in it) where it was.
+        for app in [LockApp::Desktop, LockApp::Cli] {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path().join("Vault");
+            std::fs::create_dir(&root).unwrap();
+            let mine = acquire(&root, app).unwrap();
+            std::fs::remove_dir_all(&root).unwrap();
+            let _ = beat(&root, app, &mine);
+            assert!(!root.exists(), "the heartbeat made the folder again");
+            assert!(acquire(&root, app).is_err());
+            assert!(!root.exists(), "taking the lock made the folder again");
+        }
     }
 
     #[test]
