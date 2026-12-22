@@ -68,11 +68,25 @@ describe("never-opened external edit", () => {
     bridge.destroy();
   });
 
-  it("saves the file aside at open when it moved on from its disk base", async () => {
+  it("a file that moved on from its disk base is reported when it is replaced, not at open", async () => {
     const { io, persistence, copies } = withRecovery();
     persistence.diskBases.set("d1", sha256Hex("what this device last synced\n"));
     const bridge = await NoteBridge.open(io, { docId: "d1", path: PATH, seedFromFile: false });
+    expect(copies).toEqual([]);
+    bridge.applyRemote(serverUpdate("the team's text\n"));
+    await bridge.flushEgest();
     expect(copies).toEqual([{ path: PATH, content: "B's external edit\n" }]);
+    bridge.destroy();
+  });
+
+  it("a new note typed into is not reported as replaced when its text is taken in", async () => {
+    const { io, persistence, copies } = withRecovery();
+    persistence.diskBases.set("d1", sha256Hex(""));
+    const bridge = await NoteBridge.open(io, { docId: "d1", path: PATH, seedFromFile: false });
+    await bridge.seedFromFileIfEmpty();
+    await bridge.flushEgest();
+    expect(bridge.serialize()).toBe("B's external edit\n");
+    expect(copies).toEqual([]);
     bridge.destroy();
   });
 
