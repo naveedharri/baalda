@@ -100,8 +100,8 @@ submission already paid for in wall-clock.
 
 | Platform | Runner | Artifacts | OS signing |
 | --- | --- | --- | --- |
-| macOS arm64 | `macos-latest` | `.dmg`, `.app.tar.gz` | Developer ID + notarized + stapled |
-| macOS x64 | `macos-latest` | `.dmg`, `.app.tar.gz` | Developer ID + notarized + stapled |
+| macOS arm64 | `macos-26-intel` | `.dmg`, `.app.tar.gz` | Developer ID + notarized + stapled |
+| macOS x64 | `macos-26-intel` | `.dmg`, `.app.tar.gz` | Developer ID + notarized + stapled |
 | Linux x64 | `ubuntu-22.04` | `.AppImage`, `.deb`, `.rpm` | **none** |
 | Windows x64 | `windows-latest` | `.exe` (NSIS), `.msi` | **none** |
 
