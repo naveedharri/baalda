@@ -75,7 +75,7 @@ const CREATE: Hints = { readOnlyHint: false, destructiveHint: false, idempotentH
 const REPLACE: Hints = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
 /** Changes a location only; the same move twice lands in the same place. */
 const MOVE: Hints = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
-/** Removes content (soft delete into Trash for notes). */
+/** Removes content for good: there is no trash. */
 const DELETE: Hints = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
 /** Can narrow or remove people's access; re-applying the same mode is a no-op. */
 const ACCESS: Hints = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
@@ -652,7 +652,7 @@ export const TOOLS: McpTool[] = [
   {
     name: "delete_note",
     annotations: { title: "Delete note", ...DELETE },
-    description: "Delete a note (soft delete; its edit history is preserved).",
+    description: "Delete a note for everyone in the vault. There is no trash, so this can't be undone from here; an owner or admin can only bring it back with a saved version of the whole vault. Ask the person first.",
     inputSchema: {
       type: "object",
       properties: { docId: S("Note docId") },
@@ -751,7 +751,7 @@ export const TOOLS: McpTool[] = [
         recursive: {
           type: "boolean",
           description:
-            "Also delete the folder's contents: its notes are soft-deleted (history preserved) and its subfolders removed. Default false, which refuses a non-empty folder.",
+            "Also delete the folder's contents: its notes are deleted for everyone, with no trash to bring them back from, and its subfolders removed. Default false, which refuses a non-empty folder.",
         },
       },
       required: ["folderId"],
