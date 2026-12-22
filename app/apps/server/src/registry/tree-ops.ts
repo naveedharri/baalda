@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { blobsDeleted } from "../blobs/gc.js";
 import type pg from "pg";
+import { scheduleIndex } from "../index/indexer.js";
 import { softDeleteSet } from "../trash/retention.js";
 
 /**
@@ -661,6 +662,18 @@ export async function planNoteMove(
   return { relPath: note.rel_path, folderId: note.folder_id };
 }
 
+/**
+ * A title that was only the file's name follows the file. Every note made in
+ * the app starts as "Untitled" and is named by renaming it, so it kept that
+ * title here for good: AI tools listed it as "Untitled" and searching for its
+ * name found nothing. A title of its own (a heading, `title:`) stays.
+ */
+export function titleAfterMove(note: { title: string | null; rel_path: string }, relPath: string): string | null {
+  const stem = (path: string) => basename(path).replace(/\.[^.]+$/, "");
+  if (note.title === null) return null;
+  return note.title === stem(note.rel_path) || note.title === basename(note.rel_path) ? stem(relPath) : note.title;
+}
+
 /** Rename, retitle, and/or move a single note. Its doc_id never changes. */
 export async function moveNote(
   db: Queryable,
@@ -670,8 +683,8 @@ export async function moveNote(
   const note = await findNote(db, docId);
   if (!note) throw new TreeOpError("Unknown note");
 
-  const title = input.title === undefined ? note.title : input.title;
   const { relPath, folderId } = await planNoteMove(db, note, input);
+  const title = input.title === undefined ? titleAfterMove(note, relPath) : input.title;
 
   // Compared up to case (see the folder twin above): renaming `notes.md` →
   // `Notes.md` is legal, but moving onto a path another live note already holds
@@ -691,6 +704,8 @@ export async function moveNote(
     "UPDATE notes SET rel_path = $1, title = $2, folder_id = $3, updated_at = now() WHERE id = $4",
     [relPath, title, folderId, docId],
   );
+  // Search holds the title beside the text.
+  if (title !== note.title) scheduleIndex(docId);
   return { id: docId, vaultId: note.vault_id, relPath, title, folderId };
 }
 
