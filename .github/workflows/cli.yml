@@ -31,11 +31,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Intel Macs build both Mac parts: Apple chip machines are often short.
           - target: darwin-arm64
-            runner: macos-latest
+            runner: macos-15-intel
             rust: aarch64-apple-darwin
           - target: darwin-x64
-            runner: macos-latest
+            runner: macos-15-intel
             rust: x86_64-apple-darwin
           - target: linux-x64-gnu
             runner: ubuntu-24.04

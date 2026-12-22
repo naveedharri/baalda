@@ -35,12 +35,17 @@ on:
         description: 'Submit to Apple for notarization (off ships signed-only)'
         type: boolean
         default: true
+      only_cli:
+        description: 'Publish only the command line to npm (no desktop build)'
+        type: boolean
+        default: false
 
 # One release at a time, and never cancel one in flight: a run killed mid-notarize
 # throws away an Apple submission we already waited on, and two concurrent runs
 # would race to create the same GitHub Release.
 concurrency:
-  group: release
+  # Publishing only the command line never waits behind a desktop build.
+  group: ${{ inputs.only_cli && 'release-cli' || 'release' }}
   cancel-in-progress: false
 
 # ── The notarization switch ───────────────────────────────────────────────────
@@ -132,7 +137,7 @@ jobs:
 
   release:
     needs: gate
-    if: needs.gate.outputs.release == 'true'
+    if: ${{ needs.gate.outputs.release == 'true' && !inputs.only_cli }}
     permissions:
       contents: write
     # No explicit timeout: the job runs to GitHub's 6-hour default, which is as
@@ -397,6 +402,19 @@ jobs:
     needs: [gate, release]
     if: needs.gate.outputs.release == 'true'
     # npm trusts this file (release.yml) for the @baalda/cli packages.
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/cli.yml
+    with:
+      publish: true
+
+  # The same step by itself (Run workflow → only_cli), for when a desktop build
+  # is held up. A version npm already has is skipped, so the release's own cli
+  # job finds nothing left to publish.
+  cli-only:
+    needs: gate
+    if: ${{ needs.gate.outputs.release == 'true' && inputs.only_cli }}
     permissions:
       contents: read
       id-token: write
