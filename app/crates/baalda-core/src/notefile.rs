@@ -174,6 +174,13 @@ pub fn write_note_cas(
         }
     }
 
+    // Windows gives a replaced file the new spelling, so a writer still holding
+    // the old capitals would rename the note back: write under the entry's own.
+    #[cfg(windows)]
+    let abs = match state {
+        PathState::Regular => own_spelling(&abs).unwrap_or(abs),
+        _ => abs,
+    };
     let file_name = abs
         .file_name()
         .and_then(|s| s.to_str())
@@ -193,6 +200,16 @@ pub fn write_note_cas(
         return Err(io_ctx("save the note", &abs)(e));
     }
     Ok(WriteNoteOutcome::Written)
+}
+
+/// An existing file's path with its last component as the disk spells it, asked
+/// of the file itself: no folder listing, since this runs on every save. `None`
+/// when the names differ by more than capitals (a short 8.3 name).
+#[cfg(windows)]
+fn own_spelling(abs: &Path) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(abs).ok()?;
+    let (real, asked) = (real.file_name()?.to_str()?, abs.file_name()?.to_str()?);
+    (real.to_lowercase() == asked.to_lowercase()).then(|| abs.with_file_name(real))
 }
 
 /// Atomic write of an absolute path, with the data **fsync'd** before the
@@ -583,7 +600,8 @@ pub fn copy_to_trash(vault: &Path, rel: &str, stamp: &str) -> AppResult<String> 
     let result = (|| -> AppResult<()> {
         std::fs::copy(&abs, &tmp)?;
         // This IS the only copy of the local version once the download lands.
-        std::fs::File::open(&tmp)?.sync_all()?;
+        // Windows flushes only a file opened for writing.
+        std::fs::OpenOptions::new().read(true).write(cfg!(windows)).open(&tmp)?.sync_all()?;
         std::fs::rename(&tmp, &dest)?;
         Ok(())
     })();
