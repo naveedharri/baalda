@@ -15,12 +15,12 @@ import {
   isVaultKeyBlocked,
   setVaultKeyBlockedHandler,
 } from "./platform/vaultKeys";
-import { listVaults, pickVault, requireSignIn, whoIs } from "./account";
-import { CliError, EXIT, NetworkError, knownFolder, loadSaved, replaceFile, save } from "./config";
+import { listVaults, pickVault, folderServer, requireSignIn, whoIs } from "./account";
+import { CliError, EXIT, NetworkError, envSetting, knownFolder, loadSaved, replaceFile, updateSaved } from "./config";
 import { note, say, sayJson, type Flags } from "./out";
 import { checkFolder, defaultFolder, stampedOrgId } from "./folder";
 import { addonPath } from "./addon";
-import { recordRun, startInBackground } from "./background";
+import { inBackground, recordRun, startInBackground } from "./background";
 import { caseTwinsAlong, caseTwinsMessage, findCaseTwins } from "./caseTwins";
 import { connectionNotices, decideVault, newNotSentLines } from "./runLines";
 import { call } from "./http";
@@ -105,7 +105,12 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
   const watch = !!flags.watch;
   const verbose = !!flags.verbose || !!process.env.BAALDA_DEBUG;
   if (verbose) process.env.BAALDA_VERBOSE = "1";
-  const { server, signIn } = requireSignIn(flags);
+  const folderGiven = folderArg ? resolve(folderArg) : null;
+  const own = folderServer(loadSaved(), folderGiven, {
+    server: (flags.server as string | undefined) ?? envSetting("BAALDA_SERVER"),
+    token: envSetting("BAALDA_TOKEN"),
+  });
+  const { server, signIn } = requireSignIn(own ? { ...flags, server: own } : flags);
   // Stopped while still waiting for the server: nothing has started, nothing
   // to put away. (Without this a service manager's stop read as a crash.)
   const stopEarly = () => {
@@ -127,7 +132,6 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
       }
     }
   };
-  const folderGiven = folderArg ? resolve(folderArg) : null;
   // `baalda stop` reaches a run that keeps going from here on, also while it
   // waits for the server.
   let onStopRequest: () => void = stopEarly;
@@ -429,7 +433,9 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
     } catch (e) {
       const m = String(e).replace(/^Error:\s*/, "");
       const cliHolds = m.startsWith(FOLDER_IN_USE) && m.includes("the Baalda command line");
-      if (watch && cliHolds && Date.now() < waitUntil && !stopping) {
+      // Started with --background, someone is waiting for the answer.
+      const wait = watch && !inBackground() && Date.now() < waitUntil;
+      if (wait && cliHolds && !stopping) {
         // The holder's host name may hold dots: cut at the sentence that follows it.
         if (!said) note(`${m.replace(/\.\s+Stop it there first[\s\S]*$/, "")}. Waiting up to 2 minutes for it to stop…`);
         said = true;
@@ -490,9 +496,33 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
   onClientOutdated(() =>
     fatal(EXIT.updateNeeded, "This version of the Baalda command line is too old for this server. Update it: npm install -g @baalda/cli"),
   );
-  syncManager.setSessionRejectedListener(() =>
-    fatal(EXIT.signedOut, "Signed out: the server no longer accepts this sign-in. The files are kept."),
-  );
+  // Deleted, or left, while the connection was down: the sign-in is as good as
+  // ever, and the engine would call it signed out or ask forever.
+  const vaultGone = async () => {
+    if (signIn.kind === "token") return false;
+    try {
+      await whoIs(server, signIn);
+      return !(await listVaults(server, signIn)).some((v) => v.id === vault.id);
+    } catch {
+      return false; // no answer proves nothing
+    }
+  };
+  const goneMessage = `You are no longer in "${vault.name}": it was deleted, or your access ended. Stopped; the files are kept.`;
+  syncManager.setSessionRejectedListener(() => {
+    void vaultGone().then((gone) =>
+      fatal(
+        EXIT.signedOut,
+        gone ? goneMessage : "Signed out: the server no longer accepts this sign-in. The files are kept.",
+      ),
+    );
+  });
+  const goneTimer = setInterval(() => {
+    if (stopping || status.vaultChannel === "synced" || status.state === "starting") return;
+    void vaultGone().then((gone) => {
+      if (gone && !stopping) fatal(EXIT.signedOut, goneMessage);
+    });
+  }, 20_000);
+  goneTimer.unref();
   syncManager.setMemberRemovedListener((change: { userId: string; orgId: string }) => {
     if (change.userId !== who.userId || change.orgId !== vault.id) return;
     fatal(EXIT.signedOut, "You are no longer in this vault. Stopped; the files are kept.");
@@ -578,11 +608,15 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
     wait = Math.min(wait * 2, 60_000);
   }
   {
-    const s = loadSaved();
-    s.folders = s.folders ?? {};
-    if (!knownFolder(s, folder)) {
-      s.folders[folder] = { server, orgId: vault.id, firstSyncedAt: new Date().toISOString() };
-      save(s);
+    if (!knownFolder(loadSaved(), folder)) {
+      try {
+        updateSaved((s) => {
+          s.folders = s.folders ?? {};
+          s.folders[folder] = { server, orgId: vault.id, firstSyncedAt: new Date().toISOString() };
+        });
+      } catch (e) {
+        note((e as Error).message); // a container with read-only settings still syncs
+      }
     }
   }
   const statusTimer = setInterval(writeStatus, 5_000);

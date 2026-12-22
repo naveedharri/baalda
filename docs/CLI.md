@@ -51,7 +51,7 @@ A server address without `https://` is refused when it is on the internet, since
 
 Sign-ins are kept in `~/.config/baalda/credentials.json` (on Windows `%APPDATA%\baalda\credentials.json`), readable only by you. `BAALDA_CONFIG_DIR` changes the place. `baalda logout` signs out and forgets it.
 
-For your own server, add `--server https://notes.example.com` to `baalda login` once; later commands use the last server you signed in to.
+For your own server, add `--server https://notes.example.com` to `baalda login` once; later commands use the last server you signed in to. You can be signed in to several servers at once: a folder always stays with the server it already syncs with, and different folders can sync with different servers at the same time.
 
 ## Commands
 

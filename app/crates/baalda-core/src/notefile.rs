@@ -164,14 +164,16 @@ pub fn write_note_cas(
         return Err(symlink_refusal(rel));
     }
 
-    if let Some(expected) = expected_sha {
+    let moved_on = |abs: &Path| -> AppResult<bool> {
+        let Some(expected) = expected_sha else { return Ok(false) };
         let current = match state {
-            PathState::Regular => sha256_file(&abs).map_err(io_ctx("read the note", &abs))?,
+            PathState::Regular => sha256_file(abs).map_err(io_ctx("read the note", abs))?,
             _ => sha256_hex(""),
         };
-        if current != expected {
-            return Ok(WriteNoteOutcome::Stale);
-        }
+        Ok(current != expected)
+    };
+    if moved_on(&abs)? {
+        return Ok(WriteNoteOutcome::Stale);
     }
 
     // Windows gives a replaced file the new spelling, so a writer still holding
@@ -192,6 +194,15 @@ pub fn write_note_cas(
     if let Err(e) = std::fs::write(&tmp, content.as_bytes()) {
         let _ = std::fs::remove_file(&tmp);
         return Err(io_ctx("write the note", &abs)(e));
+    }
+    // Asked again right before the swap: a line another program added while the
+    // temp file was being written would be replaced by the older text.
+    match moved_on(&abs) {
+        Ok(false) => {}
+        other => {
+            let _ = std::fs::remove_file(&tmp);
+            return other.map(|_| WriteNoteOutcome::Stale);
+        }
     }
     // rename is atomic on the same filesystem.
     if let Err(e) = std::fs::rename(&tmp, &abs) {

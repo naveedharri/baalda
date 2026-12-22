@@ -51,6 +51,14 @@ function run(who, token, args, want = 0) {
   return r.stdout + r.stderr;
 }
 
+const status = (folder) => {
+  try {
+    return JSON.parse(text(join(folder, ".context/cli-status.json")));
+  } catch {
+    return {};
+  }
+};
+
 const watching = [];
 function watch(who, token, folder) {
   const c = { file: process.execPath, args: [bundle, "sync", folder, "--vault", vaultId, "--watch"] };
@@ -237,6 +245,19 @@ try {
   }
   if (JSON.parse(text(join(A, ".context/cli-status.json"))).state !== "stopped") throw new Error("not a clean stop");
   if (fs.existsSync(join(A, ".context/sync.lock"))) throw new Error("the lock is still there");
+  ok(step);
+
+  step = "started three times at the same moment: one syncs";
+  {
+    const three = [0, 1, 2].map(() => watch("a", token, A));
+    // The others wait for the folder; none may think it has it too.
+    await until("one syncs", () => three.some((w) => status(A).pid === w.child.pid && status(A).vaultChannel === "synced"));
+    await sleep(3_000);
+    const waiting = three.filter((w) => /is in use by/.test(w.out)).length;
+    for (const w of three) w.child.kill("SIGKILL");
+    await Promise.all(three.map((w) => w.ended));
+    if (waiting !== 2) throw new Error(`${3 - waiting} took the folder`);
+  }
   ok(step);
 
   step = "in the background, and stopped with baalda stop";

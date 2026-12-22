@@ -50,9 +50,18 @@ rmSync(out, { recursive: true, force: true });
 const common = {
   version,
   license: "Apache-2.0",
+  author: { name: "Baalda", url: "https://baalda.com" },
   homepage: "https://baalda.com",
+  bugs: { url: "https://github.com/naveedharri/baalda/issues" },
   repository: { type: "git", url: "git+https://github.com/naveedharri/baalda.git", directory: "app/apps/cli" },
 };
+
+const keywords = [
+  "baalda", "cli", "sync", "file-sync", "real-time", "collaboration", "markdown", "notes", "obsidian", "second-brain",
+  "knowledge-base", "local-first", "crdt", "ai-agents", "mcp", "headless", "backup", "self-hosted",
+];
+const systems = { darwin: "macOS", linux: "Linux", win32: "Windows" };
+const chips = { arm64: "arm64", x64: "x64" };
 
 const present = [];
 for (const t of targets) {
@@ -63,12 +72,19 @@ for (const t of targets) {
   }
   const [os, cpu, abi] = t.split("-");
   const dir = join(out, t);
+  const label = `${systems[os]} ${chips[cpu]}`;
   mkdirSync(dir, { recursive: true });
   cpSync(file, join(dir, "baalda_node.node"));
   if (existsSync(join(repo, "LICENSE"))) cpSync(join(repo, "LICENSE"), join(dir, "LICENSE"));
   writeFileSync(
     join(dir, "README.md"),
-    `# ${name}-${t}\n\nOne part of the [Baalda command line](https://www.npmjs.com/package/${name}), for ${t}. npm picks it for you; install the main package instead:\n\n\`\`\`bash\nnpm install -g ${name}\n\`\`\`\n`,
+    [
+      `# ${name}-${t}`,
+      `The ${label} part of the [Baalda command line](https://www.npmjs.com/package/${name}), which keeps a Baalda vault in sync with a folder of Markdown files.`,
+      "**You don't install this one yourself.** Install the main package, and npm adds the right part for your computer:",
+      `\`\`\`bash\nnpm install -g ${name}\n\`\`\``,
+      "[Website](https://baalda.com) · [Full guide](https://github.com/naveedharri/baalda/blob/main/docs/CLI.md) · [GitHub](https://github.com/naveedharri/baalda) · [Report a problem](https://github.com/naveedharri/baalda/issues)",
+    ].join("\n\n") + "\n",
   );
   writeFileSync(
     join(dir, "package.json"),
@@ -76,7 +92,8 @@ for (const t of targets) {
       {
         name: `${name}-${t}`,
         ...common,
-        description: `The ${t} part of the Baalda command line (${name})`,
+        description: `The ${label} part of the Baalda command line. Install ${name} instead; npm adds this by itself.`,
+        keywords: [...keywords, systems[os].toLowerCase(), chips[cpu]],
         os: [os],
         cpu: [cpu],
         ...(os === "linux" && abi === "gnu" ? { libc: ["glibc"] } : {}),
@@ -103,7 +120,7 @@ writeFileSync(
       name,
       ...common,
       description: "Keep a Baalda vault in sync with a folder, from the command line. For servers, AI agents and backups.",
-      keywords: ["baalda", "cli", "sync", "markdown", "notes", "second-brain", "knowledge-base", "ai-agents", "headless", "self-hosted"],
+      keywords,
       type: "module",
       bin: { baalda: "dist/baalda.mjs" },
       engines: { node: ">=22" },

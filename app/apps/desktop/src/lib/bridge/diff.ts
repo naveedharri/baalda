@@ -95,3 +95,58 @@ export function withoutPullInsertions(
   }
   return out;
 }
+
+/**
+ * What `base` → `file` changed, as a diff to apply to `live` (which moved on
+ * from `base` in its own way): a plain-text three-way merge, for when the doc
+ * state that read `base` is not known. Text only `live` has is never deleted.
+ */
+export function rebaseDiff(base: string, live: string, file: string): Diff[] {
+  // Stretches of `base` still in `live`: [start in base, start in live, length].
+  const kept: [number, number, number][] = [];
+  let b = 0;
+  let l = 0;
+  for (const [op, data] of computeDiff(base, live)) {
+    if (op === DIFF_EQUAL) kept.push([b, l, data.length]);
+    if (op !== DIFF_INSERT) b += data.length;
+    if (op !== DIFF_DELETE) l += data.length;
+  }
+  const out: Diff[] = [];
+  let done = 0; // how much of `live` is in `out`
+  const upTo = (at: number) => {
+    if (at > done) out.push([DIFF_EQUAL, live.slice(done, at)]);
+    done = Math.max(done, at);
+  };
+  let i = 0;
+  b = 0;
+  const changes = withoutPullInsertions(
+    computeDiff(base, file),
+    computeDiff(base, live),
+    computeDiff(live, file),
+  );
+  for (const [op, data] of changes) {
+    if (op === DIFF_INSERT) {
+      // Right after the last text before it that `live` still has.
+      while (i + 1 < kept.length && kept[i + 1][0] < b) i++;
+      const k = kept[i];
+      if (k && k[0] < b) upTo(k[1] + Math.min(b - k[0], k[2]));
+      out.push([DIFF_INSERT, data]);
+      continue;
+    }
+    const end = b + data.length;
+    if (op === DIFF_DELETE) {
+      for (let j = i; j < kept.length && kept[j][0] < end; j++) {
+        const [kb, kl, len] = kept[j];
+        const from = Math.max(b, kb);
+        const to = Math.min(end, kb + len);
+        if (from >= to) continue;
+        upTo(kl + from - kb);
+        out.push([DIFF_DELETE, live.slice(done, kl + to - kb)]);
+        done = kl + to - kb;
+      }
+    }
+    b = end;
+  }
+  upTo(live.length);
+  return out;
+}

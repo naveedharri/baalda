@@ -7,7 +7,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { CliError, EXIT, configDir, replaceFile } from "./config";
@@ -40,7 +40,20 @@ function alive(pid: number): boolean {
   }
 }
 
+/** This run was started by --background. */
+export const inBackground = () => !!process.env[LOG_ENV];
+
+/** The folder itself when it is reached through a link (as typed when it is gone). */
+function real(folder: string): string {
+  try {
+    return realpathSync.native(folder);
+  } catch {
+    return folder;
+  }
+}
+
 export function sameFolder(a: string, b: string, platform: string = process.platform): boolean {
+  if (platform === process.platform) [a, b] = [real(a), real(b)];
   return platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
@@ -154,7 +167,11 @@ export async function startInBackground(o: {
   // Beside the sign-ins, not in the vault folder: Windows can't remove a
   // folder while a program has a file open in it.
   const logs = join(configDir(), "logs");
-  mkdirSync(logs, { recursive: true, mode: 0o700 });
+  try {
+    mkdirSync(logs, { recursive: true, mode: 0o700 });
+  } catch (e) {
+    throw new CliError(`Could not write to ${configDir()} (${(e as NodeJS.ErrnoException).code}), where a background sync keeps its log. BAALDA_CONFIG_DIR can name another folder.`, EXIT.error);
+  }
   const safe = basename(folder).replace(/[^\p{L}\p{N}._-]+/gu, "-").slice(0, 60);
   const log = join(logs, `${safe}-${createHash("sha256").update(folder).digest("hex").slice(0, 8)}.log`);
   if (existsSync(log) && statSync(log).size > LOG_MAX) replaceFile(log, `${log}.1`);

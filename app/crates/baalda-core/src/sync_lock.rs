@@ -225,8 +225,36 @@ fn is_own(app: LockApp, holder: &LockInfo) -> bool {
     holder.app == app.as_str() && OWN_TOKENS.lock().map(|t| t.contains(&holder.token)).unwrap_or(false)
 }
 
+/// One app at a time looks at the lock and writes it. The system lets go of
+/// this by itself when a process ends, so it can't be left behind. None = the
+/// disk doesn't do such locks, or someone sat on it for long: go on without.
+fn take_turn(root: &Path) -> Option<std::fs::File> {
+    let dir = root.join(".context");
+    if !root.is_dir() || std::fs::create_dir_all(&dir).is_err() {
+        return None;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(format!("{LOCK_FILE}.turn")))
+        .ok()?;
+    for _ in 0..150 {
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
+            Err(std::fs::TryLockError::Error(_)) => return None,
+        }
+    }
+    None
+}
+
 /// Take the folder for `app`, or say who holds it.
 pub fn acquire(root: &Path, app: LockApp) -> AppResult<LockInfo> {
+    // Without turns two apps starting together both found the folder free, and
+    // each wrote and read back its own lock before the other's: both synced it
+    // until the next heartbeat.
+    let _turn = take_turn(root);
     if let Some(holder) = read(root) {
         if is_live(root, &holder) && !is_own(app, &holder) && yields_to(app, &holder) {
             return Err(refusal(&holder));
@@ -246,8 +274,8 @@ pub fn acquire(root: &Path, app: LockApp) -> AppResult<LockInfo> {
     if let Ok(mut t) = OWN_TOKENS.lock() {
         t.insert(mine.token.clone());
     }
-    // Two apps taking a free folder at once: the last rename wins, and the
-    // other one reads that here.
+    // Where turns can't be taken, the last rename wins, and the other one
+    // mostly reads that here.
     match read(root) {
         Some(now_there) if now_there.token == mine.token => Ok(mine),
         Some(other) if yields_to(app, &other) => Err(refusal(&other)),

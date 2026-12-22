@@ -84,6 +84,10 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   vault it is about, and keeps the self-hosted server one click away. The top bar is flat, with a line under it.
 
 ### Fixed
+- **Two programs writing the same note at the same time keep every edit.** When programs or AI tools on two computers
+  changed one note many times a second, some lines could go missing.
+- **The command line on your own server.** It now also works when the server doesn't use vault keys, keeps each folder
+  with the server it belongs to, never syncs one folder twice, and says so when the vault was deleted.
 - **New vaults show up by themselves.** A vault you make, join or lose on another computer or with the command line now
   appears in (or leaves) your vault list at once, with no restart.
 - **Signing in a command line looks right.** The code box and buttons in the app and on the web page match the rest.

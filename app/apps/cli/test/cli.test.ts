@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseArgs } from "../src/args";
-import { pickVault, signInPage } from "../src/account";
+import { folderServer, pickVault, signInPage } from "../src/account";
 import { plain } from "../src/out";
 import { checkFolder, defaultFolder } from "../src/folder";
 import { CliError, EXIT, NetworkError, credentialsPath, envSetting, failureValue, loadSaved, knownFolder, normalizeServer, resolveSignIn, save } from "../src/config";
@@ -34,6 +34,8 @@ describe("the sign-in page the command line opens", () => {
     expect(signInPage(s, "https://api.example.com/device?user_code=AB&calc")).toBeNull();
     expect(signInPage(s, "https://api.example.com/device?user_code=AB%26calc")).toBeNull();
     expect(signInPage(s, "not a url")).toBeNull();
+    // Nothing but the address and the code is ever opened.
+    expect(signInPage(s, "https://a&calc&@api.example.com/device?user_code=ABCDEFGH#&calc")).toBe("https://api.example.com/device?user_code=ABCDEFGH");
   });
   it("terminal text drops control characters but keeps line breaks", () => {
     expect(plain("a\u001b[31mred\u0007\nnext\tline")).toBe("a[31mred\nnext\tline");
@@ -309,6 +311,26 @@ describe("defaultFolder", () => {
     expect(defaultFolder("Con")).toMatch(/Baalda Vaults[\\/]Con vault$/);
     expect(defaultFolder("nul.txt")).toMatch(/Baalda Vaults[\\/]nul.txt vault$/);
     expect(defaultFolder("Console")).toMatch(/Baalda Vaults[\\/]Console$/);
+  });
+});
+
+describe("which server a folder syncs with", () => {
+  const signIn = { kind: "person" as const, token: "t", email: "", userId: "", savedAt: "" };
+  const s = {
+    version: 1 as const,
+    current: "https://b",
+    servers: { "https://a": signIn, "https://b": signIn },
+    folders: Object.fromEntries(["a", "b", "gone"].map((x) => [`/${x}`, { server: `https://${x}`, orgId: "o", firstSyncedAt: "" }])),
+  };
+  it("its own, whichever was signed in to last", () => {
+    expect(folderServer(s, "/a", {})).toBe("https://a");
+    expect(folderServer(s, "/b", {})).toBeUndefined();
+    expect(folderServer(s, "/new", {})).toBeUndefined();
+    expect(codeOf(() => folderServer(s, "/gone", {}))).toBe(EXIT.signedOut);
+  });
+  it("a server or a token that is named wins", () => {
+    expect(folderServer(s, "/gone", { server: "https://b" })).toBeUndefined();
+    expect(folderServer(s, "/gone", { token: "mcp_x" })).toBeUndefined();
   });
 });
 
