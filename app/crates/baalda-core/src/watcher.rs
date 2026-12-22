@@ -790,6 +790,8 @@ mod tests {
         assert_eq!(batch, [PathBuf::from("/v/a.md"), PathBuf::from("/v/b.md")].into_iter().collect());
         assert!(at.duration_since(sent) >= DEBOUNCE, "the debounce must still hold");
 
+        // Let the thread get back to waiting: it looks at the flag once on the way.
+        std::thread::sleep(Duration::from_millis(100));
         stop.store(true, Ordering::Relaxed);
         std::thread::sleep(Duration::from_millis(400));
         assert!(!drain.is_finished(), "an idle drain thread must block, not poll the flag");

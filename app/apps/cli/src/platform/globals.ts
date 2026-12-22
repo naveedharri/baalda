@@ -1,8 +1,9 @@
 // What the desktop's sync code expects from a webview, for Node. Imported
 // FIRST by the entry point, before any desktop module is evaluated.
 
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { replaceFile } from "../config";
 
 const g = globalThis as Record<string, unknown>;
 
@@ -66,7 +67,7 @@ function writeNow(): void {
     if (!existsSync(dirname(file))) return;
     const tmp = `${file}.${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify(Object.fromEntries(mem)));
-    renameSync(tmp, file);
+    replaceFile(tmp, file);
   } catch (e) {
     process.stderr.write(`[cli] could not save ${file}: ${(e as Error).message}\n`);
   }
@@ -124,6 +125,16 @@ function memoryStorage(): Storage {
       return m.size;
     },
   } as Storage;
+}
+
+// The sync code learns it is on Windows from the user agent (windowsPaths.ts:
+// names Windows can't hold are left out, trailing dots and spaces matched).
+// Node's own names no system, so without this those guards were off there.
+if (process.platform === "win32") {
+  Object.defineProperty(globalThis, "navigator", {
+    value: { userAgent: `Node.js/${process.versions.node} (Windows NT)`, platform: "Win32", language: "en", onLine: true },
+    configurable: true,
+  });
 }
 
 if (!g.window) g.window = globalThis;

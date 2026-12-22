@@ -5,10 +5,12 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { CliError, EXIT } from "./config";
 
-/** `~/Baalda Vaults/<name>`, the desktop app's place for a vault. */
+/** `~/Baalda Vaults/<name>`: not the desktop's place (Documents/Baalda Vaults), since the two can't share a folder. */
 export function defaultFolder(name: string): string {
   const safe = name.replace(/[\\/:*?"<>|]/g, "-").replace(/^[.\s]+|[.\s]+$/g, "") || "Vault";
-  return join(homedir(), "Baalda Vaults", safe);
+  // Names Windows keeps for devices ("con", "nul.txt") can't be a folder there.
+  const reserved = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i.test(safe);
+  return join(homedir(), "Baalda Vaults", reserved ? `${safe} vault` : safe);
 }
 
 /** The vault this folder was synced with, from `.context/config.json`. */

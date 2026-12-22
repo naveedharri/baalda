@@ -3,12 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseArgs } from "../src/args";
-import { pickVault, signInPage } from "../src/account";
+import { folderServer, pickVault, signInPage } from "../src/account";
 import { plain } from "../src/out";
 import { checkFolder, defaultFolder } from "../src/folder";
-import { CliError, EXIT, NetworkError, credentialsPath, envSetting, failureValue, loadSaved, normalizeServer, resolveSignIn, save } from "../src/config";
+import { CliError, EXIT, NetworkError, credentialsPath, envSetting, failureValue, loadSaved, knownFolder, normalizeServer, resolveSignIn, save } from "../src/config";
 import { call, explain, whyUnreachable } from "../src/http";
 import { isOlder } from "../src/doctor";
+import { pickRun } from "../src/background";
+import { keysOn } from "../src/serverKeys";
 import { caseTwinsAlong, findCaseTwins, pairAmong } from "../src/caseTwins";
 import { BACK_LINE, LOST_AFTER_MS, LOST_LINE, connectionNotices, decideVault, newNotSentLines } from "../src/runLines";
 
@@ -32,6 +34,8 @@ describe("the sign-in page the command line opens", () => {
     expect(signInPage(s, "https://api.example.com/device?user_code=AB&calc")).toBeNull();
     expect(signInPage(s, "https://api.example.com/device?user_code=AB%26calc")).toBeNull();
     expect(signInPage(s, "not a url")).toBeNull();
+    // Nothing but the address and the code is ever opened.
+    expect(signInPage(s, "https://a&calc&@api.example.com/device?user_code=ABCDEFGH#&calc")).toBe("https://api.example.com/device?user_code=ABCDEFGH");
   });
   it("terminal text drops control characters but keeps line breaks", () => {
     expect(plain("a\u001b[31mred\u0007\nnext\tline")).toBe("a[31mred\nnext\tline");
@@ -303,6 +307,66 @@ describe("defaultFolder", () => {
     expect(defaultFolder("a/b:c")).toMatch(/Baalda Vaults[\\/]a-b-c$/);
     expect(defaultFolder("..")).toMatch(/Baalda Vaults[\\/]Vault$/);
     expect(defaultFolder(" .x. ")).toMatch(/Baalda Vaults[\\/]x$/);
+    // Names Windows keeps for devices.
+    expect(defaultFolder("Con")).toMatch(/Baalda Vaults[\\/]Con vault$/);
+    expect(defaultFolder("nul.txt")).toMatch(/Baalda Vaults[\\/]nul.txt vault$/);
+    expect(defaultFolder("Console")).toMatch(/Baalda Vaults[\\/]Console$/);
+  });
+});
+
+describe("which server a folder syncs with", () => {
+  const signIn = { kind: "person" as const, token: "t", email: "", userId: "", savedAt: "" };
+  const s = {
+    version: 1 as const,
+    current: "https://b",
+    servers: { "https://a": signIn, "https://b": signIn },
+    folders: Object.fromEntries(["a", "b", "gone"].map((x) => [`/${x}`, { server: `https://${x}`, orgId: "o", firstSyncedAt: "" }])),
+  };
+  it("its own, whichever was signed in to last", () => {
+    expect(folderServer(s, "/a", {})).toBe("https://a");
+    expect(folderServer(s, "/b", {})).toBeUndefined();
+    expect(folderServer(s, "/new", {})).toBeUndefined();
+    expect(codeOf(() => folderServer(s, "/gone", {}))).toBe(EXIT.signedOut);
+  });
+  it("a server or a token that is named wins", () => {
+    expect(folderServer(s, "/gone", { server: "https://b" })).toBeUndefined();
+    expect(folderServer(s, "/gone", { token: "mcp_x" })).toBeUndefined();
+  });
+});
+
+describe("vault keys on the server", () => {
+  it("a server that uses none is fine; only one that leaves them to the app is not", () => {
+    expect(keysOn(["token-sync", "cli-sign-in"])).toBe("none");
+    expect(keysOn(["server-keys"])).toBe("server");
+    expect(keysOn(["vault-keys", "server-keys"])).toBe("server");
+    expect(keysOn(["vault-keys"])).toBe("tooOld");
+  });
+});
+
+describe("which run baalda stop means", () => {
+  const run = (folder: string) => ({ pid: 1, folder, background: true, startedAt: "" });
+  const [a, b] = [run("/x/a"), run("/x/b")];
+  it("the one named, the only one, or all; never a guess between two", () => {
+    expect(pickRun([a, b], "/x/b", false)).toEqual([b]);
+    expect(pickRun([a, b], "/x/c", false)).toEqual([]);
+    expect(pickRun([a], null, false)).toEqual([a]);
+    expect(pickRun([], null, false)).toEqual([]);
+    expect(pickRun([a, b], null, true)).toEqual([a, b]);
+    expect(() => pickRun([a, b], null, false)).toThrow(/Say which/);
+  });
+  it("ignores capitals on Windows only", () => {
+    expect(pickRun([run("C:\\Notes")], "c:\\notes", false, "win32")).toHaveLength(1);
+    expect(pickRun([run("/Notes")], "/notes", false, "linux")).toHaveLength(0);
+  });
+});
+
+describe("a folder synced before", () => {
+  const saved = { version: 1 as const, servers: {}, folders: { "C:\\Notes": { server: "s", orgId: "o", firstSyncedAt: "" } } };
+  it("is found on Windows whatever the capitals, and exactly elsewhere", () => {
+    expect(knownFolder(saved, "c:\\notes", "win32")?.orgId).toBe("o");
+    expect(knownFolder(saved, "c:\\notes", "linux")).toBeUndefined();
+    expect(knownFolder(saved, "C:\\Notes", "linux")?.orgId).toBe("o");
+    expect(knownFolder(saved, "c:\\other", "win32")).toBeUndefined();
   });
 });
 

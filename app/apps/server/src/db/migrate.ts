@@ -1,6 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import pg from "pg";
 import { config } from "../config.js";
 
@@ -66,8 +66,9 @@ export async function runMigrations(
   }
 }
 
-// Run directly: `tsx src/db/migrate.ts`
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Run directly: `tsx src/db/migrate.ts`. A Windows path is no URL by itself:
+// compared as text it never matched, and nothing was migrated.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   runMigrations()
     .then((applied) => {
       if (applied.length === 0) {

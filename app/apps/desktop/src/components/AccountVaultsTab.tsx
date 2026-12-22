@@ -86,8 +86,14 @@ export function AccountVaultsTab({ onRequestSignIn }: { onRequestSignIn?: () => 
   const recents = useRecentVaults(localsNonce);
   // Role and owner per vault, from the billing listing (null with billing off).
   const myBilling = useStore((s) => s.myBilling);
+  const orgIdsKey = organizations.map((o) => o.id).join(",");
+  // Again when a vault appears or goes: its role and owner come from here.
   useEffect(() => {
     if (session) void useStore.getState().refreshMyBilling();
+  }, [session, orgIdsKey]);
+  // Opening this page always asks for the current list.
+  useEffect(() => {
+    if (session) void useStore.getState().refreshVaultList();
   }, [session]);
   const { classes: folderClasses, resolved: foldersResolved } = useLocalFolderClasses(
     locals,

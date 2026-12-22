@@ -27,6 +27,8 @@ const KIND_NAMES: Record<DeviceKind, string> = {
 /** A name the person gave wins; otherwise the kind of computer. */
 export function deviceName(row: Pick<SignInRow, "name" | "platform">): string {
   const given = row.name?.trim() ?? "";
+  // The server names some mid-sentence ("the Baalda command line on a Mac").
+  if (given.startsWith("the Baalda ")) return "T" + given.slice(1);
   if (given && !GENERIC.has(given.toLowerCase())) return given;
   return KIND_NAMES[deviceKind(row.platform)];
 }

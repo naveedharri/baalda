@@ -4,6 +4,7 @@ import "./platform/globals";
 import { CliError, EXIT, failureValue } from "./config";
 import { login, logout, use, vaultCreate, vaults, whoami } from "./account";
 import { statusCmd, sync } from "./sync";
+import { stopCmd } from "./background";
 import { doctor } from "./doctor";
 import { VERSION } from "./http";
 import { note, say, sayJson } from "./out";
@@ -24,7 +25,9 @@ Vaults
 
 Syncing
   baalda sync [folder]         sync once and stop (default folder: ~/Baalda Vaults/<vault>)
-  baalda sync --watch          keep syncing until stopped
+  baalda sync --watch          keep syncing until stopped (Ctrl-C)
+  baalda sync --background     keep syncing after this window is closed
+  baalda stop [folder]         stop a sync that keeps going (--all: every one)
   baalda status [folder]       what the last or running sync did
   baalda doctor [folder]       check this computer and the server
 
@@ -65,6 +68,8 @@ async function main(): Promise<void> {
       return use(flags, rest.join(" ") || undefined);
     case "sync":
       return sync(flags, rest[0]);
+    case "stop":
+      return stopCmd(flags, rest[0]);
     case "status":
       return statusCmd(flags, rest[0]);
     case "doctor":

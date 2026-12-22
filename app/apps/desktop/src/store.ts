@@ -146,6 +146,7 @@ import { forgetTeamAccessCache } from "./lib/teamAccessCache";
 import { planOpen } from "./lib/sync/openGate";
 import { IPC_CONCURRENCY, runPool } from "./lib/sync/pool";
 import { rediscoverVaultFolder } from "./lib/vault/rediscover";
+import { nextVaultList } from "./lib/vaultListLive";
 import {
   MISSING_FOLDER_SETTLE_MS,
   planMissingFolder,
@@ -966,6 +967,8 @@ interface AppStore {
   /** Re-read only the signed-in user's own pending invitations (live arrival,
    *  window focus, the account menu opening). Cheap: one GET. */
   refreshUserInvitations: () => Promise<void>;
+  /** Re-read only the list of vaults this person is in (`lib/vaultListLive.ts`). */
+  refreshVaultList: () => Promise<void>;
   /** Drop one invitation that was answered or cancelled elsewhere. */
   dropUserInvitation: (invitationId: string) => void;
   joinVault: (code: string) => Promise<void>;
@@ -4922,6 +4925,30 @@ export const useStore = create<AppStore>((set, get) => ({
       set({ userInvitations: invs.filter((i) => i.status === "pending") });
     } catch (e) {
       console.warn("[invitations] refresh failed", e);
+    }
+  },
+
+  refreshVaultList: async () => {
+    if (!get().session) return;
+    const gen = authInitGen;
+    try {
+      // A list that changed while the read was out (left or made a vault here)
+      // is newer than the answer: ask again instead of bringing the old one back.
+      for (let tries = 0; tries < 3; tries++) {
+        const shown = get().organizations;
+        const listed = await authManager.api.listOrganizations();
+        const session = get().session;
+        if (authInitGen !== gen || !session) return;
+        if (get().organizations !== shown) continue;
+        const next = nextVaultList(shown, listed, session.activeOrganizationId ?? null);
+        if (next === shown) return;
+        set({ organizations: next });
+        writeKnownVaults(next.map((o) => ({ id: o.id, name: o.name })));
+        rememberMemberships(get().serverUrl, session.user.id, next.map((o) => o.id));
+        return;
+      }
+    } catch (e) {
+      console.warn("[vaults] list refresh failed", e);
     }
   },
 

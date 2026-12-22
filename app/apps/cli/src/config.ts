@@ -1,7 +1,7 @@
 // Where the command line keeps its sign-ins: one file, readable only by this
 // user (a server has no keychain). Tokens are never printed.
 
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -48,16 +48,83 @@ export function loadSaved(): Saved {
   }
 }
 
+/**
+ * What is remembered about `folder`. On Windows `c:\Notes` and `C:\notes` are
+ * one folder: matched ignoring capitals there, or a missing folder typed the
+ * other way would look new and be made again.
+ */
+export function knownFolder(s: Saved, folder: string, platform: string = process.platform) {
+  const exact = s.folders?.[folder];
+  if (exact || platform !== "win32") return exact;
+  const want = folder.toLowerCase();
+  return Object.entries(s.folders ?? {}).find(([k]) => k.toLowerCase() === want)?.[1];
+}
+
+/** Rename over a file; Windows refuses for a moment while anything (a virus scanner) has it open. */
+export function replaceFile(from: string, to: string): void {
+  for (let i = 0; ; i++) {
+    try {
+      return renameSync(from, to);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code ?? "";
+      if (process.platform !== "win32" || i >= 10 || !["EPERM", "EACCES", "EBUSY"].includes(code)) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20 * (i + 1));
+    }
+  }
+}
+
 export function save(s: Saved): void {
   const p = credentialsPath();
   mkdirSync(dirname(p), { recursive: true, mode: 0o700 });
   const tmp = `${p}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(s, null, 2) + "\n", { mode: 0o600 });
-  renameSync(tmp, p);
+  replaceFile(tmp, p);
   try {
     chmodSync(p, 0o600);
   } catch {
     /* Windows: permissions come from the user profile folder */
+  }
+}
+
+/**
+ * Read, change and write the saved file as one step. Several runs starting
+ * together each remember their folder: without taking turns the last one wrote
+ * back what it had read, and the others' folders (or a sign-in made meanwhile)
+ * were forgotten.
+ */
+export function updateSaved(change: (s: Saved) => void): void {
+  const lock = `${credentialsPath()}.lock`;
+  const cannot = (e: unknown) =>
+    new CliError(`Could not write to ${configDir()} (${(e as NodeJS.ErrnoException).code ?? e}). BAALDA_CONFIG_DIR can name another folder.`, EXIT.error);
+  try {
+    mkdirSync(dirname(lock), { recursive: true, mode: 0o700 });
+  } catch (e) {
+    throw cannot(e);
+  }
+  let held = false;
+  for (let i = 0; i < 200 && !held; i++) {
+    try {
+      closeSync(openSync(lock, "wx", 0o600));
+      held = true;
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code ?? "";
+      // Windows answers EPERM for a moment while the file is being let go.
+      if (code !== "EEXIST" && !(process.platform === "win32" && ["EPERM", "EACCES", "EBUSY"].includes(code))) throw cannot(e);
+      // Held for milliseconds; an old one was left by a run that was killed.
+      try {
+        if (Date.now() - statSync(lock).mtimeMs > 5_000) rmSync(lock, { force: true });
+      } catch {
+        /* just let go */
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
+  try {
+    const s = loadSaved();
+    change(s);
+    save(s);
+  } finally {
+    if (held) rmSync(lock, { force: true });
   }
 }
 

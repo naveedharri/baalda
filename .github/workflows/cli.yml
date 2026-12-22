@@ -31,11 +31,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Intel Macs build both Mac parts: Apple chip machines are often short.
           - target: darwin-arm64
-            runner: macos-latest
+            runner: macos-15-intel
             rust: aarch64-apple-darwin
           - target: darwin-x64
-            runner: macos-latest
+            runner: macos-15-intel
             rust: x86_64-apple-darwin
           - target: linux-x64-gnu
             runner: ubuntu-24.04
@@ -43,6 +44,9 @@ jobs:
           - target: linux-arm64-gnu
             runner: ubuntu-24.04-arm
             container: rust:1-slim-bullseye
+          - target: win32-x64-msvc
+            runner: windows-latest
+            rust: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
     timeout-minutes: 60
@@ -61,7 +65,12 @@ jobs:
           set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/natives/${{ matrix.target }}"
           out="$GITHUB_WORKSPACE/natives/${{ matrix.target }}/baalda_node.node"
-          if [ -n "${{ matrix.rust }}" ]; then
+          if [ "${{ runner.os }}" = Windows ]; then
+            # The C runtime goes in: a computer without Microsoft's redistributable
+            # could not load the part otherwise.
+            RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --target ${{ matrix.rust }}
+            cp "target/${{ matrix.rust }}/release/baalda_node.dll" "$out"
+          elif [ -n "${{ matrix.rust }}" ]; then
             cargo build --release --locked --target ${{ matrix.rust }}
             cp "target/${{ matrix.rust }}/release/libbaalda_node.dylib" "$out"
           else
@@ -133,6 +142,73 @@ jobs:
           name: cli-npm-out
           path: app/apps/cli/npm-out
           if-no-files-found: error
+
+  # The real program on real Windows, against a server and database started
+  # here: file locks, names Windows can't hold, stopping and a killed run are
+  # what differ there (test/e2e/live.mjs). Not repeated for a release, whose
+  # commit already passed it on staging.
+  windows:
+    needs: [native, package]
+    if: ${{ !inputs.publish }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      DATABASE_URL: postgres://postgres:root@127.0.0.1:5432/context
+      JWT_SECRET: ci-only-insecure-secret-not-used-in-prod-32bytes
+      BETTER_AUTH_URL: http://127.0.0.1:3010
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          package_json_file: app/package.json
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+      - name: Install
+        working-directory: app
+        run: pnpm install --frozen-lockfile
+      - name: Command line tests
+        working-directory: app/apps/cli
+        run: pnpm run test && node build.mjs
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: native-win32-x64-msvc
+          path: app/apps/cli/dist
+      - name: Installed with npm, as people do
+        working-directory: app/apps/cli
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/n/win32-x64-msvc" && cp dist/baalda_node.node "$RUNNER_TEMP/n/win32-x64-msvc/"
+          node scripts/pack.mjs --natives "$RUNNER_TEMP/n" --allow-missing
+          (cd npm-out/win32-x64-msvc && npm pack) && (cd npm-out/main && npm pack)
+          npm install -g ./npm-out/main/*.tgz ./npm-out/win32-x64-msvc/*.tgz
+          baalda --version
+          baalda doctor --server http://127.0.0.1:1 | tee doctor.txt || true
+          grep -q "ok  Native part: win32-x64-msvc" doctor.txt
+      - name: Two folders on one vault, live
+        run: |
+          set -euo pipefail
+          powershell -NoProfile -Command "Get-Service postgresql* | Set-Service -StartupType Manual -PassThru | Start-Service"
+          export PGPASSWORD=root
+          for i in $(seq 30); do "$PGBIN/pg_isready" -h 127.0.0.1 && break; sleep 1; done
+          "$PGBIN/psql" -h 127.0.0.1 -U postgres -c 'create database context'
+          cd app/apps/server
+          pnpm run migrate
+          node --import tsx src/index.ts > "$RUNNER_TEMP/server.log" 2>&1 &
+          for i in $(seq 60); do curl -sf http://127.0.0.1:3010/health > /dev/null && break; sleep 1; done
+          cd ../cli
+          node test/e2e/live.mjs --server http://127.0.0.1:3010 --bin baalda || { tail -60 "$RUNNER_TEMP/server.log"; exit 1; }
+      - name: Disk code tests on Windows
+        if: ${{ !cancelled() }}
+        working-directory: app/crates/baalda-core
+        run: cargo test --locked
 
   # Publishing is its own job: only it may ask GitHub for an npm sign-in, and it
   # runs no install or build. npm trusts the release workflow (release.yml in

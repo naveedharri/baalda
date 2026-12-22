@@ -15,16 +15,20 @@ import {
   isVaultKeyBlocked,
   setVaultKeyBlockedHandler,
 } from "./platform/vaultKeys";
-import { listVaults, pickVault, requireSignIn, whoIs } from "./account";
-import { CliError, EXIT, NetworkError, loadSaved, save } from "./config";
+import { listVaults, pickVault, folderServer, requireSignIn, whoIs } from "./account";
+import { CliError, EXIT, NetworkError, envSetting, knownFolder, loadSaved, replaceFile, updateSaved } from "./config";
 import { note, say, sayJson, type Flags } from "./out";
 import { checkFolder, defaultFolder, stampedOrgId } from "./folder";
 import { addonPath } from "./addon";
+import { inBackground, recordRun, startInBackground } from "./background";
 import { caseTwinsAlong, caseTwinsMessage, findCaseTwins } from "./caseTwins";
 import { connectionNotices, decideVault, newNotSentLines } from "./runLines";
 import { call } from "./http";
 
 const FOLDER_IN_USE = "This folder is in use";
+/** What asks a run to stop. Windows has no SIGTERM: closing its window is SIGHUP, Ctrl-Break SIGBREAK. */
+const STOP_SIGNALS: NodeJS.Signals[] =
+  process.platform === "win32" ? ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"] : ["SIGINT", "SIGTERM"];
 const STATUS_FILE = "cli-status.json";
 
 export interface NotSent {
@@ -79,7 +83,7 @@ async function chooseVault(
     return { who, vault: v };
   }
   const rows = await listVaults(server, signIn);
-  const known = folder ? loadSaved().folders?.[folder] : undefined;
+  const known = folder ? knownFolder(loadSaved(), folder) : undefined;
   const syncedHere = known && known.server === server ? known.orgId : null;
   const vault = decideVault({
     rows,
@@ -101,15 +105,19 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
   const watch = !!flags.watch;
   const verbose = !!flags.verbose || !!process.env.BAALDA_DEBUG;
   if (verbose) process.env.BAALDA_VERBOSE = "1";
-  const { server, signIn } = requireSignIn(flags);
+  const folderGiven = folderArg ? resolve(folderArg) : null;
+  const own = folderServer(loadSaved(), folderGiven, {
+    server: (flags.server as string | undefined) ?? envSetting("BAALDA_SERVER"),
+    token: envSetting("BAALDA_TOKEN"),
+  });
+  const { server, signIn } = requireSignIn(own ? { ...flags, server: own } : flags);
   // Stopped while still waiting for the server: nothing has started, nothing
   // to put away. (Without this a service manager's stop read as a crash.)
   const stopEarly = () => {
     note("Stopped. Nothing was changed.");
     process.exit(EXIT.ok);
   };
-  process.on("SIGINT", stopEarly);
-  process.on("SIGTERM", stopEarly);
+  for (const sig of STOP_SIGNALS) process.on(sig, stopEarly);
   // A run that keeps going outlives a server that is down for a while (a
   // restart, the network coming up after boot); a run once says so and ends.
   const untilReachable = async <T,>(step: () => Promise<T>): Promise<T> => {
@@ -124,7 +132,10 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
       }
     }
   };
-  const folderGiven = folderArg ? resolve(folderArg) : null;
+  // `baalda stop` reaches a run that keeps going from here on, also while it
+  // waits for the server.
+  let onStopRequest: () => void = stopEarly;
+  if (watch && !flags.background && folderGiven) recordRun(folderGiven, () => onStopRequest());
   const { who, vault } = await untilReachable(() => chooseVault(flags, server, signIn, folderGiven));
   const folder = resolve(folderArg ?? defaultFolder(vault.name));
   const saved = loadSaved();
@@ -132,9 +143,11 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
     folder,
     vaultId: vault.id,
     vaultName: vault.name,
-    known: !!saved.folders?.[folder],
+    known: !!knownFolder(saved, folder),
     uploadFolder: !!flags["upload-folder"],
   });
+  if (flags.background) return startInBackground({ flags, folder, vault, server });
+  if (watch && !folderGiven) recordRun(folder, () => onStopRequest());
 
   // ---- what the engine prints ----
   const recent: string[] = [];
@@ -344,7 +357,7 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
     try {
       const p = join(folder, ".context", STATUS_FILE);
       writeFileSync(`${p}.tmp`, JSON.stringify(status, null, 2));
-      renameSync(`${p}.tmp`, p);
+      replaceFile(`${p}.tmp`, p);
     } catch {
       /* the folder may be gone: the run is ending anyway */
     }
@@ -367,6 +380,7 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
     process.exit(code);
   };
   const fatal = (code: number, why: string) => void stop(code, why);
+  onStopRequest = () => void stop(EXIT.ok, "Stopped on request.");
   // Only stop() ends a run. The engine's own timers and sockets don't keep
   // Node going once it gives up (a server that stops taking this sign-in),
   // and a service must never read that as "done": an empty event loop is
@@ -376,9 +390,8 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
   });
 
   let interrupted = 0;
-  process.off("SIGINT", stopEarly);
-  process.off("SIGTERM", stopEarly);
-  for (const sig of ["SIGINT", "SIGTERM"] as const) {
+  for (const sig of STOP_SIGNALS) {
+    process.off(sig, stopEarly);
     process.on(sig, () => {
       interrupted++;
       if (interrupted > 1) process.exit(130);
@@ -420,7 +433,9 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
     } catch (e) {
       const m = String(e).replace(/^Error:\s*/, "");
       const cliHolds = m.startsWith(FOLDER_IN_USE) && m.includes("the Baalda command line");
-      if (watch && cliHolds && Date.now() < waitUntil && !stopping) {
+      // Started with --background, someone is waiting for the answer.
+      const wait = watch && !inBackground() && Date.now() < waitUntil;
+      if (wait && cliHolds && !stopping) {
         // The holder's host name may hold dots: cut at the sentence that follows it.
         if (!said) note(`${m.replace(/\.\s+Stop it there first[\s\S]*$/, "")}. Waiting up to 2 minutes for it to stop…`);
         said = true;
@@ -481,9 +496,33 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
   onClientOutdated(() =>
     fatal(EXIT.updateNeeded, "This version of the Baalda command line is too old for this server. Update it: npm install -g @baalda/cli"),
   );
-  syncManager.setSessionRejectedListener(() =>
-    fatal(EXIT.signedOut, "Signed out: the server no longer accepts this sign-in. The files are kept."),
-  );
+  // Deleted, or left, while the connection was down: the sign-in is as good as
+  // ever, and the engine would call it signed out or ask forever.
+  const vaultGone = async () => {
+    if (signIn.kind === "token") return false;
+    try {
+      await whoIs(server, signIn);
+      return !(await listVaults(server, signIn)).some((v) => v.id === vault.id);
+    } catch {
+      return false; // no answer proves nothing
+    }
+  };
+  const goneMessage = `You are no longer in "${vault.name}": it was deleted, or your access ended. Stopped; the files are kept.`;
+  syncManager.setSessionRejectedListener(() => {
+    void vaultGone().then((gone) =>
+      fatal(
+        EXIT.signedOut,
+        gone ? goneMessage : "Signed out: the server no longer accepts this sign-in. The files are kept.",
+      ),
+    );
+  });
+  const goneTimer = setInterval(() => {
+    if (stopping || status.vaultChannel === "synced" || status.state === "starting") return;
+    void vaultGone().then((gone) => {
+      if (gone && !stopping) fatal(EXIT.signedOut, goneMessage);
+    });
+  }, 20_000);
+  goneTimer.unref();
   syncManager.setMemberRemovedListener((change: { userId: string; orgId: string }) => {
     if (change.userId !== who.userId || change.orgId !== vault.id) return;
     fatal(EXIT.signedOut, "You are no longer in this vault. Stopped; the files are kept.");
@@ -569,11 +608,15 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
     wait = Math.min(wait * 2, 60_000);
   }
   {
-    const s = loadSaved();
-    s.folders = s.folders ?? {};
-    if (!s.folders[folder]) {
-      s.folders[folder] = { server, orgId: vault.id, firstSyncedAt: new Date().toISOString() };
-      save(s);
+    if (!knownFolder(loadSaved(), folder)) {
+      try {
+        updateSaved((s) => {
+          s.folders = s.folders ?? {};
+          s.folders[folder] = { server, orgId: vault.id, firstSyncedAt: new Date().toISOString() };
+        });
+      } catch (e) {
+        note((e as Error).message); // a container with read-only settings still syncs
+      }
     }
   }
   const statusTimer = setInterval(writeStatus, 5_000);

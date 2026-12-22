@@ -16,7 +16,7 @@ import {
   isActiveStatus,
 } from "../../billing/store.js";
 import { announceMemberJoined, announceMemberRemoved, announceVaultDeleted } from "../../sync/member-events.js";
-import { announceInvitationGone } from "../../sync/user-events.js";
+import { announceInvitationGone, announceToUser } from "../../sync/user-events.js";
 import { applyAdminStart, applyInvitationAccess, applyMemberLevel, applyNewMemberDefault, invitationHadChoice } from "../../members/invitation-access.js";
 import {
   applyInvitationGroups,
@@ -232,6 +232,8 @@ export async function revokeMembership(
   // client that understands it why (`member-removed`), so vault-wide frames
   // (voice, joins) stop now rather than at token expiry.
   await announceMemberRemoved(orgId, userId, reason);
+  // Their apps with ANOTHER vault open hear nothing on that channel: the list.
+  announceToUser(userId, { t: "vaults-changed" });
 }
 
 /**
@@ -530,6 +532,9 @@ export async function deleteVaultEverywhere(
   for (const vaultId of vaultIds) deps.onAclChanged(vaultId);
   // A deleted vault leaves its members' computers, like a removal.
   if (others.length) announceVaultDeleted(orgId, vaultIds, others);
+  if (how === "delete") {
+    for (const id of new Set([actorUserId, ...others])) announceToUser(id, { t: "vaults-changed" });
+  }
   // Detaching a vault can bring the account back under Free limits.
   if (teamAccountId) await onMembershipTrimmed(pool, orgId, teamAccountId);
 
@@ -860,6 +865,7 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
     );
     const displayName = who.rows[0]?.name?.trim() || session.email;
     void announceMemberJoined(organizationId, displayName);
+    announceToUser(session.userId, { t: "vaults-changed" });
     // The invitations this join answered leave the joiner's other devices.
     for (const r of invited.rows) {
       void announceInvitationGone(r.id, { userId: session.userId });

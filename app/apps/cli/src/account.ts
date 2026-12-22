@@ -8,9 +8,11 @@ import {
   loadSaved,
   normalizeServer,
   resolveSignIn,
-  save,
+  knownFolder,
+  updateSaved,
   envSetting,
   DEFAULT_SERVER,
+  type Saved,
   type SavedSignIn,
 } from "./config";
 import { call, platformName } from "./http";
@@ -54,6 +56,25 @@ export async function whoIs(server: string, signIn: SavedSignIn): Promise<Who> {
   return { kind: "person", userId: r.body.user.id, email: r.body.user.email, name: r.body.user.name };
 }
 
+/**
+ * The server a folder already syncs with, when it isn't the one signed in to
+ * last and none was named: a folder stays with its server, as it stays with its
+ * vault after `baalda use`.
+ */
+export function folderServer(
+  s: Saved,
+  folder: string | null,
+  named: { server?: string; token?: string },
+): string | undefined {
+  if (!folder || named.server || named.token) return undefined;
+  const at = knownFolder(s, folder)?.server;
+  if (!at || at === s.current) return undefined;
+  if (!s.servers[at]) {
+    throw new CliError(`This folder syncs with ${at}, where you are signed out. Run: baalda login --server ${at}`, EXIT.signedOut);
+  }
+  return at;
+}
+
 export function requireSignIn(flags: Flags): { server: string; signIn: SavedSignIn; fromEnv: boolean } {
   const r = resolveSignIn({ server: flags.server as string | undefined });
   if (!r.signIn) {
@@ -79,14 +100,15 @@ export function signInPage(server: string, url: string): string | null {
   if ([...u.searchParams.keys()].some((k) => k !== "user_code")) return null;
   const code = u.searchParams.get("user_code");
   if (code !== null && !/^[A-Za-z0-9-]{1,16}$/.test(code)) return null;
-  return u.toString();
+  // Written again from the checked parts, so nothing else in it comes along.
+  return `${u.origin}/device${code === null ? "" : `?user_code=${code}`}`;
 }
 
 function openBrowser(url: string): void {
   const cmd =
     process.platform === "darwin" ? ["open", url] : process.platform === "win32" ? ["cmd", "/c", "start", "", url] : ["xdg-open", url];
   try {
-    const child = spawn(cmd[0], cmd.slice(1), { stdio: "ignore", detached: true });
+    const child = spawn(cmd[0], cmd.slice(1), { stdio: "ignore", detached: true, windowsHide: true });
     child.on("error", () => {});
     child.unref();
   } catch {
@@ -113,11 +135,11 @@ async function readStdin(): Promise<string> {
 }
 
 function remember(server: string, signIn: SavedSignIn): void {
-  const s = loadSaved();
-  const before = s.servers[server];
-  s.servers[server] = { ...signIn, defaultVault: before?.userId === signIn.userId ? before.defaultVault : undefined };
-  s.current = server;
-  save(s);
+  updateSaved((s) => {
+    const before = s.servers[server];
+    s.servers[server] = { ...signIn, defaultVault: before?.userId === signIn.userId ? before.defaultVault : undefined };
+    s.current = server;
+  });
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -238,11 +260,11 @@ export async function logout(flags: Flags): Promise<void> {
     // Ends the sign-in on the server too, so the saved copy is worthless.
     await call(server, "POST", "/api/auth/sign-out", { token: signIn.token, body: {}, raw: true }).catch(() => {});
   }
-  const s = loadSaved();
-  delete s.servers[server];
-  // Keep naming this server, so "you are signed out" says where.
-  if (s.current === server && Object.keys(s.servers).length) s.current = Object.keys(s.servers)[0];
-  save(s);
+  updateSaved((s) => {
+    delete s.servers[server];
+    // Keep naming this server, so "you are signed out" says where.
+    if (s.current === server && Object.keys(s.servers).length) s.current = Object.keys(s.servers)[0];
+  });
   if (flags.json) return sayJson({ server, signedOut: true });
   say(
     signIn.kind === "token"
@@ -310,9 +332,9 @@ export async function use(flags: Flags, wanted: string | undefined): Promise<voi
   const { server, signIn, fromEnv } = requireSignIn(flags);
   if (fromEnv) throw new CliError("A token from BAALDA_TOKEN always syncs its own vault.", EXIT.error);
   const v = pickVault(await listVaults(server, signIn), wanted);
-  const s = loadSaved();
-  s.servers[server] = { ...s.servers[server], defaultVault: { id: v.id, name: v.name } };
-  save(s);
+  updateSaved((s) => {
+    if (s.servers[server]) s.servers[server].defaultVault = { id: v.id, name: v.name };
+  });
   if (flags.json) return sayJson(v);
   say(`baalda sync will now use the vault "${v.name}".`);
 }
@@ -339,11 +361,12 @@ export async function vaultCreate(flags: Flags, name: string | undefined): Promi
     }
   }
   if (!made) throw new CliError("Could not make the vault. Try another name.", EXIT.error);
-  const s = loadSaved();
-  if (!s.servers[server]?.defaultVault) {
-    s.servers[server] = { ...s.servers[server], defaultVault: { id: made.id, name: made.name } };
-    save(s);
-  }
+  const { id, name: madeName } = made;
+  updateSaved((s) => {
+    // Nothing is saved for a sign-in that came from BAALDA_TOKEN.
+    const mine = s.servers[server];
+    if (mine && !mine.defaultVault) mine.defaultVault = { id, name: madeName };
+  });
   if (flags.json) return sayJson({ id: made.id, name: made.name, slug: made.slug });
   say(`Made the vault "${made.name}". Start syncing it with: baalda sync --vault "${made.name}"`);
 }

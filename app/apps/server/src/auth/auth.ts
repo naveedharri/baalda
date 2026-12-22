@@ -31,7 +31,7 @@ import { invitationActivityChanged } from "../invitations/sweep.js";
 import { applyAdminStart, applyInvitationAccess, applyNewMemberDefault, invitationHadChoice } from "../members/invitation-access.js";
 import { applyInvitationGroups } from "../groups/service.js";
 import { applyInvitationKeys } from "../members/invitation-keys.js";
-import { announceInvitation, announceInvitationGone } from "../sync/user-events.js";
+import { announceInvitation, announceInvitationGone, announceToUser } from "../sync/user-events.js";
 import { noteSessionCreated } from "../http/routes/computers.js";
 
 /**
@@ -464,8 +464,10 @@ export const auth = betterAuth({
         // Attach the new vault to its owner's billing account (migration 051),
         // so seats and free limits count it from the start. Billing also
         // attaches lazily, so a failure here only logs.
-        afterCreateOrganization: async ({ organization }) => {
+        afterCreateOrganization: async ({ organization, user }) => {
           if (!organization) return;
+          // The maker's other open apps list it now, not after a restart.
+          announceToUser(user.id, { t: "vaults-changed" });
           try {
             await ensureAccountForOrg(authPool, organization.id);
           } catch (err) {
@@ -613,6 +615,7 @@ export const auth = betterAuth({
           const name = data.user.name?.trim() || data.user.email;
           await announceMemberJoined(data.organization.id, name);
           await announceInvitationGone(data.invitation.id, { userId: data.user.id });
+          announceToUser(data.user.id, { t: "vaults-changed" });
         },
         // Role changes must go through PATCH /api/orgs/:orgId/members/:userId,
         // which enforces our stricter matrix (an admin may not touch another

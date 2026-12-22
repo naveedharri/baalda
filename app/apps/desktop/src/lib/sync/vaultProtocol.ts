@@ -59,7 +59,7 @@ export interface HelloFrame {
 }
 
 /** What this build can handle beyond the original protocol. Sent in `hello`. */
-export const CLIENT_CAPS = ["voice", "revocation-batches", "bulk-regrant", "member-removed", "invitations", "messages", "vault-transfers"];
+export const CLIENT_CAPS = ["voice", "revocation-batches", "bulk-regrant", "member-removed", "invitations", "messages", "vault-transfers", "vault-list"];
 
 /** A teammate's live "who's viewing what" state (mirror of the server type).
  *  `docId` null means the user isn't viewing anything (or left) — clear them. */
@@ -189,6 +189,8 @@ export type ServerControl =
    *  (`vault-transfers` cap). A hint to re-read the offers. */
   | { t: "vault-transfer"; orgId: string; orgName: string; fromName: string }
   | { t: "vault-transfer-gone"; orgId: string }
+  /** The list of vaults THIS user is in changed (`vault-list` cap): re-read it. */
+  | { t: "vaults-changed" }
   /** The shrink burst brake (#252) paused — or stopped pausing — THIS user's
    *  content writes in this vault. `until` (ms epoch) and `count` come with a
    *  pause. Never a refusal: local edits stay and sync once it lifts. */
@@ -263,6 +265,7 @@ export function parseServerControl(text: string): ServerControl | null {
     return (v as { meta?: unknown }).meta === true ? { t: "registry", meta: true } : { t: "registry" };
   }
   if (t === "activity") return { t: "activity" };
+  if (t === "vaults-changed") return { t: "vaults-changed" };
   if (t === "member-removed") {
     const o = v as { orgId?: unknown; userId?: unknown; reason?: unknown };
     if (typeof o.orgId !== "string" || o.orgId.length === 0) return null;

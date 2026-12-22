@@ -11544,8 +11544,28 @@ body.access-board-grabbing * {
   align-items: center;
   gap: var(--sp-2);
 }
+/* The code box and its buttons: one height, the same rectangle as Delete account below. */
+.cli-sign-in-row > input,
+.cli-sign-in .cli-sign-in-row > button {
+  box-sizing: border-box;
+  height: 34px;
+  border-radius: var(--radius-md) !important;
+}
+.cli-sign-in .cli-sign-in-row > button {
+  padding: 0 var(--sp-3);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: none;
+}
+.cli-sign-in-row > input {
+  height: 36px; /* its line is drawn 1px inside the box, so this looks as tall as the buttons */
+}
+.cli-sign-in-row {
+  min-height: 36px; /* no jump when the button appears */
+}
 .cli-sign-in-row input {
-  width: 140px;
+  width: 160px;
   font-family: ui-monospace, monospace;
   letter-spacing: 0.04em;
   text-transform: uppercase;

@@ -267,6 +267,8 @@ export type ServerControl =
   /** A vault offered to this user (#452) / the offer ended. Cap `vault-transfers`. */
   | { t: "vault-transfer"; orgId: string; orgName: string; fromName: string }
   | { t: "vault-transfer-gone"; orgId: string }
+  /** The list of vaults this user is in changed. Cap `vault-list`. A hint to re-read it. */
+  | { t: "vaults-changed" }
   /**
    * The shrink burst brake (#252) holds — or stopped holding — THIS user's
    * content writes in this vault. Addressed to that user only. `held: true`

@@ -12,7 +12,7 @@ Typical uses:
 
 ## Install
 
-Needs Node.js 22 or newer, on macOS (Apple silicon or Intel) or Linux (x64 or arm64, Ubuntu 22.04 / Debian 11 or newer; Alpine is not supported yet). Windows is not in the beta.
+Needs Node.js 22 or newer, on macOS (Apple silicon or Intel), Windows 10 or newer (x64) or Linux (x64 or arm64, Ubuntu 22.04 / Debian 11 or newer; Alpine is not supported yet).
 
 ```bash
 npm install -g @baalda/cli
@@ -35,19 +35,23 @@ Only allow a code if you just ran `baalda login` yourself. If someone sends you 
 baalda login --with-token < token.txt      # saved on this computer
 ```
 
+(in PowerShell: `Get-Content token.txt | baalda login --with-token`)
+
 or set it for a service, without saving anything:
 
 ```bash
 BAALDA_TOKEN=mcp_… BAALDA_SERVER=https://api.baalda.com baalda sync --watch
 ```
 
+(in PowerShell, set them first: `$env:BAALDA_TOKEN = "mcp_…"`)
+
 A token in `BAALDA_TOKEN` wins over a saved sign-in. Deleting the token in the app, or removing the agent, stops a running command line at once.
 
 A server address without `https://` is refused when it is on the internet, since the sign-in would cross the network unprotected. Plain `http://` works for this computer, private network addresses and one-word names such as a Docker Compose service (`http://baalda-server:3010`). Set `BAALDA_ALLOW_HTTP=1` to allow it anyway.
 
-Sign-ins are kept in `~/.config/baalda/credentials.json`, readable only by you. `BAALDA_CONFIG_DIR` changes the place. `baalda logout` signs out and forgets it.
+Sign-ins are kept in `~/.config/baalda/credentials.json` (on Windows `%APPDATA%\baalda\credentials.json`), readable only by you. `BAALDA_CONFIG_DIR` changes the place. `baalda logout` signs out and forgets it.
 
-For your own server, add `--server https://notes.example.com` to `baalda login` once; later commands use the last server you signed in to.
+For your own server, add `--server https://notes.example.com` to `baalda login` once; later commands use the last server you signed in to. You can be signed in to several servers at once: a folder always stays with the server it already syncs with, and different folders can sync with different servers at the same time.
 
 ## Commands
 
@@ -60,13 +64,15 @@ For your own server, add `--server https://notes.example.com` to `baalda login` 
 | `baalda use <vault>` | The vault `sync` uses when none is named |
 | `baalda vault create <name>` | Make a new vault (not with a token) |
 | `baalda sync [folder]` | Sync once and stop |
-| `baalda sync --watch [folder]` | Keep syncing until stopped |
+| `baalda sync --watch [folder]` | Keep syncing until stopped (Ctrl-C) |
+| `baalda sync --background [folder]` | Keep syncing after the window is closed |
+| `baalda stop [folder]` | Stop a sync that keeps going (`--all`: every one) |
 | `baalda status [folder]` | What the last or running sync did |
 | `baalda doctor [folder]` | Check this computer, the server and the folder |
 
 Every command takes `--json`. `sync` also takes `--vault <name or id>`, `--mode mirror`, `--upload-folder` and `--timeout <minutes>` (for a single run, default 30). `--verbose` shows what the sync is doing.
 
-The folder defaults to `~/Baalda Vaults/<vault name>`, like the desktop app. One `baalda sync` syncs one folder; for several vaults, run one per vault.
+The folder defaults to `~/Baalda Vaults/<vault name>`. If the Baalda app is on the same computer, give the command line a folder of its own, outside the app's vaults folder: the app looks there for its own copy, and only one of them can use a folder at a time. One `baalda sync` syncs one folder; for several vaults, run one per vault.
 
 ## Two ways to sync
 
@@ -78,7 +84,9 @@ The folder defaults to `~/Baalda Vaults/<vault name>`, like the desktop app. One
 
 `baalda sync` runs until everything is in step, then stops. It is fine from a scheduled job.
 
-`baalda sync --watch` keeps going and syncs each change within seconds. Use it as a service (see below).
+`baalda sync --watch` keeps going and syncs each change within seconds. It runs in the window you started it in, until you press Ctrl-C or close the window.
+
+`baalda sync --background` does the same without the window: it starts, says where its log is, and goes on after you close the terminal. `baalda status <folder>` shows how it is doing and `baalda stop` ends it (name the folder when more than one is syncing). It does not come back after the computer restarts: on a server, run it as a service (see below).
 
 **Deleting files.** A file deleted while `--watch` is running is deleted for the team, under the same rules as the app. A file deleted while nothing is running comes back on the next run: a file that is simply missing could be a disk that isn't connected, so it is never treated as a delete. Deleting many files at once (more than 5, or more than a fifth of a large vault) is never sent; they are put back after 20 seconds. Delete for everyone in the app instead.
 
@@ -89,6 +97,7 @@ The folder defaults to `~/Baalda Vaults/<vault name>`, like the desktop app. One
 - A folder synced with another vault is always refused.
 - Without `--vault`, a folder keeps the vault it already syncs, even after `baalda use` picks another default. A folder you copied from another computer syncs with the vault named in it, when you are in that vault.
 - Two names in one folder that differ only in capitals (`Plan.md` and `plan.md`; only a Linux disk can hold both) are refused: Baalda counts them as one name, as Mac and Windows do. The run doesn't start, or stops if such a pair appears while it runs, and neither file is changed or sent. Rename one and run it again.
+- Names Windows can't hold (`what?.md`, `CON.md`, a name that ends in a dot) are left out on Windows. They stay in the vault and on other computers.
 - A folder that was synced before and is now missing is never made again (it may be on a disk that isn't connected). The command line stops and changes nothing.
 - `.context/` inside the folder holds the sync's own state. Never edit it; leave it out of backups you restore over a live folder.
 
@@ -159,6 +168,8 @@ WantedBy=multi-user.target
 `/etc/baalda/token.env` holds one line, `BAALDA_TOKEN=mcp_…`, readable only by root. `RestartPreventExitStatus` keeps it from starting again after the token was deleted, the folder went missing or an update is needed.
 
 On Linux, watching a large vault needs enough file watches. `baalda doctor` says when the limit is too low; raise it with `sysctl fs.inotify.max_user_watches=524288`.
+
+**Windows:** in Task Scheduler, make a task that starts when you sign in and runs `cmd /c baalda sync --watch C:\Baalda\team`. Stop it before you update the command line: Windows can't replace a program that is running.
 
 **Docker Compose:**
 

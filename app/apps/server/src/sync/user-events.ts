@@ -25,6 +25,9 @@ export type UserEvent =
   /** A vault is being offered to this user (#452), or that offer ended. */
   | { t: "vault-transfer"; orgId: string; orgName: string; fromName: string }
   | { t: "vault-transfer-gone"; orgId: string }
+  /** The vaults this user is in changed: one was made, joined, left or deleted,
+   *  here or on another computer. A hint to re-read the list. */
+  | { t: "vaults-changed" }
   /** This user's in-app messages changed (`messages/events.ts` scope "user").
    *  Forwarded only to connections that also advertise {@link MESSAGES_CAP}. */
   | { t: "messages-changed" };
@@ -34,6 +37,9 @@ export const USER_EVENTS_CAP = "invitations";
 
 /** The hello cap for `vault-transfer` frames (#452); also subscribes the user topic. */
 export const TRANSFERS_CAP = "vault-transfers";
+
+/** The hello cap for `vaults-changed` hints; also subscribes the user topic. */
+export const VAULT_LIST_CAP = "vault-list";
 
 /** The hello cap that opts a connection into `messages-changed` hints. */
 export const MESSAGES_CAP = "messages";
@@ -50,6 +56,7 @@ export function decodeUserEvent(payload: Uint8Array): UserEvent | null {
   try {
     const v = JSON.parse(new TextDecoder().decode(payload)) as Partial<UserEvent>;
     if (v.t === "messages-changed") return { t: "messages-changed" };
+    if (v.t === "vaults-changed") return { t: "vaults-changed" };
     if (v.t === "vault-transfer-gone" && typeof v.orgId === "string") return { t: "vault-transfer-gone", orgId: v.orgId };
     if (v.t === "vault-transfer" && typeof v.orgId === "string") {
       return {
