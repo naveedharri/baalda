@@ -11,6 +11,27 @@ import { relAssetPath, renderNoteHtml, stripFrontmatter, assetCandidates } from 
 const noAssets = { assetUrl: () => null };
 const passAssets = { assetUrl: (rel: string) => `/p/tok/a/${rel}` };
 
+describe("renderNoteHtml — line breaks of every kind", () => {
+  // A heading with one of these in it matched no block and was never moved past.
+  it.each(["\r", "\u2028", "\u2029"])("ends a line at %j", (nl) => {
+    const { bodyHtml } = renderNoteHtml(`# Title${nl}text${nl}#${nl}- a${nl}`, noAssets);
+    expect(bodyHtml).toContain("<h1>Title</h1>");
+    expect(bodyHtml).toContain("<p>text");
+    expect(bodyHtml).toContain("<li>a</li>");
+  });
+  it("draws quotes nested without end", () => {
+    expect(renderNoteHtml("> ".repeat(20_000) + "deep", noAssets).bodyHtml).toContain("deep");
+  });
+  it("answers any mix of markers, quickly", () => {
+    const atoms = ["#", "# ", "\r", "\n", "\u2028", "\u0085", "\u000b", "- ", "1. ", "> ", "|", "---", "```", "%%", "a", " ", "\t", "***"];
+    const t0 = Date.now();
+    for (const a of atoms) for (const b of atoms) for (const c of atoms) renderNoteHtml((a + b + c).repeat(40), noAssets);
+    // A table separator with a long run of spaces was read every way there is.
+    renderNoteHtml(`a | b\n---|${" ".repeat(20_000)}x`, noAssets);
+    expect(Date.now() - t0).toBeLessThan(20_000);
+  });
+});
+
 describe("renderNoteHtml — hostile input", () => {
   it("escapes raw HTML — a script tag renders as literal text", () => {
     const { bodyHtml } = renderNoteHtml(`<script>alert(1)</script>`, noAssets);

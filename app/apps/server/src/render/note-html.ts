@@ -268,8 +268,13 @@ interface ListFrame {
 const LIST_ITEM_RE = /^(\s*)(?:[-*+]|\d+[.)])\s+(.*)$/;
 const ORDERED_RE = /^\s*\d+[.)]\s/;
 
-/** `| --- | :---: |` — the row that makes the line above it a table header. */
-const TABLE_SEP_RE = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/;
+/** `| --- | :---: |` — the row that makes the line above it a table header. Read
+ *  cell by cell: one expression for the whole row tried every way to share a
+ *  long run of spaces and held up the server. */
+function isTableSep(line: string): boolean {
+  const cells = splitRow(line);
+  return cells.length > 1 && cells.every((c) => /^:?-{3,}:?$/.test(c));
+}
 
 function splitRow(line: string): string[] {
   let cells = line.split("|").map((c) => c.trim());
@@ -291,7 +296,7 @@ function columnAligns(sep: string): Array<"left" | "center" | "right"> {
 }
 
 /** Block-level pass over escaped lines. Recursion only for blockquote bodies. */
-function renderBlocks(lines: string[], opts: RenderContext): string {
+function renderBlocks(lines: string[], opts: RenderContext, depth = 0): string {
   const out: string[] = [];
   const listStack: ListFrame[] = [];
 
@@ -344,19 +349,20 @@ function renderBlocks(lines: string[], opts: RenderContext): string {
       continue;
     }
 
-    if (line.trimStart().startsWith("&#62;")) {
+    // Quotes inside quotes stop somewhere: thousands deep ran out of stack.
+    if (depth < 20 && line.trimStart().startsWith("&#62;")) {
       closeAllLists();
       const inner: string[] = [];
       while (i < lines.length && lines[i].trimStart().startsWith("&#62;")) {
         inner.push(lines[i].trimStart().replace(/^&#62;\s?/, ""));
         i++;
       }
-      out.push(`<blockquote>${renderBlocks(inner, opts)}</blockquote>`);
+      out.push(`<blockquote>${renderBlocks(inner, opts, depth + 1)}</blockquote>`);
       continue;
     }
 
     // GFM table: a pipe row whose NEXT line is the ---|--- separator.
-    if (line.includes("|") && i + 1 < lines.length && TABLE_SEP_RE.test(lines[i + 1])) {
+    if (line.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
       closeAllLists();
       const aligns = columnAligns(lines[i + 1]);
       const cell = (text: string, tag: "th" | "td", col: number): string => {
@@ -408,16 +414,19 @@ function renderBlocks(lines: string[], opts: RenderContext): string {
     // Paragraph: consecutive plain lines; single newlines render as breaks
     // (notes treat them as line breaks, and losing them reads as corruption).
     closeAllLists();
-    const para: string[] = [];
+    // The first line is taken whatever it looks like: a line that starts like a
+    // heading or a list but is neither was left for the next round, for ever.
+    const para: string[] = [renderInline(line, opts)];
+    i++;
     while (
       i < lines.length &&
       lines[i].trim() !== "" &&
       !/^(#{1,6})\s/.test(lines[i]) &&
       !LIST_ITEM_RE.test(lines[i]) &&
-      !lines[i].trimStart().startsWith("&#62;") &&
+      !(depth < 20 && lines[i].trimStart().startsWith("&#62;")) &&
       !/^(```|~~~)/.test(lines[i].trim()) &&
       !/^\s*([-*_])\s*(\1\s*){2,}$/.test(lines[i]) &&
-      !(lines[i].includes("|") && i + 1 < lines.length && TABLE_SEP_RE.test(lines[i + 1]))
+      !(lines[i].includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1]))
     ) {
       para.push(renderInline(lines[i], opts));
       i++;
@@ -508,7 +517,7 @@ function stripInlineComments(lines: string[]): string[] {
 
 export function renderNoteHtml(md: string, opts: RenderOptions): RenderedNote {
   const escaped = esc(
-    stripComments(stripFrontmatter(md).replace(/\r\n/g, "\n").replace(/\u0000/g, "")),
+    stripComments(stripFrontmatter(md).replace(/\r\n|[\r\u2028\u2029]/g, "\n").replace(/\u0000/g, "")),
   );
   const ctx: RenderContext = { ...opts, used: new Set() };
   const bodyHtml = renderBlocks(escaped.split("\n"), ctx);

@@ -371,6 +371,8 @@ export function createApp(given: AppDeps): Hono {
     };
     add("X-Content-Type-Options", "nosniff");
     add("Referrer-Policy", "same-origin");
+    // An app's own server, never a page for search engines.
+    add("X-Robots-Tag", "noindex");
     if (!c.req.path.startsWith("/p/")) add("X-Frame-Options", "DENY");
   });
 
