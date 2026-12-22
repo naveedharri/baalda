@@ -3,7 +3,7 @@ import type { IncomingMessage, Server as HttpServer } from "node:http";
 import type { Socket } from "node:net";
 import { config } from "../config.js";
 import { type PubSub, vaultTopic } from "./pubsub.js";
-import { decodeUserEvent, MESSAGES_CAP, TRANSFERS_CAP, USER_EVENTS_CAP, userTopic } from "./user-events.js";
+import { decodeUserEvent, MESSAGES_CAP, TRANSFERS_CAP, VAULT_LIST_CAP, USER_EVENTS_CAP, userTopic } from "./user-events.js";
 import { verifyVaultToken } from "../tokens/vault-token.js";
 import { listReadableDocsInVault, type SharedVaultReads } from "../permissions/vault-docs.js";
 import { bumpVaultSetGeneration } from "../permissions/set-builds.js";
@@ -976,7 +976,7 @@ class VaultConnection {
     // Events addressed to this USER (an invitation to another vault, a change
     // to their messages) ride whichever vault channel they have open. Opt-in by
     // cap, per frame: an old client would not know the frame.
-    if (this.caps.has(USER_EVENTS_CAP) || this.caps.has(MESSAGES_CAP) || this.caps.has(TRANSFERS_CAP)) {
+    if (this.caps.has(USER_EVENTS_CAP) || this.caps.has(MESSAGES_CAP) || this.caps.has(TRANSFERS_CAP) || this.caps.has(VAULT_LIST_CAP)) {
       const offUser = await this.pubsub.subscribe(userTopic(this.userId), (p) => {
         const event = decodeUserEvent(p);
         if (!event || this.closed) return;
@@ -985,7 +985,9 @@ class VaultConnection {
             ? MESSAGES_CAP
             : event.t === "vault-transfer" || event.t === "vault-transfer-gone"
               ? TRANSFERS_CAP
-              : USER_EVENTS_CAP;
+              : event.t === "vaults-changed"
+                ? VAULT_LIST_CAP
+                : USER_EVENTS_CAP;
         if (this.caps.has(cap)) this.send(event);
       });
       if (this.closed || this.ws.readyState !== this.ws.OPEN) {

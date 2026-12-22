@@ -23,6 +23,7 @@ describe("Your computers", () => {
     expect(deviceName(row({ name: "a computer or app", platform: "mobile" }))).toBe("Phone or tablet");
     expect(deviceName(row({ name: "a computer or app", platform: "other" }))).toBe("Browser or app");
     expect(deviceName(row({ name: "Naveed's MacBook", platform: "macos" }))).toBe("Naveed's MacBook");
+    expect(deviceName(row({ name: "the Baalda command line on a Mac", platform: "macos" }))).toBe("The Baalda command line on a Mac");
   });
 
   it("picks the icon from the platform", () => {

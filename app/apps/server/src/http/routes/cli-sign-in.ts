@@ -71,9 +71,9 @@ cliSignInRoutes.get("/device", async (c) => {
           ${wrong}
           <form method="get" action="/device" autocomplete="off">
             <label for="user_code">Code</label>
-            <input id="user_code" name="user_code" required autofocus placeholder="ABCD-EFGH"
+            <input id="user_code" name="user_code" type="text" class="code" required autofocus placeholder="ABCD-EFGH"
                    maxlength="12" autocapitalize="characters" spellcheck="false" />
-            <button type="submit" class="primary">Continue</button>
+            <button type="submit" class="primary">Authorize</button>
           </form>`,
       }),
     );
@@ -112,7 +112,7 @@ cliSignInRoutes.get("/device", async (c) => {
         <div id="msg" class="err" style="display:none"></div>
         <div id="choice">
           <button id="allow" type="button" class="primary">Allow</button>
-          <button id="deny" type="button" class="btn ghost">Don't allow</button>
+          <button id="deny" type="button" class="btn ghost" style="margin-top:10px">Don't allow</button>
         </div>
         <p class="foot">You can sign it out at any time from the app: Account Settings, then Computers.</p>
         <script>

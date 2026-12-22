@@ -21,6 +21,7 @@ import { NoteRemovedNotice } from "./components/NoteRemovedNotice";
 import { useNoticeSlot } from "./components/useNoticeSlot";
 import { useVaultKeyBlocked } from "./components/useVaultKeyBlocked";
 import { useLiveInvitations } from "./components/useLiveInvitations";
+import { useLiveVaultList } from "./components/useLiveVaultList";
 import { NotSyncingBannerView, notSyncingReason } from "./components/NotSyncingBanner";
 import { SyncPausedBannerView } from "./components/SyncPausedBanner";
 import { VaultUnsyncedBannerView } from "./components/VaultUnsyncedBanner";
@@ -1104,6 +1105,7 @@ function useReloadRestore() {
 export default function App() {
   // Invitations to other vaults appear live, not on the next reload.
   useLiveInvitations();
+  useLiveVaultList();
   useReloadRestore();
   const vault = useStore((s) => s.vault);
   const openNote = useStore((s) => s.openNote);

@@ -45,6 +45,7 @@ describe("user-addressed events", () => {
 
   it("round-trips and rejects garbage", () => {
     expect(decodeUserEvent(encodeUserEvent(invite))).toEqual(invite);
+    expect(decodeUserEvent(encodeUserEvent({ t: "vaults-changed" }))).toEqual({ t: "vaults-changed" });
     expect(decodeUserEvent(new TextEncoder().encode("not json"))).toBeNull();
     expect(decodeUserEvent(new TextEncoder().encode('{"t":"invitation"}'))).toBeNull();
     expect(decodeUserEvent(new TextEncoder().encode('{"t":"update","docId":"x"}'))).toBeNull();

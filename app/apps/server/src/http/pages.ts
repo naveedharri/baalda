@@ -59,11 +59,13 @@ ${FONT_FACE_CSS}
   .sub { color: var(--muted); text-align: center; margin: 0 0 26px; font-size: 14px; }
   .sub b { color: var(--ink); font-weight: 500; }
   label { display:block; font-size: 13px; font-weight: 500; color: #404040; margin: 0 0 6px; }
-  input[type=email], input[type=password], input[type=search] {
+  input[type=text], input[type=email], input[type=password], input[type=search] {
     width: 100%; padding: 11px 14px; margin-bottom: 15px; font: inherit; font-size: 14px; color: var(--ink);
     background: #fff; border: 1px solid var(--line); border-radius: 12px;
     transition: border-color .15s, box-shadow .15s;
   }
+  input.code { padding: 13px 14px; font-size: 20px; font-weight: 500; text-align: center; letter-spacing: 0.14em;
+    text-transform: uppercase; font-variant-numeric: tabular-nums; }
   input::placeholder { color: var(--faint); }
   input:focus { outline: none; border-color: rgba(124,92,255,0.6); box-shadow: 0 0 0 4px rgba(124,92,255,0.14); }
   button, .btn {

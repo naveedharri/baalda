@@ -15,6 +15,7 @@ import { ApiClient, ApiError } from "../api";
 import { markOnce } from "../perf";
 import { notifyInvitationFrame } from "../invitationLive";
 import { notifyVaultTransferHint } from "../vaultTransferLive";
+import { notifyVaultListChanged } from "../vaultListLive";
 import { notifyMessagesChanged } from "../messages/live";
 import { statusFromWire, type ActivityStatus } from "../prefs";
 import {
@@ -918,6 +919,9 @@ export class VaultSyncEngine {
       } else if (control.t === "vault-transfer" || control.t === "vault-transfer-gone") {
         // User-addressed (#452): re-read the offers waiting for this user.
         notifyVaultTransferHint({ t: control.t, orgId: control.orgId });
+      } else if (control.t === "vaults-changed") {
+        // User-addressed: a vault was made, joined, left or deleted elsewhere.
+        notifyVaultListChanged();
       } else if (control.t === "version-available") {
         this.onVersionAvailable?.(control.version);
       } else if (control.t === "brake") {

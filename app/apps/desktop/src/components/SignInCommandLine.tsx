@@ -92,9 +92,12 @@ export function SignInCommandLine() {
               autoCapitalize="characters"
               autoComplete="off"
             />
-            <AsyncButton className="primary sm" disabled={!draft.trim()} onClick={claim}>
-              Continue
-            </AsyncButton>
+            {/* Nothing to press until a code is being typed. */}
+            {draft.trim() && (
+              <AsyncButton className="primary sm" onClick={claim}>
+                Authorize
+              </AsyncButton>
+            )}
           </div>
         )}
         {step.at === "ask" && (
