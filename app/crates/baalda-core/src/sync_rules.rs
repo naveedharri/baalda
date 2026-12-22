@@ -40,6 +40,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
+use unicode_normalization::UnicodeNormalization;
 
 /// Caps, mirrored by the server's `sync-rules/schema.ts`. Past them a pattern
 /// list is refused rather than half-applied.
@@ -162,6 +163,10 @@ impl SyncRules {
         if rel.is_empty() {
             return false;
         }
+        // A Mac can spell é as e + accent on disk; the rule was typed as one letter.
+        let composed: std::borrow::Cow<str> =
+            if rel.is_ascii() { rel.into() } else { rel.nfc().collect::<String>().into() };
+        let rel: &str = &composed;
         let mut excluded = false;
         for rule in &self.rules {
             if rule.dir_only && !is_dir {
@@ -197,6 +202,7 @@ impl SyncRules {
 /// One line of the pattern language → a rule, or `None` for a blank/comment.
 /// Mirrors `compileLine` in `src/lib/syncRules/match.ts`.
 fn compile_line(raw: &str) -> Option<Rule> {
+    let raw: String = raw.nfc().collect();
     let mut line = raw.trim_end_matches(['\r', ' ', '\t']).trim_start_matches([' ', '\t']);
     if line.is_empty() || line.starts_with('#') {
         return None;
