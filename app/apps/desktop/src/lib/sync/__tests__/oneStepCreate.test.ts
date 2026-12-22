@@ -284,6 +284,32 @@ describe("one-step register + seed", () => {
     expect(reg.serverHoldsContent(id)).toBe(true);
   });
 
+  it("a file that left the disk while its create was answered is a removal, asked once, not written back", async () => {
+    localIds(2);
+    const { api } = fakeApi();
+    vi.mocked(api.listNoteRegistry).mockImplementation(async () => ({ notes: listed, tombstones: [] }) as never);
+    vi.mocked(api.listNoteRegistryPaged).mockImplementation(async () => ({ notes: listed, tombstones: [] }) as never);
+    vi.mocked(api.listNotes).mockImplementation(async () => listed as never);
+    const listed: unknown[] = [];
+    const h = fakeHost();
+    const left: string[] = [];
+    (h.host as { noteLeftDisk?: (p: string) => boolean }).noteLeftDisk = (p) => (left.push(p), true);
+    const reg = new VaultRegistry(api);
+    reg.setInboundHost(h.host);
+    await reconcileWithTree(reg, { organizationId: ORG, vaultName: "v" }, tree(2));
+    expect(left).toEqual([]);
+    for (const i of [0, 1]) listed.push({ id: `loc-${i}`, rel_path: `Note${i}.md`, title: null, vault_id: VAULT, folder_id: null });
+    // Note1 was renamed before it had an id: nobody heard its removal.
+    vi.mocked(ipc.writeNoteIfMissing).mockClear();
+    await reconcileWithTree(reg, { organizationId: ORG, vaultName: "v" }, tree(1));
+    expect(left).toEqual(["Note1.md"]);
+    expect(ipc.writeNoteIfMissing).not.toHaveBeenCalled();
+    // Still there on the server after that was judged: written like any other.
+    await reconcileWithTree(reg, { organizationId: ORG, vaultName: "v" }, tree(1));
+    expect(left).toEqual(["Note1.md"]);
+    expect(ipc.writeNoteIfMissing).toHaveBeenCalledTimes(1);
+  });
+
   it("a note whose create failed is never held by the server", async () => {
     localIds(1);
     const { api } = fakeApi(() => ({ status: "error", code: "boom", error: "boom", seeded: false }) as never);

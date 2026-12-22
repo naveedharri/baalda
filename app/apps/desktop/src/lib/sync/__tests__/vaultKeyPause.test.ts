@@ -142,12 +142,18 @@ describe("vault key pause", () => {
     });
     const out = await reconcileWithTree(
       reg,
-      { organizationId: ORG, vaultName: "v", afterCollectionCreated: gate },
+      {
+        organizationId: ORG,
+        vaultName: "v",
+        afterCollectionCreated: gate,
+        onCollectionReady: () => void order.push(`ready:${reg.vaultId}`),
+      },
       tree(["A.md"]),
     );
     expect(out.paused).toBeUndefined();
     expect(gate).toHaveBeenCalledTimes(1);
-    expect(order.slice(0, 2)).toEqual(["create", "gate:v2"]);
+    // The session starts before the first note, so notes go up with their text.
+    expect(order.slice(0, 3)).toEqual(["create", "gate:v2", "ready:v2"]);
     expect(order).toContain("note:A.md");
   });
 
@@ -156,11 +162,13 @@ describe("vault key pause", () => {
     const api = newVaultApi(order);
     const reg = new VaultRegistry(api as unknown as ApiClient);
     reg.setInboundHost(host());
+    const ready = vi.fn();
     const out = await reconcileWithTree(
       reg,
-      { organizationId: ORG, vaultName: "v", afterCollectionCreated: async () => "paused" },
+      { organizationId: ORG, vaultName: "v", afterCollectionCreated: async () => "paused", onCollectionReady: ready },
       tree(["A.md"]),
     );
+    expect(ready).not.toHaveBeenCalled();
     expect(out).toEqual({ seeded: false, paused: true });
     expect(order).toEqual(["create"]);
     expect(api.createNote).not.toHaveBeenCalled();
@@ -172,7 +180,14 @@ describe("vault key pause", () => {
     const reg = new VaultRegistry(api as unknown as ApiClient);
     reg.setInboundHost(host());
     const gate = vi.fn(async () => "proceed" as const);
-    await reconcileWithTree(reg, { organizationId: ORG, vaultName: "v", afterCollectionCreated: gate }, tree(["A.md"]));
+    const ready = vi.fn();
+    await reconcileWithTree(
+      reg,
+      { organizationId: ORG, vaultName: "v", afterCollectionCreated: gate, onCollectionReady: ready },
+      tree(["A.md"]),
+    );
+    // Someone else's collection may hold notes: it starts after the first pass, as before.
+    expect(ready).not.toHaveBeenCalled();
     expect(api.createVault).not.toHaveBeenCalled();
     expect(gate).not.toHaveBeenCalled();
   });

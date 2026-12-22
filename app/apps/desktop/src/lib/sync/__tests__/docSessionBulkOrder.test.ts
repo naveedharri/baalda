@@ -1737,6 +1737,56 @@ describe("SyncManager — disk deletes propagate under a grace window", () => {
     expect(fakeRegistry.deletePath).not.toHaveBeenCalled();
   });
 
+  it("several empty notes named at once each keep their own identity, also one a pull met first", async () => {
+    // a and b are new, empty and renamed together. The index followed both
+    // files. A's new file already left the candidates; b's is all that is left,
+    // and it looks exactly like a's: one empty gone, one empty appeared. A was
+    // given b's name, then its text on top of b's.
+    const sm = new SyncManager();
+    const mapped = new Map([["Untitled a.md", "d1"], ["Untitled b.md", "d2"]]);
+    fakeRegistry.getMapping.mockImplementation((p: string) => {
+      const docId = mapped.get(p);
+      return docId ? { vaultId: "collection-1", docId } : null;
+    });
+    fakeRegistry.mappedNotes.mockReturnValue([...mapped].map(([relPath, docId]) => ({ docId, relPath })));
+    for (const id of mapped.values()) {
+      fakeRegistry.pushed.add(id);
+      storeHooks.texts.set(id, "");
+    }
+    await live(sm);
+    const none = createHash("sha256").update("", "utf8").digest("hex");
+    const ids = new Map([["Plan a.md", "d1"], ["Plan b.md", "d2"]]);
+    for (const p of ids.keys()) {
+      fakeDisk.files.set(p, "");
+      fakeDisk.shas.set(p, none);
+    }
+    const meta = vi.mocked(ipc.getNoteMeta);
+    const original = meta.getMockImplementation()!;
+    meta.mockImplementation(async (path: string) =>
+      ids.has(path)
+        ? ({ id: ids.get(path), path, sha256: none } as Awaited<ReturnType<typeof ipc.getNoteMeta>>)
+        : original(path),
+    );
+    vi.mocked(ipc.listNoteTitles).mockResolvedValueOnce(
+      [...ids].map(([path, id]) => ({ id, path, title: path })) as never,
+    );
+    try {
+      sm.handleLocalFilesChanged([
+        { path: "Plan b.md", kind: "modified" },
+        { path: "Untitled a.md", kind: "removed" },
+        { path: "Untitled b.md", kind: "removed" },
+      ]);
+      await drainUntil(() => fakeRegistry.renamePath.mock.calls.length > 1);
+    } finally {
+      meta.mockImplementation(original);
+    }
+    expect(new Map(fakeRegistry.renamePath.mock.calls as never)).toEqual(
+      new Map([["Untitled a.md", "Plan a.md"], ["Untitled b.md", "Plan b.md"]]),
+    );
+    expect(fakeRegistry.deletePath).not.toHaveBeenCalled();
+    expect(fakeRegistry.deletePaths).not.toHaveBeenCalled();
+  });
+
   it("deletes when the file that appeared is a DIFFERENT note", async () => {
     const sm = new SyncManager();
     mapOne("Old.md");

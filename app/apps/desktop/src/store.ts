@@ -4465,10 +4465,11 @@ export const useStore = create<AppStore>((set, get) => ({
     const session = await authManager.currentSession();
     if (stale()) return;
     set({ session });
-    await get().refreshVault();
-    if (stale()) return;
     rememberLastVault(org.id);
+    // The vault list and its people are screen data: sync doesn't wait for them.
+    const listed = get().refreshVault();
     await get().enableSyncForVault();
+    await listed;
     if (stale()) return;
     await get().refreshOrgBilling();
   },

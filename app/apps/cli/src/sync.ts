@@ -269,7 +269,7 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
 
   const { authManager, api } = await import("../../desktop/src/lib/auth/authManager");
   const ipc = await import("../../desktop/src/lib/ipc");
-  const { syncManager } = await import("../../desktop/src/lib/sync/docSession");
+  const { syncManager, DETAILS_DUE } = await import("../../desktop/src/lib/sync/docSession");
   const { routesToAttachmentSync } = await import("../../desktop/src/lib/sync/attachments");
   const { onClientOutdated } = await import("../../desktop/src/lib/api");
   const { lockScopesByPath, lockBlocksCaller } = await import("../../desktop/src/lib/locks");
@@ -630,7 +630,8 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
   for (;;) {
     await new Promise((res) => setTimeout(res, 1_000));
     if (stopping) return;
-    const pending = syncManager.pendingWork();
+    // Names and dates that will be read again later are not work for one run.
+    const pending = syncManager.pendingWork().filter((w) => w !== DETAILS_DUE);
     everSynced ||= status.vaultChannel === "synced";
     quiet = pending.length === 0 && everSynced ? quiet + 1 : 0;
     if (quiet >= 3) break;

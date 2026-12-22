@@ -629,11 +629,11 @@ describe("planInbound — circuit breakers", () => {
     expect(p.trash).toHaveLength(3);
   });
 
-  it("abandons the whole rename category past its own limit", () => {
+  it("follows any number of renames: the server names each note by id", () => {
     const { baseline, local, server } = manyDocs(100, false);
     const p = plan({ baseline, local, server });
-    expect(p.renames).toEqual([]);
-    expect(p.rejected).toHaveLength(100);
+    expect(p.renames).toHaveLength(100);
+    expect(p.rejected).toEqual([]);
   });
 
   /**
