@@ -2,6 +2,7 @@ import { withNoteQuota, noteLimitMessage } from "../billing/note-quota.js";
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { pool as defaultPool } from "../db/pool.js";
+import { pgText } from "../db/text.js";
 import { canCreateIn, canEditDoc, canRenameItem, RENAME_NOT_CREATOR_MESSAGE } from "../permissions/http-gates.js";
 import { createResolverCache, type ResolverCache } from "../permissions/resolver.js";
 import {
@@ -760,7 +761,7 @@ async function registerNotesWithinQuota(ctx: RegisterCtx, inputs: NoteInput[], r
       index,
       id,
       folderId: resolvedFolder,
-      title: input.title ?? null,
+      title: typeof input.title === "string" ? pgText(input.title) : null,
       storedRelPath,
       color: normalizeColor(input.color) ?? null,
     });
@@ -770,7 +771,7 @@ async function registerNotesWithinQuota(ctx: RegisterCtx, inputs: NoteInput[], r
     ctx.cache.notes.set(pathKey(storedRelPath), {
       id,
       folderId: resolvedFolder,
-      title: input.title ?? null,
+      title: typeof input.title === "string" ? pgText(input.title) : null,
       relPath: storedRelPath,
     });
   }
@@ -946,7 +947,9 @@ async function applyNoteInserts(
       continue;
     }
     const row = existing.get(p.id);
-    if (row && row.vault_id !== ctx.vaultId) {
+    // A note the caller cannot read answers exactly like one of another vault:
+    // the adopt below names where the note lives, which is not theirs to know.
+    if (row && (row.vault_id !== ctx.vaultId || (!row.deleted && !(await ctx.canAdoptDoc(p.id))))) {
       results[p.index] = {
         status: "conflict",
         code: "doc_id_conflict",

@@ -59,6 +59,17 @@ describe("notes batch registration", () => {
     await pool.end();
   });
 
+  it("a title with a character the database cannot hold costs neither the note nor its batch", async () => {
+    const res = await noteBatch(owner, vault, [
+      { docId: randomUUID(), relPath: "a.md", title: "A\u0000b" },
+      { docId: randomUUID(), relPath: "b.md", title: "B" },
+    ]);
+    expect(res.status).toBe(200);
+    expect(res.body.results.map((r) => r.status)).toEqual(["created", "created"]);
+    const { rows } = await pool.query("SELECT title FROM notes WHERE vault_id = $1 ORDER BY rel_path", [vault]);
+    expect(rows.map((r) => r.title)).toEqual(["Ab", "B"]);
+  });
+
   it("creates every item, echoes the canonical path, and broadcasts ONCE", async () => {
     await seedFolder(vault, null, "Docs", "Docs");
     const { status, body } = await noteBatch(owner, vault, [

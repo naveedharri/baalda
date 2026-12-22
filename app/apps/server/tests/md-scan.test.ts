@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { escapedInlineLinks, rawLinks, wikiTargets, wikilinkTitles } from "../src/text/md-scan.js";
+import { escapedInlineLinks, rawLinks, refDefs, wikiTargets, wikilinkTitles } from "../src/text/md-scan.js";
 
 // Each scanner must give EXACTLY what the regex it replaced gave (the regexes
 // below are the plain definitions, copied from the code before the change),
@@ -21,6 +21,7 @@ const OLD = {
     "g",
   ),
   wiki: /\[\[([^\]\n|#^]+)(?:[|#^][^\]\n]*)?\]\]/g,
+  refDef: /^[ ]{0,3}\[[^\]\n]+\]:[ \t]*(?:<([^<>\n]+)>|(\S+))/gm,
   wikilink: /\[\[([^\]|#\r\n]+)(?=\]\]|\||#)/g,
 };
 
@@ -37,7 +38,7 @@ function rng(seed: number): () => number {
 
 const TOKENS = [
   "!", "[", "]", "(", ")", "[[", "]]", "](", "![", " ", "  ", "\t", "\n", "\r", "\u00a0",
-  "a", "b", "x.png", "attachments/", "&#60;", "&#62;", "&#6", "<", ">", "|", "#", "^",
+  "a", "b", "x.png", "attachments/", "&#60;", "&#62;", "&#6", "<", ">", "]:", "\n[", "\r[", "\u2028", "|", "#", "^",
   "%20", "\"", "/", "..", "\u0000", "😀",
 ];
 
@@ -74,6 +75,19 @@ describe.each(SEEDS)("scanners equal the regexes they replaced (seed %i)", (seed
         if (JSON.stringify(got) !== JSON.stringify(want)) expect({ s, image, got }).toEqual({ s, image, got: want });
       }
     }
+  });
+
+  it("reference definitions (attachment references)", () => {
+    const r = rng(seed + 3);
+    let found = 0;
+    for (let n = 0; n < PER_SEED; n++) {
+      const s = sample(r);
+      const want = [...s.matchAll(OLD.refDef)].map((m) => m[1] ?? m[2]);
+      found += want.length;
+      const got = refDefs(s).map((l) => l.angle ?? l.bare);
+      if (JSON.stringify(got) !== JSON.stringify(want)) expect({ s, got }).toEqual({ s, got: want });
+    }
+    expect(found).toBeGreaterThan(1_000);
   });
 
   it("wiki targets and wikilink titles", () => {
@@ -127,6 +141,10 @@ describe("the scanners stay fast on the inputs that froze the regexes", () => {
     "&#62; ".repeat(60_000) + "[a](&#60;",
     "[a](&#60;&#62;x".repeat(30_000),
     ("[a](" + " ".repeat(50)).repeat(5_000),
+    "[\r".repeat(150_000),
+    "\r[".repeat(150_000),
+    "[a]:<b\r".repeat(50_000),
+    "[a]: \r".repeat(60_000),
   ];
   it.each(shapes.map((s, i) => [i, s] as const))("shape %i", (_i, s) => {
     const t = Date.now();
@@ -136,6 +154,7 @@ describe("the scanners stay fast on the inputs that froze the regexes", () => {
     rawLinks(s, false);
     wikiTargets(s);
     wikilinkTitles(s);
+    refDefs(s);
     expect(Date.now() - t).toBeLessThan(500);
   });
 });

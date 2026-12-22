@@ -228,6 +228,30 @@ export function rawLinks(s: string, image: boolean): RawLink[] {
   return out;
 }
 
+/**
+ * Matches of /^[ ]{0,3}\[[^\]\n]+\]:[ \t]*(?:<([^<>\n]+)>|(\S+))/gm (a
+ * reference definition). A line start is also what follows a lone `\r`, which
+ * a label may hold, so many starts can share one label end: judged once.
+ */
+export function refDefs(s: string): Array<Pick<RawLink, "angle" | "bare">> {
+  const out: Array<Pick<RawLink, "angle" | "bare">> = [];
+  const open = /^[ ]{0,3}\[/gm;
+  const dest = /[ \t]*(?:<([^<>\n]+)>|(\S+))/y;
+  const labelEnd = labelEnds(s);
+  while (open.exec(s)) {
+    const t0 = open.lastIndex;
+    const j = labelEnd(t0);
+    open.lastIndex = j;
+    if (j === t0 || s[j] !== "]" || s[j + 1] !== ":") continue;
+    dest.lastIndex = j + 2;
+    const m = dest.exec(s);
+    if (!m) continue;
+    out.push(m[1] !== undefined ? { angle: m[1] } : { bare: m[2] });
+    open.lastIndex = dest.lastIndex;
+  }
+  return out;
+}
+
 /** Targets of /\[\[([^\]\n|#^]+)(?:[|#^][^\]\n]*)?\]\]/g (group 1). */
 export function wikiTargets(s: string): string[] {
   const out: string[] = [];

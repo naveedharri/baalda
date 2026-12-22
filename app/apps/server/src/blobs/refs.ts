@@ -29,7 +29,7 @@
 import type pg from "pg";
 import { pool as defaultPool } from "../db/pool.js";
 import { relAssetPath } from "../render/note-html.js";
-import { rawLinks, wikiTargets } from "../text/md-scan.js";
+import { rawLinks, refDefs, wikiTargets } from "../text/md-scan.js";
 
 type Queryable = Pick<pg.Pool, "query">;
 
@@ -63,8 +63,8 @@ const MAX_REF_BYTES = 2000;
  * one pass (that regex backtracked quadratically on unclosed links).
  */
 
-/** `[label]: src` — the definition a reference-style `![alt][label]` uses. */
-const REFDEF_RE = /^[ ]{0,3}\[[^\]\n]+\]:[ \t]*(?:<([^<>\n]+)>|(\S+))/gm;
+/** `[label]: src`, the definition a reference-style `![alt][label]` uses, is
+ *  scanned by `refDefs` (text/md-scan.ts). */
 
 /** `![[target]]` / `[[target|alias]]` — the wiki form Obsidian vaults (and
  *  notes written by AI tools) use. Missing it left every such note referencing
@@ -113,7 +113,7 @@ export function assetRefsFromMarkdown(markdown: string): string[] {
   // but both funnel into the same set, so an overlap costs nothing.
   for (const l of rawLinks(markdown, true)) take((l.angle ?? l.bare)!);
   for (const l of rawLinks(markdown, false)) take((l.angle ?? l.bare)!);
-  for (const m of markdown.matchAll(REFDEF_RE)) take(m[1] ?? m[2]);
+  for (const l of refDefs(markdown)) take((l.angle ?? l.bare)!);
   for (const m of markdown.matchAll(SRC_RE)) take(m[1] ?? m[2]);
   for (const raw of wikiTargets(markdown)) {
     const target = raw.trim();

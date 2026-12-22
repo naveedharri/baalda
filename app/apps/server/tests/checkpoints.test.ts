@@ -98,7 +98,9 @@ describe("vault checkpoints", () => {
     expect(created.kind).toBe("manual");
     expect(created.noteCount).toBe(2);
 
-    const list = await api(member, `/api/vaults/${vault}/checkpoints`);
+    // Labels and note counts are about the whole vault: not a member's to see.
+    expect((await api(member, `/api/vaults/${vault}/checkpoints`)).status).toBe(403);
+    const list = await api(owner, `/api/vaults/${vault}/checkpoints`);
     expect(list.status).toBe(200);
     const body = (await list.json()) as {
       checkpoints: Array<Record<string, unknown>>;
