@@ -461,6 +461,34 @@ describe("inbound folder creation", () => {
   });
 });
 
+describe("a folder that leaves the disk just before the watcher says so", () => {
+  const server = { notes: [{ id: "d1", rel_path: "a.md" }], folders: [{ id: "f1", path: "Ideas" }] };
+  for (const taken of [true, false]) {
+    it(taken ? "is handed over once, not made again" : "is made again when the session can't take it", async () => {
+      const disk = new FakeDisk();
+      disk.notes.set("a.md", "d1");
+      disk.folders.add("Ideas");
+      const left: string[] = [];
+      const { reg, host, api } = await twoPasses({ disk, first: server, then: server });
+      host.folderLeftDisk = (p) => (left.push(p), taken);
+      // Renamed on disk: the new name must not register as a new folder yet.
+      disk.folders.delete("Ideas");
+      disk.folders.add("Thoughts");
+      vi.mocked(api.createFolder).mockClear();
+      await reg.pull();
+      expect(left).toEqual(["Ideas"]);
+      expect(vi.mocked(ipc.ensureFolder).mock.calls.length).toBe(taken ? 0 : 1);
+      expect(vi.mocked(api.createFolder).mock.calls.length).toBe(taken ? 0 : 1);
+      // Judged and kept: the next pass puts it back.
+      if (taken) {
+        await reg.pull();
+        expect(left).toEqual(["Ideas"]);
+        expect(ipc.ensureFolder).toHaveBeenCalledWith("Ideas", null);
+      }
+    });
+  }
+});
+
 describe("inbound rename", () => {
   it("moves the file and leaves exactly ONE note behind", async () => {
     const disk = new FakeDisk();

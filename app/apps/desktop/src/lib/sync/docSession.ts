@@ -4756,7 +4756,21 @@ export class SyncManager implements InboundHost {
   /** `InboundHost.noteLeftDisk`. */
   noteLeftDisk(relPath: string): boolean {
     const scope = this.scope;
-    return !!scope?.isCurrent() && this.queueDiskDelete(scope, relPath);
+    if (!scope?.isCurrent() || !this.queueDiskDelete(scope, relPath)) return false;
+    this.pullAfterDiskDeletes = true;
+    return true;
+  }
+
+  /** `InboundHost.folderLeftDisk`: what the watcher's own report of it does. */
+  folderLeftDisk(relPath: string): boolean {
+    const scope = this.scope;
+    if (!scope?.isCurrent() || this.liveSince == null) return false;
+    if (this.goneFolders.has(relPath)) return true;
+    if (!this.registry.getFolderId?.(relPath) || this.registry.isOwnRemoval?.(relPath)) return false;
+    this.goneFolders.set(relPath, Date.now());
+    this.armDiskDeleteDrain(scope, DISK_DELETE_GRACE_MS);
+    this.pullAfterDiskDeletes = true;
+    return true;
   }
 
   /** `InboundHost.renamesUndecided`: the drain re-arms the pull this holds back. */
@@ -9700,9 +9714,11 @@ export class SyncManager implements InboundHost {
       // missing — without this the debounced pass downloads it back before the
       // queue has even decided.
       isDeletePending: (relPath) => this.binaryDeletes?.isPending(relPath) ?? false,
+      fileLeftDisk: (relPath) => this.binaryDeletes?.noteChanged(relPath),
       // A file inside a folder the server refused to create, or inside a kept
       // folder a teammate deleted, waits with the folder like the notes in it:
       // each ask would be `path_folder_mismatch`.
+      isFolderKnown: (folder) => registry.isFolderKnown(folder),
       isHeldCreate: (relPath) => registry.isHeldRefusal(relPath) || registry.isInsideDeadFolder(relPath),
       // Minus what the vault's sync rules hide (#401): never downloaded,
       // uploaded or followed from here.

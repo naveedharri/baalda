@@ -556,6 +556,8 @@ export interface InboundHost {
   /** The file of a note this device just registered is gone: judge it like any
    *  other file removed from disk (a rename or a delete). False: not taken. */
   noteLeftDisk?(relPath: string): boolean;
+  /** The same for a registered folder that was here in the previous pass. */
+  folderLeftDisk?(relPath: string): boolean;
   /**
    * PR4 (receiving side without placeholders): asked once per pull that is
    * about to materialize server-only notes, `count` of them. When a bootstrap
@@ -1164,6 +1166,11 @@ export class VaultRegistry {
     return true;
   }
 
+  /** Is `folder` ("" = the top level) mapped to a server folder here? */
+  isFolderKnown(folder: string): boolean {
+    return folder === "" || this.folderByPath.has(folder) || this.folderByPath.has(this.canonicalFolderPath(folder) ?? folder);
+  }
+
   /** Is `path` known to the server as a note or a folder (exact spelling)? */
   private isMappedPath(path: string): boolean {
     return this.folderByPath.has(path) || this.byPath.has(path);
@@ -1685,6 +1692,8 @@ export class VaultRegistry {
     this.ackedSvs.clear();
     this.serverTombstones.clear();
     this.lastListed = null;
+    this.seenOnDisk = null;
+    this.leftFolders.clear();
     // A surviving baseline is exactly the cross-vault confusion this method
     // exists to prevent — it would tell vault B that vault A's notes moved.
     this.baselineDocs.clear();
@@ -3638,6 +3647,12 @@ export class VaultRegistry {
       // empty, for the whole team.
       if (this.isOwnDelete(path)) continue;
       if (this.unmaterializable.skip(path)) continue;
+      // Here a pass ago: it left the disk just now (see `seenOnDisk`).
+      if (this.inLeftFolder(path)) continue;
+      if (this.seenOnDisk?.folders.has(pathKey(path)) && this.host?.folderLeftDisk?.(path) === true) {
+        this.leftFolders.add(pathKey(path));
+        continue;
+      }
       try {
         // Only a directory this call actually created is a disk change — and it
         // is OUR change, so its watcher echo is remembered and consumed rather
@@ -5706,6 +5721,7 @@ export class VaultRegistry {
     // 1. Inbound: apply the server's structural changes to disk. Runs first so the
     //    outbound steps below see a tree that already agrees about paths.
     this.heldRenames = new Map();
+    this.leftFolders.clear();
     if (opts.inbound) {
       const applied = await this.applyInbound(vaultId, {
         folders,
@@ -6037,7 +6053,10 @@ export class VaultRegistry {
         !insideDeadFolder(f.path) &&
         !this.hiddenPaths.has(pathKey(f.path)) &&
         !heldByOwnDelete(f.path) &&
-        !this.isHeldRefusal(f.path),
+        !this.isHeldRefusal(f.path) &&
+        // A folder just left the disk: this may be where it went, and registered
+        // now as a new one it lost its sharing. Judged first; a pass follows.
+        this.leftFolders.size === 0,
     );
 
     // 3. Notes: adopt by relPath, create missing. Any first-run seeding happened
@@ -6174,6 +6193,20 @@ export class VaultRegistry {
         }
         const taken = new Set([...paired.values()].map((p) => pathKey(p)));
         missingNotes = missingNotes.filter((n) => !taken.has(pathKey(n.path)));
+      }
+    }
+
+    // Notes that were here a pass ago and are not now (see `seenOnDisk`), before
+    // anything registers: a new file may be the other half of a rename.
+    const leftNotes = new Set<string>();
+    if (this.seenOnDisk) {
+      const undecided = this.host?.heldDocIds?.() ?? null;
+      for (const rp of resolvedNotePaths) {
+        const key = pathKey(rp);
+        if (localNotePathCi.has(key) || !this.seenOnDisk.notes.has(key) || !priorMappedCi.has(key)) continue;
+        const docId = this.byPath.get(rp)?.docId;
+        if (docId && undecided?.has(docId)) continue; // already heard
+        if (this.inLeftFolder(rp) || this.host?.noteLeftDisk?.(rp) === true) leftNotes.add(key);
       }
     }
 
@@ -6532,9 +6565,14 @@ export class VaultRegistry {
       }
       // Asked once: put back by the drain (too many at once), it comes back here
       // and is written like any other.
+      if (leftNotes.has(pathKey(rp))) {
+        if (born) this.bornHere.delete(born);
+        return false;
+      }
       if (born && this.bornHere.delete(born) && this.host?.noteLeftDisk?.(rp) === true) return false;
       return true;
     });
+    this.seenOnDisk = { notes: localNotePaths, folders: onDiskFoldersCi };
     this.passDrift = {
       missingMapped: toMaterialize.filter((rp) => priorMappedCi.has(pathKey(rp))).length,
       unmappedLocal: missingNotes.length,
@@ -6916,6 +6954,26 @@ export class VaultRegistry {
    * a missing file IS that removal.
    */
   private readonly bornHere = new Set<string>();
+
+  /**
+   * What the previous pass of this session found on disk (path keys). A pass can
+   * read the disk in the moment between a file leaving it and the watcher saying
+   * so (a teammate's change asks for a pass at any time): it took the note for
+   * one missing since before the start and wrote it back, and the delete was
+   * lost for everyone. Something that was here a pass ago was removed just now:
+   * it is handed to the session like the watcher's own report, once.
+   */
+  private seenOnDisk: { notes: ReadonlySet<string>; folders: ReadonlySet<string> } | null = null;
+  /** Folders this pass handed over that way: nothing under them is written back. */
+  private leftFolders = new Set<string>();
+
+  /** Is `rp` one of {@link leftFolders}, or inside one? */
+  private inLeftFolder(rp: string): boolean {
+    if (this.leftFolders.size === 0) return false;
+    const segs = pathKey(rp).split("/");
+    for (let i = segs.length; i > 0; i--) if (this.leftFolders.has(segs.slice(0, i).join("/"))) return true;
+    return false;
+  }
 
   /**
    * Does the server hold this note's content? {@link isPushed}, or a one-step

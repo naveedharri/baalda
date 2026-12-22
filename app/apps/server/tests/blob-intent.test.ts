@@ -98,6 +98,41 @@ describe("blob intent → PUT → complete", () => {
 
   afterEach(() => { delete process.env.POLAR_ACCESS_TOKEN; });
 
+  it("keeps a picture whose name says another type, stored as what it is", async () => {
+    const { owner, vault } = await setup("intent-other-type");
+    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16]), Buffer.from("JFIF\0"), Buffer.alloc(64, 7)]);
+    const res = await intent(owner, vault, {
+      sha256: shaOf(jpeg),
+      size: jpeg.byteLength,
+      mime: "image/png",
+      relPath: "attachments/shot.png",
+      filename: "shot.png",
+    });
+    const plan = (await res.json()) as Intent;
+    expect((await putData(plan.upload!.url, jpeg, plan.upload!.headers)).status).toBe(204);
+    const done = await complete(owner, plan.blobId!);
+    expect(done.status).toBe(200);
+    expect(((await done.json()) as { mime: string }).mime).toBe("image/jpeg");
+    const got = await app.fetch(
+      new Request(`http://local/api/blobs/${plan.blobId}`, { headers: { authorization: `Bearer ${owner.token}` } }),
+    );
+    expect(got.headers.get("content-type")).toBe("image/jpeg");
+    expect(Buffer.from(await got.arrayBuffer()).equals(jpeg)).toBe(true);
+  });
+
+  it("still refuses bytes of a type it doesn't take, whatever the name says", async () => {
+    const { owner, vault } = await setup("intent-exe");
+    const exe = Buffer.concat([Buffer.from("MZ"), Buffer.alloc(200, 1)]);
+    const res = await intent(owner, vault, {
+      sha256: shaOf(exe), size: exe.byteLength, mime: "image/png", relPath: "attachments/x.png", filename: "x.png",
+    });
+    const plan = (await res.json()) as Intent;
+    await putData(plan.upload!.url, exe, plan.upload!.headers);
+    const done = await complete(owner, plan.blobId!);
+    expect(done.status).toBe(400);
+    expect(((await done.json()) as { code: string }).code).toBe("content_type_mismatch");
+  });
+
   it.each([false, true])("uploads an embedded attachment in three steps (billing %s)", async (billing) => {
     if (billing) process.env.POLAR_ACCESS_TOKEN = "test-token";
     const { owner, vault } = await setup("intent-happy");

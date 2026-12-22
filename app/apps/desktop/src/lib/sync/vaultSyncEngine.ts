@@ -304,6 +304,10 @@ export const WS_CLOSE_UNAUTHORIZED = 4401;
 /** W3: a keyed vault refused us for want of its key. Never no-access. */
 export const WS_CLOSE_KEY_REQUIRED = 4409;
 export const KEY_REQUIRED_MESSAGE = "key_required";
+
+/** How long an app the server calls too old waits between asks: every few
+ *  seconds, for as long as it stayed open, changed nothing. */
+const OUTDATED_RETRY_MS = 5 * 60_000;
 export const WS_CLOSE_PROTOCOL = 4400;
 
 /**
@@ -774,6 +778,8 @@ export class VaultSyncEngine {
       // guard the per-note providers do, or a signed-out app with no note open
       // would keep reconnecting in silence.
       if (err instanceof ApiError && err.status === 401) this.onSessionRejected?.();
+      // This build is too old: only an update changes the answer.
+      this.outdated = err instanceof ApiError && err.status === 426;
       this.onDisconnect(); // transient — reconnect
       return;
     }
@@ -1117,6 +1123,9 @@ export class VaultSyncEngine {
     this.scheduleReconnect();
   }
 
+  /** The last ask was answered "this app is too old" (426). */
+  private outdated = false;
+
   private scheduleReconnect(): void {
     if (this.stopped || this.reconnectTimer) return;
     // Exponential backoff with 50–100% jitter (spec 05 §4 anti-stampede).
@@ -1131,7 +1140,8 @@ export class VaultSyncEngine {
       this.attempt === 0
         ? IMMEDIATE_RETRY_MS
         : Math.min(this.maxMs, this.baseMs * 2 ** this.attempt);
-    const delay = backoff * (0.5 + 0.5 * this.random());
+    const delay = Math.max(this.outdated ? OUTDATED_RETRY_MS : 0, backoff) * (0.5 + 0.5 * this.random());
+    this.outdated = false;
     this.attempt++;
     this.reconnectTimer = this.setTimeoutImpl(() => {
       this.reconnectTimer = null;

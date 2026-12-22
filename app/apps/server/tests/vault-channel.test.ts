@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { VaultChannel, type VaultChannelDeps } from "../src/sync/vault-channel.js";
+import { PRESENCE_BURST, VaultChannel, type VaultChannelDeps } from "../src/sync/vault-channel.js";
 import { InMemoryPubSub } from "../src/sync/pubsub.js";
 import {
   decodeWsUpdate,
@@ -271,6 +271,19 @@ describe("VaultChannel relay (spec 05 §3.1)", () => {
     a.presence(null);
     await waitFor(() => b.controls().some((c) => c.t === "presence" && c.docId === null));
     expect(b.controls().some((c) => c.t === "presence" && c.docId === "Z")).toBe(false);
+  });
+
+  it("a flood of presence reaches the team as a few frames, ending on the latest", async () => {
+    const { channel } = channelWith(() => new Set(["A", "B", "C"]));
+    const a = new FakeWs();
+    const b = new FakeWs();
+    for (const ws of [a, b]) channel.handleConnection(ws as never);
+    for (const ws of [a, b]) ws.hello("good");
+    for (const ws of [a, b]) await waitFor(() => ws.controls().some((c) => c.t === "ready"));
+    for (let i = 0; i < 500; i++) a.presence(i % 2 ? "A" : "B");
+    a.presence("C");
+    await waitFor(() => b.controls().some((c) => c.t === "presence" && c.docId === "C"));
+    expect(b.controls().filter((c) => c.t === "presence").length).toBeLessThan(PRESENCE_BURST + 15);
   });
 
   it("re-announces presence so a newcomer learns who's already viewing what", async () => {

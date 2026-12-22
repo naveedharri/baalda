@@ -407,7 +407,7 @@ describe("attachment upload validation", () => {
     }
   });
 
-  it("refuses bytes that contradict the declared type, and never sniffs text", async () => {
+  it("keeps a file named after another type under its real one, and never sniffs text", async () => {
     const { owner, vault } = await vaultWithOwner("magic");
     // A real PNG signature + IHDR header, so `file-type` identifies it.
     const png = new Uint8Array([
@@ -416,12 +416,12 @@ describe("attachment upload validation", () => {
       0x15, 0xc4, 0x89,
     ]);
 
-    const lying = await uploadBlob(owner.token, vault, png, {
+    const lying = await uploadBlob(owner.token, vault, new Uint8Array([...png, 1]), {
       relPath: "attachments/not-really.pdf",
       mime: "application/pdf",
     });
-    expect(lying.status).toBe(400);
-    expect(((await lying.json()) as { code: string }).code).toBe("content_type_mismatch");
+    expect(lying.status).toBe(201);
+    expect(((await lying.json()) as { mime: string }).mime).toBe("image/png");
 
     // The same bytes, honestly declared.
     expect(

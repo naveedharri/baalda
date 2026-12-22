@@ -117,6 +117,11 @@ export const HELD_FILES_RETRY_MS = 15_000;
  *  doubles per failing pass up to {@link TRANSIENT_RETRY_MAX_MS}. */
 export const TRANSIENT_RETRY_MS = 15_000;
 export const TRANSIENT_RETRY_MAX_MS = 5 * 60_000;
+/** A file whose folder is not on the server: first wait, and the longest. */
+const PARENT_WAIT_MS = 30_000;
+const PARENT_WAIT_MAX_MS = 10 * 60_000;
+/** A blob the server lists without having its bytes. */
+const NO_BYTES_RETRY_MS = 60 * 60_000;
 /** How many quick passes (one per {@link UPLOAD_QUIET_MS}) may wait for the
  *  local index to give newly dropped files their ids. */
 export const INDEX_WAIT_MAX_ROUNDS = 40;
@@ -801,6 +806,12 @@ class AbortPass extends Error {
 }
 
 /** The HTTP status a thrown API/transport error carries, when it carries one. */
+/** The server's own answer for a file it has no bytes for, not a missing route. */
+function isBlobNotFound(e: unknown): boolean {
+  const body = e && typeof e === "object" ? (e as { body?: unknown }).body : null;
+  return !!body && typeof body === "object" && (body as { error?: unknown }).error === "Blob not found";
+}
+
 function errStatus(e: unknown): number | null {
   if (!e || typeof e !== "object") return null;
   const s = (e as { status?: unknown }).status;
@@ -1091,6 +1102,9 @@ export interface AttachmentSyncDeps {
    * file that is no longer on disk to read.
    */
   isDeletePending?: (relPath: string) => boolean;
+  /** A file the previous pass found on disk is gone: opens the same window the
+   *  watcher's report of it does (see `seenLocal`). */
+  fileLeftDisk?: (relPath: string) => void;
   /** List the server's blobs for this vault. */
   listServer: () => Promise<ServerBlob[]>;
   /** Ids of tree files the server deleted (`GET /vaults/:id/file-tombstones`).
@@ -1349,6 +1363,8 @@ export interface AttachmentSyncDeps {
    * folder, exactly as the notes in it do.
    */
   isHeldCreate?: (relPath: string) => boolean;
+  /** Does this device know this folder on the server ("" = the top level)? */
+  isFolderKnown?: (folder: string) => boolean;
   /** The extracted text the INDEX holds for a path (`ipc.getFileText`). */
   fileText?: (
     relPath: string,
@@ -1496,6 +1512,13 @@ export class AttachmentSync {
   /** Paths whose last `files` registration answered `path_folder_mismatch`
    *  (see {@link ParentNotRegistered}); read once by the upload that asked. */
   private readonly parentMissing = new Set<string>();
+  /** Paths whose folder is not on the server → when to ask again. Every pass
+   *  asked for each such file, for as long as the folder stayed off the server
+   *  (refused, or hidden from this member). A folder that becomes known here
+   *  ends the wait at once. */
+  private readonly parentWaits = new Map<string, { until: number; delay: number; known: boolean }>();
+  /** Blobs the server lists but has no bytes for (404) → when to ask again. */
+  private readonly noBytesUntil = new Map<string, number>();
   /** Lower-cased paths the server answered `not_readable` for — see
    *  {@link HiddenFile}. Left alone until the path leaves the disk, the listing
    *  starts naming it (access came back), or the user retries it. */
@@ -1588,6 +1611,17 @@ export class AttachmentSync {
   private forgiveSkip(sha256: string): void {
     this.permanentSkips.delete(sha256);
     if (sha256) this.refusals.delete(bytesRefusalKey(sha256));
+  }
+
+  /** Refused a moment ago for want of its folder, and nothing changed since? */
+  private waitsForParent(relPath: string): boolean {
+    const wait = this.parentWaits.get(pathKey(relPath));
+    return !!wait && Date.now() < wait.until && this.parentKnown(relPath) === wait.known;
+  }
+
+  /** Does this device know the file's folder on the server? */
+  private parentKnown(relPath: string): boolean {
+    return this.deps.isFolderKnown?.(relPath.slice(0, Math.max(0, relPath.lastIndexOf("/")))) ?? false;
   }
 
   /** Is the vault this sync belongs to still the open one? */
@@ -2220,11 +2254,17 @@ export class AttachmentSync {
     // reported: a file inside an open delete window is not a file this device is
     // missing, and it must not be counted or badged as one.
     const downloads: ServerBlob[] = [];
+    const seenBefore = this.seenLocal;
+    this.seenLocal = new Set(local.map((a) => pathKey(a.relPath)));
     for (const b of toDownload) {
       if (this.attachmentSyncBlocked && b.relPath && !isUnderAttachments(b.relPath)) continue;
       if (this.undownloadable.get(b.id) === b.sha256) continue;
+      if (Date.now() < (this.noBytesUntil.get(b.id) ?? 0)) continue;
       // A name this OS cannot hold (Windows): skipped, warned once, never retried.
       if (b.relPath && this.unmaterializable.skip(b.relPath)) continue;
+      if (b.relPath && seenBefore?.has(pathKey(b.relPath)) && !this.deps.isDeletePending?.(b.relPath)) {
+        this.deps.fileLeftDisk?.(b.relPath);
+      }
       if (b.relPath && this.deps.isDeletePending?.(b.relPath)) {
         console.info(`[attachments] ${b.relPath} has a delete pending — not downloading it back`);
         this.skippedForPendingDelete = true;
@@ -2286,7 +2326,7 @@ export class AttachmentSync {
     // A server with one-step file upload (`files-with-bytes`) registers each new
     // file WITH its bytes in the intent, so there is nothing to pre-fill.
     if (!(await this.oneStepFilesEnabled())) {
-      await this.preregisterFiles(toUpload.filter((a) => !this.isHeldCreate(a.relPath)));
+      await this.preregisterFiles(toUpload.filter((a) => !this.isHeldCreate(a.relPath) && !this.waitsForParent(a.relPath)));
     }
     if (!this.current()) return { uploaded: 0, downloaded: 0 };
 
@@ -2323,6 +2363,12 @@ export class AttachmentSync {
           this.setFileState(a.relPath, "error");
           return;
         }
+        if (this.waitsForParent(a.relPath)) {
+          this.setFileState(a.relPath, "queued");
+          // Its folder looks fine from here, so nothing else will start a pass.
+          if (this.parentKnown(a.relPath)) this.transientFailed = true;
+          return;
+        }
         // An unregistered path while the delete queue is still trying to settle a
         // window is very likely the arrival half of a rename it is about to pair.
         // The WHOLE file waits, not just its registration: uploading it now would
@@ -2342,6 +2388,7 @@ export class AttachmentSync {
         try {
           if (await bytes.run(a.size ?? 0, () => this.uploadOne(a))) {
             uploaded++;
+            this.parentWaits.delete(pathKey(a.relPath));
             // A teammate renamed it meanwhile: the server keeps its row's path,
             // so one more pass finds the same bytes there and follows it.
             if (a.serverPath) this.rerun = true;
@@ -2361,6 +2408,12 @@ export class AttachmentSync {
           }
           if (e instanceof ParentNotRegistered) {
             this.setFileState(a.relPath, "queued");
+            const key = pathKey(a.relPath);
+            const known = this.parentKnown(a.relPath);
+            const before = this.parentWaits.get(key);
+            const delay = before && before.known === known ? Math.min(before.delay * 2, PARENT_WAIT_MAX_MS) : PARENT_WAIT_MS;
+            if (this.deps.isFolderKnown) this.parentWaits.set(key, { until: Date.now() + delay, delay, known });
+            if (known) this.transientFailed = true;
             console.info(`[attachments] ${a.relPath} waits for its folder to reach the server`);
             return;
           }
@@ -2422,10 +2475,12 @@ export class AttachmentSync {
           if (this.handleAttachmentSyncRequired(e)) return;
           if (e instanceof AbortPass && e.reason === "attachment_sync_requires_pro") return;
           const failed = errStatus(e);
-          if (failed === 413 || failed === 415) {
+          if (failed === 413 || failed === 415 || (failed === 400 && errCode(e) === "content_type_mismatch")) {
             // Too large / wrong type from the byte route itself (the legacy
             // POST, a PUT or `complete`), not the intent: the same answer for
-            // these bytes on every pass, so the same permanent skip.
+            // these bytes on every pass, so the same permanent skip. An older
+            // server refuses a JPEG named `.png` at the last step: read as a
+            // passing failure, every such picture went up again on every pass.
             this.skipPermanently(a.sha256);
             this.setFileState(a.relPath, "error");
             if (failed === 415) this.noteUnsupportedType(a);
@@ -2535,6 +2590,12 @@ export class AttachmentSync {
               `[attachments] ${b.relPath} cannot be downloaded as listed — not retrying until the server's copy changes`,
               e,
             );
+          } else if (errStatus(e) === 404) {
+            // Listed, but the server has no bytes for it. Asked again in an
+            // hour: every five minutes, on every member's computer, changed
+            // nothing, and each ask was a whole pass over every file.
+            this.noBytesUntil.set(b.id, Date.now() + NO_BYTES_RETRY_MS);
+            console.warn(`[attachments] the server has no bytes for ${b.relPath} — asking again in an hour`);
           } else {
             console.error("[attachments] download failed", b.relPath, e);
             this.transientFailed = true;
@@ -3261,7 +3322,9 @@ export class AttachmentSync {
         target = await this.deps.downloadUrl(b.id);
         this.downloadUrlSupported = true;
       } catch (e) {
-        if (errStatus(e) !== 404) throw e;
+        // "Blob not found" is about this one file, whose bytes are gone: taken
+        // for an old server, it moved every later download to the older route.
+        if (errStatus(e) !== 404 || isBlobNotFound(e)) throw e;
         // A server that predates the presigned download: legacy from here on.
         this.downloadUrlSupported = false;
       }
@@ -3797,6 +3860,10 @@ export class AttachmentSync {
    *  delete window (`deps.isDeletePending`); {@link deleteWindowClosed} owes it
    *  another pass. */
   private skippedForPendingDelete = false;
+  /** Paths the previous pass found on disk. One of them missing now left the
+   *  disk just then, before the watcher said so: downloaded back, the delete
+   *  was lost for everyone. */
+  private seenLocal: ReadonlySet<string> | null = null;
 
   /** The delete queue closed a window: run the pass a skipped file is owed.
    *  A path that really was deleted is no longer listed locally and stays

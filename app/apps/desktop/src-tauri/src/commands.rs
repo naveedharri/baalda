@@ -231,9 +231,24 @@ fn read_config(app: &AppHandle, state: &State<AppState>) -> AppConfig {
     cfg
 }
 
+/// Temp file + rename. A write that stopped half-way (the disk full, the
+/// computer off) left a file the next launch could not read, and the app then
+/// started with no known vaults and the default server.
+fn write_settings_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let done = std::fs::File::create(&tmp)
+        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
+}
+
 fn write_config(app: &AppHandle, state: &State<AppState>, cfg: &AppConfig) -> AppResult<()> {
     let p = config_path(app)?;
-    std::fs::write(&p, serde_json::to_string_pretty(cfg)?)
+    write_settings_file(&p, serde_json::to_string_pretty(cfg)?.as_bytes())
         .map_err(io_ctx("write the settings file", &p))?;
     *state.config.lock().unwrap() = Some(cfg.clone());
     Ok(())
@@ -3467,6 +3482,22 @@ mod tests {
 #[cfg(test)]
 mod agent_info_tests {
     use super::*;
+
+    /// A write that cannot finish leaves the old settings, and nothing beside them.
+    #[test]
+    fn settings_are_replaced_whole_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        write_settings_file(&path, b"{\"a\":1}").unwrap();
+        write_settings_file(&path, b"{\"a\":2}").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"a\":2}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        // The rename cannot land on a folder: refused, and no temp file stays.
+        let busy = dir.path().join("busy.json");
+        std::fs::create_dir_all(busy.join("x")).unwrap();
+        assert!(write_settings_file(&busy, b"{}").is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
 
     #[test]
     fn writes_then_removes_the_one_file() {

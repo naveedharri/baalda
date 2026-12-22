@@ -84,6 +84,25 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   vault it is about, and keeps the self-hosted server one click away. The top bar is flat, with a line under it.
 
 ### Fixed
+- **Exporting a vault, folder or note to the place it is already in makes a copy beside it.** It used to empty the
+  original. Importing or exporting a folder into itself no longer goes on without end, and big files import without
+  using much memory.
+- **Turning on sync is faster**, most of all for a small vault.
+- **New notes keep their name and text** when they are renamed, moved, deleted or edited in the first seconds after
+  they are made, also on teammates' computers.
+- **A deleted note stays deleted.** A note, folder or file deleted or renamed on disk at the same moment a teammate's
+  change came in could come back for everyone.
+- **Pictures whose name ends in the wrong type now sync.** A JPEG saved as `.png`, for example, stayed on one computer.
+- **Less needless asking in the background**: the app no longer repeats requests that can't succeed yet.
+- **AI tools** get a plain answer when a vault is full, and no longer have to name the vault when they reach only one.
+- **Many notes renamed at once arrive everywhere.** After a script or an AI renamed most of a vault's notes, other
+  computers could keep the old names.
+- **A vault folder that OneDrive, iCloud or Dropbox also copies**, or that two apps have open, no longer ends up with the same
+  text twice in a note.
+- **Every note opens**, however deeply its text is nested, and notes or sync rules with very odd text no longer slow the app.
+- **A note renamed from "Untitled" is found by its new name** in search and by AI tools.
+- **Your vaults and settings are kept** when the computer goes off or the disk is full while they are being saved.
+- **Picking a suggestion for `[[` no longer adds two brackets too many.**
 - **Two programs writing the same note at the same time keep every edit.** When programs or AI tools on two computers
   changed one note many times a second, some lines could go missing.
 - **The command line on your own server.** It now also works when the server doesn't use vault keys, keeps each folder

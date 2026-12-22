@@ -4330,16 +4330,21 @@ export const useStore = create<AppStore>((set, get) => ({
       // Three independent GETs. Run serially they were three round trips in the
       // launch chain; none of them depends on another's answer.
       const roster = (async () => {
+        const roster = activeOrgId
+          ? api.listMembers(activeOrgId).catch(() => [] as Member[])
+          : Promise.resolve([] as Member[]);
         const [members, pendingInvitations, userInvitations] = await Promise.all([
-          activeOrgId
-            ? api.listMembers(activeOrgId).catch(() => [] as Member[])
-            : Promise.resolve([] as Member[]),
-          activeOrgId
-            ? api
-                .listInvitations(activeOrgId)
-                .then((invs) => invs.filter((i) => i.status === "pending"))
-                .catch(() => [] as Invitation[])
-            : Promise.resolve([] as Invitation[]),
+          roster,
+          // Only owners and admins may list a vault's invitations: a plain
+          // member's app was refused on every launch.
+          roster.then((list) =>
+            activeOrgId && list.find((m) => m.userId === memberId)?.role !== "member"
+              ? api
+                  .listInvitations(activeOrgId)
+                  .then((invs) => invs.filter((i) => i.status === "pending"))
+                  .catch(() => [] as Invitation[])
+              : ([] as Invitation[]),
+          ),
           api
             .listUserInvitations()
             .then((invs) => invs.filter((i) => i.status === "pending"))

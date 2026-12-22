@@ -111,8 +111,10 @@ fn unique_rel(vault: &Path, parent_rel: &str, name: &str, is_dir: bool) -> AppRe
     Err(AppError::new("could not find a free name"))
 }
 
-/// Atomic byte write to a vault-relative path (temp + rename), creating parents.
-fn atomic_write(vault: &Path, rel: &str, bytes: &[u8]) -> AppResult<()> {
+/// Copy a file to a vault-relative path (temp + rename), creating parents.
+/// Streamed: a dropped video can be bigger than the memory there is. The copy
+/// gets this app's own permissions, never a read-only source's.
+fn write_from(vault: &Path, rel: &str, src: &Path) -> AppResult<()> {
     let abs = resolve_in_vault(vault, rel)?;
     let parent = abs
         .parent()
@@ -123,7 +125,14 @@ fn atomic_write(vault: &Path, rel: &str, bytes: &[u8]) -> AppResult<()> {
         .and_then(|s| s.to_str())
         .ok_or_else(|| AppError::new("invalid file name"))?;
     let tmp = parent.join(format!(".{file_name}.tmp"));
-    if let Err(e) = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &abs)) {
+    let copy = || -> std::io::Result<()> {
+        let mut from = std::fs::File::open(src)?;
+        let mut to = std::fs::File::create(&tmp)?;
+        std::io::copy(&mut from, &mut to)?;
+        drop(to);
+        std::fs::rename(&tmp, &abs)
+    };
+    if let Err(e) = copy() {
         let _ = std::fs::remove_file(&tmp);
         return Err(e.into());
     }
@@ -140,8 +149,7 @@ fn copy_file_to(
     s: &mut ImportSummary,
 ) -> AppResult<String> {
     let rel = unique_rel(vault, parent_rel, target_name, false)?;
-    let bytes = std::fs::read(src_abs)?;
-    atomic_write(vault, &rel, &bytes)?;
+    write_from(vault, &rel, src_abs)?;
     s.files += 1;
     Ok(rel)
 }
@@ -171,10 +179,14 @@ fn import_one_file(
 /// Recursively copy the *contents* of `src_dir` into the (already-unique)
 /// vault-relative `dest_rel`, preserving structure. Note extensions are
 /// normalized; everything else (images, etc.) is copied as-is in place.
+///
+/// `dest_root` (canonical) is the folder being filled: when it lies inside the
+/// source it is left out, or the copy would be copied into itself without end.
 fn copy_dir_contents(
     vault: &Path,
     dest_rel: &str,
     src_dir: &Path,
+    dest_root: &Path,
     s: &mut ImportSummary,
 ) -> AppResult<()> {
     for entry in std::fs::read_dir(src_dir)? {
@@ -186,10 +198,12 @@ fn copy_dir_contents(
         }
         let path = entry.path();
         let ft = entry.file_type()?;
-        if ft.is_dir() {
+        if ft.is_dir() && is_same_place(&path, dest_root) {
+            s.skipped += 1;
+        } else if ft.is_dir() {
             let child_rel = join_rel(dest_rel, &name);
             std::fs::create_dir_all(resolve_in_vault(vault, &child_rel)?)?;
-            copy_dir_contents(vault, &child_rel, &path, s)?;
+            copy_dir_contents(vault, &child_rel, &path, dest_root, s)?;
         } else if ft.is_file() {
             let target = normalized_name(&name);
             if copy_file_to(vault, dest_rel, &path, &target, s).is_err() {
@@ -218,8 +232,9 @@ fn import_one_dir(
         return Err(AppError::new("ignored folder"));
     }
     let root_rel = unique_rel(vault, dest_rel, base, true)?;
-    std::fs::create_dir_all(resolve_in_vault(vault, &root_rel)?)?;
-    copy_dir_contents(vault, &root_rel, src_dir, s)?;
+    let root_abs = resolve_in_vault(vault, &root_rel)?;
+    std::fs::create_dir_all(&root_abs)?;
+    copy_dir_contents(vault, &root_rel, src_dir, &root_abs.canonicalize()?, s)?;
     Ok(root_rel)
 }
 
@@ -244,9 +259,49 @@ pub fn import_paths(vault: &Path, dest_rel: &str, sources: &[String]) -> ImportS
     s
 }
 
+/// Do two paths name the same file or folder (symlinks and spelling aside)?
+/// `canonical` is already resolved.
+fn is_same_place(path: &Path, canonical: &Path) -> bool {
+    path.canonicalize().is_ok_and(|p| p == canonical)
+}
+
+/// Copy to a temporary file beside `dest`, then rename over it. Copying
+/// straight onto a file that is the source itself emptied it: it is opened for
+/// writing before it is read.
+fn copy_over(src: &Path, dest: &Path) -> AppResult<()> {
+    if src.canonicalize().is_ok_and(|s| is_same_place(dest, &s)) {
+        return Ok(()); // already there
+    }
+    let name = dest
+        .file_name()
+        .ok_or_else(|| AppError::new("invalid file name"))?
+        .to_string_lossy();
+    let tmp = dest.with_file_name(format!(".{name}.{}.0.tmp", std::process::id()));
+    let done = std::fs::copy(src, &tmp).and_then(|_| std::fs::rename(&tmp, dest));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(done?)
+}
+
+/// `dir/base`, or `dir/base 2`, … when that is the folder being exported: a
+/// vault exported to the folder it lies in is a copy beside it, never itself.
+fn export_target(src: &Path, dir: &Path, base: &str) -> AppResult<std::path::PathBuf> {
+    let src = src.canonicalize()?;
+    let plain = dir.join(base);
+    if !is_same_place(&plain, &src) {
+        return Ok(plain);
+    }
+    (2..10_000)
+        .map(|n| dir.join(format!("{base} {n}")))
+        .find(|p| !p.exists())
+        .ok_or_else(|| AppError::new("could not find a free name"))
+}
+
 /// Recursively copy the contents of `src_dir` to `dest_dir`, skipping ignored
-/// names (`.context`/`.git`/dotfiles). Used by export.
-fn export_dir_contents(src_dir: &Path, dest_dir: &Path) -> AppResult<()> {
+/// names (`.context`/`.git`/dotfiles) and `dest_root` (canonical), the folder
+/// being filled, when it lies inside the source. Used by export.
+fn export_dir_contents(src_dir: &Path, dest_dir: &Path, dest_root: &Path) -> AppResult<()> {
     std::fs::create_dir_all(dest_dir)?;
     for entry in std::fs::read_dir(src_dir)? {
         let entry = entry?;
@@ -258,9 +313,11 @@ fn export_dir_contents(src_dir: &Path, dest_dir: &Path) -> AppResult<()> {
         let ft = entry.file_type()?;
         let target = dest_dir.join(&name);
         if ft.is_dir() {
-            export_dir_contents(&path, &target)?;
+            if !is_same_place(&path, dest_root) {
+                export_dir_contents(&path, &target, dest_root)?;
+            }
         } else if ft.is_file() {
-            std::fs::copy(&path, &target)?;
+            copy_over(&path, &target)?;
         }
     }
     Ok(())
@@ -285,12 +342,14 @@ pub fn export_path(vault: &Path, rel: &str, dest: &str) -> AppResult<()> {
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("export");
-        export_dir_contents(&src, &dest_abs.join(base))?;
+        let target = export_target(&src, dest_abs, base)?;
+        std::fs::create_dir_all(&target)?;
+        export_dir_contents(&src, &target, &target.canonicalize()?)?;
     } else {
         if let Some(p) = dest_abs.parent() {
             std::fs::create_dir_all(p)?;
         }
-        std::fs::copy(&src, dest_abs)?;
+        copy_over(&src, dest_abs)?;
     }
     Ok(())
 }
@@ -465,5 +524,61 @@ mod tests {
         let s = import_paths(vault.path(), "", &["/no/such/path".to_string()]);
         assert_eq!(s.skipped, 1);
         assert_eq!(s.files, 0);
+    }
+
+    /// Save over the note itself in the Save dialog: the copy opened the file
+    /// for writing before reading it.
+    #[test]
+    fn exporting_a_note_onto_itself_keeps_it() {
+        let vault = tempfile::tempdir().unwrap();
+        let note = vault.path().join("Note.md");
+        write(&note, b"all my text");
+        let _ = export_path(vault.path(), "Note.md", &note.to_string_lossy());
+        assert_eq!(std::fs::read(&note).unwrap(), b"all my text");
+    }
+
+    /// A destination inside the folder being copied is not copied into itself.
+    #[test]
+    fn exporting_into_the_folder_itself_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("V");
+        write(&vault.join("a.md"), b"a");
+        write(&vault.join("Exports/old.md"), b"old");
+        export_path(&vault, "", &vault.join("Exports").to_string_lossy()).unwrap();
+        let out = vault.join("Exports/V");
+        assert_eq!(std::fs::read(out.join("a.md")).unwrap(), b"a");
+        assert_eq!(std::fs::read(out.join("Exports/old.md")).unwrap(), b"old");
+        assert!(!out.join("Exports/V").exists());
+    }
+
+    /// The vault exported to the folder it lies in: a copy beside it.
+    #[test]
+    fn exporting_beside_itself_makes_a_copy_and_leaves_the_vault_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("V");
+        write(&vault.join("a.md"), b"a");
+        write(&vault.join("Sub/b.md"), b"b");
+        export_path(&vault, "", &dir.path().to_string_lossy()).unwrap();
+        export_path(&vault, "Sub", &vault.to_string_lossy()).unwrap();
+        for (p, body) in [("V/a.md", "a"), ("V/Sub/b.md", "b"), ("V 2/a.md", "a"), ("V 2/Sub/b.md", "b"), ("V/Sub 2/b.md", "b")] {
+            assert_eq!(std::fs::read_to_string(dir.path().join(p)).unwrap(), body, "{p}");
+        }
+        // Again to the same place: the earlier copy is not written over.
+        export_path(&vault, "", &dir.path().to_string_lossy()).unwrap();
+        assert!(dir.path().join("V 3/a.md").is_file());
+    }
+
+    #[test]
+    fn importing_a_folder_that_holds_the_vault_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("Docs");
+        let vault = src.join("V");
+        write(&src.join("letter.md"), b"dear");
+        write(&vault.join("a.md"), b"a");
+        let s = import_paths(&vault, "", &[src.to_string_lossy().to_string()]);
+        assert_eq!(s.imported, vec!["Docs"]);
+        assert_eq!(std::fs::read(vault.join("Docs/letter.md")).unwrap(), b"dear");
+        assert_eq!(std::fs::read(vault.join("Docs/V/a.md")).unwrap(), b"a");
+        assert!(!vault.join("Docs/V/Docs").exists());
     }
 }

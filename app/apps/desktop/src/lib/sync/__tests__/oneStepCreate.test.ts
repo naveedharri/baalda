@@ -310,6 +310,44 @@ describe("one-step register + seed", () => {
     expect(ipc.writeNoteIfMissing).toHaveBeenCalledTimes(1);
   });
 
+  // A teammate's change can ask for a pass in the moment between a file leaving
+  // the disk and the watcher saying so. The note was taken for one missing since
+  // before the start and written back, and the delete never reached the team.
+  it("a note that was here a pass ago and is gone now was removed, never written back", async () => {
+    localIds(3);
+    const { api } = fakeApi();
+    const listed = [0, 1, 2].map((i) => ({ id: `loc-${i}`, rel_path: `Note${i}.md`, title: null, vault_id: VAULT, folder_id: null }));
+    vi.mocked(api.listNoteRegistry).mockImplementation(async () => ({ notes: listed, tombstones: [] }) as never);
+    vi.mocked(api.listNoteRegistryPaged).mockImplementation(async () => ({ notes: listed, tombstones: [] }) as never);
+    vi.mocked(api.listNotes).mockImplementation(async () => listed as never);
+    const h = fakeHost();
+    const left: string[] = [];
+    let taken = true;
+    (h.host as { noteLeftDisk?: (p: string) => boolean }).noteLeftDisk = (p) => (left.push(p), taken);
+    const reg = new VaultRegistry(api);
+    reg.setInboundHost(h.host);
+    const pass = (n: number) => reconcileWithTree(reg, { organizationId: ORG, vaultName: "v" }, tree(n));
+    // Missing when the app starts is not a delete: written back, asked of nobody.
+    vi.mocked(ipc.writeNoteIfMissing).mockClear();
+    await pass(2);
+    expect(left).toEqual([]);
+    expect(ipc.writeNoteIfMissing).toHaveBeenCalledTimes(1);
+    await pass(3);
+    vi.mocked(ipc.writeNoteIfMissing).mockClear();
+    await pass(2);
+    expect(left).toEqual(["Note2.md"]);
+    expect(ipc.writeNoteIfMissing).not.toHaveBeenCalled();
+    // Refused after all (too many at once): the next pass writes it back.
+    await pass(2);
+    expect(left).toEqual(["Note2.md"]);
+    expect(ipc.writeNoteIfMissing).toHaveBeenCalledTimes(1);
+    // Not taken (not live yet): written back as before.
+    await pass(3);
+    taken = false;
+    await pass(2);
+    expect(ipc.writeNoteIfMissing).toHaveBeenCalledTimes(2);
+  });
+
   it("a note whose create failed is never held by the server", async () => {
     localIds(1);
     const { api } = fakeApi(() => ({ status: "error", code: "boom", error: "boom", seeded: false }) as never);
