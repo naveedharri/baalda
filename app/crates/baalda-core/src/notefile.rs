@@ -177,10 +177,9 @@ pub fn write_note_cas(
     // Windows gives a replaced file the new spelling, so a writer still holding
     // the old capitals would rename the note back: write under the entry's own.
     #[cfg(windows)]
-    let abs = match state {
-        PathState::Regular => own_spelling(&abs).unwrap_or(abs),
-        _ => abs,
-    };
+    let real = if state == PathState::Regular { own_spelling(&abs) } else { None };
+    #[cfg(windows)]
+    let abs: &Path = real.as_deref().unwrap_or(&abs);
     let file_name = abs
         .file_name()
         .and_then(|s| s.to_str())
