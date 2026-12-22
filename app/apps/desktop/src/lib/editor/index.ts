@@ -5,6 +5,7 @@
 
 import { autocompletion, closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { html } from "@codemirror/lang-html";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { foldKeymap, indentOnInput, indentUnit } from "@codemirror/language";
 import { searchKeymap } from "@codemirror/search";
@@ -22,6 +23,7 @@ import { isMarkdownNote, stemOf } from "../notePath";
 import { blockDecorations } from "./blocks";
 import { codeFenceFlair } from "./codeFence";
 import { codeLanguages } from "./codeLanguages";
+import { safeLanguage } from "./safeParser";
 import { folding } from "./folding";
 import { formattingKeymap } from "./formatting";
 import { frontmatterDecorations } from "./frontmatter";
@@ -111,6 +113,9 @@ function isPlainTextNote(opts: CreateEditorOptions): boolean {
   return opts.header != null && !isMarkdownNote(opts.header.path);
 }
 
+/** The HTML inside a note, as lang-markdown reads it by default, made safe. */
+const noteHtml = safeLanguage(html({ matchClosingTags: false }));
+
 function noteLanguage(opts: CreateEditorOptions): Extension {
   if (isPlainTextNote(opts)) return [];
   // GFM adds tables, task lists, strikethrough, and autolinks; `ofmMarkdown`
@@ -123,6 +128,7 @@ function noteLanguage(opts: CreateEditorOptions): Extension {
     base: markdownLanguage,
     extensions: [GFM, ...ofmMarkdown],
     codeLanguages,
+    htmlTagLanguage: noteHtml,
   });
 }
 
@@ -260,7 +266,7 @@ export function readOnlyEditorExtensions(opts: { path?: string; lineNumbers?: bo
     EditorView.lineWrapping,
     plain
       ? []
-      : markdown({ base: markdownLanguage, extensions: [GFM, ...ofmMarkdown], codeLanguages }),
+      : markdown({ base: markdownLanguage, extensions: [GFM, ...ofmMarkdown], codeLanguages, htmlTagLanguage: noteHtml }),
     markdownHighlight,
     editorTheme,
     lineNumberExtension(opts.lineNumbers ?? false),

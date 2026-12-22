@@ -40,8 +40,10 @@ import { isWikilinkResolved, linkKey } from "./wikilinkResolve";
  * consumers (this module and livePreview.ts's "don't touch wiki-link marks"
  * scan) sharing one instance silently skip every other match. Exported so
  * livePreview.ts can ask the same question without duplicating the literal.
+ * Bounded: without an end, a long line of `[` was read to its end once per
+ * bracket.
  */
-export const wikilinkRe = (): RegExp => /\[\[([^\]\n]+)\]\]/g;
+export const wikilinkRe = (): RegExp => /\[\[([^\]\n]{1,1000})\]\]/g;
 
 export interface WikilinkOptions {
   /** Current note titles for autocomplete (read fresh on each request). */
@@ -80,8 +82,13 @@ export function wikilinkCompletions(opts: WikilinkOptions) {
         };
       });
 
+    // Typing `[[` closes the brackets by itself: the picked name goes over that
+    // `]]` instead of before it, or the note gets `[[Name]]]]`.
+    const closed = /^\]{0,2}/.exec(context.state.sliceDoc(context.pos, context.pos + 2))![0].length;
+
     return {
       from: before.from + 2,
+      to: context.pos + closed,
       options,
       filter: false,
     };

@@ -15,6 +15,7 @@
 
 import { GFM, parser as markdownParser } from "@lezer/markdown";
 import { linkAction } from "../linkTarget";
+import { wikilinkRe } from "../wikilinks";
 
 const CELL_PARSER = markdownParser.configure(GFM);
 
@@ -39,7 +40,7 @@ export function unescapeCell(raw: string): string {
   return raw.replace(/\\\|/g, "|");
 }
 
-const WIKILINK_RE = /\[\[([^\]\n]+)\]\]/g;
+const WIKILINK_RE = wikilinkRe();
 
 /**
  * Blank out `[[wikilinks]]` for the PARSER only, preserving every offset.

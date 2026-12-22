@@ -85,7 +85,7 @@ function pipePositions(text: string): number[] {
 export function parseRow(text: string, lineFrom: number): TableRow {
   const pipes = pipePositions(text);
   const firstInk = text.search(/\S/);
-  const lastInk = text.search(/\s*$/);
+  const lastInk = text.trimEnd().length;
   const leadingPipe = firstInk >= 0 && pipes.includes(firstInk);
   const trailingPipe = lastInk > 0 && pipes.includes(lastInk - 1);
 
