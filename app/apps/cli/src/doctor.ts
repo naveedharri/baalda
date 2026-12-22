@@ -9,6 +9,7 @@ import { whoIs } from "./account";
 import { call, VERSION } from "./http";
 import { addonPath, nativeTarget } from "./addon";
 import { say, sayJson, type Flags } from "./out";
+import { keysOn } from "./serverKeys";
 import { caseTwinsMessage, findCaseTwins } from "./caseTwins";
 
 interface Check {
@@ -87,10 +88,11 @@ export async function doctor(flags: Flags, folderArg: string | undefined): Promi
     if (min && isOlder(VERSION, min)) {
       add("Version", false, `${VERSION}; this server wants ${min} or newer: npm install -g @baalda/cli`);
     }
+    const keys = keysOn(features);
     add(
-      "Server holds vault keys",
-      features.includes("server-keys"),
-      features.includes("server-keys") ? "yes" : "no: this server is too old for the command line",
+      "Vault keys",
+      keys !== "tooOld",
+      { server: "kept by the server", none: "not used by this server", tooOld: "this server is too old for the command line" }[keys],
     );
   } catch (e) {
     add("Server", false, (e as Error).message);

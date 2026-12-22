@@ -10,6 +10,7 @@ import { CliError, EXIT, NetworkError, credentialsPath, envSetting, failureValue
 import { call, explain, whyUnreachable } from "../src/http";
 import { isOlder } from "../src/doctor";
 import { pickRun } from "../src/background";
+import { keysOn } from "../src/serverKeys";
 import { caseTwinsAlong, findCaseTwins, pairAmong } from "../src/caseTwins";
 import { BACK_LINE, LOST_AFTER_MS, LOST_LINE, connectionNotices, decideVault, newNotSentLines } from "../src/runLines";
 
@@ -308,6 +309,15 @@ describe("defaultFolder", () => {
     expect(defaultFolder("Con")).toMatch(/Baalda Vaults[\\/]Con vault$/);
     expect(defaultFolder("nul.txt")).toMatch(/Baalda Vaults[\\/]nul.txt vault$/);
     expect(defaultFolder("Console")).toMatch(/Baalda Vaults[\\/]Console$/);
+  });
+});
+
+describe("vault keys on the server", () => {
+  it("a server that uses none is fine; only one that leaves them to the app is not", () => {
+    expect(keysOn(["token-sync", "cli-sign-in"])).toBe("none");
+    expect(keysOn(["server-keys"])).toBe("server");
+    expect(keysOn(["vault-keys", "server-keys"])).toBe("server");
+    expect(keysOn(["vault-keys"])).toBe("tooOld");
   });
 });
 
