@@ -4,7 +4,7 @@ import { CliError, EXIT } from "./config";
 import type { Flags } from "./out";
 
 /** Options that stand alone. */
-const BOOLEAN = new Set(["json", "watch", "with-token", "upload-folder", "no-browser", "verbose", "help", "version"]);
+const BOOLEAN = new Set(["json", "watch", "with-token", "upload-folder", "no-browser", "verbose", "help", "version", "background", "all"]);
 /** Options that take a value. */
 const VALUED = new Set(["vault", "server", "mode", "timeout"]);
 

@@ -48,12 +48,37 @@ export function loadSaved(): Saved {
   }
 }
 
+/**
+ * What is remembered about `folder`. On Windows `c:\Notes` and `C:\notes` are
+ * one folder: matched ignoring capitals there, or a missing folder typed the
+ * other way would look new and be made again.
+ */
+export function knownFolder(s: Saved, folder: string, platform: string = process.platform) {
+  const exact = s.folders?.[folder];
+  if (exact || platform !== "win32") return exact;
+  const want = folder.toLowerCase();
+  return Object.entries(s.folders ?? {}).find(([k]) => k.toLowerCase() === want)?.[1];
+}
+
+/** Rename over a file; Windows refuses for a moment while anything (a virus scanner) has it open. */
+export function replaceFile(from: string, to: string): void {
+  for (let i = 0; ; i++) {
+    try {
+      return renameSync(from, to);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code ?? "";
+      if (process.platform !== "win32" || i >= 10 || !["EPERM", "EACCES", "EBUSY"].includes(code)) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20 * (i + 1));
+    }
+  }
+}
+
 export function save(s: Saved): void {
   const p = credentialsPath();
   mkdirSync(dirname(p), { recursive: true, mode: 0o700 });
   const tmp = `${p}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(s, null, 2) + "\n", { mode: 0o600 });
-  renameSync(tmp, p);
+  replaceFile(tmp, p);
   try {
     chmodSync(p, 0o600);
   } catch {

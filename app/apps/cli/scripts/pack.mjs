@@ -67,6 +67,10 @@ for (const t of targets) {
   cpSync(file, join(dir, "baalda_node.node"));
   if (existsSync(join(repo, "LICENSE"))) cpSync(join(repo, "LICENSE"), join(dir, "LICENSE"));
   writeFileSync(
+    join(dir, "README.md"),
+    `# ${name}-${t}\n\nOne part of the [Baalda command line](https://www.npmjs.com/package/${name}), for ${t}. npm picks it for you; install the main package instead:\n\n\`\`\`bash\nnpm install -g ${name}\n\`\`\`\n`,
+  );
+  writeFileSync(
     join(dir, "package.json"),
     JSON.stringify(
       {
@@ -77,7 +81,7 @@ for (const t of targets) {
         cpu: [cpu],
         ...(os === "linux" && abi === "gnu" ? { libc: ["glibc"] } : {}),
         main: "baalda_node.node",
-        files: ["baalda_node.node", "LICENSE"],
+        files: ["baalda_node.node", "README.md", "LICENSE"],
       },
       null,
       2,
@@ -89,7 +93,8 @@ for (const t of targets) {
 const main = join(out, "main");
 mkdirSync(join(main, "dist"), { recursive: true });
 cpSync(bundle, join(main, "dist/baalda.mjs"));
-cpSync(join(repo, "docs/CLI.md"), join(main, "README.md"));
+// The npm page: a short front page that links to docs/CLI.md for the rest.
+cpSync(join(cli, "README.md"), join(main, "README.md"));
 if (existsSync(join(repo, "LICENSE"))) cpSync(join(repo, "LICENSE"), join(main, "LICENSE"));
 writeFileSync(
   join(main, "package.json"),
@@ -97,7 +102,8 @@ writeFileSync(
     {
       name,
       ...common,
-      description: "Baalda on a computer with no screen: keeps a vault folder in sync from the command line",
+      description: "Keep a Baalda vault in sync with a folder, from the command line. For servers, AI agents and backups.",
+      keywords: ["baalda", "cli", "sync", "markdown", "notes", "second-brain", "knowledge-base", "ai-agents", "headless", "self-hosted"],
       type: "module",
       bin: { baalda: "dist/baalda.mjs" },
       engines: { node: ">=22" },

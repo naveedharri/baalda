@@ -345,13 +345,13 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   can't be made admins. Free includes one agent on top of its 2 people; on Team agents are
   unlimited and take no seat. Self-hosted servers have no limit. Not yet: setting up agents through MCP.
 - **The Baalda command line (beta)** keeps a vault in sync with a folder on a computer with no
-  screen, such as a server or a container (Linux or macOS; needs Node.js 22; not Windows yet). Install it with
+  screen, such as a server or a container (Linux, macOS or Windows; needs Node.js 22; not Alpine yet). Install it with
   `npm install -g @baalda/cli`. Sign in as yourself with `baalda login` (it shows a short code you allow
   in a browser or in the app: Account settings → Profile → Sign in a command line), or give it an
   agent's token, which reaches only that agent's vault and what the agent can see. It syncs both ways
   under the same rules as the app, or keeps a read-only copy (`--mode mirror`): nothing is changed for
   the team and edits made in that folder are put back. Run it once (from a scheduled job) or keep it
-  running (`--watch`). A file deleted while it isn't running comes back on the next run; deleting
+  running (`--watch`, or `--background` to go on after the window is closed and `baalda stop` to end it). A file deleted while it isn't running comes back on the next run; deleting
   many files at once is never sent. It never runs on a folder the app has open, and the app never opens
   a folder it is syncing. On Linux, a folder holding two names that differ only in capitals
   (`Plan.md` and `plan.md`) is refused until one is renamed, since Baalda counts them as one name.

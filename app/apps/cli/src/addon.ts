@@ -16,8 +16,7 @@ import { PACKAGE_NAME } from "./http";
 export const ADDON_FILE = "baalda_node.node";
 
 /** The computers a native part is built for, by npm's os/cpu names. */
-// Windows is not in the beta: its native part has never been run there.
-export const NATIVE_TARGETS = ["darwin-arm64", "darwin-x64", "linux-x64-gnu", "linux-arm64-gnu"] as const;
+export const NATIVE_TARGETS = ["darwin-arm64", "darwin-x64", "linux-x64-gnu", "linux-arm64-gnu", "win32-x64-msvc"] as const;
 
 /** Alpine and other musl systems: the Linux builds need glibc. */
 export function isMusl(): boolean {

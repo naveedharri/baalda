@@ -16,15 +16,19 @@ import {
   setVaultKeyBlockedHandler,
 } from "./platform/vaultKeys";
 import { listVaults, pickVault, requireSignIn, whoIs } from "./account";
-import { CliError, EXIT, NetworkError, loadSaved, save } from "./config";
+import { CliError, EXIT, NetworkError, knownFolder, loadSaved, replaceFile, save } from "./config";
 import { note, say, sayJson, type Flags } from "./out";
 import { checkFolder, defaultFolder, stampedOrgId } from "./folder";
 import { addonPath } from "./addon";
+import { recordRun, startInBackground } from "./background";
 import { caseTwinsAlong, caseTwinsMessage, findCaseTwins } from "./caseTwins";
 import { connectionNotices, decideVault, newNotSentLines } from "./runLines";
 import { call } from "./http";
 
 const FOLDER_IN_USE = "This folder is in use";
+/** What asks a run to stop. Windows has no SIGTERM: closing its window is SIGHUP, Ctrl-Break SIGBREAK. */
+const STOP_SIGNALS: NodeJS.Signals[] =
+  process.platform === "win32" ? ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"] : ["SIGINT", "SIGTERM"];
 const STATUS_FILE = "cli-status.json";
 
 export interface NotSent {
@@ -79,7 +83,7 @@ async function chooseVault(
     return { who, vault: v };
   }
   const rows = await listVaults(server, signIn);
-  const known = folder ? loadSaved().folders?.[folder] : undefined;
+  const known = folder ? knownFolder(loadSaved(), folder) : undefined;
   const syncedHere = known && known.server === server ? known.orgId : null;
   const vault = decideVault({
     rows,
@@ -108,8 +112,7 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
     note("Stopped. Nothing was changed.");
     process.exit(EXIT.ok);
   };
-  process.on("SIGINT", stopEarly);
-  process.on("SIGTERM", stopEarly);
+  for (const sig of STOP_SIGNALS) process.on(sig, stopEarly);
   // A run that keeps going outlives a server that is down for a while (a
   // restart, the network coming up after boot); a run once says so and ends.
   const untilReachable = async <T,>(step: () => Promise<T>): Promise<T> => {
@@ -125,6 +128,10 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
     }
   };
   const folderGiven = folderArg ? resolve(folderArg) : null;
+  // `baalda stop` reaches a run that keeps going from here on, also while it
+  // waits for the server.
+  let onStopRequest: () => void = stopEarly;
+  if (watch && !flags.background && folderGiven) recordRun(folderGiven, () => onStopRequest());
   const { who, vault } = await untilReachable(() => chooseVault(flags, server, signIn, folderGiven));
   const folder = resolve(folderArg ?? defaultFolder(vault.name));
   const saved = loadSaved();
@@ -132,9 +139,11 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
     folder,
     vaultId: vault.id,
     vaultName: vault.name,
-    known: !!saved.folders?.[folder],
+    known: !!knownFolder(saved, folder),
     uploadFolder: !!flags["upload-folder"],
   });
+  if (flags.background) return startInBackground({ flags, folder, vault, server });
+  if (watch && !folderGiven) recordRun(folder, () => onStopRequest());
 
   // ---- what the engine prints ----
   const recent: string[] = [];
@@ -344,7 +353,7 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
     try {
       const p = join(folder, ".context", STATUS_FILE);
       writeFileSync(`${p}.tmp`, JSON.stringify(status, null, 2));
-      renameSync(`${p}.tmp`, p);
+      replaceFile(`${p}.tmp`, p);
     } catch {
       /* the folder may be gone: the run is ending anyway */
     }
@@ -367,6 +376,7 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
     process.exit(code);
   };
   const fatal = (code: number, why: string) => void stop(code, why);
+  onStopRequest = () => void stop(EXIT.ok, "Stopped on request.");
   // Only stop() ends a run. The engine's own timers and sockets don't keep
   // Node going once it gives up (a server that stops taking this sign-in),
   // and a service must never read that as "done": an empty event loop is
@@ -376,9 +386,8 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
   });
 
   let interrupted = 0;
-  process.off("SIGINT", stopEarly);
-  process.off("SIGTERM", stopEarly);
-  for (const sig of ["SIGINT", "SIGTERM"] as const) {
+  for (const sig of STOP_SIGNALS) {
+    process.off(sig, stopEarly);
     process.on(sig, () => {
       interrupted++;
       if (interrupted > 1) process.exit(130);
@@ -571,7 +580,7 @@ export async function sync(flags: Flags, folderArg: string | undefined): Promise
   {
     const s = loadSaved();
     s.folders = s.folders ?? {};
-    if (!s.folders[folder]) {
+    if (!knownFolder(s, folder)) {
       s.folders[folder] = { server, orgId: vault.id, firstSyncedAt: new Date().toISOString() };
       save(s);
     }

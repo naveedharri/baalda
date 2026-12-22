@@ -11,7 +11,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - **The Baalda command line (beta, #435).** `baalda` keeps a vault in sync with a folder on a computer with no
   screen, such as a server: for AI agents, backups and team folders. Sign in as yourself with a short code you
   allow in the app or a browser, or use an agent's token. It syncs both ways by default, or keeps a read-only copy
-  with `--mode mirror`. See `docs/CLI.md`.
+  with `--mode mirror`, once, all the time, or in the background (`--background`, `baalda stop`). It runs on
+  macOS, Windows and Linux. See `docs/CLI.md`.
 - **Watch video on the start screen.** A "Watch video" button beside the start question opens a short how-to video
   inside the app. It can be made small in a corner or closed at any time.
 - **A Plus plan**, between Free and Team, for one or two people who need more room: one price for the account,
@@ -83,6 +84,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   vault it is about, and keeps the self-hosted server one click away. The top bar is flat, with a line under it.
 
 ### Fixed
+- **New vaults show up by themselves.** A vault you make, join or lose on another computer or with the command line now
+  appears in (or leaves) your vault list at once, with no restart.
+- **Signing in a command line looks right.** The code box and buttons in the app and on the web page match the rest.
 - **Deleting the vault you have open works on Windows.** Windows refused to move the folder while Baalda still had
   files open in it.
 - **Notes an AI moves land in one place on Windows.** When a note or folder was moved by someone else (or an AI

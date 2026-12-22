@@ -91,7 +91,32 @@ fn pid_alive(pid: u32) -> bool {
         let r = unsafe { libc::kill(pid as libc::pid_t, 0) };
         r == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+            fn WaitForSingleObject(handle: *mut c_void, ms: u32) -> u32;
+            fn CloseHandle(handle: *mut c_void) -> i32;
+        }
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        const ERROR_INVALID_PARAMETER: i32 = 87;
+        const WAIT_OBJECT_0: u32 = 0;
+        // SAFETY: plain Win32 calls; the handle is checked and closed once.
+        unsafe {
+            let h = OpenProcess(SYNCHRONIZE, 0, pid);
+            if h.is_null() {
+                // No such process; anything else (not permitted) = it exists.
+                return std::io::Error::last_os_error().raw_os_error() != Some(ERROR_INVALID_PARAMETER);
+            }
+            // An ended process someone still holds a handle to opens too: it is signalled.
+            let ended = WaitForSingleObject(h, 0) == WAIT_OBJECT_0;
+            CloseHandle(h);
+            !ended
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
         true
@@ -343,6 +368,23 @@ impl Drop for HeldLock {
 mod tests {
     use super::*;
 
+    /// A process that ends at once / that keeps running, on either system.
+    fn short_process() -> std::process::Command {
+        if cfg!(windows) {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/c", "exit"]);
+            c
+        } else {
+            std::process::Command::new("true")
+        }
+    }
+    fn long_process() -> std::process::Command {
+        let mut c = std::process::Command::new(if cfg!(windows) { "ping" } else { "sleep" });
+        c.args(if cfg!(windows) { &["-n", "30", "127.0.0.1"][..] } else { &["30"][..] });
+        c.stdout(std::process::Stdio::null());
+        c
+    }
+
     fn stamp(root: &Path, app: &str, pid: u32, host: &str, age_ms: u64) {
         let at = now_ms().saturating_sub(age_ms);
         write(
@@ -432,21 +474,17 @@ mod tests {
     #[test]
     fn a_lock_left_here_by_a_process_that_ended_is_taken_at_once() {
         let d = tempfile::tempdir().unwrap();
-        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let mut child = short_process().spawn().unwrap();
         let pid = child.id();
         child.wait().unwrap();
         stamp(d.path(), "cli", pid, &host_name(), 0);
-        if cfg!(unix) {
-            assert!(acquire(d.path(), LockApp::Cli).is_ok());
-        } else {
-            assert!(acquire(d.path(), LockApp::Cli).is_err());
-        }
+        assert!(acquire(d.path(), LockApp::Cli).is_ok());
     }
 
     #[test]
     fn a_lock_held_here_by_a_running_process_counts() {
         let d = tempfile::tempdir().unwrap();
-        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let mut child = long_process().spawn().unwrap();
         stamp(d.path(), "cli", child.id(), &host_name(), 0);
         let r = acquire(d.path(), LockApp::Cli);
         let _ = child.kill();
@@ -465,7 +503,7 @@ mod tests {
     #[test]
     fn a_lock_from_another_namespace_is_never_judged_by_its_process_id() {
         let d = tempfile::tempdir().unwrap();
-        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let mut child = short_process().spawn().unwrap();
         let pid = child.id();
         child.wait().unwrap();
         let at = now_ms();

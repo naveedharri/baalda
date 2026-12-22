@@ -6,9 +6,10 @@ import { parseArgs } from "../src/args";
 import { pickVault, signInPage } from "../src/account";
 import { plain } from "../src/out";
 import { checkFolder, defaultFolder } from "../src/folder";
-import { CliError, EXIT, NetworkError, credentialsPath, envSetting, failureValue, loadSaved, normalizeServer, resolveSignIn, save } from "../src/config";
+import { CliError, EXIT, NetworkError, credentialsPath, envSetting, failureValue, loadSaved, knownFolder, normalizeServer, resolveSignIn, save } from "../src/config";
 import { call, explain, whyUnreachable } from "../src/http";
 import { isOlder } from "../src/doctor";
+import { pickRun } from "../src/background";
 import { caseTwinsAlong, findCaseTwins, pairAmong } from "../src/caseTwins";
 import { BACK_LINE, LOST_AFTER_MS, LOST_LINE, connectionNotices, decideVault, newNotSentLines } from "../src/runLines";
 
@@ -303,6 +304,37 @@ describe("defaultFolder", () => {
     expect(defaultFolder("a/b:c")).toMatch(/Baalda Vaults[\\/]a-b-c$/);
     expect(defaultFolder("..")).toMatch(/Baalda Vaults[\\/]Vault$/);
     expect(defaultFolder(" .x. ")).toMatch(/Baalda Vaults[\\/]x$/);
+    // Names Windows keeps for devices.
+    expect(defaultFolder("Con")).toMatch(/Baalda Vaults[\\/]Con vault$/);
+    expect(defaultFolder("nul.txt")).toMatch(/Baalda Vaults[\\/]nul.txt vault$/);
+    expect(defaultFolder("Console")).toMatch(/Baalda Vaults[\\/]Console$/);
+  });
+});
+
+describe("which run baalda stop means", () => {
+  const run = (folder: string) => ({ pid: 1, folder, background: true, startedAt: "" });
+  const [a, b] = [run("/x/a"), run("/x/b")];
+  it("the one named, the only one, or all; never a guess between two", () => {
+    expect(pickRun([a, b], "/x/b", false)).toEqual([b]);
+    expect(pickRun([a, b], "/x/c", false)).toEqual([]);
+    expect(pickRun([a], null, false)).toEqual([a]);
+    expect(pickRun([], null, false)).toEqual([]);
+    expect(pickRun([a, b], null, true)).toEqual([a, b]);
+    expect(() => pickRun([a, b], null, false)).toThrow(/Say which/);
+  });
+  it("ignores capitals on Windows only", () => {
+    expect(pickRun([run("C:\\Notes")], "c:\\notes", false, "win32")).toHaveLength(1);
+    expect(pickRun([run("/Notes")], "/notes", false, "linux")).toHaveLength(0);
+  });
+});
+
+describe("a folder synced before", () => {
+  const saved = { version: 1 as const, servers: {}, folders: { "C:\\Notes": { server: "s", orgId: "o", firstSyncedAt: "" } } };
+  it("is found on Windows whatever the capitals, and exactly elsewhere", () => {
+    expect(knownFolder(saved, "c:\\notes", "win32")?.orgId).toBe("o");
+    expect(knownFolder(saved, "c:\\notes", "linux")).toBeUndefined();
+    expect(knownFolder(saved, "C:\\Notes", "linux")?.orgId).toBe("o");
+    expect(knownFolder(saved, "c:\\other", "win32")).toBeUndefined();
   });
 });
 
