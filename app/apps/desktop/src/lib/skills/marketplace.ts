@@ -51,6 +51,7 @@ const REF_RE = /^[A-Za-z0-9._/-]{1,255}$/;
  */
 export function parseRepoInput(input: string, refInput?: string | null): RepoRef | null {
   let text = input.trim();
+  if (text.length > 2000) return null; // no repo address is this long
   let ref: string | null = null;
   const url = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([^/\s]+)\/([^/\s#?]+)(?:\/tree\/([^/\s#?]+))?/i.exec(text);
   const ssh = /^git@github\.com:([^/\s]+)\/([^/\s]+)$/i.exec(text);

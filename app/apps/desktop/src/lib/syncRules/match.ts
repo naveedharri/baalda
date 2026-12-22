@@ -154,7 +154,9 @@ export function compileLine(raw: string): Rule | null {
     line = line.slice(1);
   }
   const dirOnly = line.endsWith("/");
-  line = line.replace(/\/+$/, "");
+  end = line.length;
+  while (end > 0 && line[end - 1] === "/") end--; // a regex here is slow on a long run of slashes
+  line = line.slice(0, end);
   if (line === "") return null;
   const anchored = line.includes("/");
   line = line.replace(/^\/+/, "");
