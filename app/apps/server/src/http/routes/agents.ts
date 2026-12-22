@@ -15,6 +15,7 @@ import {
 import { GroupError } from "../../groups/service.js";
 import { AccessManagementError } from "../../permissions/access-management.js";
 import { createMcpToken, listMcpTokens, revokeMcpToken } from "../../mcp/tokens.js";
+import { closeUserConnections } from "./computers.js";
 import { keysForMint } from "../../mcp/token-keys.js";
 import { vaultKeysEnabled } from "../../crypto/config.js";
 import { keyRequiredResponse, VK_HEADER } from "../../crypto/transport.js";
@@ -200,6 +201,10 @@ export function createAgentRoutes(deps: OrgDeps): Hono {
       if (!ID_RE.test(keyId)) return c.json({ error: "Malformed id" }, 400);
       const revoked = await revokeMcpToken(g.agentId, keyId);
       if (!revoked) return c.json({ error: "Key not found" }, 404);
+      // A command line syncing with it (#435) stops now, not when its socket
+      // tokens run out: their live sockets close, and only it fails to
+      // reconnect (the person's apps reconnect at once, as after "Sign it out").
+      closeUserConnections(g.agentId);
       return c.json({ revoked: keyId });
     } catch (e) {
       return fail(c, e);

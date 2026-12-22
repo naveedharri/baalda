@@ -40,7 +40,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use crate::events::{self, Sink};
 
 
 /// Coalescing for the `files-indexed` event: emit after this many files, or this
@@ -104,7 +104,7 @@ impl Drop for ExtractWorker {
 }
 
 /// Start the worker for `vault`.
-pub fn start(vault: PathBuf, index: Arc<Mutex<Index>>, app: AppHandle) -> ExtractWorker {
+pub fn start(vault: PathBuf, index: Arc<Mutex<Index>>, app: Sink) -> ExtractWorker {
     let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = stop.clone();
@@ -195,12 +195,12 @@ fn push(queue: &mut VecDeque<PathBuf>, queued: &mut HashSet<PathBuf>, paths: Vec
     }
 }
 
-fn emit(app: &AppHandle, done: &mut Vec<String>, last_emit: &mut Instant) {
+fn emit(app: &Sink, done: &mut Vec<String>, last_emit: &mut Instant) {
     *last_emit = Instant::now();
     if done.is_empty() {
         return;
     }
-    let _ = app.emit(
+    events::emit(&app,
         "files-indexed",
         FilesIndexed {
             paths: std::mem::take(done),

@@ -389,3 +389,17 @@ jobs:
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
+
+  # The command line ships from the same release at the same version: the
+  # server's minimum version follows the desktop release, so a command line
+  # published before its desktop release would be refused or let in wrongly.
+  cli:
+    needs: [gate, release]
+    if: needs.gate.outputs.release == 'true'
+    # npm trusts this file (release.yml) for the @baalda/cli packages.
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/cli.yml
+    with:
+      publish: true

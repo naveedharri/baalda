@@ -2163,6 +2163,30 @@ export class ApiClient {
   }
 
   /**
+   * `baalda login` (server feature `cli-sign-in`): claim the code the command
+   * line shows for this account. Answers its state (`pending` = waiting for
+   * Allow); null when the code is wrong or ran out.
+   */
+  async claimCliCode(userCode: string): Promise<string | null> {
+    try {
+      const { data } = await this.request<{ status?: string }>("GET", "/api/auth/device", {
+        query: { user_code: userCode },
+      });
+      return typeof data?.status === "string" ? data.status : null;
+    } catch (e) {
+      if (e instanceof ApiError && e.status >= 400 && e.status < 500) return null;
+      throw e;
+    }
+  }
+
+  /** Allow, or refuse, a command line's sign-in claimed with {@link claimCliCode}. */
+  async answerCliCode(userCode: string, allow: boolean): Promise<void> {
+    await this.request("POST", allow ? "/api/auth/device/approve" : "/api/auth/device/deny", {
+      body: { userCode },
+    });
+  }
+
+  /**
    * Server-held keys (`server-keys`): hand the server a vault key this device
    * still holds (kept only when it opens the vault's check). Answers whether
    * the server now holds that vault's key. Sent only as `X-Baalda-VK`.

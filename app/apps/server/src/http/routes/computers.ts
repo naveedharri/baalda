@@ -44,11 +44,21 @@ const signInMail = new MailThrottle(60 * 60_000, 3);
 export function computerLabel(name: string | null, platform: string | null, userAgent?: string | null): string {
   if (name?.trim()) return name.trim();
   const p = platform ?? platformOf(userAgent);
-  if (p === "macos") return "a Mac";
-  if (p === "windows") return "a Windows computer";
-  if (p === "linux") return "a Linux computer";
-  if (p === "mobile") return "a phone or tablet";
-  return "a computer or app";
+  const where =
+    p === "macos"
+      ? "a Mac"
+      : p === "windows"
+        ? "a Windows computer"
+        : p === "linux"
+          ? "a Linux computer"
+          : p === "mobile"
+            ? "a phone or tablet"
+            : "a computer or app";
+  // `baalda login` (#435): fixed words, never text the client chose.
+  if (/^Baalda-CLI\//.test(userAgent ?? "")) {
+    return where === "a computer or app" ? "the Baalda command line" : `the Baalda command line on ${where}`;
+  }
+  return where;
 }
 
 export function platformOf(userAgent: string | null | undefined): string | null {

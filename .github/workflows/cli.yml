@@ -1,0 +1,172 @@
+name: cli
+
+# Builds the Baalda command line (app/apps/cli, docs/CLI.md): the bundle and
+# one native part (app/crates/baalda-node) per computer type, then lays out the
+# npm packages (scripts/pack.mjs). Called by ci.yml (build and test only) and by
+# release.yml after a desktop release (build, then publish).
+#
+# Publishing is off until the repository variable CLI_PUBLISH is 'true'. No
+# npm token is stored: npm trusts release.yml in this repository for every
+# @baalda/cli package (trusted publishing), so only a release can publish.
+# A version npm already has is never published again. Platform packages go
+# first, then the main package, always with an explicit dist-tag.
+#
+# Linux parts are built inside Debian 11 so they load on older systems
+# (Ubuntu 22.04, Debian 11 and newer): a part linked against a newer glibc
+# refuses to load.
+on:
+  workflow_call:
+    inputs:
+      publish:
+        type: boolean
+        default: false
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-arm64
+            runner: macos-latest
+            rust: aarch64-apple-darwin
+          - target: darwin-x64
+            runner: macos-latest
+            rust: x86_64-apple-darwin
+          - target: linux-x64-gnu
+            runner: ubuntu-24.04
+            container: rust:1-slim-bullseye
+          - target: linux-arm64-gnu
+            runner: ubuntu-24.04-arm
+            container: rust:1-slim-bullseye
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        if: ${{ !matrix.container }}
+        with:
+          targets: ${{ matrix.rust }}
+      - name: Build
+        shell: bash
+        working-directory: app/crates/baalda-node
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/natives/${{ matrix.target }}"
+          out="$GITHUB_WORKSPACE/natives/${{ matrix.target }}/baalda_node.node"
+          if [ -n "${{ matrix.rust }}" ]; then
+            cargo build --release --locked --target ${{ matrix.rust }}
+            cp "target/${{ matrix.rust }}/release/libbaalda_node.dylib" "$out"
+          else
+            cargo build --release --locked
+            cp target/release/libbaalda_node.so "$out"
+            # The newest glibc it needs: Debian 11 has 2.31.
+            need=$(objdump -T "$out" 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 || true)
+            echo "needs $need"
+            # A part that needs a newer glibc than Debian 11's refuses to load there.
+            if [ -z "$need" ] || [ "$(printf '%s\n' GLIBC_2.31 "$need" | sort -V | tail -1)" != GLIBC_2.31 ]; then
+              echo "::error::the Linux part needs $need, newer than Debian 11's GLIBC_2.31"; exit 1
+            fi
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-${{ matrix.target }}
+          path: natives/${{ matrix.target }}/baalda_node.node
+          if-no-files-found: error
+
+  package:
+    needs: native
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          package_json_file: app/package.json
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          # A build that is published restores nothing from a cache (npm's advice
+          # for release builds): what ships is built from the lockfile alone.
+          cache: ${{ !(inputs.publish && vars.CLI_PUBLISH == 'true') && 'pnpm' || '' }}
+          cache-dependency-path: app/pnpm-lock.yaml
+      - name: Install
+        working-directory: app
+        run: pnpm install --frozen-lockfile
+      - name: Type check and test
+        working-directory: app/apps/cli
+        run: pnpm run typecheck && pnpm run test
+      - name: Bundle
+        working-directory: app/apps/cli
+        run: node build.mjs
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: native-*
+          path: natives
+      - name: Lay out the packages
+        working-directory: app/apps/cli
+        run: |
+          set -euo pipefail
+          for d in "$GITHUB_WORKSPACE"/natives/native-*; do
+            t=${d##*/native-}; mkdir -p "$GITHUB_WORKSPACE/by-target/$t"; cp "$d/baalda_node.node" "$GITHUB_WORKSPACE/by-target/$t/"
+          done
+          node scripts/pack.mjs --natives "$GITHUB_WORKSPACE/by-target"
+      - name: Smoke test on Linux x64
+        working-directory: app/apps/cli
+        run: |
+          set -euo pipefail
+          BAALDA_NODE_ADDON=npm-out/linux-x64-gnu/baalda_node.node node npm-out/main/dist/baalda.mjs --version
+          node -e "require(process.argv[1])" "$PWD/npm-out/linux-x64-gnu/baalda_node.node"
+      - name: Keep the packages for publishing
+        if: ${{ inputs.publish && vars.CLI_PUBLISH == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cli-npm-out
+          path: app/apps/cli/npm-out
+          if-no-files-found: error
+
+  # Publishing is its own job: only it may ask GitHub for an npm sign-in, and it
+  # runs no install or build. npm trusts the release workflow (release.yml in
+  # this repository) for every @baalda/cli package, so no npm token is stored.
+  # Off until the CLI_PUBLISH repository variable is 'true'.
+  publish:
+    needs: package
+    if: ${{ inputs.publish && vars.CLI_PUBLISH == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: cli-npm-out
+          path: npm-out
+      - name: Publish
+        working-directory: npm-out
+        run: |
+          set -euo pipefail
+          # Trusted publishing needs npm 11.5.1 or later.
+          node -e 'const [a,b,c]=process.argv[1].split(".").map(Number);if(a<11||(a===11&&(b<5||(b===5&&c<1))))throw new Error("npm "+process.argv[1]+" is too old for trusted publishing")' "$(npm --version)"
+          publish() {
+            name=$(node -p "require('./$1/package.json').name"); version=$(node -p "require('./$1/package.json').version")
+            if npm view "$name@$version" version >/dev/null 2>&1; then echo "$name@$version is already on npm"; return; fi
+            # --provenance: refuse to publish at all if the signed record of
+            # which workflow and commit built it can't be made.
+            (cd "$1" && npm publish --provenance --access public --tag latest)
+          }
+          for d in */; do d=${d%/}; [ "$d" = main ] || publish "$d"; done
+          publish main

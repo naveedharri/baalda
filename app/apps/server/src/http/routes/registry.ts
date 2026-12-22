@@ -384,8 +384,10 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
          FROM vaults v
          JOIN member m ON m."organizationId" = v.organization_id
         WHERE m."userId" = $1
+          AND ($2::text IS NULL OR v.organization_id = $2)
         ORDER BY v.created_at ASC`,
-      [session.userId],
+      // A token (#435) sees only its own vault.
+      [session.userId, session.token?.organizationId ?? null],
     );
     return c.json({ vaults: rows });
   });

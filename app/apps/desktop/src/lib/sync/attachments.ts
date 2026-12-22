@@ -1321,6 +1321,8 @@ export interface AttachmentSyncDeps {
    *  of an adoption, so `.context/config.json` never names two ids for one
    *  file (`registry.forgetFileId`). */
   forgetFileId?: (relPath: string) => void;
+  /** A file a teammate deleted was just removed from this disk. */
+  fileDeletedHere?: (relPath: string) => void;
   /** Move a known tree binary on disk to where a teammate moved it, keeping
    *  its id (`registry.followFileMove`). True when it moved. */
   followFileMove?: (from: string, to: string) => Promise<boolean>;  /** `DELETE /api/files/:id` — used for exactly one thing here: dropping a row
@@ -1638,6 +1640,13 @@ export class AttachmentSync {
   /** See {@link localOnlyFiles}: each path with why it is local. */
   localOnlyPaths(): Array<[path: string, why: "unsynced" | "kept"]> {
     return [...this.localOnlyFiles];
+  }
+
+  /** Files this pass will not send again: the server refused their bytes. */
+  refusedPaths(): string[] {
+    const out: string[] = [];
+    for (const [path, state] of this.fileStates) if (state === "error") out.push(path);
+    return out;
   }
 
   /** Changes whenever {@link localOnlyPaths} may answer differently. */
@@ -2610,6 +2619,7 @@ export class AttachmentSync {
         this.fileIds.delete(local.relPath);
         this.deps.forgetFileId?.(local.relPath);
         console.info(`[attachments] ${local.relPath} (file ${docId}) was deleted by a teammate — removed here`);
+        this.deps.fileDeletedHere?.(local.relPath);
         removed++;
       } catch (e) {
         console.warn(`[attachments] couldn't remove deleted file ${local.relPath}; leaving it`, e);
@@ -3854,5 +3864,20 @@ export class AttachmentSync {
   /** True while a debounced pass is still armed (teardown assertions/tests). */
   hasPendingReconcile(): boolean {
     return this.timer != null;
+  }
+
+  /** A pass runs, is armed, or a failed transfer will be tried again
+   *  (`SyncManager.pendingWork`). */
+  isBusy(): boolean {
+    return (
+      this.running ||
+      this.rerun ||
+      this.timer != null ||
+      this.transientTimer != null ||
+      // A file still being written waits out the quiet period, then is sent.
+      this.settleTimer != null ||
+      this.heldTimer != null ||
+      this.textTimer != null
+    );
   }
 }

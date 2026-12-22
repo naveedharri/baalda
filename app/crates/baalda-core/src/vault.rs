@@ -171,10 +171,25 @@ pub const OPT_IN_BUILD: u8 = 8;
 
 pub fn set_opt_in_groups(groups: u8) {
     OPT_IN_GROUPS.store(groups, std::sync::atomic::Ordering::SeqCst);
+    #[cfg(test)]
+    TEST_OPT_IN.with(|c| c.set(Some(groups)));
 }
 
 pub fn opt_in_groups() -> u8 {
+    #[cfg(test)]
+    if let Some(groups) = TEST_OPT_IN.with(|c| c.get()) {
+        return groups;
+    }
     OPT_IN_GROUPS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+// Tests run side by side in one process, each opening its own vault: the value
+// a test's own thread installed wins there, or another test opening a vault in
+// between switched code files off under it. Threads that installed nothing
+// read the process-wide value, as the app does.
+#[cfg(test)]
+thread_local! {
+    static TEST_OPT_IN: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
 }
 
 /// The CRDT note family: the only extensions that become server `notes` and ride

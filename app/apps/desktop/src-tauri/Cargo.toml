@@ -1,6 +1,6 @@
 [package]
 name = "desktop"
-version = "0.1.126"
+version = "0.1.127"
 description = "Baalda — local-first markdown app"
 authors = ["Baalda"]
 license = "Apache-2.0"
@@ -16,6 +16,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+# The vault disk layer, shared with the headless client.
+baalda-core = { path = "../../../crates/baalda-core", features = ["tauri"] }
 tauri = { version = "2", features = ["protocol-asset", "unstable"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"

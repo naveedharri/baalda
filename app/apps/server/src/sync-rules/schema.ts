@@ -5,7 +5,7 @@
  *
  * One setting per vault, written by owners/admins and applied by every
  * desktop. `patterns` is a gitignore subset the DESKTOP compiles and matches
- * (`src-tauri/src/sync_rules.rs` + `src/lib/syncRules/match.ts`); the server
+ * (`crates/baalda-core/src/sync_rules.rs` + `src/lib/syncRules/match.ts`); the server
  * only stores it, so this checks shape and size, never semantics. The caps
  * mirror the desktop's `MAX_PATTERN_BYTES` / `MAX_PATTERN_LINES`, so a list
  * the server accepts is one every desktop will apply whole.

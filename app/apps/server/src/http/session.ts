@@ -1,11 +1,18 @@
 import type { Context } from "hono";
 import { auth } from "../auth/auth.js";
 import { pool } from "../db/pool.js";
+import { tokenSessionOf } from "./token-sync.js";
 
 export interface SessionInfo {
   userId: string;
   email: string;
   activeOrganizationId: string | null;
+  /**
+   * Set when the request came with a token instead of a sign-in (`token-sync.ts`):
+   * it speaks for one person or agent in ONE vault, and only the sync routes
+   * accept it.
+   */
+  token?: { id: string; organizationId: string; agent: boolean; role: string; name: string | null };
 }
 
 /**
@@ -14,6 +21,8 @@ export interface SessionInfo {
  * cookie before this runs). Returns null when there is no valid session.
  */
 export async function getSession(c: Context): Promise<SessionInfo | null> {
+  const viaToken = tokenSessionOf(c);
+  if (viaToken) return viaToken;
   const result = await auth.api.getSession({ headers: c.req.raw.headers });
   if (!result?.user) return null;
   return {

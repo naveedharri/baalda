@@ -275,6 +275,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "baalda-core"
+version = "0.1.126"
+dependencies = [
+ "libc",
+ "log",
+ "notify",
+ "once_cell",
+ "quick-xml 0.37.5",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.10.9",
+ "tauri",
+ "tokio",
+ "tokio-util",
+ "unicode-normalization",
+ "uuid",
+ "walkdir",
+ "webpki-root-certs",
+ "zip",
+]
+
+[[package]]
 name = "base64"
 version = "0.21.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -927,9 +954,10 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "0.1.126"
+version = "0.1.127"
 dependencies = [
  "arboard",
+ "baalda-core",
  "base64 0.22.1",
  "keyring",
  "libc",

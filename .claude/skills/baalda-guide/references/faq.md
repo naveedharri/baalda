@@ -181,6 +181,13 @@ Yes to all. Full-text search runs locally and instantly. When a vault is synced 
 server-side word search (used by AI tools through MCP). Backlinks survive renames and moves because notes are tracked by a
 stable id, not by filename.
 
+## Can Baalda run on a server, without the app?
+Yes, with the Baalda command line (beta): `npm install -g @baalda/cli`, then `baalda login` (or an
+agent's token) and `baalda sync --watch`. It keeps a folder in sync both ways, or keeps a read-only copy
+with `--mode mirror`. Good for AI agents on a server, nightly backups (the folder can be a Git repository)
+and team folders. Don't use the app and the command line on the same folder at once; each refuses a folder
+the other is using. Guide: `docs/CLI.md`.
+
 ## Is there a mobile app or web app?
 Not yet. Desktop only; iOS is on the roadmap. Public note links open in any browser, read-only.
 

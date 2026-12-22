@@ -44,6 +44,8 @@ from_err!(std::io::Error);
 from_err!(rusqlite::Error);
 from_err!(serde_json::Error);
 from_err!(notify::Error);
+// Only the desktop app builds with Tauri; the headless client never does.
+#[cfg(feature = "tauri")]
 from_err!(tauri::Error);
 
 /// Turn an `std::io::Error` into an [`AppError`] that names the operation AND

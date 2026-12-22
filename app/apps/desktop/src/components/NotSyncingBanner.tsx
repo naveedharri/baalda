@@ -12,7 +12,7 @@ import type { SyncStatus } from "../lib/sync/syncManager";
  * offline or reconnecting is NOT here; it resolves itself, and the corner pill
  * already says so.
  */
-export type NotSyncingReason = "signed-out" | "server-unreachable" | "no-access" | "vault-no-access";
+export type NotSyncingReason = "signed-out" | "server-unreachable" | "no-access" | "vault-no-access" | "other-app";
 
 /**
  * Should the "not syncing" banner be up, and for which reason?
@@ -60,9 +60,12 @@ export function notSyncingReason(args: {
   /** Signed out only because the launch could not reach the server; the saved
    *  login is kept and retried, so asking to sign in would be wrong. */
   authOffline?: boolean;
+  /** The command line took this vault's folder while it was open here. */
+  takenByOtherApp?: boolean;
 }): NotSyncingReason | null {
   const { authStatus, hasSession, syncStatus, folderIsSynced, noteOpen } = args;
   if (folderIsSynced !== true) return null;
+  if (args.takenByOtherApp) return "other-app";
   if (authStatus === "unknown") return null;
   if (authStatus !== "signed-in" || !hasSession) return args.authOffline ? "server-unreachable" : "signed-out";
   if (args.vaultSyncStatus === "no-access") return "vault-no-access";
@@ -88,8 +91,11 @@ export function NotSyncingBannerView({
   reason,
   onSignIn,
   onRetry,
+  otherAppHost,
 }: {
   reason: NotSyncingReason | null;
+  /** Where the command line that took the folder runs, when known. */
+  otherAppHost?: string | null;
   /** Opens the app's sign-in card. Only rendered for the signed-out reason. */
   onSignIn: () => void;
   /** Checks the saved login again now. Only for the server-unreachable reason. */
@@ -97,7 +103,13 @@ export function NotSyncingBannerView({
 }) {
   return (
     <Banner show={reason != null} className="not-syncing-banner" role="alert">
-      {reason === "no-access" || reason === "vault-no-access" ? (
+      {reason === "other-app" ? (
+        <span>
+          <strong>The Baalda command line{otherAppHost ? ` on ${otherAppHost}` : ""} is using this vault folder</strong>,
+          so this window stopped sending changes to your team. Nothing was deleted. Close Baalda and open it again
+          after the command line has stopped.
+        </span>
+      ) : reason === "no-access" || reason === "vault-no-access" ? (
         <span>
           <strong>
             {reason === "vault-no-access"

@@ -518,14 +518,29 @@ fn truncate_at_char_boundary(s: &mut String, max: usize) {
 ///
 /// The build error is mapped rather than unwrapped so a future misconfiguration
 /// surfaces as a command error instead of killing the invoke.
+///
+/// A computer with no certificate store (a small container image without the
+/// ca-certificates package, where the command line runs) can't start the
+/// system's certificate check, and the client failed to build: every transfer
+/// failed, plain http included, and was retried forever. It then falls back to
+/// the bundled Mozilla roots.
 static HTTP: Lazy<Result<reqwest::Client, String>> = Lazy::new(|| {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(TRANSFER_TIMEOUT)
-        .build()
-        .map_err(|e| e.to_string())
+    let builder = || {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(CONNECT_TIMEOUT)
+            .timeout(TRANSFER_TIMEOUT)
+    };
+    builder().build().or_else(|first| {
+        let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+            .iter()
+            .filter_map(|c| reqwest::Certificate::from_der(c.as_ref()).ok());
+        builder()
+            .tls_certs_only(roots)
+            .build()
+            .map_err(|e| format!("{first}; with the bundled certificates: {e}"))
+    })
 });
 
 fn client() -> AppResult<reqwest::Client> {

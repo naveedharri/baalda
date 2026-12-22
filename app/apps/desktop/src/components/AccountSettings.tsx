@@ -41,6 +41,7 @@ import { SettingsModal } from "./SettingsModal";
 import { SettingsCrossLink } from "./SettingsCrossLink";
 import { SettingsTipSlot } from "./SettingsTip";
 import { YourComputers } from "./YourComputers";
+import { SignInCommandLine } from "./SignInCommandLine";
 import { DeleteAccount } from "./DeleteAccount";
 import { Switch } from "./Switch";
 import { AppearanceRows } from "./AppearanceRows";
@@ -475,6 +476,7 @@ export function ProfileTab() {
         )}
         <SecurityCodeField />
         <YourComputers />
+        <SignInCommandLine />
         <DeleteAccount />
       </div>
 

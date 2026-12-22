@@ -21,6 +21,14 @@ const signedOutOnSyncedVault = {
 } as const;
 
 describe("notSyncingReason", () => {
+  it("says the command line took the folder, ahead of every other reason, only in a synced vault", () => {
+    const signedIn = { ...signedOutOnSyncedVault, authStatus: "signed-in", hasSession: true, syncStatus: "synced" } as const;
+    expect(notSyncingReason({ ...signedIn, takenByOtherApp: true })).toBe("other-app");
+    expect(notSyncingReason({ ...signedOutOnSyncedVault, takenByOtherApp: true })).toBe("other-app");
+    expect(notSyncingReason({ ...signedIn, takenByOtherApp: false })).toBeNull();
+    expect(notSyncingReason({ ...signedIn, folderIsSynced: false, takenByOtherApp: true })).toBeNull();
+  });
+
   it("names the signed-out state in a synced vault", () => {
     expect(notSyncingReason(signedOutOnSyncedVault)).toBe("signed-out");
   });
@@ -179,6 +187,17 @@ describe("NotSyncingBannerView", () => {
     act(() => r.render(createElement(NotSyncingBannerView, props)));
     return host;
   }
+
+  it("says plainly that the command line took the folder, with where it runs", () => {
+    const el = render({ reason: "other-app", onSignIn: () => {}, otherAppHost: "build-server" });
+    const text = el.textContent ?? "";
+    expect(text).toContain("The Baalda command line on build-server is using this vault folder");
+    expect(text).toContain("Nothing was deleted");
+    expect(text).toContain("Close Baalda and open it again");
+    expect([...el.querySelectorAll("button")].map((b) => b.textContent)).toEqual([]);
+    const bare = render({ reason: "other-app", onSignIn: () => {} });
+    expect(bare.textContent).toContain("The Baalda command line is using this vault folder");
+  });
 
   it("renders nothing when there is no reason", () => {
     const el = render({ reason: null, onSignIn: () => {} });

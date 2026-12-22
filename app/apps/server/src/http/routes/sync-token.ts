@@ -6,6 +6,7 @@ import { syncPermission } from "../../trash/access.js";
 import { mintSyncToken } from "../../tokens/sync-token.js";
 import { getSession } from "../session.js";
 import { noteLastSeenForVault } from "../../members/last-seen.js";
+import { wantsReadOnly } from "../read-only-copy.js";
 
 /**
  * POST /api/sync-token  { docId }  (spec 03 §7, 04 §4)
@@ -114,7 +115,8 @@ syncTokenRoutes.post("/sync-token", async (c) => {
     return c.json({ error: "No access to this document" }, 403);
   }
 
-  const readOnly = permission === "view";
+  // A read-only copy's sockets push nothing (http/read-only-copy.ts).
+  const readOnly = permission === "view" || wantsReadOnly(c);
   // userId travels in the token so the sync server can attribute the edits that
   // arrive on this connection ("last edited by" + version authorship).
   const token = await mintSyncToken({ docId, vaultId, readOnly, userId: session.userId });

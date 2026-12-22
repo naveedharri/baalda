@@ -11532,6 +11532,31 @@ body.access-board-grabbing * {
   width: 100%;
 }
 /* "Your computers": a quiet list, one computer per row. */
+/* Sign in a command line (SignInCommandLine.tsx) */
+.cli-sign-in {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-2);
+}
+.cli-sign-in-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.cli-sign-in-row input {
+  width: 140px;
+  font-family: ui-monospace, monospace;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.cli-sign-in-code {
+  font-family: ui-monospace, monospace;
+  font-size: var(--fs-lg, 18px);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--text-primary);
+}
 .computers-list {
   list-style: none;
   margin: 0;

@@ -6,15 +6,55 @@ use crate::attachments::{self, AttachmentMeta, FileStat};
 use crate::error::{io_ctx, AppError, AppResult};
 use crate::import_export::{self, ImportSummary};
 use crate::index::{
-    Backlink, BootstrapRow, FileRow, FileText, GraphEdge, Index, NoteMeta, NoteTitle, ResolvedLink,
-    SearchResult, YjsPruneReport, YjsState, YjsStateVector,
+    Backlink, FileRow, FileText, GraphEdge, Index, NoteMeta, NoteTitle, ResolvedLink,
+    SearchResult, YjsPruneReport,
 };
-use crate::notefile::{self, WriteOutcome};
+use crate::notefile;
 use crate::state::AppState;
 use crate::checks::{self, EmptyTrashReport, VaultChecks};
 use crate::stats::{self, VaultStats};
-use crate::tree::{self, TreeNode};
-use crate::{vault, watcher};
+use crate::tree::TreeNode;
+use crate::vault;
+use baalda_core::ops::{excluded_hashes_impl, ExcludedHash};
+// Moved to the shared crate so the headless client runs the same bodies.
+pub use baalda_core::cmd::{OpenTiming, VaultInfo, LARGE_DOC_LOG_BYTES, VAULT_MISMATCH, vault_info, IndexReady, VaultStamp, read_context_file, write_context_file, SyncRulesApplied, vault_root_state_of, DriftEntry, DiskDrift, ContentEvidence, InboundRemoval, InboundRemovalOutcome, remove_inbound_files, AppendUpdateMeta, SaveSnapshotMeta, SaveVectorsMeta, WriteBinaryMeta, encode_yjs_state, encode_state_vectors, BootstrapEntry, BootstrapOutcome, BootstrapEntryMeta, BootstrapBatchMeta, apply_bootstrap_entries, MaterializeItem, MaterializeOutcome, materialize_notes, index_existing_notes, save_hash_cache, root_label, CHANGED_ON_DISK, YJS_STATE_TRAILER_BYTES, refuse_bulk_note_path, materialize_notes_with};
+
+/// The bytes of a binary-inbound command's body. A `Raw` body borrows, so the
+/// normal path copies nothing. The `Json` arm is not dead code: the postMessage
+/// fallback transport JSON-encodes the payload into a number array, and
+/// accepting both is what keeps it from turning into "saving silently stopped
+/// working". (Not `options.headers` either: that same transport treats headers
+/// differently, so a header-based design would work until the day the custom
+/// protocol is blocked.)
+fn invoke_bytes(body: &tauri::ipc::InvokeBody) -> AppResult<std::borrow::Cow<'_, [u8]>> {
+    use std::borrow::Cow;
+    use tauri::ipc::InvokeBody;
+    Ok(match body {
+        InvokeBody::Raw(b) => Cow::Borrowed(b.as_slice()),
+        InvokeBody::Json(v) => Cow::Owned(
+            serde_json::from_value::<Vec<u8>>(v.clone())
+                .map_err(|e| AppError::new(format!("binary ipc: bad json payload: {e}")))?,
+        ),
+    })
+}
+
+#[cfg(test)]
+/// A binary-inbound command's frame: meta and payload (`baalda_core::cmd::split_frame`).
+fn raw_frame<'a, M: serde::de::DeserializeOwned>(
+    body: &'a tauri::ipc::InvokeBody,
+) -> AppResult<(M, std::borrow::Cow<'a, [u8]>)> {
+    use std::borrow::Cow;
+    match invoke_bytes(body)? {
+        Cow::Borrowed(b) => {
+            let (m, p) = baalda_core::cmd::split_frame(b)?;
+            Ok((m, Cow::Borrowed(p)))
+        }
+        Cow::Owned(v) => {
+            let (m, p) = baalda_core::cmd::split_frame::<M>(&v)?;
+            Ok((m, Cow::Owned(p.to_vec())))
+        }
+    }
+}
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -22,51 +62,8 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
-/// How many times the background index rebuild retries a BUSY database, and the
-/// first backoff step (doubled per attempt: 500ms, 1s, 2s). See the retry loop in
-/// `open_vault_inner` for why a locked database is worth retrying rather than
-/// reporting.
-const REBUILD_BUSY_RETRIES: u32 = 3;
-const REBUILD_BUSY_BACKOFF_MS: u64 = 500;
 
-/// Per-phase timings of one `open_vault`, in whole ms.
-///
-/// Returned on `VaultInfo` rather than only logged: `log::info!` reaches the
-/// `tauri dev` terminal (tauri_plugin_log is registered for debug builds only,
-/// see lib.rs), and the numbers that decide anything are the ones a shipped
-/// install can report. `None` on the infos that open nothing (`get_last_vault`).
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct OpenTiming {
-    /// `Index::open` + `migrate`.
-    pub index_open_ms: u64,
-    /// `watcher::start` — creating the recursive `notify` watch.
-    pub watcher_ms: u64,
-    /// Spawning the rebuild thread and waiting for it to hold the index lock
-    /// (the `ready` handshake in `open_vault_inner`).
-    pub publish_ms: u64,
-    /// Reading + rewriting the app config's recents list.
-    pub config_ms: u64,
-    pub total_ms: u64,
-}
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VaultInfo {
-    pub path: String,
-    pub name: String,
-    /// The vault epoch (see `state::Inner::vault_epoch`) in effect for this
-    /// info. For an open (`open_vault`, `pick_vault`, `create_vault`,
-    /// `open_vault_in_root`) it is the epoch that open established, so the
-    /// caller can pin every follow-up write to *this* vault. Purely
-    /// informational for `get_last_vault`, which doesn't open anything.
-    pub epoch: u64,
-    /// How long each phase of the open that produced this info took. Absent on
-    /// the infos that open nothing, so the UI can tell a real open's numbers
-    /// from a config read's.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub timing: Option<OpenTiming>,
-}
 
 /// One entry in the "recently opened vaults" list surfaced on the welcome
 /// screen. `opened_at` is epoch-millis of the last open (0 if unknown, e.g. a
@@ -82,11 +79,6 @@ pub struct RecentVault {
 /// How many recent vaults we keep in config / show on the welcome screen.
 const RECENT_LIMIT: usize = 10;
 
-/// Log a `load_yjs_state` past this payload size. The largest doc on the vault
-/// this was measured against holds 17.7 MB of CRDT and ~40 docs are over 1 MB;
-/// below that the line is noise, above it it is the number that explains a slow
-/// note open on someone else's install.
-const LARGE_DOC_LOG_BYTES: usize = 1024 * 1024;
 
 #[derive(Serialize, Deserialize, Default, Clone)]
 pub struct AppConfig {
@@ -110,51 +102,19 @@ pub struct AppConfig {
 
 // ---- helpers --------------------------------------------------------------
 
-/// Marker prefix on the error a vault-epoch mismatch produces. Callers in the TS
-/// sync layer match on it to tell "your vault moved out from under you" (drop the
-/// work silently) apart from a real I/O failure.
-pub const VAULT_MISMATCH: &str = "vault-mismatch";
 
-/// Reject a command whose caller pinned a different vault epoch than the one
-/// currently open. `expected == None` means the caller didn't pin anything (UI
-/// reads, user-driven edits) — those keep the legacy "whatever is open" behaviour.
-fn check_epoch(expected: Option<u64>, current: u64) -> AppResult<()> {
-    match expected {
-        Some(e) if e != current => Err(AppError::new(format!(
-            "{VAULT_MISMATCH}: caller pinned vault epoch {e}, but epoch {current} is open"
-        ))),
-        _ => Ok(()),
-    }
-}
 
-/// Resolve the open vault WITHOUT an epoch assertion. Only for commands that
-/// purely read the index for display (`search_notes`, `get_backlinks`,
-/// `graph_edges`, `get_note_meta`, `resolve_wikilink`) — nothing writes based on
-/// their result, so "whatever vault is open" is the correct answer. Anything that
-/// writes, or whose result is written back, must use `require_vault_at`.
+/// See [`baalda_core::host::require_vault`].
 fn require_vault(state: &State<AppState>) -> AppResult<(PathBuf, Arc<Mutex<Index>>)> {
-    require_vault_at(state, None)
+    baalda_core::host::require_vault(&state.inner)
 }
 
-/// `require_vault`, but asserting the caller's expected vault epoch first, so a
-/// command that crossed a vault switch fails instead of resolving against the
-/// wrong vault. Every vault-relative command the sync layer drives goes through
-/// here with the epoch its VaultScope was opened under.
+/// See [`baalda_core::host::require_vault_at`].
 fn require_vault_at(
     state: &State<AppState>,
     expected_epoch: Option<u64>,
 ) -> AppResult<(PathBuf, Arc<Mutex<Index>>)> {
-    let inner = state.inner.lock().unwrap();
-    check_epoch(expected_epoch, inner.vault_epoch)?;
-    let vault = inner
-        .vault
-        .clone()
-        .ok_or_else(|| AppError::new("no vault is open"))?;
-    let index = inner
-        .index
-        .clone()
-        .ok_or_else(|| AppError::new("index not initialized"))?;
-    Ok((vault, index))
+    baalda_core::host::require_vault_at(&state.inner, expected_epoch)
 }
 
 /// Path of the app's own `config.json`, resolved (and its directory created)
@@ -287,47 +247,8 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Label for a path with no `file_name` (a filesystem/drive root): the path
-/// itself minus trailing separators, so `D:\\` reads "D:" — except a bare `/`,
-/// which has nothing left after the trim and stays as it is.
-fn root_label(path: &str) -> String {
-    let trimmed = path.trim_end_matches(['/', '\\']);
-    if trimmed.is_empty() {
-        path.to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
 
-fn vault_info(path: &Path, epoch: u64) -> VaultInfo {
-    // A filesystem/drive root (`/`, `D:\`) has no `file_name`, but it is a
-    // legal vault root (opened by path — the native picker can't select one).
-    // Label it by the path itself, trimmed of trailing separators, rather than
-    // the old anonymous "vault".
-    let name = match path.file_name().and_then(|s| s.to_str()) {
-        Some(n) => n.to_string(),
-        None => root_label(&path.to_string_lossy()),
-    };
-    VaultInfo {
-        path: path.to_string_lossy().to_string(),
-        name,
-        epoch,
-        timing: None,
-    }
-}
 
-/// Payload of the `index-ready` event: the background index rebuild that
-/// `open_vault` starts has committed. `epoch` lets the UI drop a stale one.
-#[derive(Debug, Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct IndexReady {
-    pub path: String,
-    pub epoch: u64,
-    pub ok: bool,
-    pub ms: u64,
-    /// Notes the rebuild left out because they could not be read as text.
-    pub skipped: usize,
-}
 
 /// The epoch of the currently-open vault (0 when none has been opened). The TS
 /// layer reads this when it starts a VaultScope for a vault it didn't just open.
@@ -372,150 +293,8 @@ fn open_vault_impl(app: &AppHandle, state: &State<AppState>, path: PathBuf) -> A
     // stream vault files (e.g. `<img src>` in notes) via convertFileSrc.
     let _ = app.asset_protocol_scope().allow_directory(&path, true);
 
-    // The vault's sync rules (#401) BEFORE anything walks it: the rebuild below,
-    // the watcher and the first tree listing must all see the same excluded
-    // paths, and the network has not answered yet — the cached copy is the
-    // last set the vault's owners/admins wrote (empty: today's behaviour).
-    crate::sync_rules::load_and_install(&path);
-
-    let opened_at = std::time::Instant::now();
-    let index = Arc::new(Mutex::new(Index::open(&path)?));
-    let index_open_ms = opened_at.elapsed().as_millis() as u64;
-
-    // The watcher first, so nothing that changes during the rebuild below is
-    // missed: its drain thread queues behind the same index lock and re-indexes
-    // any file the rebuild may have seen too (idempotent).
-    let watcher_started = std::time::Instant::now();
-    let watcher = watcher::start(path.clone(), index.clone(), app.clone())?;
-    let watcher_ms = watcher_started.elapsed().as_millis() as u64;
-
-    let publish_started = std::time::Instant::now();
-    let epoch = {
-        let mut inner = state.inner.lock().unwrap();
-        // Every open invalidates the previous vault's epoch, so any command still
-        // in flight for it is rejected rather than applied to this one.
-        let epoch = inner.vault_epoch + 1;
-
-        // Reconcile the index with disk in the BACKGROUND (#84). This used to run
-        // inline, so opening a large vault returned nothing to the UI until every
-        // changed/new `.md` had been re-parsed — a multi-second blank on first
-        // open, read as "the app hangs". The sidebar listing needs no index (it
-        // walks the disk), so the vault is usable at once; anything that does
-        // need the index (titles, search, backlinks, the sync reconcile) simply
-        // waits on its lock and gets the rebuilt answer.
-        //
-        // The rebuild thread takes the index lock BEFORE this open publishes the
-        // index into the state (the `ready` handshake below), so no command can
-        // read a stale index in between: the first reader blocks until the
-        // rebuild commits, exactly as if it had been inline. Correctness of every
-        // index reader is unchanged; only who waits for the rebuild is.
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
-        let (bg_index, bg_path, bg_app) = (index.clone(), path.clone(), app.clone());
-        // The rebuild reconciles the `files` table but extracts nothing — vault
-        // open must not pay for parsing every document in the vault — so it
-        // hands the stale paths to the extraction worker, which does that off
-        // this thread and outside the index mutex.
-        let bg_queue = watcher.extract_queue();
-        std::thread::spawn(move || {
-            let guard = bg_index.lock().unwrap();
-            let _ = ready_tx.send(());
-            let started = std::time::Instant::now();
-            // A busy database is a TIMING failure, not a broken vault, and it must
-            // not be permanent: this thread holds the process-wide index mutex, so
-            // `SQLITE_BUSY` here means a SECOND connection to the same file is
-            // mid-write — the previous open's `Index` (and its watcher drain
-            // thread) still winding down after a switch back to a vault. Past the
-            // 5s `busy_timeout` rusqlite surfaces that as an error, and a single
-            // attempt left the index stale for the rest of the session: titles,
-            // search and backlinks all answer from it, and a vault switch is
-            // exactly when it has the most catching up to do.
-            //
-            // `rebuild` is idempotent and preserves doc_ids, so retrying is safe.
-            // The sleeps deliberately keep the mutex: giving it up would let a UI
-            // reader see the stale index and render wrong titles, which is the
-            // thing the whole ready-handshake above exists to prevent.
-            let mut result = guard.rebuild_report(&bg_path);
-            for attempt in 1..=REBUILD_BUSY_RETRIES {
-                let busy = match &result {
-                    Ok(_) => false,
-                    Err(e) => {
-                        let m = e.to_string().to_ascii_lowercase();
-                        m.contains("locked") || m.contains("busy")
-                    }
-                };
-                if !busy {
-                    break;
-                }
-                log::warn!(
-                    "[index] rebuild found {} busy (attempt {attempt}/{REBUILD_BUSY_RETRIES}) — retrying",
-                    bg_path.display()
-                );
-                std::thread::sleep(std::time::Duration::from_millis(
-                    REBUILD_BUSY_BACKOFF_MS << (attempt - 1),
-                ));
-                result = guard.rebuild_report(&bg_path);
-            }
-            drop(guard);
-            let (ok, skipped) = match result {
-                Ok(report) => {
-                    if report.skipped > 0 {
-                        log::error!(
-                            "[index] rebuild of {} skipped {} unreadable note(s)",
-                            bg_path.display(),
-                            report.skipped
-                        );
-                    }
-                    bg_queue.enqueue(report.pending);
-                    // Not ok only when there were notes and none could be read.
-                    (report.skipped == 0 || report.skipped < report.notes, report.skipped)
-                }
-                Err(e) => {
-                    log::error!("[index] rebuild failed for {}: {e}", bg_path.display());
-                    (false, 0)
-                }
-            };
-            // Tells the UI the index is current: titles/backlinks/graph refresh.
-            let _ = bg_app.emit(
-                "index-ready",
-                IndexReady {
-                    path: bg_path.to_string_lossy().to_string(),
-                    epoch,
-                    ok,
-                    ms: started.elapsed().as_millis() as u64,
-                    skipped,
-                },
-            );
-        });
-        // Wait until the rebuild thread HOLDS the index lock (sub-millisecond),
-        // then publish. A `recv` error means the thread died before locking, in
-        // which case the index is simply stale-but-consistent, as before.
-        let _ = ready_rx.recv();
-
-        inner.vault = Some(path.clone());
-        inner.index = Some(index);
-        inner.watcher = Some(watcher); // replaces & drops any previous watcher
-        inner.vault_epoch = epoch;
-        epoch
-    };
-
-    let publish_ms = publish_started.elapsed().as_millis() as u64;
-
-    // Temp files a killed or crashed run left mid-write (a download, a save):
-    // invisible to the tree and sync, but they kept their bytes forever.
-    {
-        let sweep_root = path.clone();
-        std::thread::spawn(move || {
-            let n = crate::notefile::sweep_stale_temp_files(
-                &sweep_root,
-                std::process::id(),
-                crate::notefile::STALE_TEMP_AGE,
-            );
-            if n > 0 {
-                log::info!("[temp-sweep] removed {n} unfinished temp file(s) in {}", sweep_root.display());
-            }
-        });
-    }
-
+    let opened = baalda_core::host::open_vault(&state.inner, path.clone(), crate::TauriSink::shared(app))?;
+    let baalda_core::host::OpenedVault { epoch, opened_at, index_open_ms, watcher_ms, publish_ms } = opened;
     let config_started = std::time::Instant::now();
     let mut info = vault_info(&path, epoch);
     // Preserve other config keys (e.g. server_url) when updating recents.
@@ -1469,22 +1248,9 @@ pub async fn clear_last_vault(app: AppHandle, state: State<'_, AppState>) -> App
 /// to open" (surface the error) without attempting the open.
 #[tauri::command(async)]
 pub fn folder_exists(path: String) -> AppResult<bool> {
-    Ok(Path::new(&path).is_dir())
+    baalda_core::cmd::folder_exists(path)
 }
 
-/// Which vault a folder on disk belongs to, per its own `.context/config.json`.
-/// Both fields are optional: a never-synced folder has neither, and a folder
-/// written before the `organizationId` stamp existed has only the collection id.
-/// `Deserialize` too, so `peek_vault_stamp` can read it straight out of the file
-/// and let serde discard everything else (see that command for why that matters).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VaultStamp {
-    #[serde(default)]
-    pub organization_id: Option<String>,
-    #[serde(default)]
-    pub server_vault_id: Option<String>,
-}
 
 /// The two IDENTITY fields of a folder's `.context/config.json`, read without
 /// opening the folder as the active vault (contrast `get_vault_config`, which is
@@ -1507,15 +1273,7 @@ pub struct VaultStamp {
 /// call it directly).
 #[tauri::command(async)]
 pub fn peek_vault_stamp(path: String) -> AppResult<Option<VaultStamp>> {
-    let p = Path::new(&path);
-    if !p.is_dir() {
-        return Ok(None);
-    }
-    let Ok(file) = std::fs::File::open(p.join(".context").join("config.json")) else {
-        return Ok(None);
-    };
-    let reader = std::io::BufReader::new(file);
-    Ok(serde_json::from_reader::<_, VaultStamp>(reader).ok())
+    baalda_core::cmd::peek_vault_stamp(path)
 }
 
 /// Immediate subdirectories of the managed vaults root (absolute paths), for the
@@ -1620,28 +1378,10 @@ pub async fn get_vault_config(
     state: State<'_, AppState>,
     expected_epoch: Option<u64>,
 ) -> AppResult<Option<String>> {
-    let (vault, _) = require_vault_at(&state, expected_epoch)?;
-    read_context_file(&vault, "config.json")
+    baalda_core::cmd::get_vault_config(&state.inner, expected_epoch)
 }
 
-/// Read one file out of `.context/`. Absent is `None`, never an error — a vault
-/// that has never synced (or never typed a property) has no such file, and that
-/// is an ordinary state, not a failure.
-fn read_context_file(vault: &Path, name: &str) -> AppResult<Option<String>> {
-    match std::fs::read_to_string(vault.join(".context").join(name)) {
-        Ok(s) => Ok(Some(s)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
-}
 
-/// Replace one file in `.context/`, atomically. A bare `fs::write` truncates
-/// first, so a crash (or a full disk) mid-write leaves a half-written file —
-/// which for `config.json` reads as "this vault knows nothing about its notes"
-/// and re-registers everything. See `notefile::write_atomic_fsync`.
-fn write_context_file(vault: &Path, name: &str, content: &str) -> AppResult<()> {
-    notefile::write_atomic_fsync(&vault.join(".context").join(name), content.as_bytes())
-}
 
 /// Overwrite the open vault's `.context/config.json` with `content`.
 #[tauri::command]
@@ -1650,10 +1390,7 @@ pub async fn set_vault_config(
     content: String,
     expected_epoch: Option<u64>,
 ) -> AppResult<()> {
-    let (vault, _) = require_vault_at(&state, expected_epoch)?;
-    // This file is the ONLY copy of the vault's doc-id map, and it is rewritten
-    // on every registry pull — see `write_context_file` for why that is atomic.
-    write_context_file(&vault, "config.json", &content)
+    baalda_core::cmd::set_vault_config(&state.inner, content, expected_epoch)
 }
 
 /// Raw contents of the open vault's `.context/types.json`, or None if absent.
@@ -1839,11 +1576,7 @@ pub async fn list_tree(
     state: State<'_, AppState>,
     expected_epoch: Option<u64>,
 ) -> AppResult<TreeNode> {
-    // Epoch-pinned for the sync layer: the registry feeds this tree straight into
-    // `syncStructure`, so returning the WRONG vault's tree is what created one
-    // vault's folders/notes under another vault's server rows.
-    let (vault, _) = require_vault_at(&state, expected_epoch)?;
-    tree::list_tree(&vault)
+    baalda_core::cmd::list_tree(&state.inner, expected_epoch)
 }
 
 // ---- sync rules (#401) ------------------------------------------------------
@@ -1855,18 +1588,9 @@ pub async fn get_sync_rules(
     state: State<'_, AppState>,
     expected_epoch: Option<u64>,
 ) -> AppResult<Option<crate::sync_rules::RulesDoc>> {
-    let (vault, _) = require_vault_at(&state, expected_epoch)?;
-    Ok(crate::sync_rules::read_cached(&vault))
+    baalda_core::cmd::get_sync_rules(&state.inner, expected_epoch)
 }
 
-/// What [`set_sync_rules`] did.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncRulesApplied {
-    /// The patterns differ from the ones in force before, so the tree, the
-    /// index and the sync map all moved.
-    pub changed: bool,
-}
 
 /// Make `doc` the vault's sync rules: cache it, install it, and re-reconcile
 /// the index so excluded notes and files leave it (and lifted ones come back).
@@ -1881,46 +1605,7 @@ pub async fn set_sync_rules(
     doc: crate::sync_rules::RulesDoc,
     expected_epoch: Option<u64>,
 ) -> AppResult<SyncRulesApplied> {
-    let (vault, index) = require_vault_at(&state, expected_epoch)?;
-    let before = crate::sync_rules::read_cached(&vault);
-    // A pattern change, or a file-type switch: either changes what the walk surfaces.
-    let changed = before.as_ref().map(|d| d.patterns.as_str()).unwrap_or("") != doc.patterns
-        || before.as_ref().map(|d| d.opt_in_groups()).unwrap_or(0) != doc.opt_in_groups();
-    let same_doc = before.as_ref() == Some(&doc);
-    if !same_doc {
-        crate::sync_rules::save_and_install(&vault, doc)?;
-    }
-    if changed {
-        let queue = state.inner.lock().unwrap().watcher.as_ref().map(|w| w.extract_queue());
-        let started = std::time::Instant::now();
-        let guard = index.lock().unwrap();
-        let result = guard.rebuild_report(&vault);
-        drop(guard);
-        let (ok, skipped) = match result {
-            Ok(report) => {
-                if let Some(q) = queue {
-                    q.enqueue(report.pending);
-                }
-                (true, report.skipped)
-            }
-            Err(e) => {
-                log::error!("[sync-rules] index rebuild failed for {}: {e}", vault.display());
-                (false, 0)
-            }
-        };
-        let epoch = state.inner.lock().unwrap().vault_epoch;
-        let _ = app.emit(
-            "index-ready",
-            IndexReady {
-                path: vault.to_string_lossy().to_string(),
-                epoch,
-                ok,
-                ms: started.elapsed().as_millis() as u64,
-                skipped,
-            },
-        );
-    }
-    Ok(SyncRulesApplied { changed })
+    baalda_core::cmd::set_sync_rules(&crate::TauriSink::shared(&app), &state.inner, doc, expected_epoch)
 }
 
 /// The vault's `.baaldaignore` (#401): the on-disk face of its sync rules,
@@ -1930,8 +1615,7 @@ pub async fn read_rules_file(
     state: State<'_, AppState>,
     expected_epoch: Option<u64>,
 ) -> AppResult<Option<String>> {
-    let (vault, _) = require_vault_at(&state, expected_epoch)?;
-    crate::sync_rules::read_rules_file(&vault)
+    baalda_core::cmd::read_rules_file(&state.inner, expected_epoch)
 }
 
 /// Write the vault's `.baaldaignore` when its text differs. Returns whether it
@@ -1942,8 +1626,7 @@ pub async fn write_rules_file(
     text: String,
     expected_epoch: Option<u64>,
 ) -> AppResult<bool> {
-    let (vault, _) = require_vault_at(&state, expected_epoch)?;
-    crate::sync_rules::write_rules_file(&vault, &text)
+    baalda_core::cmd::write_rules_file(&state.inner, text, expected_epoch)
 }
 
 /// Lazy sidebar loading: return only one directory's immediate children.
@@ -1956,8 +1639,7 @@ pub async fn list_children(
     path: String,
     expected_epoch: Option<u64>,
 ) -> AppResult<Vec<TreeNode>> {
-    let (vault, _) = require_vault_at(&state, expected_epoch)?;
-    tree::list_children(&vault, &path)
+    baalda_core::cmd::list_children(&state.inner, path, expected_epoch)
 }
 
 #[tauri::command]
@@ -1966,8 +1648,7 @@ pub async fn read_note(
     path: String,
     expected_epoch: Option<u64>,
 ) -> AppResult<String> {
-    let (vault, _) = require_vault_at(&state, expected_epoch)?;
-    notefile::read_note(&vault, &path)
+    baalda_core::cmd::read_note(&state.inner, path, expected_epoch)
 }
 
 /// Does a note file exist on disk right now?
@@ -1984,15 +1665,7 @@ pub async fn note_exists(
     path: String,
     expected_epoch: Option<u64>,
 ) -> AppResult<bool> {
-    // Epoch-pinned like every other vault-relative call behind a debounce: this
-    // one runs 2.5 s after the event that armed it, which is easily long enough
-    // for a vault switch.
-    let (vault, _) = require_vault_at(&state, expected_epoch)?;
-    vault::resolve_in_vault(&vault, &path)?;
-    // Not `is_file()`, which follows links (#216): a link at a note path is
-    // invisible to the tree walk, so the delete drain must see it as gone too,
-    // or a moved note keeps its stale identity alive behind the link.
-    Ok(vault::vault_path_state(&vault, &path) == vault::PathState::Regular)
+    baalda_core::cmd::note_exists(&state.inner, path, expected_epoch)
 }
 
 /// Is the open vault's root folder still a folder? `"dir"`, `"missing"`, or
@@ -2009,18 +1682,9 @@ pub async fn vault_root_state(
     state: State<'_, AppState>,
     expected_epoch: Option<u64>,
 ) -> AppResult<String> {
-    let (vault, _) = require_vault_at(&state, expected_epoch)?;
-    Ok(vault_root_state_of(&vault).to_string())
+    baalda_core::cmd::vault_root_state(&state.inner, expected_epoch)
 }
 
-/// The pure half of [`vault_root_state`].
-pub fn vault_root_state_of(vault: &Path) -> &'static str {
-    match std::fs::metadata(vault) {
-        Ok(m) if m.is_dir() => "dir",
-        Ok(_) => "not-dir",
-        Err(_) => "missing",
-    }
-}
 
 /// Save a recovery copy of local text that could not be synced
 /// (see `notefile::write_trash_copy`). The file itself is already gone.
@@ -2059,11 +1723,7 @@ pub async fn rebind_note_id(
     doc_id: String,
     expected_epoch: Option<u64>,
 ) -> AppResult<bool> {
-    // Epoch-pinned because the doc_id comes from the registry map of ONE vault;
-    // writing it into another vault's index would fork that vault's note.
-    let (_, index) = require_vault_at(&state, expected_epoch)?;
-    let rebound = index.lock().unwrap().rebind_note_id(&path, &doc_id);
-    rebound
+    baalda_core::cmd::rebind_note_id(&state.inner, path, doc_id, expected_epoch)
 }
 
 /// The sync layer's fork heal: key the note at `path` by `doc_id`
@@ -2075,9 +1735,7 @@ pub async fn heal_note_id(
     doc_id: String,
     expected_epoch: Option<u64>,
 ) -> AppResult<bool> {
-    let (_vault, index) = require_vault_at(&state, expected_epoch)?;
-    let guard = index.lock().unwrap();
-    guard.heal_note_id(&path, &doc_id)
+    baalda_core::cmd::heal_note_id(&state.inner, path, doc_id, expected_epoch)
 }
 
 #[tauri::command]
@@ -2089,34 +1747,7 @@ pub async fn write_note(
     doc_id: Option<String>,
     expected_sha: Option<String>,
 ) -> AppResult<&'static str> {
-    let (vault, index) = require_vault_at(&state, expected_epoch)?;
-    // Compare-and-swap (#216): the bridge passes the hash of the file it last
-    // agreed with. A file that moved on since is NOT overwritten — the answer
-    // is "stale" (a value, not an error) and the bridge re-ingests instead.
-    if notefile::write_note_cas(&vault, &path, &content, expected_sha.as_deref())?
-        == notefile::WriteNoteOutcome::Stale
-    {
-        return Ok("stale");
-    }
-    // Re-index immediately so search/backlinks are fresh without waiting for
-    // the watcher echo.
-    let abs = vault::resolve_in_vault(&vault, &path)?;
-    let guard = index.lock().unwrap();
-    // The bridge's egest names its doc: record these bytes as the doc's disk
-    // base right after they landed (#200), so a later launch can tell "the
-    // file is exactly what we last wrote" from "someone edited the file".
-    if let Some(doc_id) = doc_id.as_deref() {
-        guard.set_disk_base(doc_id, &notefile::sha256_hex(&content))?;
-    }
-    guard.index_note(&vault, &abs)?;
-    // One id per note: a file this write created (or a row that never held
-    // local history) takes the writer's doc id, not a fresh one.
-    if let Some(doc_id) = doc_id.as_deref() {
-        if let Err(e) = guard.adopt_writer_id(&path, doc_id) {
-            log::warn!("[index] couldn't key {path} by its doc id: {e}");
-        }
-    }
-    Ok("written")
+    baalda_core::cmd::write_note(&state.inner, path, content, expected_epoch, doc_id, expected_sha)
 }
 
 /// The doc's recorded disk base (sha256 of the bytes last synced between its
@@ -2127,26 +1758,10 @@ pub async fn get_disk_base(
     doc_id: String,
     expected_epoch: Option<u64>,
 ) -> AppResult<Option<String>> {
-    let (_, index) = require_vault_at(&state, expected_epoch)?;
-    let guard = index.lock().unwrap();
-    guard.get_disk_base(&doc_id)
+    baalda_core::cmd::get_disk_base(&state.inner, doc_id, expected_epoch)
 }
 
-/// One mapped note whose indexed file hash differs from its disk base.
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DriftEntry {
-    pub doc_id: String,
-    pub path: String,
-}
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DiskDrift {
-    pub doc_id: String,
-    pub path: String,
-    pub sha256: String,
-}
 
 /// The mapped notes whose file changed since this device last agreed with
 /// the CRDT on it (#284): `notes.sha256` (refreshed by the open-time rebuild)
@@ -2157,22 +1772,9 @@ pub async fn list_disk_drift(
     entries: Vec<DriftEntry>,
     expected_epoch: Option<u64>,
 ) -> AppResult<Vec<DiskDrift>> {
-    let (_, index) = require_vault_at(&state, expected_epoch)?;
-    let pairs: Vec<(String, String)> = entries.into_iter().map(|e| (e.doc_id, e.path)).collect();
-    let guard = index.lock().unwrap();
-    Ok(guard
-        .disk_drift(&pairs)?
-        .into_iter()
-        .map(|(doc_id, path, sha256)| DiskDrift { doc_id, path, sha256 })
-        .collect())
+    baalda_core::cmd::list_disk_drift(&state.inner, entries, expected_epoch)
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ContentEvidence {
-    pub bases: Vec<(String, String)>,
-    pub files: Vec<(String, String)>,
-}
 
 /// Disk bases of these docs plus every indexed file's hash (folder swaps).
 #[tauri::command]
@@ -2181,10 +1783,7 @@ pub async fn content_evidence(
     doc_ids: Vec<String>,
     expected_epoch: Option<u64>,
 ) -> AppResult<ContentEvidence> {
-    let (_, index) = require_vault_at(&state, expected_epoch)?;
-    let guard = index.lock().unwrap();
-    let (bases, files) = guard.content_evidence(&doc_ids)?;
-    Ok(ContentEvidence { bases, files })
+    baalda_core::cmd::content_evidence(&state.inner, doc_ids, expected_epoch)
 }
 
 /// Trade index ids between paths (two folders swapped): see `Index::swap_note_ids`.
@@ -2194,10 +1793,7 @@ pub async fn swap_note_ids(
     entries: Vec<DriftEntry>,
     expected_epoch: Option<u64>,
 ) -> AppResult<usize> {
-    let (_, index) = require_vault_at(&state, expected_epoch)?;
-    let pairs: Vec<(String, String)> = entries.into_iter().map(|e| (e.path, e.doc_id)).collect();
-    let guard = index.lock().unwrap();
-    guard.swap_note_ids(&pairs)
+    baalda_core::cmd::swap_note_ids(&state.inner, entries, expected_epoch)
 }
 
 /// Record a doc's disk base after the bridge read a file INTO the doc.
@@ -2208,9 +1804,7 @@ pub async fn set_disk_base(
     sha256: String,
     expected_epoch: Option<u64>,
 ) -> AppResult<()> {
-    let (_, index) = require_vault_at(&state, expected_epoch)?;
-    let guard = index.lock().unwrap();
-    guard.set_disk_base(&doc_id, &sha256)
+    baalda_core::cmd::set_disk_base(&state.inner, doc_id, sha256, expected_epoch)
 }
 
 /// Create a note only if it doesn't exist yet; returns true when it was created.
@@ -2224,21 +1818,7 @@ pub async fn write_note_if_missing(
     expected_epoch: Option<u64>,
     doc_id: Option<String>,
 ) -> AppResult<bool> {
-    let (vault, index) = require_vault_at(&state, expected_epoch)?;
-    if !notefile::write_note_if_missing(&vault, &path, &content)? {
-        return Ok(false);
-    }
-    let abs = vault::resolve_in_vault(&vault, &path)?;
-    let guard = index.lock().unwrap();
-    guard.index_note(&vault, &abs)?;
-    // A placeholder for a known note (a materialize, a refused delete put
-    // back) is that note: key its row by the note's id, never a fresh one.
-    if let Some(doc_id) = doc_id.as_deref() {
-        if let Err(e) = guard.adopt_writer_id(&path, doc_id) {
-            log::warn!("[index] couldn't key {path} by its doc id: {e}");
-        }
-    }
-    Ok(true)
+    baalda_core::cmd::write_note_if_missing(&state.inner, path, content, expected_epoch, doc_id)
 }
 
 #[tauri::command]
@@ -2275,29 +1855,7 @@ pub async fn rename_path(
     allow_excluded_target: Option<bool>,
     defer_links: Option<bool>,
 ) -> AppResult<String> {
-    // Epoch-pinned because the UI renames a multi-select in a loop: every lap
-    // after the first runs past an await, and a rename applied to the wrong vault
-    // moves a same-named file the user never touched.
-    let (vault, index) = require_vault_at(&state, expected_epoch)?;
-    let old_abs = vault::resolve_in_vault(&vault, &from)?;
-    let allow = allow_excluded_target.unwrap_or(false);
-    let new_rel = notefile::rename_path_opts(&vault, &from, &to, allow)?;
-    let new_abs = vault::resolve_in_vault(&vault, &new_rel)?;
-    let guard = index.lock().unwrap();
-    if allow && vault::is_excluded_any_kind(&vault, &new_rel) {
-        // Followed into a folder that doesn't sync (#401): the index forgets the
-        // rows (search, links, the sidebar) while the CRDT tables, keyed by
-        // doc_id, stay for the day the rule goes and `rebind_note_id` returns it.
-        let gone = [old_abs.clone()];
-        let _ = guard.remove_notes(&vault, &gone);
-        let _ = guard.remove_files(&vault, &gone);
-    } else {
-        // Keep doc_id stable across the move (file or folder subtree). A
-        // follow of many renames defers the link pass to one
-        // `flush_deferred_links` at its end (`Index::rename_note_opts`).
-        guard.rename_note_opts(&vault, &old_abs, &new_abs, defer_links.unwrap_or(false))?;
-    }
-    Ok(new_rel)
+    baalda_core::cmd::rename_path(&state.inner, from, to, expected_epoch, allow_excluded_target, defer_links)
 }
 
 /// The one link pass a run of `rename_path { deferLinks: true }` owes. Cheap
@@ -2307,18 +1865,7 @@ pub async fn flush_deferred_links(
     state: State<'_, AppState>,
     expected_epoch: Option<u64>,
 ) -> AppResult<bool> {
-    let (_vault, index) = require_vault_at(&state, expected_epoch)?;
-    let guard = index.lock().unwrap();
-    guard.flush_deferred_links()
-}
-
-/// One excluded file's content hash (#401), see [`excluded_hashes`].
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExcludedHash {
-    pub path: String,
-    pub sha256: String,
-    pub is_note: bool,
+    baalda_core::cmd::flush_deferred_links(&state.inner, expected_epoch)
 }
 
 /// sha256 of every surfaced file at or under these EXCLUDED paths (#401),
@@ -2337,42 +1884,6 @@ pub async fn excluded_hashes(
         .map_err(|e| AppError::new(e.to_string()))?
 }
 
-pub fn excluded_hashes_impl(vault: &Path, paths: &[String]) -> Vec<ExcludedHash> {
-    const CAP: usize = 5000;
-    let mut out = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for rel in paths {
-        let rel = rel.trim_start_matches('/');
-        if rel.is_empty() || vault::rel_path_is_ignored(rel) || !vault::is_excluded_any_kind(vault, rel) {
-            continue;
-        }
-        let Ok(abs) = vault::resolve_in_vault(vault, rel) else { continue };
-        let walker = walkdir::WalkDir::new(&abs).follow_links(false).into_iter().filter_entry(|e| {
-            e.file_name().to_str().map(|n| !vault::is_ignored_name(n)).unwrap_or(false)
-        });
-        for entry in walker.flatten() {
-            if out.len() >= CAP {
-                return out;
-            }
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            let Some(name) = entry.file_name().to_str() else { continue };
-            if !vault::is_allowed_file(name) {
-                continue;
-            }
-            let Ok(r) = entry.path().strip_prefix(vault) else { continue };
-            let r = r.to_string_lossy().replace('\\', "/");
-            if !seen.insert(r.clone()) {
-                continue;
-            }
-            let Ok(sha) = notefile::sha256_file(entry.path()) else { continue };
-            out.push(ExcludedHash { path: r, sha256: sha, is_note: vault::is_note_file(name) });
-        }
-    }
-    out
-}
-
 /// Idempotent folder create, for reconciliation (see `notefile::ensure_folder`).
 #[tauri::command]
 pub async fn ensure_folder(
@@ -2380,8 +1891,7 @@ pub async fn ensure_folder(
     path: String,
     expected_epoch: Option<u64>,
 ) -> AppResult<bool> {
-    let (vault, _) = require_vault_at(&state, expected_epoch)?;
-    notefile::ensure_folder(&vault, &path)
+    baalda_core::cmd::ensure_folder(&state.inner, path, expected_epoch)
 }
 
 /// Legacy helper: move a note into the vault's recovery area.
@@ -2416,15 +1926,7 @@ pub async fn delete_folder_if_empty(
     expected_epoch: Option<u64>,
     allow_excluded: Option<bool>,
 ) -> AppResult<bool> {
-    // Epoch-pinned like `trash_note`: driven by a debounced registry pull that
-    // can outlive a vault switch.
-    let (vault, index) = require_vault_at(&state, expected_epoch)?;
-    let abs = vault::resolve_in_vault(&vault, &path)?;
-    let removed = notefile::delete_folder_if_empty_with(&vault, &path, allow_excluded.unwrap_or(false))?;
-    if removed {
-        index.lock().unwrap().remove_note(&vault, &abs)?;
-    }
-    Ok(removed)
+    baalda_core::cmd::delete_folder_if_empty(&state.inner, path, expected_epoch, allow_excluded)
 }
 
 /// Delete a single FILE, refusing a directory (`notefile::delete_file`).
@@ -2439,39 +1941,11 @@ pub async fn delete_file(
     path: String,
     expected_epoch: Option<u64>,
 ) -> AppResult<()> {
-    let (vault, index) = require_vault_at(&state, expected_epoch)?;
-    let abs = vault::resolve_in_vault(&vault, &path)?;
-    notefile::delete_file(&vault, &path)?;
-    index.lock().unwrap().remove_note(&vault, &abs)?;
-    Ok(())
+    baalda_core::cmd::delete_file(&state.inner, path, expected_epoch)
 }
 
-/// A bounded local cleanup batch. Every path still goes through the file-only
-/// deletion guard; this command never recursively deletes directories.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InboundRemoval {
-    path: String,
-    doc_id: Option<String>,
-    /// Remove only while the file still hashes to THIS doc's disk base (the
-    /// bytes last agreed with the server). A save made moments before an
-    /// access change can reach the disk before the index has re-read it, so a
-    /// caller that judged the note clean from the index would otherwise delete
-    /// an edit it never saw. A changed file stays, with `CHANGED_ON_DISK`,
-    /// and is judged again on the next pass. No recorded base: no check.
-    #[serde(default)]
-    if_at_base_of: Option<String>,
-}
 
-/// The error a removal answers when the file moved on since its disk base.
-pub const CHANGED_ON_DISK: &str = "changed on disk since it last synced; kept";
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InboundRemovalOutcome {
-    path: String,
-    error: Option<String>,
-}
 
 #[cfg(test)]
 fn remove_inbound_file(vault: &Path, index: &Mutex<Index>, item: &InboundRemoval) -> AppResult<()> {
@@ -2491,66 +1965,9 @@ pub fn delete_files_batch(
     expected_epoch: Option<u64>,
     allow_excluded: Option<bool>,
 ) -> AppResult<Vec<InboundRemovalOutcome>> {
-    let (vault, index) = require_vault_at(&state, expected_epoch)?;
-    remove_inbound_files(&vault, &index, items, allow_excluded.unwrap_or(false), || {
-        require_vault_at(&state, expected_epoch).map(|_| ())
-    })
+    baalda_core::cmd::delete_files_batch(&state.inner, items, expected_epoch, allow_excluded)
 }
 
-fn remove_inbound_files(
-    vault: &Path,
-    index: &Mutex<Index>,
-    items: Vec<InboundRemoval>,
-    allow_excluded: bool,
-    check_epoch: impl Fn() -> AppResult<()>,
-) -> AppResult<Vec<InboundRemovalOutcome>> {
-    if items.len() > 64 {
-        return Err(AppError::new("inbound removal batch exceeds 64 files"));
-    }
-    let mut outcomes = Vec::with_capacity(items.len());
-    let mut removed = Vec::new();
-    for item in items {
-        // Re-check between files so a vault switch cancels the remaining work.
-        check_epoch()?;
-        let result = vault::resolve_in_vault(&vault, &item.path).and_then(|abs| {
-            if let Some(base_doc) = item.if_at_base_of.as_deref() {
-                let base = index.lock().unwrap().get_disk_base(base_doc)?;
-                if let Some(base) = base {
-                    if abs.is_file() && notefile::sha256_file(&abs)? != base {
-                        return Err(AppError::new(CHANGED_ON_DISK));
-                    }
-                }
-            }
-            notefile::delete_file_with(&vault, &item.path, allow_excluded)?;
-            removed.push((abs, item.doc_id));
-            Ok(())
-        });
-        outcomes.push(InboundRemovalOutcome {
-            path: item.path,
-            error: result.err().map(|e| e.to_string()),
-        });
-    }
-    // One index transaction and one backlink resolution pass per batch,
-    // rather than rescanning the link index after every removed file.
-    let guard = index.lock().unwrap();
-    let paths: Vec<PathBuf> = removed.iter().map(|(path, _)| path.clone()).collect();
-    let failures = guard.remove_notes(&vault, &paths)?;
-    for (abs, doc_id) in removed {
-        let result = if let Some((_, error)) = failures.iter().find(|(path, _)| *path == abs) {
-            Err(error.to_string())
-        } else if let Some(doc_id) = doc_id {
-            guard.clear_yjs_doc(&doc_id).map_err(|error| error.to_string())
-        } else {
-            Ok(())
-        };
-        if let Err(error) = result {
-            if let Some(outcome) = outcomes.iter_mut().find(|outcome| vault.join(&outcome.path) == abs) {
-                outcome.error = Some(error);
-            }
-        }
-    }
-    Ok(outcomes)
-}
 
 #[tauri::command]
 pub async fn delete_path(
@@ -2558,14 +1975,7 @@ pub async fn delete_path(
     path: String,
     expected_epoch: Option<u64>,
 ) -> AppResult<()> {
-    // Epoch-pinned for the same reason as `rename_path`, and it matters more here:
-    // a delete that lands in the wrong vault destroys a file at the same relative
-    // path in a vault the user wasn't even looking at.
-    let (vault, index) = require_vault_at(&state, expected_epoch)?;
-    let abs = vault::resolve_in_vault(&vault, &path)?;
-    notefile::delete_path(&vault, &path)?;
-    index.lock().unwrap().remove_note(&vault, &abs)?;
-    Ok(())
+    baalda_core::cmd::delete_path(&state.inner, path, expected_epoch)
 }
 
 // ---- query commands -------------------------------------------------------
@@ -2596,9 +2006,7 @@ pub async fn get_file_text(
     state: State<'_, AppState>,
     path: String,
 ) -> AppResult<Option<FileText>> {
-    let (_, index) = require_vault(&state)?;
-    let guard = index.lock().unwrap();
-    guard.file_text(&path)
+    baalda_core::cmd::get_file_text(&state.inner, path)
 }
 
 /// Every tier-2 `files` row: id, path, ext, kind, size, text status.
@@ -2609,9 +2017,7 @@ pub async fn get_file_text(
 /// `get_file_text` per path: the binary walk asks about every file it found.
 #[tauri::command]
 pub async fn list_file_rows(state: State<'_, AppState>) -> AppResult<Vec<FileRow>> {
-    let (_, index) = require_vault(&state)?;
-    let guard = index.lock().unwrap();
-    guard.file_rows()
+    baalda_core::cmd::list_file_rows(&state.inner)
 }
 
 #[tauri::command]
@@ -2650,9 +2056,7 @@ pub async fn get_note_meta(
     state: State<'_, AppState>,
     path: String,
 ) -> AppResult<Option<NoteMeta>> {
-    let (_, index) = require_vault(&state)?;
-    let guard = index.lock().unwrap();
-    guard.get_note_meta(&path)
+    baalda_core::cmd::get_note_meta(&state.inner, path)
 }
 
 #[tauri::command]
@@ -2670,11 +2074,7 @@ pub async fn list_note_titles(
     state: State<'_, AppState>,
     expected_epoch: Option<u64>,
 ) -> AppResult<Vec<NoteTitle>> {
-    // Epoch-pinned like `list_tree`: the registry uses these ids as the doc_ids it
-    // registers server-side, so the wrong vault's ids would fork every note.
-    let (_, index) = require_vault_at(&state, expected_epoch)?;
-    let guard = index.lock().unwrap();
-    guard.list_note_titles()
+    baalda_core::cmd::list_note_titles(&state.inner, expected_epoch)
 }
 
 // ---- CRDT persistence commands (Phase 1, spec 02 §4) ----------------------
@@ -2690,165 +2090,13 @@ pub async fn list_note_titles(
 // `encode_yjs_state_round_trips` / `encode_state_vectors_round_trips` here and
 // by `src/lib/__tests__/ipcCodec.test.ts` against the same byte fixtures.
 
-/// Split the `[u32 meta_len][meta JSON][payload]` frame the binary-inbound
-/// commands take (see `ipcCodec.ts` `frame`).
-///
-/// The command args ride INSIDE the frame because a raw `invoke` payload is the
-/// whole body: Tauri sends `application/octet-stream` only when the entire
-/// payload is bytes, and with a raw body every ordinary deserialize-arg fails
-/// by design. Not `options.headers` either — the postMessage fallback transport
-/// re-encodes the payload as JSON and treats headers differently, so a
-/// header-based design would work until the day the custom protocol is blocked.
-///
-/// A `Raw` body borrows, so the normal path copies nothing. The `Json` arm is
-/// not dead code: that same fallback transport JSON-encodes the payload into a
-/// number array, and accepting both is what keeps it from turning into "saving
-/// silently stopped working".
-fn raw_frame<'a, M: serde::de::DeserializeOwned>(
-    body: &'a tauri::ipc::InvokeBody,
-) -> AppResult<(M, std::borrow::Cow<'a, [u8]>)> {
-    use std::borrow::Cow;
-    use tauri::ipc::InvokeBody;
-    let bytes: Cow<'a, [u8]> = match body {
-        InvokeBody::Raw(b) => Cow::Borrowed(b.as_slice()),
-        InvokeBody::Json(v) => Cow::Owned(
-            serde_json::from_value::<Vec<u8>>(v.clone())
-                .map_err(|e| AppError::new(format!("binary ipc: bad json payload: {e}")))?,
-        ),
-    };
-    if bytes.len() < 4 {
-        return Err(AppError::new("binary ipc: truncated frame"));
-    }
-    let meta_len = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
-    let head = 4usize
-        .checked_add(meta_len)
-        .filter(|h| *h <= bytes.len())
-        .ok_or_else(|| AppError::new("binary ipc: meta length past end of frame"))?;
-    let meta: M = serde_json::from_slice(&bytes[4..head])?;
-    Ok(match bytes {
-        Cow::Borrowed(b) => (meta, Cow::Borrowed(&b[head..])),
-        Cow::Owned(b) => (meta, Cow::Owned(b[head..].to_vec())),
-    })
-}
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AppendUpdateMeta {
-    doc_id: String,
-    expected_epoch: Option<u64>,
-}
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SaveSnapshotMeta {
-    doc_id: String,
-    expected_epoch: Option<u64>,
-    /// Where the snapshot ends and the state vector begins in the payload.
-    snapshot_len: usize,
-    /// The COMPACTION WATERMARK: the last `yjs_updates.id` this snapshot folds
-    /// in. Absent ⇒ delete nothing (see `Index::save_yjs_snapshot`).
-    #[serde(default)]
-    up_to: Option<i64>,
-}
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SaveVectorsMeta {
-    expected_epoch: Option<u64>,
-    /// `(doc_id, state_vector byte length)`, in payload order.
-    entries: Vec<(String, usize)>,
-}
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WriteBinaryMeta {
-    rel_path: String,
-    expected_epoch: Option<u64>,
-}
 
-/// Frame a doc's CRDT state as raw bytes — see `ipcCodec.ts` `decodeYjsState`:
-///
-/// ```text
-/// [u8  has_snapshot]  1 when a snapshot row exists
-/// [u32 snapshot_len]  0 when has_snapshot == 0
-/// [snapshot bytes]
-/// [u32 update_count]
-/// update_count × ([u32 len][bytes])
-/// [u8  has_last_id]   1 when the log was non-empty        ─┐ trailer
-/// [i64 last_update_id] 0 when has_last_id == 0            ─┘ (9 bytes)
-/// ```
-///
-/// Little-endian throughout. An explicit flag byte rather than a length
-/// sentinel, because a zero-length snapshot and a missing snapshot are
-/// genuinely different states here: `save_yjs_state_vectors` creates rows with a
-/// NULL snapshot, and `Index::load_yjs_state` goes out of its way to keep the
-/// two apart.
-///
-/// **Why the watermark is a TRAILER and not a header.** It is the
-/// `yjs_updates.id` of the last update in this frame, which a bridge needs so a
-/// load-time compaction can truncate exactly the rows it just read (see
-/// `YjsState::last_update_id`). Appending it leaves every existing byte at the
-/// offset it was at, so `ipcCodec.ts decodeYjsState` — which stops after
-/// `update_count` updates and never looks further — keeps working untouched,
-/// and `ipc.ts loadYjsState` reads the 9 bytes at the end. A header would have
-/// cost a `buf.slice()` copy of the whole frame (17.7 MB on the largest doc
-/// measured) purely to re-align the payload, which is the cost this format
-/// exists to avoid.
-fn encode_yjs_state(state: &YjsState) -> Vec<u8> {
-    let snapshot_len = state.snapshot.as_ref().map_or(0, |s| s.len());
-    let mut out = Vec::with_capacity(
-        1 + 4
-            + snapshot_len
-            + 4
-            + state.updates.iter().map(|u| 4 + u.len()).sum::<usize>()
-            + YJS_STATE_TRAILER_BYTES,
-    );
-    out.push(u8::from(state.snapshot.is_some()));
-    out.extend_from_slice(&(snapshot_len as u32).to_le_bytes());
-    if let Some(s) = &state.snapshot {
-        out.extend_from_slice(s);
-    }
-    out.extend_from_slice(&(state.updates.len() as u32).to_le_bytes());
-    for u in &state.updates {
-        out.extend_from_slice(&(u.len() as u32).to_le_bytes());
-        out.extend_from_slice(u);
-    }
-    out.push(u8::from(state.last_update_id.is_some()));
-    out.extend_from_slice(&state.last_update_id.unwrap_or(0).to_le_bytes());
-    out
-}
 
-/// The byte width of `encode_yjs_state`'s trailer. `ipc.ts loadYjsState` reads
-/// the same nine bytes off the end of the buffer.
-const YJS_STATE_TRAILER_BYTES: usize = 9;
 
-/// Frame the state-vector manifest — see `ipcCodec.ts` `decodeStateVectors`:
-///
-/// ```text
-/// [u32 count]
-/// count × ([u32 id_len][id utf8][u32 sv_len][sv bytes])
-/// ```
-///
-/// `u32` for the id length too, not `u16`: doc ids are UUIDs today, but the
-/// framing must not carry that assumption, and four bytes per row is nothing
-/// against the 6,283 rows one launch reads.
-fn encode_state_vectors(rows: &[YjsStateVector]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(
-        4 + rows
-            .iter()
-            .map(|r| 8 + r.doc_id.len() + r.state_vector.len())
-            .sum::<usize>(),
-    );
-    out.extend_from_slice(&(rows.len() as u32).to_le_bytes());
-    for r in rows {
-        let id = r.doc_id.as_bytes();
-        out.extend_from_slice(&(id.len() as u32).to_le_bytes());
-        out.extend_from_slice(id);
-        out.extend_from_slice(&(r.state_vector.len() as u32).to_le_bytes());
-        out.extend_from_slice(&r.state_vector);
-    }
-    out
-}
 
 /// Append one Yjs update to a doc's log. Takes a raw frame — see `raw_frame`.
 ///
@@ -2865,13 +2113,7 @@ pub fn append_yjs_update(
     state: State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> AppResult<i64> {
-    let (meta, update) = raw_frame::<AppendUpdateMeta>(request.body())?;
-    // The CRDT log lives in the vault's own `.context/index.sqlite`, so an
-    // epoch-less append that crossed a switch would file vault A's doc history
-    // under vault B.
-    let (_, index) = require_vault_at(&state, meta.expected_epoch)?;
-    let guard = index.lock().unwrap();
-    guard.append_yjs_update(&meta.doc_id, &update)
+    baalda_core::cmd::append_yjs_update(&state.inner, &invoke_bytes(request.body())?)
 }
 
 #[tauri::command]
@@ -2880,22 +2122,7 @@ pub async fn load_yjs_state(
     doc_id: String,
     expected_epoch: Option<u64>,
 ) -> AppResult<tauri::ipc::Response> {
-    let (_, index) = require_vault_at(&state, expected_epoch)?;
-    let started = std::time::Instant::now();
-    let loaded = {
-        let guard = index.lock().unwrap();
-        guard.load_yjs_state(&doc_id)?
-    };
-    let updates = loaded.updates.len();
-    let bytes = encode_yjs_state(&loaded);
-    if bytes.len() >= LARGE_DOC_LOG_BYTES {
-        log::info!(
-            "[yjs] load {doc_id}: {} B in {updates} updates, framed in {} ms",
-            bytes.len(),
-            started.elapsed().as_millis()
-        );
-    }
-    Ok(tauri::ipc::Response::new(bytes))
+    baalda_core::cmd::load_yjs_state(&state.inner, doc_id, expected_epoch).map(tauri::ipc::Response::new)
 }
 
 /// Write a doc's merged snapshot + state vector. Raw frame: the payload is the
@@ -2908,16 +2135,7 @@ pub fn save_yjs_snapshot(
     state: State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> AppResult<()> {
-    let (meta, body) = raw_frame::<SaveSnapshotMeta>(request.body())?;
-    if meta.snapshot_len > body.len() {
-        return Err(AppError::new(
-            "binary ipc: snapshot length past end of frame",
-        ));
-    }
-    let (snapshot, state_vector) = body.split_at(meta.snapshot_len);
-    let (_, index) = require_vault_at(&state, meta.expected_epoch)?;
-    let guard = index.lock().unwrap();
-    guard.save_yjs_snapshot(&meta.doc_id, snapshot, state_vector, meta.up_to)
+    baalda_core::cmd::save_yjs_snapshot(&state.inner, &invoke_bytes(request.body())?)
 }
 
 /// Persist a batch of per-doc Yjs state vectors (the durable sync manifest).
@@ -2931,23 +2149,7 @@ pub fn save_yjs_state_vectors(
     state: State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> AppResult<()> {
-    let (meta, body) = raw_frame::<SaveVectorsMeta>(request.body())?;
-    // The vectors are concatenated in `entries` order; the meta carries only
-    // their lengths, so a short body is a malformed frame, never a silent
-    // truncation of somebody's manifest.
-    let mut entries: Vec<(String, Vec<u8>)> = Vec::with_capacity(meta.entries.len());
-    let mut off = 0usize;
-    for (doc_id, len) in meta.entries {
-        let end = off
-            .checked_add(len)
-            .filter(|e| *e <= body.len())
-            .ok_or_else(|| AppError::new("binary ipc: state vector past end of frame"))?;
-        entries.push((doc_id, body[off..end].to_vec()));
-        off = end;
-    }
-    let (_, index) = require_vault_at(&state, meta.expected_epoch)?;
-    let guard = index.lock().unwrap();
-    guard.save_yjs_state_vectors(&entries)
+    baalda_core::cmd::save_yjs_state_vectors(&state.inner, &invoke_bytes(request.body())?)
 }
 
 /// Discard one doc's local CRDT (the local half of an oversized-note repair).
@@ -2957,9 +2159,7 @@ pub async fn clear_yjs_doc(
     doc_id: String,
     expected_epoch: Option<u64>,
 ) -> AppResult<()> {
-    let (_, index) = require_vault_at(&state, expected_epoch)?;
-    let guard = index.lock().unwrap();
-    guard.clear_yjs_doc(&doc_id)
+    baalda_core::cmd::clear_yjs_doc(&state.inner, doc_id, expected_epoch)
 }
 
 /// Collect dead CRDT docs, then reclaim the file.
@@ -2978,15 +2178,7 @@ pub async fn prune_yjs_docs(
     live: Vec<String>,
     expected_epoch: Option<u64>,
 ) -> AppResult<YjsPruneReport> {
-    let (_, index) = require_vault_at(&state, expected_epoch)?;
-    let guard = index.lock().unwrap();
-    let mut report = guard.prune_yjs_docs(&live)?;
-    // Only rewrite the file when the prune actually freed something; VACUUM on a
-    // clean 900 MB database is minutes of pointless I/O on every vault open.
-    if report.docs_removed > 0 || report.updates_removed > 0 {
-        report.bytes_reclaimed = guard.vacuum()?;
-    }
-    Ok(report)
+    baalda_core::cmd::prune_yjs_docs(&state.inner, live, expected_epoch)
 }
 
 /// Every state vector this vault holds, for the sync engine's `hello` manifest.
@@ -2995,251 +2187,16 @@ pub async fn list_yjs_state_vectors(
     state: State<'_, AppState>,
     expected_epoch: Option<u64>,
 ) -> AppResult<tauri::ipc::Response> {
-    let (vault, index) = require_vault_at(&state, expected_epoch)?;
-    // A read-only WAL connection never waits on the open-time rebuild that
-    // holds the index mutex; fall back to the locked path if it cannot open.
-    let rows = match Index::list_yjs_state_vectors_readonly(&vault) {
-        Ok(rows) => rows,
-        Err(_) => {
-            let guard = index.lock().unwrap();
-            guard.list_yjs_state_vectors()?
-        }
-    };
-    Ok(tauri::ipc::Response::new(encode_state_vectors(&rows)))
+    baalda_core::cmd::list_yjs_state_vectors(&state.inner, expected_epoch).map(tauri::ipc::Response::new)
 }
 
-// ---- Bulk sync: bootstrap pages + batched materialize ---------------------
-//
-// Two batch commands that replace the per-note IPC storm of a cold join. Both
-// are epoch-pinned, both are idempotent, and neither can write over content.
 
-/// The vault-root store `attachments.rs` owns. Content-addressed bytes, hidden
-/// from the sidebar, never a note and never in the CRDT pipeline.
-const ATTACHMENTS_PREFIX: &str = "attachments/";
-const MAX_SEGMENT_BYTES: usize = 255;
-const MAX_PATH_BYTES: usize = 1024;
 
-/// The Rust twin of `src/lib/sync/inbound.ts`'s path allowlist. `Some(reason)`
-/// when the path is refused.
-///
-/// Why an allowlist and not just `resolve_in_vault`: that one blocks `..` and
-/// absolute paths but deliberately PERMITS `.context/`, because that is how the
-/// vault's own config is read. A server row saying `rel_path =
-/// ".context/config.json"` — and `rel_path` is whatever string MCP's
-/// `create_note` was handed — would otherwise be "write the server's bytes over
-/// this vault's doc-id map". Dot-prefixed segments are refused wholesale for the
-/// same reason `vault.rs is_ignored_name` skips them: a file the walk and the
-/// watcher ignore is a file this app can never see again.
-fn refuse_bulk_note_path(rel: &str) -> Option<String> {
-    if rel.is_empty() || rel.len() > MAX_PATH_BYTES {
-        return Some("path is empty or too long".into());
-    }
-    if rel.starts_with('/') || rel.contains('\\') {
-        return Some("absolute or backslash paths are not allowed".into());
-    }
-    if rel.chars().any(|c| c.is_control()) {
-        return Some("path contains control characters".into());
-    }
-    if rel.to_ascii_lowercase().starts_with(ATTACHMENTS_PREFIX) {
-        return Some("attachments/ is not a note path".into());
-    }
-    for seg in rel.split('/') {
-        if seg.is_empty() || seg == "." || seg == ".." {
-            return Some("path has an empty or traversal segment".into());
-        }
-        if seg.len() > MAX_SEGMENT_BYTES {
-            return Some("path segment is too long".into());
-        }
-        // Covers `.context`, `.git` and every hidden directory the walker skips.
-        if vault::is_ignored_name(seg) {
-            return Some(format!("'{seg}' is an ignored or denied directory"));
-        }
-    }
-    let ext = rel.rsplit_once('.').map(|(stem, e)| {
-        (
-            !stem.is_empty() && !stem.ends_with('/'),
-            e.to_ascii_lowercase(),
-        )
-    });
-    match ext {
-        // `vault::NOTE_EXTS` itself, not a copy: that list, `src/lib/formats.ts`,
-        // `sync/registry.ts` and `sync/inbound.ts` are ONE contract, pinned by
-        // `formatsLockstep.test.ts`, and a fourth literal here could drift.
-        Some((true, e)) if vault::NOTE_EXTS.contains(&e.as_str()) => None,
-        _ => Some("not a note extension".into()),
-    }
-}
 
-/// One doc of a bootstrap page, decoded from the frame.
-#[derive(Debug, Clone)]
-pub struct BootstrapEntry {
-    pub doc_id: String,
-    pub rel_path: String,
-    /// The markdown the server's Y.Doc serializes to.
-    pub content: String,
-    /// That doc's merged Yjs update (its snapshot), verbatim.
-    pub snapshot: Vec<u8>,
-    pub state_vector: Vec<u8>,
-}
 
-/// What the batch did with one doc. `written`/`unchanged` mean the CRDT rows are
-/// stored and the TS side may `markPushed`; `conflict` and `rejected` mean the
-/// doc still needs the slow path (a `DocSync`, or a cold apply through
-/// `VaultDocStore`, which MERGES).
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BootstrapOutcome {
-    pub doc_id: String,
-    /// `written` | `unchanged` | `conflict` | `rejected`.
-    pub status: String,
-    pub reason: Option<String>,
-}
 
-impl BootstrapOutcome {
-    fn new(doc_id: &str, status: &str, reason: Option<String>) -> Self {
-        Self {
-            doc_id: doc_id.to_string(),
-            status: status.to_string(),
-            reason,
-        }
-    }
-}
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BootstrapEntryMeta {
-    doc_id: String,
-    rel_path: String,
-    content_len: usize,
-    snapshot_len: usize,
-    state_vector_len: usize,
-}
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BootstrapBatchMeta {
-    expected_epoch: Option<u64>,
-    entries: Vec<BootstrapEntryMeta>,
-}
-
-/// Apply one bootstrap page: N docs' markdown + CRDT, in one IPC and one
-/// SQLite transaction.
-///
-/// ## The eligibility rule (this is `startup.ts decideSeed`, for the bulk case)
-///
-/// | local CRDT rows | local file | outcome |
-/// |---|---|---|
-/// | none | missing or 0 bytes | `written` — file + snapshot + state vector |
-/// | none | non-empty, sha256 == content | `unchanged` — **still writes the CRDT rows** |
-/// | none | non-empty, differs | `conflict` — writes NOTHING |
-/// | any | any | `rejected` — the TS side cold-applies, which merges |
-///
-/// `unchanged` is what makes a crash mid-page idempotent: the files are written
-/// before the transaction commits, so a killed process can leave files with no
-/// CRDT rows, and a re-apply must still be allowed to write them — otherwise
-/// those docs are stranded and the vault channel re-backfills them forever.
-/// Re-applying a page that DID commit is a no-op: every entry then has CRDT rows
-/// and comes back `rejected`, having written nothing.
-///
-/// ## What it is not
-///
-/// Not all-or-nothing across files, and it does not need to be: each file is
-/// atomic on its own (`write_note`'s temp + rename), every outcome is
-/// idempotent, and the caller's page cursor only advances after this returns.
-///
-/// ## Watcher interaction — deliberately no suppression set
-///
-/// The rows are written INSIDE this call's transaction, so when the
-/// 150 ms-debounced watcher drains these paths, `index_one`'s hash gate
-/// (`index.rs`, "The hash gate") finds `notes.sha256` already equal to the bytes
-/// on disk, returns `IndexedNote::Unchanged`, and `watcher.rs mark_unchanged`
-/// flags each `files-changed` entry `unchanged: true` — which the TS side
-/// already drops. A Rust-side suppression set would be a second, weaker copy of
-/// a guarantee the hash gate already gives.
-pub fn apply_bootstrap_entries(
-    vault: &Path,
-    index: &Index,
-    entries: &[BootstrapEntry],
-) -> AppResult<Vec<BootstrapOutcome>> {
-    let mut outcomes: Vec<BootstrapOutcome> = Vec::with_capacity(entries.len());
-    let mut rows: Vec<BootstrapRow> = Vec::with_capacity(entries.len());
-    // Where each queued row's outcome sits, so a transaction-level refusal can
-    // correct it in place rather than guessing later.
-    let mut row_slots: Vec<usize> = Vec::with_capacity(entries.len());
-
-    for entry in entries {
-        if let Some(reason) = refuse_bulk_note_path(&entry.rel_path) {
-            outcomes.push(BootstrapOutcome::new(
-                &entry.doc_id,
-                "rejected",
-                Some(reason),
-            ));
-            continue;
-        }
-        // Any local CRDT at all and the fast path is off: this device holds ops
-        // the page does not contain, and a snapshot write would drop them.
-        match index.has_local_crdt(&entry.doc_id) {
-            Ok(true) => {
-                outcomes.push(BootstrapOutcome::new(
-                    &entry.doc_id,
-                    "rejected",
-                    Some("the doc already has local CRDT state".into()),
-                ));
-                continue;
-            }
-            Ok(false) => {}
-            Err(e) => {
-                outcomes.push(BootstrapOutcome::new(&entry.doc_id, "rejected", Some(e.0)));
-                continue;
-            }
-        }
-        match notefile::write_note_if_absent_or_empty(vault, &entry.rel_path, &entry.content) {
-            Ok(WriteOutcome::Conflict) => {
-                outcomes.push(BootstrapOutcome::new(
-                    &entry.doc_id,
-                    "conflict",
-                    Some("the file on disk has different content".into()),
-                ));
-            }
-            Ok(outcome) => {
-                row_slots.push(outcomes.len());
-                outcomes.push(BootstrapOutcome::new(
-                    &entry.doc_id,
-                    if outcome == WriteOutcome::Written {
-                        "written"
-                    } else {
-                        "unchanged"
-                    },
-                    None,
-                ));
-                rows.push(BootstrapRow {
-                    doc_id: entry.doc_id.clone(),
-                    rel_path: entry.rel_path.clone(),
-                    snapshot: entry.snapshot.clone(),
-                    state_vector: entry.state_vector.clone(),
-                    content_sha: notefile::sha256_hex(&entry.content),
-                });
-            }
-            Err(e) => {
-                outcomes.push(BootstrapOutcome::new(&entry.doc_id, "rejected", Some(e.0)));
-            }
-        }
-    }
-
-    // ONE transaction for the whole page: index + rebind + snapshot upserts.
-    let failures = index.commit_bootstrap_rows(vault, &rows)?;
-    for (doc_id, err) in failures {
-        if let Some(slot) = row_slots
-            .iter()
-            .find(|i| outcomes[**i].doc_id == doc_id)
-            .copied()
-        {
-            outcomes[slot].status = "rejected".to_string();
-            outcomes[slot].reason = Some(err.0);
-        }
-    }
-    Ok(outcomes)
-}
 
 /// Apply one bootstrap page. Raw frame: the payload is every entry's
 /// `content || snapshot || stateVector`, concatenated in `entries` order —
@@ -3258,171 +2215,13 @@ pub fn apply_bootstrap_batch(
     state: State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> AppResult<Vec<BootstrapOutcome>> {
-    let (meta, body) = raw_frame::<BootstrapBatchMeta>(request.body())?;
-    // Epoch FIRST: these are one vault's doc ids and one vault's paths, and a
-    // page applied across a vault switch would write vault A's notes into B.
-    let (vault, index) = require_vault_at(&state, meta.expected_epoch)?;
-
-    let mut entries: Vec<BootstrapEntry> = Vec::with_capacity(meta.entries.len());
-    let mut off = 0usize;
-    // The meta carries only lengths, so a short body is a malformed frame,
-    // never a silently truncated note.
-    let mut take = |len: usize| -> AppResult<&[u8]> {
-        let end = off
-            .checked_add(len)
-            .filter(|e| *e <= body.len())
-            .ok_or_else(|| AppError::new("binary ipc: bootstrap entry past end of frame"))?;
-        let slice = &body[off..end];
-        off = end;
-        Ok(slice)
-    };
-    for e in &meta.entries {
-        let content = std::str::from_utf8(take(e.content_len)?)
-            .map_err(|_| AppError::new("binary ipc: note content is not valid utf-8"))?
-            .to_string();
-        let snapshot = take(e.snapshot_len)?.to_vec();
-        let state_vector = take(e.state_vector_len)?.to_vec();
-        entries.push(BootstrapEntry {
-            doc_id: e.doc_id.clone(),
-            rel_path: e.rel_path.clone(),
-            content,
-            snapshot,
-            state_vector,
-        });
-    }
-
-    let guard = index.lock().unwrap();
-    apply_bootstrap_entries(&vault, &guard, &entries)
+    baalda_core::cmd::apply_bootstrap_batch(&state.inner, &invoke_bytes(request.body())?)
 }
 
-/// One server-only note to materialize as a local placeholder.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MaterializeItem {
-    pub rel_path: String,
-    /// The server's doc id for this path. `None` leaves the index row on
-    /// whatever id it already has.
-    pub doc_id: Option<String>,
-}
 
-/// What the batch did with one path.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MaterializeOutcome {
-    pub rel_path: String,
-    /// The file did not exist and was created EMPTY. False means it was already
-    /// there and was left byte-for-byte alone.
-    pub created: bool,
-    /// The index row at this path now carries the server's `doc_id`.
-    pub rebound: bool,
-    /// Why the placeholder could not be written, when it could not — e.g. the
-    /// path is a symbolic link (#216), which the desktop surfaces in Health.
-    pub error: Option<String>,
-}
 
-/// Materialize N server-only notes as create-only placeholders, then index and
-/// re-key them in ONE transaction with ONE link pass.
-///
-/// This is the registry's join loop, batched: it used to be 2-3 IPC round trips
-/// per note, each with its own transaction, and each `rebind_note_id` carried a
-/// `LinkScope::All` pass — a whole-`links` scan per note, which was the single
-/// largest cost of joining a vault.
-///
-/// Every write is `write_note_if_missing`: create-only, never an overwrite. That
-/// guard is why the 428-note incident (a lazily-loaded tree mistaken for the
-/// whole vault) cost nothing, and the batching must not weaken it.
-pub fn materialize_notes(
-    vault: &Path,
-    index: &Index,
-    items: &[MaterializeItem],
-) -> AppResult<Vec<MaterializeOutcome>> {
-    materialize_notes_with(vault, index, items, true)
-}
 
-/// [`materialize_notes`] for files that are already on disk: index and re-key
-/// them, and NEVER create a missing one. A path that is not there (or not a
-/// regular file) is left out, `created: false, rebound: false`.
-///
-/// For a folder move made outside the app: the move is paired from a listing,
-/// the server is asked, and only then are the moved files indexed under their
-/// kept ids. A note deleted in that window must stay deleted; the create-only
-/// batch wrote it back empty, and the delete was lost.
-pub fn index_existing_notes(
-    vault: &Path,
-    index: &Index,
-    items: &[MaterializeItem],
-) -> AppResult<Vec<MaterializeOutcome>> {
-    materialize_notes_with(vault, index, items, false)
-}
 
-fn materialize_notes_with(
-    vault: &Path,
-    index: &Index,
-    items: &[MaterializeItem],
-    create_missing: bool,
-) -> AppResult<Vec<MaterializeOutcome>> {
-    let mut outcomes: Vec<MaterializeOutcome> = Vec::with_capacity(items.len());
-    // (rel_path, doc_id) for the rows that exist on disk, plus where each one's
-    // outcome sits.
-    let mut rows: Vec<(String, Option<String>)> = Vec::with_capacity(items.len());
-    let mut row_slots: Vec<usize> = Vec::with_capacity(items.len());
-
-    for item in items {
-        if let Some(reason) = refuse_bulk_note_path(&item.rel_path) {
-            log::warn!(
-                "[materialize] refusing {}: {reason}",
-                item.rel_path
-            );
-            outcomes.push(MaterializeOutcome {
-                rel_path: item.rel_path.clone(),
-                created: false,
-                rebound: false,
-                error: None,
-            });
-            continue;
-        }
-        if !create_missing
-            && !matches!(crate::vault::vault_path_state(vault, &item.rel_path), crate::vault::PathState::Regular)
-        {
-            outcomes.push(MaterializeOutcome {
-                rel_path: item.rel_path.clone(),
-                created: false,
-                rebound: false,
-                error: None,
-            });
-            continue;
-        }
-        let created = match notefile::write_note_if_missing(vault, &item.rel_path, "") {
-            Ok(made) => made,
-            Err(e) => {
-                // Per-path and non-fatal: one unwritable placeholder must not
-                // cost the rest of the join.
-                log::warn!("[materialize] {}: {}", item.rel_path, e.0);
-                outcomes.push(MaterializeOutcome {
-                    rel_path: item.rel_path.clone(),
-                    created: false,
-                    rebound: false,
-                    error: Some(e.0),
-                });
-                continue;
-            }
-        };
-        row_slots.push(outcomes.len());
-        outcomes.push(MaterializeOutcome {
-            rel_path: item.rel_path.clone(),
-            created,
-            rebound: false,
-            error: None,
-        });
-        rows.push((item.rel_path.clone(), item.doc_id.clone()));
-    }
-
-    let rebound = index.commit_materialized(vault, &rows)?;
-    for (slot, ok) in row_slots.into_iter().zip(rebound) {
-        outcomes[slot].rebound = ok;
-    }
-    Ok(outcomes)
-}
 
 /// Materialize a batch of server-only notes. Plain JSON — no bytes cross here,
 /// these placeholders are empty by construction.
@@ -3433,14 +2232,7 @@ pub async fn materialize_notes_batch(
     expected_epoch: Option<u64>,
     index_only: Option<bool>,
 ) -> AppResult<Vec<MaterializeOutcome>> {
-    // Epoch-pinned like `rebind_note_id`: the doc ids come from ONE vault's
-    // registry map, and writing them into another vault's index forks its notes.
-    let (vault, index) = require_vault_at(&state, expected_epoch)?;
-    let guard = index.lock().unwrap();
-    if index_only.unwrap_or(false) {
-        return index_existing_notes(&vault, &guard, &items);
-    }
-    materialize_notes(&vault, &guard, &items)
+    baalda_core::cmd::materialize_notes_batch(&state.inner, items, expected_epoch, index_only)
 }
 
 // ---- Attachment I/O (Phase 3 blob store, spec 02 §2) ----------------------
@@ -3455,9 +2247,7 @@ pub async fn read_binary_file(
     rel_path: String,
     expected_epoch: Option<u64>,
 ) -> AppResult<tauri::ipc::Response> {
-    let (vault, _) = require_vault_at(&state, expected_epoch)?;
-    let bytes = attachments::read_binary_file(&vault, &rel_path)?;
-    Ok(tauri::ipc::Response::new(bytes))
+    baalda_core::cmd::read_binary_file(&state.inner, rel_path, expected_epoch).map(tauri::ipc::Response::new)
 }
 
 /// Size + mtime of one vault file, without reading it. The file card prints a
@@ -3469,8 +2259,7 @@ pub async fn file_stat(
     rel_path: String,
     expected_epoch: Option<u64>,
 ) -> AppResult<FileStat> {
-    let (vault, _) = require_vault_at(&state, expected_epoch)?;
-    attachments::file_stat(&vault, &rel_path)
+    baalda_core::cmd::file_stat(&state.inner, rel_path, expected_epoch)
 }
 
 /// Disk-truth for the binary delete queue — see `attachments::binary_exists`.
@@ -3480,8 +2269,7 @@ pub async fn binary_exists(
     rel_path: String,
     expected_epoch: Option<u64>,
 ) -> AppResult<bool> {
-    let (vault, _) = require_vault_at(&state, expected_epoch)?;
-    attachments::binary_exists(&vault, &rel_path)
+    baalda_core::cmd::binary_exists(&state.inner, rel_path, expected_epoch)
 }
 
 #[tauri::command(async)]
@@ -3489,9 +2277,7 @@ pub fn write_binary_file(
     state: State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> AppResult<()> {
-    let (meta, bytes) = raw_frame::<WriteBinaryMeta>(request.body())?;
-    let (vault, _) = require_vault_at(&state, meta.expected_epoch)?;
-    attachments::write_binary_file(&vault, &meta.rel_path, &bytes)
+    baalda_core::cmd::write_binary_file(&state.inner, &invoke_bytes(request.body())?)
 }
 
 /// Materialize a binary that lives in the TREE — a `.docx` a teammate dropped
@@ -3507,9 +2293,7 @@ pub fn write_tree_binary(
     state: State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> AppResult<()> {
-    let (meta, bytes) = raw_frame::<WriteBinaryMeta>(request.body())?;
-    let (vault, _) = require_vault_at(&state, meta.expected_epoch)?;
-    attachments::write_tree_binary(&vault, &meta.rel_path, &bytes)
+    baalda_core::cmd::write_tree_binary(&state.inner, &invoke_bytes(request.body())?)
 }
 
 /// The attachment listing the sync diff runs on — path, size and sha256 for
@@ -3526,16 +2310,7 @@ pub async fn list_attachments(
     state: State<'_, AppState>,
     expected_epoch: Option<u64>,
 ) -> AppResult<Vec<AttachmentMeta>> {
-    let (vault, index) = require_vault_at(&state, expected_epoch)?;
-    let cached = {
-        let guard = index.lock().unwrap();
-        // A cache read that fails is not a reason to fail the listing: the
-        // worst case is that we hash everything, which is what we did before.
-        guard.attachment_hash_cache().unwrap_or_default()
-    };
-    let listing = attachments::list_attachments_cached(&vault, &cached)?;
-    save_hash_cache(&index, &listing);
-    Ok(listing.items)
+    baalda_core::cmd::list_attachments(&state.inner, expected_epoch)
 }
 
 /// The same listing over the WHOLE vault: `attachments/` plus every tree binary
@@ -3551,30 +2326,9 @@ pub async fn list_binaries(
     state: State<'_, AppState>,
     expected_epoch: Option<u64>,
 ) -> AppResult<Vec<AttachmentMeta>> {
-    let (vault, index) = require_vault_at(&state, expected_epoch)?;
-    let cached = {
-        let guard = index.lock().unwrap();
-        guard.attachment_hash_cache().unwrap_or_default()
-    };
-    let listing = attachments::list_binaries_cached(&vault, &cached)?;
-    save_hash_cache(&index, &listing);
-    Ok(listing.items)
+    baalda_core::cmd::list_binaries(&state.inner, expected_epoch)
 }
 
-/// Persist a walk's hash cache, if it moved. A failure here costs a re-hash
-/// next pass and nothing else, so it is logged rather than returned.
-fn save_hash_cache(
-    index: &std::sync::Mutex<crate::index::Index>,
-    listing: &attachments::AttachmentListing,
-) {
-    if !listing.changed {
-        return;
-    }
-    let guard = index.lock().unwrap();
-    if let Err(e) = guard.save_attachment_hash_cache(&listing.cache) {
-        log::warn!("[attachments] hash cache write failed: {e}");
-    }
-}
 
 /// Stream one attachment (or one multipart part of it) to a presigned URL.
 ///
@@ -3593,33 +2347,7 @@ pub async fn upload_attachment(
     expected_size: Option<u64>,
     expected_epoch: Option<u64>,
 ) -> AppResult<attachments::UploadOutcome> {
-    let (vault, index) = require_vault_at(&state, expected_epoch)?;
-    let out = attachments::upload_file(
-        &vault,
-        &rel_path,
-        &url,
-        method.as_deref().unwrap_or("PUT"),
-        &headers.unwrap_or_default(),
-        range,
-        expected_sha256.as_deref(),
-        expected_size,
-    )
-    .await;
-    // The bytes moved under us: forget this path's cached sha so the next
-    // pass re-reads the file instead of trusting a `(size, mtime)` hit.
-    if let Err(e) = &out {
-        if e.to_string().starts_with(attachments::CHANGED_DURING_UPLOAD) {
-            let guard = index.lock().unwrap();
-            if let Ok(mut cache) = guard.attachment_hash_cache() {
-                if cache.remove(&rel_path).is_some() {
-                    if let Err(e) = guard.save_attachment_hash_cache(&cache) {
-                        log::warn!("[attachments] hash cache prune failed: {e}");
-                    }
-                }
-            }
-        }
-    }
-    out
+    baalda_core::cmd::upload_attachment(&state.inner, rel_path, url, method, headers, range, expected_sha256, expected_size, expected_epoch).await
 }
 
 /// Stream a URL into `attachments/<…>`, verifying the sha256 before the rename.
@@ -3636,18 +2364,7 @@ pub async fn download_attachment(
     tree: Option<bool>,
     expected_epoch: Option<u64>,
 ) -> AppResult<attachments::DownloadOutcome> {
-    let (vault, _) = require_vault_at(&state, expected_epoch)?;
-    attachments::download_file(
-        &vault,
-        &rel_path,
-        &url,
-        &headers.unwrap_or_default(),
-        expected_sha256.as_deref(),
-        // Absent means the hidden store, which is what every caller meant
-        // before tree binaries existed.
-        tree.unwrap_or(false),
-    )
-    .await
+    baalda_core::cmd::download_attachment(&state.inner, url, rel_path, headers, expected_sha256, tree, expected_epoch).await
 }
 
 /// A one-shot census of the open vault for Vault Settings → Health: what is in
@@ -3787,6 +2504,8 @@ fn read_external_capped(path: &str, max_bytes: Option<u64>) -> AppResult<Vec<u8>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::index::{YjsState, YjsStateVector};
+    use baalda_core::host::check_epoch;
 
     /// Windows won't move a folder with open handles inside it, and the trash
     /// is a move: deleting the open vault has to let go of its index first.

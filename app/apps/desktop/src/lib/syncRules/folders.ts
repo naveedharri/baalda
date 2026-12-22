@@ -22,10 +22,10 @@ export function normalizeFolders(raw: unknown): SyncFolders {
   return { hidden: f.hidden === true, build: f.build === true };
 }
 
-/** Mirrors `DENIED_DIRS` in src-tauri/src/vault.rs. */
+/** Mirrors `DENIED_DIRS` in crates/baalda-core/src/vault.rs. */
 export const BUILD_DIRS = ["node_modules", "dist", "build", "target", "vendor", "__pycache__", "venv"];
 
-/** Mirrors `OS_JUNK` in src-tauri/src/vault.rs. */
+/** Mirrors `OS_JUNK` in crates/baalda-core/src/vault.rs. */
 const OS_JUNK = [
   ".ds_store",
   ".trashes",

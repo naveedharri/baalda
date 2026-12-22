@@ -302,10 +302,11 @@ describe("Microsoft sign-in, end to end", () => {
     const email = `mcp-victim-${run}@gmail.com`;
     await passwordAccount(email);
     const loginQuery = `client_id=some-client&response_type=code&redirect_uri=${encodeURIComponent("https://claude.ai/cb")}&state=abc`;
-    // What the page itself sends (its RETRY_URL / AUTHORIZE_URL).
+    // What the page itself sends (its RETRY_URL / AFTER_URL: where a sign-in
+    // goes next, here the authorize step; the form is shared with /device).
     const page1 = await (await oauthConnectRoutes.request(`/oauth/login?${loginQuery}`)).text();
     const retry = JSON.parse(/const RETRY_URL = (".*?");/.exec(page1)![1]!) as string;
-    const authorize = JSON.parse(/const AUTHORIZE_URL = (".*?");/.exec(page1)![1]!) as string;
+    const authorize = JSON.parse(/const AFTER_URL = (".*?");/.exec(page1)![1]!) as string;
     expect(page1).toContain('class="err" style="display:none"');
     expect(page1).toContain("errorCallbackURL: RETRY_URL");
 
@@ -319,7 +320,7 @@ describe("Microsoft sign-in, end to end", () => {
     expect(page2).toContain("This email already has an account. Sign in the way you did before.");
     // The error never leaks into where the next sign-in goes.
     const retry2 = JSON.parse(/const RETRY_URL = (".*?");/.exec(page2)![1]!) as string;
-    const authorize2 = JSON.parse(/const AUTHORIZE_URL = (".*?");/.exec(page2)![1]!) as string;
+    const authorize2 = JSON.parse(/const AFTER_URL = (".*?");/.exec(page2)![1]!) as string;
     expect(new URL(retry2).searchParams.has("error")).toBe(false);
     expect(new URL(authorize2).searchParams.has("error")).toBe(false);
     expect(new URL(authorize2).searchParams.get("client_id")).toBe("some-client");

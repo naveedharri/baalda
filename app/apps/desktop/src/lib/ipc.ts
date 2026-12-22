@@ -335,6 +335,10 @@ export const clipboardClearIf = (expectedSha256: string) =>
 
 export const pickVault = () => invoke<VaultInfo | null>("pick_vault");
 export const openVault = (path: string) => invoke<VaultInfo>("open_vault", { path });
+/** Opening was refused because another app (the command line) keeps the folder (Rust `sync_lock::FOLDER_IN_USE`). */
+export function isFolderInUse(e: unknown): boolean {
+  return String(e).replace(/^Error:\s*/, "").startsWith("This folder is in use");
+}
 export const getLastVault = () => invoke<VaultInfo | null>("get_last_vault");
 /** Forget the launch auto-reopen target so a reload/relaunch lands on the
  *  welcome screen (recents keep listing the vault; the next open re-arms it). */
@@ -1395,6 +1399,17 @@ export const onFileChanged = (cb: (e: FileChanged) => void): Promise<UnlistenFn>
 
 export const onVaultOpened = (cb: (v: VaultInfo) => void): Promise<UnlistenFn> =>
   listen<VaultInfo>("vault-opened", (event) => cb(event.payload));
+
+/** Rust's `LOCK_LOST_EVENT` (sync_lock.rs): pinned by folderInUseLockstep.test.ts. */
+export const SYNC_LOCK_LOST_EVENT = "sync-lock-lost";
+/**
+ * The open vault's folder lock was found held by another app (this app slept
+ * past the lock's heartbeat and the command line took the folder meanwhile).
+ */
+export const onSyncLockLost = (
+  cb: (holder: { app?: string | null; host?: string | null }) => void,
+): Promise<UnlistenFn> =>
+  listen<{ app?: string | null; host?: string | null }>(SYNC_LOCK_LOST_EVENT, (event) => cb(event.payload ?? {}));
 
 /** The background index rebuild `open_vault` starts has committed (#84). */
 export interface IndexReady {

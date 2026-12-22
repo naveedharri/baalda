@@ -1,7 +1,8 @@
 import { attributeMembershipEvent, auditRequestActor } from "../audit/access.js";
 import { betterAuth } from "better-auth";
 import { APIError, createAuthMiddleware } from "better-auth/api";
-import { bearer, mcp, organization } from "better-auth/plugins";
+import { bearer, deviceAuthorization, mcp, organization } from "better-auth/plugins";
+import { CLI_CLIENT_ID, CODE_MINUTES, POLL_SECONDS, cliSignInBefore } from "./cli-sign-in.js";
 import { clearPasswordWrap, hashPassword, verifyPassword } from "./login-pepper.js";
 import pg from "pg";
 import { config } from "../config.js";
@@ -306,6 +307,10 @@ export const auth = betterAuth({
   // caught here: once it succeeded, close the leaver's vault-channel sockets
   // exactly like our POST /api/orgs/:orgId/leave does.
   hooks: {
+    // Signing in the command line: off switch and limits (auth/cli-sign-in.ts).
+    before: createAuthMiddleware(async (ctx) => {
+      await cliSignInBefore(ctx, appPool);
+    }),
     after: createAuthMiddleware(async (ctx) => {
       if (ctx.path !== "/organization/leave") return;
       const returned = ctx.context.returned as
@@ -647,6 +652,17 @@ export const auth = betterAuth({
         loginPage: `${config.betterAuthUrl}/oauth/login`,
         consentPage: `${config.betterAuthUrl}/oauth/consent`,
       },
+    }),
+    // `baalda login`: the command line shows a code, the person approves it at
+    // /device (http/routes/cli-sign-in.ts) or in the app, and the command line
+    // collects an ordinary sign-in, which every other computer hears about
+    // like any new sign-in. Off switch and limits: auth/cli-sign-in.ts.
+    deviceAuthorization({
+      expiresIn: `${CODE_MINUTES}m`,
+      interval: `${POLL_SECONDS}s`,
+      userCodeLength: 8,
+      validateClient: (clientId) => clientId === CLI_CLIENT_ID,
+      verificationUri: `${config.betterAuthUrl}/device`,
     }),
   ],
 });

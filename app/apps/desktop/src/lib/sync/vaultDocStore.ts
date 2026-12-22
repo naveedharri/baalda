@@ -666,6 +666,11 @@ export class VaultDocStore implements DocUpdateSink {
    * A bridge outside this store (the editor's, on close) let go of `docId` with
    * its last write at `path` refused: ask again from here.
    */
+  /** Notes whose file write was refused and is being asked again. */
+  laggingCount(): number {
+    return this.lagging.size;
+  }
+
   writeRefused(docId: string, path: string): void {
     this.afterColdWrite(docId, path, true);
   }

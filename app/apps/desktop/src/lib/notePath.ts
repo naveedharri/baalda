@@ -2,7 +2,7 @@
  * A note's name, derived from its path — the ONE label rule.
  *
  * A note's title is its file name. The Rust index keeps a richer `title`
- * (frontmatter `title:` → first H1 → stem, see `src-tauri/src/parse.rs
+ * (frontmatter `title:` → first H1 → stem, see `crates/baalda-core/src/parse.rs
  * derive_title`) because wikilinks resolve by basename *then* title and the
  * search index has a title column — but the UI never shows that one. The tab
  * strip, the sidebar and the window all read the filename through here, which is
