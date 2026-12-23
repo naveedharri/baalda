@@ -90,16 +90,26 @@ export function createRepairRoutes(deps: RepairRouteDeps): Hono {
     }
 
     const before = await docStoredBytes(docId);
-    // A doc under the cap is not stuck, and any editor could otherwise empty a
-    // teammate's note here with no version kept. Below the cap a reset keeps the
-    // text as it is (it is a history repair), unless an owner or admin asks;
-    // either way the text it replaces is kept as a version first.
-    if (before <= capBytes) {
+    // The text a reset replaces is always kept as a version first, stuck or
+    // not: a reset that changes the text is otherwise a way for any editor to
+    // wipe a teammate's note with nothing to bring it back. A doc too broken
+    // to read has no text to keep, and the reset is its only repair.
+    let current: string | null = null;
+    try {
       const state = await loadDocState(docId);
       const doc = new Y.Doc();
       if (state) Y.applyUpdate(doc, state);
-      const current = doc.getText("content").toString();
+      current = doc.getText("content").toString();
       doc.destroy();
+    } catch (err) {
+      console.warn(`[repair] could not read note ${docId} before its reset:`, (err as Error).name);
+    }
+    if (before > capBytes && current && current !== content) {
+      await recordVersion({ vaultId, docId, content: current, cause: "pre-revert", authorId: session.userId });
+    }
+    // A doc under the cap is not stuck. Below the cap a reset keeps the text as
+    // it is (it is a history repair), unless an owner or admin asks.
+    if (before <= capBytes) {
       if (current !== content) {
         const { rows } = await pool.query<{ organization_id: string }>(
           "SELECT organization_id FROM vaults WHERE id = $1",

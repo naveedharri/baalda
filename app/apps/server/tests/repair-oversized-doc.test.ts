@@ -151,6 +151,13 @@ describe("oversized-doc repair", () => {
     if (state) Y.applyUpdate(doc, state);
     expect(doc.getText("content").toString()).toBe("# Recovered\n");
     expect(await docStoredBytes(docId)).toBeLessThan(1_000);
+    // …and the text it replaced is kept as a version, stuck or not.
+    const { rows } = await pool.query<{ cause: string; content: string }>(
+      `SELECT v.cause, COALESCE(v.content, t.content) AS content FROM note_versions v
+         LEFT JOIN note_texts t ON t.doc_id = v.doc_id AND t.sha256 = v.sha256 WHERE v.doc_id = $1`,
+      [docId],
+    );
+    expect(rows).toContainEqual({ cause: "pre-revert", content: "x".repeat(200_000) });
   });
 
   it("EVICTS the doc, not merely disconnecting it", async () => {
