@@ -1096,7 +1096,18 @@ export async function canWriteBlob(
       // So an explicit `view` — the cap this is about — refuses, and everything
       // else keeps the folder answer.
       if (await canEditDoc(userId, blob.doc_id, db)) return true;
-      if ((await effectivePermission(userId, blob.doc_id, db)) === "view") return false;
+      const perm = await effectivePermission(userId, blob.doc_id, db);
+      if (perm === "view") return false;
+      // A `none` that the file's OWN rows give (No access for this person, or
+      // the file set Private) is a refusal too: the folder gate below never
+      // looks at the file, so create rights in its folder let someone kept out
+      // of the file replace its bytes.
+      if (perm === "none") {
+        const org = await vaultOrg(vaultId, db);
+        const chain = await ancestorFolderIds(db, file.folder_id);
+        if (await isDenied(db, "user", userId, blob.doc_id, chain)) return false;
+        if (org && (await isDenied(db, "org", org, blob.doc_id, []))) return false;
+      }
       return canCreateIn(userId, vaultId, file.folder_id, db);
     }
   }
