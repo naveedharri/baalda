@@ -165,6 +165,23 @@ describe("OAuth connector tokens: hashed storage + vault keys", () => {
       headers: { authorization: `Bearer ${hashOAuthToken(s.access)}` },
     });
     expect(await probe.json()).toBeNull();
+    // A form post dressed as JSON can't slip the stored hash past the checks.
+    const disguised = await app.request("/api/auth/mcp/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded; x=application/json" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: hashOAuthToken(s.refreshToken),
+        client_id: CLIENT,
+      }).toString(),
+    });
+    expect(disguised.status).toBe(401);
+    const broken = await app.request("/api/auth/mcp/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "grant_type=refresh_token",
+    });
+    expect(broken.status).toBe(400);
   });
 
   it("an allow-listed grant upgrades on refresh, then works in a keyed vault with zero desktops online", async () => {

@@ -82,10 +82,13 @@ export function isMcpGetSessionPath(path: string): boolean {
   return path.replace(/\/+$/, "").toLowerCase() === "/api/auth/mcp/get-session";
 }
 
+/** Better Auth's own rule for a JSON body (better-call `getBody`). */
+const JSON_TYPE = /^application\/([a-z0-9.+-]*\+)?json/i;
+
 async function readParams(req: Request): Promise<{ params: Record<string, string>; json: boolean } | null> {
-  const type = req.headers.get("content-type") ?? "";
+  const type = (req.headers.get("content-type") ?? "").trim();
   const text = await req.text();
-  if (type.includes("application/json")) {
+  if (JSON_TYPE.test(type)) {
     try {
       const v = JSON.parse(text) as unknown;
       if (!v || typeof v !== "object") return null;
@@ -108,7 +111,14 @@ export async function handleMcpToken(
   hooks: TokenEndpointHooks = {},
 ): Promise<Response> {
   const parsed = await readParams(req.clone());
-  if (!parsed) return handler(req);
+  // A body this can't read is refused, never handed on as it came: Better Auth
+  // might read it another way and skip every check below.
+  if (!parsed) {
+    return new Response(
+      JSON.stringify({ error: "invalid_request", error_description: "The request body could not be read" }),
+      { status: 400, headers: { "content-type": "application/json", "cache-control": "no-store" } },
+    );
+  }
   const { params, json } = parsed;
 
   let previous: IssuedGrant["previous"];
@@ -126,6 +136,8 @@ export async function handleMcpToken(
 
   const headers = new Headers(req.headers);
   headers.delete("content-length");
+  // Better Auth reads the body as exactly what was read here.
+  headers.set("content-type", json ? "application/json" : "application/x-www-form-urlencoded");
   const body = json ? JSON.stringify(params) : new URLSearchParams(params).toString();
   const res = await handler(new Request(req.url, { method: "POST", headers, body }));
   if (!res.ok) return res;
