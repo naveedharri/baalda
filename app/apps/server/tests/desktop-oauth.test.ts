@@ -4,6 +4,7 @@ import { googleEnabled, microsoftEnabled } from "../src/auth/auth.js";
 import { desktopOauthRoutes } from "../src/http/routes/desktop-oauth.js";
 import {
   __clearDesktopCodes,
+  MAX_DESKTOP_CODES,
   mintDesktopCode,
   redeemDesktopCode,
 } from "../src/tokens/desktop-code.js";
@@ -24,6 +25,18 @@ describe("desktop one-time code store", () => {
 
     // Single-use: a second redeem finds nothing.
     expect(redeemDesktopCode(code)).toBeNull();
+  });
+
+  it("holds one code per sign-in, and never more than the cap in all", () => {
+    const a = mintDesktopCode({ token: "same", userId: "u1", email: "a@b.co" });
+    const b = mintDesktopCode({ token: "same", userId: "u1", email: "a@b.co" });
+    expect(redeemDesktopCode(a)).toBeNull();
+    expect(redeemDesktopCode(b)).toMatchObject({ token: "same" });
+    const codes: string[] = [];
+    for (let i = 0; i < MAX_DESKTOP_CODES + 5; i++) codes.push(mintDesktopCode({ token: `t${i}`, userId: "u", email: "e@x.co" }));
+    // The oldest went to make room; the newest are still good.
+    expect(redeemDesktopCode(codes[0]!)).toBeNull();
+    expect(redeemDesktopCode(codes[codes.length - 1]!)).toMatchObject({ token: `t${MAX_DESKTOP_CODES + 4}` });
   });
 
   it("rejects an unknown code", () => {
