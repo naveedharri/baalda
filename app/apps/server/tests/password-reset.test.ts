@@ -191,6 +191,10 @@ describe("password reset", () => {
     // Refused before the lookup: the answer says nothing about the address.
     expect((await post("/api/password-reset/request", { email: "n99@reset.io" }, from)).status).toBe(429);
     expect((await post("/api/password-reset/request", { email: "n99@reset.io" }, { "x-real-ip": "198.51.100.8" })).status).toBe(404);
+    // A private address names no one (no proxy in front): never one shared count.
+    for (let i = 0; i < 25; i++) {
+      expect((await post("/api/password-reset/request", { email: `p${i}@reset.io` }, { "x-real-ip": "10.0.0.5" })).status).toBe(404);
+    }
   });
 
   it("lets an account with no password (Google-only) set one via reset", async () => {

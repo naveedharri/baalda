@@ -7,7 +7,7 @@ import { pool } from "../../db/pool.js";
 import { emailEnabled, sendMail } from "../../email/mailer.js";
 import { resetPasswordEmail } from "../../email/templates.js";
 import { isAgentEmail } from "../../agents/address.js";
-import { clientAddress } from "../client-address.js";
+import { clientAddress, isPrivateAddress } from "../client-address.js";
 
 /**
  * `POST /api/password-reset/request { email }` — ask for a reset link, and be
@@ -71,8 +71,11 @@ passwordResetRoutes.post("/password-reset/request", async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
   if (!email || !email.includes("@")) return c.json({ error: "invalid_email" }, 400);
+  // A private address means nothing in front said who is calling (a server
+  // with no proxy headers): everyone would share that one count, and one
+  // person could stop resets for all. The whole-server budget still holds.
   const caller = clientAddress(c);
-  if ((caller && !callerThrottle.take(caller)) || throttled(email)) {
+  if ((caller && !isPrivateAddress(caller) && !callerThrottle.take(caller)) || throttled(email)) {
     return c.json(
       { error: "too_many_requests", message: "Too many reset requests for this address. Try again in an hour." },
       429,
