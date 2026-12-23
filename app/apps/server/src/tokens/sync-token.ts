@@ -19,6 +19,10 @@ export interface SyncTokenClaims {
    * open editor at deploy time to learn a name.
    */
   userId?: string;
+  /** The sign-in that minted it (see tokens/credential-live.ts). */
+  sid?: string;
+  /** The MCP token that minted it. */
+  tid?: string;
 }
 
 const secret = new TextEncoder().encode(config.jwtSecret);
@@ -34,6 +38,8 @@ export async function mintSyncToken(
     vaultId: claims.vaultId,
     readOnly: claims.readOnly,
     ...(claims.userId ? { userId: claims.userId } : {}),
+    ...(claims.sid ? { sid: claims.sid } : {}),
+    ...(claims.tid ? { tid: claims.tid } : {}),
   })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
@@ -61,6 +67,8 @@ export async function verifySyncToken(token: string): Promise<SyncTokenClaims> {
     readOnly: payload.readOnly,
     // Absent on tokens minted before attribution existed — anonymous, not invalid.
     userId: typeof payload.userId === "string" ? payload.userId : undefined,
+    sid: typeof payload.sid === "string" ? payload.sid : undefined,
+    tid: typeof payload.tid === "string" ? payload.tid : undefined,
   };
 }
 

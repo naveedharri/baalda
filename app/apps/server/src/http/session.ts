@@ -13,6 +13,8 @@ export interface SessionInfo {
    * accept it.
    */
   token?: { id: string; organizationId: string; agent: boolean; role: string; name: string | null };
+  /** The Better Auth sign-in this request came with (absent for a token). */
+  sessionId?: string;
 }
 
 /**
@@ -28,6 +30,7 @@ export async function getSession(c: Context): Promise<SessionInfo | null> {
   return {
     userId: result.user.id,
     email: result.user.email,
+    sessionId: (result.session as { id?: string } | undefined)?.id,
     activeOrganizationId:
       (result.session as { activeOrganizationId?: string | null } | undefined)
         ?.activeOrganizationId ?? null,

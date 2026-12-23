@@ -643,6 +643,16 @@ describe("revocation: narrowing to read-only reaches live sockets", () => {
     await expectAuthRejected(f.vault, f.note, stale.token!);
   });
 
+  it("a token minted before its sign-in was ended is REJECTED", async () => {
+    const f = await fixture();
+    await seedVaultGrant(f.orgId, "edit");
+    const kept = await mint(f.member, f.note);
+    expect(kept.readOnly).toBe(false);
+    // "Sign it out": the sign-in is gone; access itself is unchanged.
+    await pool.query(`DELETE FROM session WHERE "userId" = $1`, [f.member.userId]);
+    await expectAuthRejected(f.vault, f.note, kept.token!);
+  });
+
 });
 
 // ═══ 3. MCP ══════════════════════════════════════════════════════════════════

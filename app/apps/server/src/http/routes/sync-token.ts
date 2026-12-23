@@ -119,7 +119,14 @@ syncTokenRoutes.post("/sync-token", async (c) => {
   const readOnly = permission === "view" || wantsReadOnly(c);
   // userId travels in the token so the sync server can attribute the edits that
   // arrive on this connection ("last edited by" + version authorship).
-  const token = await mintSyncToken({ docId, vaultId, readOnly, userId: session.userId });
+  const token = await mintSyncToken({
+    docId,
+    vaultId,
+    readOnly,
+    userId: session.userId,
+    sid: session.sessionId,
+    tid: session.token?.id,
+  });
   noteLastSeenForVault(session.userId, vaultId);
   return c.json({ token, docId, vaultId, readOnly, permission });
 });
