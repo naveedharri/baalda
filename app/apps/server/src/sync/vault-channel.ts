@@ -5,6 +5,7 @@ import { config } from "../config.js";
 import { type PubSub, vaultTopic } from "./pubsub.js";
 import { decodeUserEvent, MESSAGES_CAP, TRANSFERS_CAP, VAULT_LIST_CAP, USER_EVENTS_CAP, userTopic } from "./user-events.js";
 import { verifyVaultToken } from "../tokens/vault-token.js";
+import { mintedByLiveCredential } from "../tokens/credential-live.js";
 import { listReadableDocsInVault, type SharedVaultReads } from "../permissions/vault-docs.js";
 import { bumpVaultSetGeneration } from "../permissions/set-builds.js";
 import { Admission } from "../http/admission.js";
@@ -153,7 +154,9 @@ export async function verifyVaultMember(token: string): Promise<{ userId: string
     [claims.vaultId, claims.userId],
   );
   if (!rows[0]) throw new Error("not a member of this vault");
-  return claims;
+  // Nor with a token kept from before its sign-in was ended ("Sign it out").
+  if (!(await mintedByLiveCredential(claims, pool))) throw new Error("this sign-in has ended");
+  return { userId: claims.userId, vaultId: claims.vaultId };
 }
 /** Live updates held per connection while its first ACL read is in flight. */
 export const PRE_ACL_UPDATES_MAX = 256;
