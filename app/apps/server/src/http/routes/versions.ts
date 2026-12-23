@@ -26,6 +26,7 @@ import {
   revertVaultToCheckpoint,
   RevertError,
   RevertTooLargeError,
+  RevertFolderLoopError,
   RevertTooDestructiveError,
 } from "../../versions/revert.js";
 import {
@@ -593,6 +594,9 @@ export function createVersionRoutes(deps: VersionRouteDeps): Hono {
           },
           409,
         );
+      }
+      if (err instanceof RevertFolderLoopError) {
+        return c.json({ error: err.message, code: "revert_folder_loop" }, 409);
       }
       if (err instanceof RevertTooLargeError) {
         return c.json({ error: err.message, code: "revert_too_large" }, 409);

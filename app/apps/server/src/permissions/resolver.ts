@@ -1110,12 +1110,15 @@ export async function ancestorFolderIds(
   const { rows } = await db.query<{ id: string }>(
     // Ordered: the folder itself first, then each parent — the per-user rows
     // on this chain decide by depth ({@link userItemVerdict}).
+    // A folder already on the chain ends it: a parent loop (which nothing in
+    // the schema forbids) must never make this walk run without end.
     `WITH RECURSIVE chain AS (
-        SELECT id, parent_id, 0 AS depth FROM folders WHERE id = $1
+        SELECT id, parent_id, 0 AS depth, ARRAY[id] AS seen FROM folders WHERE id = $1
         UNION ALL
-        SELECT f.id, f.parent_id, c.depth + 1
+        SELECT f.id, f.parent_id, c.depth + 1, c.seen || f.id
           FROM folders f
           JOIN chain c ON f.id = c.parent_id
+         WHERE NOT f.id = ANY(c.seen) AND c.depth < 1000
      )
      SELECT id FROM chain ORDER BY depth`,
     [folderId],
