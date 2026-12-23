@@ -92,7 +92,7 @@ export const FRESH_SIGN_IN_MS = 10 * 60_000;
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!);
 
-function confirmPage(target: URL, email: string): string {
+function confirmPage(target: URL, email: string, handle: string | null = null): string {
   return `<!doctype html><html><head><meta charset="utf-8"><title>Sign in to Baalda</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>body{font:16px system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;color:#222}
@@ -101,7 +101,8 @@ button{font:inherit;padding:.6rem 1.2rem;border-radius:8px;border:0;background:#
 <p>A program on this computer asks to sign in as <strong>${esc(email)}</strong>.</p>
 <p>Continue only if you just clicked <em>Continue with Google</em> or <em>Continue with Microsoft</em> in the Baalda app. If you did not, close this page.</p>
 <form method="post" action="/api/desktop-auth/finish">
-<input type="hidden" name="redirect" value="${esc(target.toString())}">
+<input type="hidden" name="redirect" value="${esc(target.toString())}">${handle ? `
+<input type="hidden" name="handle" value="${esc(handle)}">` : ""}
 <button type="submit">Continue</button></form></body></html>`;
 }
 
@@ -178,6 +179,17 @@ desktopOauthRoutes.post("/desktop-auth/finish", async (c) => {
   const form = await c.req.parseBody().catch(() => ({}) as Record<string, unknown>);
   const target = loopbackTarget(typeof form.redirect === "string" ? form.redirect : "");
   if (!target) return c.text("Invalid redirect target", 400);
+  // A sign-in this browser did not start here: the page carried it, not the
+  // browser's cookie (see the GET below).
+  if (typeof form.handle === "string" && form.handle) {
+    const held = redeemDesktopCode(form.handle);
+    if (!held) {
+      target.searchParams.set("error", "no_session");
+      return c.redirect(target.toString());
+    }
+    target.searchParams.set("code", mintDesktopCode(held));
+    return c.redirect(target.toString());
+  }
   const result = await auth.api.getSession({ headers: c.req.raw.headers });
   const token = (result?.session as { token?: string } | undefined)?.token;
   if (!result?.user || !token) {
@@ -210,7 +222,25 @@ desktopOauthRoutes.get("/desktop-auth/finish", async (c) => {
   }
   const createdAt = new Date((result.session as { createdAt?: string | Date }).createdAt ?? 0).getTime();
   const startedHere = flowCookieMatches(getCookie(c, DESKTOP_FLOW_COOKIE), target.toString());
-  if (!startedHere || !(Date.now() - createdAt < FRESH_SIGN_IN_MS)) {
+  const fresh = Date.now() - createdAt < FRESH_SIGN_IN_MS;
+  if (!startedHere && fresh) {
+    // A sign-in made just now that this browser did not start through
+    // `begin`: an older app starting it from its own window, or someone who
+    // started a sign-in as themselves and got this browser to finish it. The
+    // browser must not stay signed in as that account (what it did next would
+    // land there), so its cookie goes now; the Continue page carries the
+    // sign-in instead, for ten minutes, once.
+    const ctx = await auth.$context;
+    for (const cookie of [ctx.authCookies.sessionToken, ctx.authCookies.sessionData, ctx.authCookies.dontRememberToken]) {
+      if (!cookie) continue;
+      const o = cookie.attributes ?? {};
+      deleteCookie(c, cookie.name, { path: o.path ?? "/", secure: o.secure, domain: o.domain, sameSite: o.sameSite as "Lax" | undefined });
+    }
+    const handle = mintDesktopCode({ token, userId: result.user.id, email: result.user.email }, FRESH_SIGN_IN_MS);
+    c.header("Cache-Control", "no-store");
+    return c.html(confirmPage(target, result.user.email, handle));
+  }
+  if (!startedHere || !fresh) {
     c.header("Cache-Control", "no-store");
     return c.html(confirmPage(target, result.user.email));
   }

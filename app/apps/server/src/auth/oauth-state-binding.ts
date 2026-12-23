@@ -22,6 +22,7 @@ type HookCtx = {
   query?: Record<string, unknown> | undefined;
   body?: unknown;
   getSignedCookie: (name: string, secret: string) => Promise<string | null | false | undefined>;
+  redirect: (url: string) => unknown;
   context: {
     secret: string;
     createAuthCookie: (name: string) => { name: string };
@@ -49,15 +50,31 @@ export async function oauthStateBoundBefore(ctx: HookCtx): Promise<void> {
   if (!state) return;
   const row = await ctx.context.internalAdapter.findVerificationValue(state);
   if (!row) return;
-  let data: { callbackURL?: unknown } = {};
+  let data: { callbackURL?: unknown; errorURL?: unknown } = {};
   try {
-    data = JSON.parse(row.value) as { callbackURL?: unknown };
+    data = JSON.parse(row.value) as { callbackURL?: unknown; errorURL?: unknown };
   } catch {
     return;
   }
-  if (handsToDesktop(data.callbackURL)) return;
+  // Every place the callback may send the browser must be the hand-off page,
+  // or a sign-in could name it for the check and send a new account elsewhere.
+  const d = data as { callbackURL?: unknown; newUserURL?: unknown };
+  if (handsToDesktop(d.callbackURL) && (d.newUserURL === undefined || d.newUserURL === null || handsToDesktop(d.newUserURL))) return;
   const cookie = await ctx.getSignedCookie(ctx.context.createAuthCookie("state").name, ctx.context.secret);
   if (cookie && cookie === state) return;
+  // Back to the page that started it, which says to start again (both URLs
+  // were checked against the trusted origins when the sign-in started). It
+  // also catches an honest sign-in that took longer than the cookie lives.
+  const back = typeof data.errorURL === "string" ? data.errorURL : typeof data.callbackURL === "string" ? data.callbackURL : null;
+  if (back) {
+    try {
+      const u = new URL(back, config.betterAuthUrl);
+      u.searchParams.set("error", "state_mismatch");
+      throw ctx.redirect(u.toString());
+    } catch (e) {
+      if (!(e instanceof TypeError)) throw e;
+    }
+  }
   throw new APIError("FORBIDDEN", {
     code: "state_mismatch",
     message: "This sign-in was started in another browser. Start it again here.",

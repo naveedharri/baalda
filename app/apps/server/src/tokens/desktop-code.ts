@@ -43,11 +43,11 @@ function sweep(now: number): void {
 }
 
 /** Mint a single-use code bound to the given session. Returns the code string. */
-export function mintDesktopCode(payload: DesktopCodePayload): string {
+export function mintDesktopCode(payload: DesktopCodePayload, ttlMs = CODE_TTL_MS): string {
   const now = Date.now();
   sweep(now);
   const code = randomBytes(32).toString("base64url");
-  store.set(code, { ...payload, expiresAt: now + CODE_TTL_MS });
+  store.set(code, { ...payload, expiresAt: now + ttlMs });
   return code;
 }
 
