@@ -10,6 +10,7 @@ import { forListingPage, recentListingSet } from "../../permissions/set-builds.j
 import {
   canCreateIn,
   canDeleteItem,
+  subtreeAllEditable,
   canRenameItem,
   RENAME_NOT_CREATOR_MESSAGE,
   canEditDoc,
@@ -1043,6 +1044,12 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
     const ifEmpty = c.req.query("ifEmpty");
     if ((ifEmpty === "1" || ifEmpty === "true") && !(await folderIsEmpty(pool, id))) {
       return c.json({ error: "This folder is not empty", code: "folder_not_empty" }, 409);
+    }
+    // Like deleting one note: everything the folder takes with it must be
+    // editable by the caller (a view-only or padlocked note is not theirs to
+    // remove by removing its folder).
+    if (!(await subtreeAllEditable(pool, session.userId, id))) {
+      return c.json({ error: "Something in this folder is view-only for you", code: "no_edit_permission" }, 403);
     }
     const { deletedNoteIds } = await deleteFolderCascade(pool, id, session.userId);
     // Their derived index rows go with them (see the single-note delete below)…

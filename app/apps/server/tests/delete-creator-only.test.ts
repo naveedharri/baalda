@@ -5,7 +5,7 @@ import { pool } from "../src/db/pool.js";
 import { resetDb } from "./helpers/db.js";
 import { authHeaders, createOrg, signUp, type TestUser } from "./helpers/auth.js";
 import { recordingAppDeps } from "./helpers/app.js";
-import { seedFolder, seedMember, seedNote, seedVault, seedVaultGrant } from "./helpers/seed.js";
+import { seedFolder, seedLock, seedMember, seedNote, seedVault, seedVaultGrant } from "./helpers/seed.js";
 import { createMcpToken } from "../src/mcp/tokens.js";
 import type { NoteDeleteResult } from "../src/http/routes/bulk-types.js";
 
@@ -175,6 +175,24 @@ describe("members delete only what they created", () => {
       expect(await folderExists(f)).toBe(true);
       expect(await live(n)).toBe(true);
       expect(await live(foreign)).toBe(true);
+    });
+
+    it("a padlocked note inside refuses the folder delete, like deleting that note would", async () => {
+      const f = await seedFolder(vault, null, "Mine", "Mine", member.userId);
+      const n = await seedNote(vault, f, "Mine/a.md", member.userId);
+      const held = await seedNote(vault, f, "Mine/held.md", member.userId);
+      await seedLock(org, "file", held, { type: "org" });
+      // The note alone can't be deleted…
+      expect((await req(member, "DELETE", `/api/notes/${held}`)).status).toBe(403);
+      // …and neither can its folder, over HTTP or by an AI tool.
+      const res = await req(member, "DELETE", `/api/folders/${f}`);
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as { code: string }).code).toBe("no_edit_permission");
+      const token = (await createMcpToken({ userId: member.userId, organizationId: org }, "t")).token;
+      expect(await mcp(token, "delete_folder", { folderId: f, recursive: true })).toEqual({ isError: true, code: "no_access" });
+      expect(await folderExists(f)).toBe(true);
+      expect(await live(n)).toBe(true);
+      expect(await live(held)).toBe(true);
     });
 
     it("a creator-less file or a foreign sub-folder also refuses it", async () => {

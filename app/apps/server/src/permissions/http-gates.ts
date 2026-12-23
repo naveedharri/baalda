@@ -1222,3 +1222,39 @@ export async function canDeleteItem(
   );
   return rows[0]?.foreign ? { ok: false, code: "folder_has_others_items" } : { ok: true };
 }
+
+/**
+ * Can `userId` edit every note and file a folder delete would remove? Deleting
+ * one note needs edit on it (`canEditDoc`); without the same rule for a folder,
+ * a note someone was held to Can view on, or a padlocked one, went with its
+ * folder. Same subtree as `tree-ops.ts deleteFolderCascade` (folder_id OR path
+ * prefix). Stops at the first item that isn't editable.
+ */
+export async function subtreeAllEditable(db: Queryable, userId: string, folderId: string): Promise<boolean> {
+  const { rows: folders } = await db.query<{ path: string; vault_id: string }>(
+    "SELECT path, vault_id FROM folders WHERE id = $1",
+    [folderId],
+  );
+  const folder = folders[0];
+  if (!folder) return true;
+  const { rows } = await db.query<{ id: string }>(
+    `WITH RECURSIVE subtree AS (
+        SELECT id FROM folders WHERE id = $1
+        UNION
+        SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
+     )
+     SELECT id FROM notes
+      WHERE vault_id = $4 AND deleted_at IS NULL
+        AND (folder_id IN (SELECT id FROM subtree) OR rel_path = $2 OR rel_path LIKE $3 || '/%' ESCAPE '\\')
+     UNION ALL
+     SELECT id FROM files
+      WHERE vault_id = $4
+        AND (folder_id IN (SELECT id FROM subtree) OR path = $2 OR path LIKE $3 || '/%' ESCAPE '\\')`,
+    [folderId, folder.path, likeEscape(folder.path), folder.vault_id],
+  );
+  const cache = createResolverCache();
+  for (const { id } of rows) {
+    if ((await effectivePermission(userId, id, db, cache)) !== "edit") return false;
+  }
+  return true;
+}

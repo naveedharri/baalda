@@ -16,6 +16,7 @@ import {
   billingReadOnly,
   ACCOUNT_READ_ONLY,
   ACCOUNT_READ_ONLY_MESSAGE,
+  subtreeAllEditable,
 } from "../permissions/http-gates.js";
 import {
   TreeOpError,
@@ -647,6 +648,9 @@ export async function deleteFolder(
         "folder_not_empty",
       );
     }
+  }
+  if (ctx.auth.userId && !(await subtreeAllEditable(pool, ctx.auth.userId, folderId))) {
+    throw new McpToolError("Something in this folder is view-only for you, so it can't be deleted", "no_access");
   }
   const { deletedNoteIds } = await deleteFolderCascade(pool, folderId, ctx.auth.userId ?? null);
   // Same trailing work as `delete_note`: drop derived index rows and kick anyone
