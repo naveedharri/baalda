@@ -7,7 +7,7 @@ import { decodeUserEvent, MESSAGES_CAP, TRANSFERS_CAP, VAULT_LIST_CAP, USER_EVEN
 import { verifyVaultToken } from "../tokens/vault-token.js";
 import { mintedByLiveCredential } from "../tokens/credential-live.js";
 import { clientAddressFrom } from "../http/client-address.js";
-import { listReadableDocsInVault, type SharedVaultReads } from "../permissions/vault-docs.js";
+import { listDeletedReadableDocsInVault, listReadableDocsInVault, type SharedVaultReads } from "../permissions/vault-docs.js";
 import { bumpVaultSetGeneration, bumpVaultSetGenerationHere } from "../permissions/set-builds.js";
 import { Admission } from "../http/admission.js";
 import { freshStateVectors, listEmptyDocs, loadDocDiff, rankEmptyIds, relationToCached } from "../yjs/persistence.js";
@@ -98,6 +98,8 @@ export interface VaultChannelDeps {
   listEmpty?: typeof listEmptyDocs;
   /** Which of the client's held ids are soft-deleted — `ready.tombstones`. */
   listDeletedAmong?: typeof deletedNotesAmong;
+  /** The deleted docs this member could read — the only ones named as deleted on `ready`. */
+  listDeletedReadable?: typeof listDeletedReadableDocsInVault;
   verifyToken?: typeof verifyVaultToken;
   backfillConcurrency?: number;
   /** Per-connection outbound cap in bytes (default `config.vaultSendCapBytes`). */
@@ -205,6 +207,7 @@ export class VaultChannel {
   private readonly freshVectors: typeof freshStateVectors | null;
   private readonly listEmpty: typeof listEmptyDocs;
   private readonly listDeletedAmong: typeof deletedNotesAmong;
+  private readonly listDeletedReadable: typeof listDeletedReadableDocsInVault;
   private readonly verifyToken: typeof verifyVaultToken;
   private readonly concurrency: number;
   /** Hellos answered at once, per instance ({@link HELLO_SLOTS}). */
@@ -255,6 +258,7 @@ export class VaultChannel {
     this.freshVectors = deps.freshVectors ?? (deps.loadDiff ? null : freshStateVectors);
     this.listEmpty = deps.listEmpty ?? listEmptyDocs;
     this.listDeletedAmong = deps.listDeletedAmong ?? deletedNotesAmong;
+    this.listDeletedReadable = deps.listDeletedReadable ?? listDeletedReadableDocsInVault;
     this.verifyToken = deps.verifyToken ?? verifyVaultMember;
     this.concurrency = deps.backfillConcurrency ?? config.backfillConcurrency;
     this.helloGate = deps.helloGate ?? new Admission(HELLO_SLOTS, HELLO_QUEUE_MAX, HELLO_WAIT_MS);
@@ -640,6 +644,7 @@ export class VaultChannel {
       freshVectors: this.freshVectors,
       listEmpty: this.listEmpty,
       listDeletedAmong: this.listDeletedAmong,
+      listDeletedReadable: this.listDeletedReadable,
       verifyToken: this.verifyToken,
       concurrency: this.concurrency,
       sendCapBytes: this.sendCapBytes,
@@ -673,6 +678,7 @@ interface ConnDeps {
   freshVectors: typeof freshStateVectors | null;
   listEmpty: typeof listEmptyDocs;
   listDeletedAmong: typeof deletedNotesAmong;
+  listDeletedReadable: typeof listDeletedReadableDocsInVault;
   verifyToken: typeof verifyVaultToken;
   concurrency: number;
   sendCapBytes: number;
@@ -1179,8 +1185,18 @@ class VaultConnection {
         (id) => !this.readable.has(id),
       );
       deleted = await this.deps.listDeletedAmong(this.vaultId!, candidates);
+      // The ids are the client's own, so it could name any id of the vault.
+      // Only a deleted doc this member could read is named as deleted; any
+      // other stays in `revoked`, answered exactly like a live doc they can't
+      // read, so asking says nothing about notes hidden from them. Only a
+      // connect that holds deleted ids pays for this set.
+      if (deleted.size > 0) {
+        const mayKnow = await this.deps.listDeletedReadable(this.userId, this.vaultId!);
+        deleted = new Set([...deleted].filter((id) => mayKnow.has(id)));
+      }
     } catch (err) {
       console.error("Vault channel tombstone probe failed:", err);
+      deleted = new Set();
     }
     const tombstones = [...deleted].slice(0, TOMBSTONES_CAP);
     const tombstonesTruncated = deleted.size > TOMBSTONES_CAP;

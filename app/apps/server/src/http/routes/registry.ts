@@ -584,6 +584,17 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
     );
     const present = new Set(rows.map((r) => r.id));
     const inVault = ids.filter((id) => present.has(id));
+    // A deleted tree file has no `files` row, but its tombstone is this vault's:
+    // nobody can read it, the same answer as any file the caller can't read, so
+    // it says nothing more. Unanswered, a deleted file named `revoked` stayed
+    // on disk with a failure that never cleared (#411).
+    const { rows: goneFiles } = await pool.query<{ id: string }>(
+      `SELECT ft.id FROM file_tombstones ft
+        WHERE ft.vault_id = $1 AND ft.id = ANY($2::text[])
+          AND NOT EXISTS (SELECT 1 FROM files f WHERE f.id = ft.id)
+          AND NOT EXISTS (SELECT 1 FROM notes n WHERE n.id = ft.id)`,
+      [vaultId, ids.filter((id) => !present.has(id))],
+    );
     // A turn among the heavy requests, taken only now: the caller is known and
     // its body is read (http/admission.ts).
     const turn = await takeHeavyTurn(c, session.userId);
@@ -608,7 +619,7 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
     // `prefetch` then loads every id's location, folder chain and share rows in
     // three reads, so the pool below runs almost entirely in memory. An id it
     // cannot vouch for is resolved live, exactly as before.
-    const none: string[] = [];
+    const none: string[] = goneFiles.map((r) => r.id);
     const resolverCache = createResolverCache();
     await resolverCache.prefetch(pool, inVault);
     await runPool(inVault, config.backfillConcurrency, async (id) => {
