@@ -6,7 +6,7 @@ import { type PubSub, vaultTopic } from "./pubsub.js";
 import { decodeUserEvent, MESSAGES_CAP, TRANSFERS_CAP, VAULT_LIST_CAP, USER_EVENTS_CAP, userTopic } from "./user-events.js";
 import { verifyVaultToken } from "../tokens/vault-token.js";
 import { mintedByLiveCredential } from "../tokens/credential-live.js";
-import { callerAddress } from "../members/join-code-guard.js";
+import { clientAddressFrom } from "../http/client-address.js";
 import { listReadableDocsInVault, type SharedVaultReads } from "../permissions/vault-docs.js";
 import { bumpVaultSetGeneration } from "../permissions/set-builds.js";
 import { Admission } from "../http/admission.js";
@@ -159,15 +159,7 @@ export async function verifyVaultMember(token: string): Promise<{ userId: string
   if (!(await mintedByLiveCredential(claims, pool))) throw new Error("this sign-in has ended");
   return { userId: claims.userId, vaultId: claims.vaultId };
 }
-/** A loopback, private, link-local or shared (carrier) address: a proxy's, not a client's. */
-export function isPrivateAddress(address: string): boolean {
-  const a = address.toLowerCase().replace(/^::ffff:/, "");
-  if (a === "::1" || a.startsWith("fc") || a.startsWith("fd") || a.startsWith("fe80:")) return true;
-  const m = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(a);
-  if (!m) return false;
-  const [x, y] = [Number(m[1]), Number(m[2])];
-  return x === 10 || x === 127 || (x === 172 && y >= 16 && y <= 31) || (x === 192 && y === 168) || (x === 169 && y === 254) || (x === 100 && y >= 64 && y <= 127);
-}
+export { isPrivateAddress } from "../http/client-address.js";
 
 /** Live updates held per connection while its first ACL read is in flight. */
 export const PRE_ACL_UPDATES_MAX = 256;
@@ -542,16 +534,12 @@ export class VaultChannel {
       // internet (nothing in front of us to vouch for a forwarded header, so a
       // client could name any address there); from the proxy's headers when the
       // socket is a private or local address, i.e. a proxy in front.
-      const remote = req.socket.remoteAddress ?? null;
-      let address = remote;
-      if (!remote || isPrivateAddress(remote)) {
-        const headers = new Headers();
-        for (const name of ["x-real-ip", "x-forwarded-for"]) {
-          const value = req.headers[name];
-          if (typeof value === "string") headers.set(name, value);
-        }
-        address = callerAddress(headers) ?? remote;
+      const headers = new Headers();
+      for (const name of ["x-real-ip", "x-forwarded-for"]) {
+        const value = req.headers[name];
+        if (typeof value === "string") headers.set(name, value);
       }
+      const address = clientAddressFrom(headers, req.socket.remoteAddress);
       wss.handleUpgrade(req, socket, head, (ws) => this.handleConnection(ws, address));
     });
     // One interval for the whole channel; cleared when the server shuts the

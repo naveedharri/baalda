@@ -183,6 +183,16 @@ describe("password reset", () => {
     expect((await post("/api/password-reset/request", { email: "dave@reset.io" })).status).toBe(429);
   });
 
+  it("one caller can ask about only so many addresses an hour", async () => {
+    const from = { "x-real-ip": "203.0.113.50" };
+    for (let i = 0; i < 20; i++) {
+      expect((await post("/api/password-reset/request", { email: `n${i}@reset.io` }, from)).status).toBe(404);
+    }
+    // Refused before the lookup: the answer says nothing about the address.
+    expect((await post("/api/password-reset/request", { email: "n99@reset.io" }, from)).status).toBe(429);
+    expect((await post("/api/password-reset/request", { email: "n99@reset.io" }, { "x-real-ip": "198.51.100.8" })).status).toBe(404);
+  });
+
   it("lets an account with no password (Google-only) set one via reset", async () => {
     // A user row with no credential account — what a Google sign-up leaves.
     const { rows } = await pool.query<{ id: string }>(
