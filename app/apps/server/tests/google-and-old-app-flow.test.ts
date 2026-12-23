@@ -172,9 +172,22 @@ async function googleRound(body: Record<string, unknown>, callbackQuery?: (state
   return new URL(back.headers.get("location")!, base);
 }
 
-async function handOff(loc: URL) {
-  const { desktopOauthRoutes } = await import("../src/http/routes/desktop-oauth.js");
-  const hop = await desktopOauthRoutes.request(`/desktop-auth/finish${loc.search}`, { headers: { cookie: lastCookies } });
+/** The browser lands on finish; `started`: it began the sign-in at
+ *  /desktop-auth/begin (what a current app does), so it carries that cookie. */
+async function handOff(loc: URL, started = true) {
+  const { desktopOauthRoutes, DESKTOP_FLOW_COOKIE, flowCookieValue } = await import("../src/http/routes/desktop-oauth.js");
+  const redirect = new URL(loc.searchParams.get("redirect")!).toString();
+  const cookie = started ? `${lastCookies}; ${DESKTOP_FLOW_COOKIE}=${flowCookieValue(redirect)}` : lastCookies;
+  const hop = await desktopOauthRoutes.request(`/desktop-auth/finish${loc.search}`, { headers: { cookie } });
+  if (hop.status === 200) {
+    // The Continue page: the person clicks it.
+    const ok = await desktopOauthRoutes.request("/desktop-auth/finish", {
+      method: "POST",
+      headers: { cookie, "content-type": "application/x-www-form-urlencoded", origin: new URL(base).origin },
+      body: new URLSearchParams({ redirect }).toString(),
+    });
+    return new URL(ok.headers.get("location")!);
+  }
   return new URL(hop.headers.get("location")!);
 }
 
@@ -243,6 +256,24 @@ describe("Google after the change (new app)", () => {
   });
 });
 
+describe("a current app starts the sign-in in the browser", () => {
+  it("begin sets the browser's sign-in cookie and goes on to Google", async () => {
+    const { desktopOauthRoutes, DESKTOP_FLOW_COOKIE, flowCookieMatches } = await import("../src/http/routes/desktop-oauth.js");
+    const redirect = "http://127.0.0.1:54321/cb?state=abc";
+    const res = await desktopOauthRoutes.request(
+      `/desktop-auth/begin?provider=google&redirect=${encodeURIComponent(redirect)}`,
+    );
+    expect(res.status).toBe(302);
+    expect(new URL(res.headers.get("location")!).origin).toBe("https://accounts.google.com");
+    const flow = res.headers.getSetCookie().find((c) => c.startsWith(`${DESKTOP_FLOW_COOKIE}=`))!;
+    expect(flow).toContain("HttpOnly");
+    const value = decodeURIComponent(flow.split(";")[0]!.split("=")[1]!);
+    expect(flowCookieMatches(value, new URL(redirect).toString())).toBe(true);
+    expect(flowCookieMatches(value, "http://127.0.0.1:1/cb")).toBe(false);
+    expect((await desktopOauthRoutes.request("/desktop-auth/begin?provider=google&redirect=https%3A%2F%2Fevil.example")).status).toBe(400);
+  });
+});
+
 describe("the previous app version against this server", () => {
   it("still reads the sign-in options it knows (google, emailPassword)", async () => {
     const { desktopOauthRoutes } = await import("../src/http/routes/desktop-oauth.js");
@@ -257,7 +288,8 @@ describe("the previous app version against this server", () => {
     googleAnswers(gUser(email));
     const loc = await googleRound({ callbackURL: finish });
     landsOnFinish(loc);
-    const toApp = await handOff(loc);
+    // It never visits /desktop-auth/begin, so it meets the Continue page.
+    const toApp = await handOff(loc, false);
     expect(toApp.searchParams.get("code")).toBeTruthy();
     const { desktopOauthRoutes } = await import("../src/http/routes/desktop-oauth.js");
     const ex = await desktopOauthRoutes.request("/desktop-auth/exchange", {

@@ -149,8 +149,9 @@ describe("Microsoft sign-in, end to end", () => {
     // The rest of the desktop hand-off: the browser's session becomes a
     // one-time code for the app's listener (state kept), and the app trades it
     // for a sign-in on this very account.
-    const { desktopOauthRoutes } = await import("../src/http/routes/desktop-oauth.js");
-    const hop = await desktopOauthRoutes.request(`/desktop-auth/finish${loc.search}`, { headers: { cookie: lastCookies } });
+    const { desktopOauthRoutes, DESKTOP_FLOW_COOKIE, flowCookieValue } = await import("../src/http/routes/desktop-oauth.js");
+    const flow = `${DESKTOP_FLOW_COOKIE}=${flowCookieValue(new URL(loc.searchParams.get("redirect")!).toString())}`;
+    const hop = await desktopOauthRoutes.request(`/desktop-auth/finish${loc.search}`, { headers: { cookie: `${lastCookies}; ${flow}` } });
     const toApp = new URL(hop.headers.get("location")!);
     expect(toApp.searchParams.get("state")).toBe("3f1c9a2e-7b4d-4e8a-9c11-2a6f5b0d8e47");
     expect(toApp.searchParams.get("error")).toBeNull();

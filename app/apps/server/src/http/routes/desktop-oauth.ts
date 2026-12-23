@@ -1,4 +1,6 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
+import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { auth, googleEnabled, microsoftEnabled } from "../../auth/auth.js";
 import { config } from "../../config.js";
 import { emailEnabled } from "../../email/mailer.js";
@@ -113,6 +115,64 @@ function postedFromHere(origin: string | undefined): boolean {
   }
 }
 
+/**
+ * Ties a sign-in to the browser that started it. The app opens
+ * `/desktop-auth/begin` in the browser, which sets this cookie (naming the
+ * app's loopback address) and goes on to the provider. At `finish`, only a
+ * browser carrying it for that same address is handed over without a click;
+ * a page that merely sends the browser to `finish` with some other program's
+ * port meets the Continue page, however fresh the session.
+ */
+export const DESKTOP_FLOW_COOKIE = "baalda_desktop_flow";
+export const DESKTOP_AUTH_BEGIN_FEATURE = "desktop-auth-begin";
+
+function flowMac(redirect: string, exp: number): string {
+  return createHmac("sha256", config.jwtSecret).update(`desktop-flow\0${redirect}\0${exp}`).digest("base64url");
+}
+
+export function flowCookieValue(redirect: string): string {
+  const exp = Date.now() + FRESH_SIGN_IN_MS;
+  return `${exp}.${flowMac(redirect, exp)}`;
+}
+
+/** Did this browser start a sign-in for exactly this loopback address? */
+export function flowCookieMatches(value: string | undefined, redirect: string): boolean {
+  if (!value) return false;
+  const dot = value.indexOf(".");
+  const exp = Number(value.slice(0, dot));
+  if (dot < 1 || !Number.isFinite(exp) || exp < Date.now()) return false;
+  const want = Buffer.from(flowMac(redirect, exp));
+  const got = Buffer.from(value.slice(dot + 1));
+  return want.length === got.length && timingSafeEqual(want, got);
+}
+
+desktopOauthRoutes.get("/desktop-auth/begin", async (c) => {
+  const target = loopbackTarget(c.req.query("redirect") ?? "");
+  if (!target) return c.text("Invalid redirect target", 400);
+  const provider = c.req.query("provider");
+  if (!((provider === "google" && googleEnabled) || (provider === "microsoft" && microsoftEnabled))) {
+    return c.text("Unknown sign-in provider", 400);
+  }
+  const finish = `${config.betterAuthUrl}/api/desktop-auth/finish?redirect=${encodeURIComponent(target.toString())}`;
+  const started = (await auth.api.signInSocial({
+    body: { provider, callbackURL: finish, errorCallbackURL: finish },
+    headers: c.req.raw.headers,
+    asResponse: true,
+  })) as Response;
+  const body = (await started.json().catch(() => null)) as { url?: string } | null;
+  if (!started.ok || !body?.url) return c.text("Sign-in could not start", 502);
+  for (const cookie of started.headers.getSetCookie?.() ?? []) c.header("Set-Cookie", cookie, { append: true });
+  setCookie(c, DESKTOP_FLOW_COOKIE, flowCookieValue(target.toString()), {
+    path: "/api/desktop-auth",
+    httpOnly: true,
+    sameSite: "Lax",
+    secure: config.betterAuthUrl.startsWith("https:"),
+    maxAge: FRESH_SIGN_IN_MS / 1000,
+  });
+  c.header("Cache-Control", "no-store");
+  return c.redirect(body.url);
+});
+
 desktopOauthRoutes.post("/desktop-auth/finish", async (c) => {
   if (!postedFromHere(c.req.header("origin"))) return c.text("Forbidden", 403);
   const form = await c.req.parseBody().catch(() => ({}) as Record<string, unknown>);
@@ -149,11 +209,13 @@ desktopOauthRoutes.get("/desktop-auth/finish", async (c) => {
     return c.redirect(target.toString());
   }
   const createdAt = new Date((result.session as { createdAt?: string | Date }).createdAt ?? 0).getTime();
-  if (!(Date.now() - createdAt < FRESH_SIGN_IN_MS)) {
+  const startedHere = flowCookieMatches(getCookie(c, DESKTOP_FLOW_COOKIE), target.toString());
+  if (!startedHere || !(Date.now() - createdAt < FRESH_SIGN_IN_MS)) {
     c.header("Cache-Control", "no-store");
     return c.html(confirmPage(target, result.user.email));
   }
 
+  deleteCookie(c, DESKTOP_FLOW_COOKIE, { path: "/api/desktop-auth" });
   const code = mintDesktopCode({
     token,
     userId: result.user.id,

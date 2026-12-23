@@ -55,7 +55,7 @@ import { createBulkRoutes } from "./routes/bulk.js";
 import { bootstrapRoutes } from "./routes/bootstrap.js";
 import { syncTokenRoutes } from "./routes/sync-token.js";
 import { vaultTokenRoutes } from "./routes/vault-token.js";
-import { desktopOauthRoutes } from "./routes/desktop-oauth.js";
+import { DESKTOP_AUTH_BEGIN_FEATURE, desktopOauthRoutes } from "./routes/desktop-oauth.js";
 import { SITE_ICON_PNG_BASE64 } from "../site-icon.js";
 import { bugReportRoutes } from "./routes/bug-reports.js";
 import { createShareRoutes, type ShareDeps } from "./routes/shares.js";
@@ -464,6 +464,7 @@ export function createApp(given: AppDeps): Hono {
         AGENT_ACCOUNTS_FEATURE,
         // A token can be copied again (mcp/token-secret.ts).
         TOKEN_COPY_FEATURE,
+        DESKTOP_AUTH_BEGIN_FEATURE,
         SKILLS_FEATURE,
         SKILL_ACCESS_FEATURE,
         // In-app messages (`/api/messages`, docs/MESSAGES.md).

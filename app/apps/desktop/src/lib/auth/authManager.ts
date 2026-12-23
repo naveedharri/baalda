@@ -15,6 +15,7 @@ import {
 } from "../api";
 import * as ipc from "../ipc";
 import { rememberServer } from "./recentServers";
+import { DESKTOP_AUTH_BEGIN, serverFeatures } from "../serverFeatures";
 import type { SessionVerdict } from "../sync/sessionGuard";
 
 /**
@@ -158,7 +159,13 @@ export class AuthManager {
     // A refused sign-in (no account link, sign-up off, no email…) comes back
     // through the same handoff with `?error=<code>`, which the loopback turns
     // into a rejected await below instead of a silent wait until the timeout.
-    const authorizeUrl = await this.api.socialSignInUrl(provider, callbackURL, callbackURL);
+    // A server that offers it starts the sign-in in the browser itself, which
+    // ties the handoff to that browser (no extra click); an older one keeps
+    // the call made from here.
+    const features = await serverFeatures(this.serverUrl, () => this.api.getHealth(this.serverUrl));
+    const authorizeUrl = features.has(DESKTOP_AUTH_BEGIN)
+      ? `${this.serverUrl}/api/desktop-auth/begin?provider=${encodeURIComponent(provider)}&redirect=${encodeURIComponent(redirect)}`
+      : await this.api.socialSignInUrl(provider, callbackURL, callbackURL);
     await ipc.openExternal(authorizeUrl);
     const code = await ipc.googleOauthAwait();
     const { user, token } = await this.api.exchangeDesktopCode(code);
