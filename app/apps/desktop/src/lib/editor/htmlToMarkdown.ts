@@ -35,9 +35,10 @@ function collapse(s: string): string {
 /** Wrap inline text in `marker` (e.g. `**`), keeping surrounding spaces outside
  *  the markers so we never emit invalid `** bold **`. Empty content → "". */
 function emphasize(inner: string, marker: string): string {
-  const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(inner);
-  if (!m || !m[2]) return inner;
-  return `${m[1]}${marker}${m[2]}${marker}${m[3]}`;
+  const core = inner.trim();
+  if (!core) return inner;
+  const lead = inner.length - inner.trimStart().length;
+  return `${inner.slice(0, lead)}${marker}${core}${marker}${inner.slice(lead + core.length)}`;
 }
 
 /** Render the inline (character-level) content of a node to Markdown. */

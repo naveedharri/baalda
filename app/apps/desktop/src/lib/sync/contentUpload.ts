@@ -238,6 +238,8 @@ export interface ContentUploaderOptions {
    *  apply already folded the external edit in), so "the file matches the doc"
    *  does not mean "nothing to send" — connect and flush regardless. */
   mustConnect?: (docId: string) => boolean;
+  /** The same veto, from what the server is known to hold of this doc. */
+  holdsUnsent?: (docId: string, doc: NoteBridge["doc"]) => boolean;
   /**
    * True only when the file is a 0-byte placeholder this session created for a
    * server note and could not hydrate yet. A read-only pull may replace that
@@ -598,7 +600,12 @@ export class ContentUploader {
       const changed = await bridge.hasUnmergedFileChange();
       const serverHasIt =
         this.opts.isPushed(docId) && !(this.opts.include?.(docId) ?? false);
-      if (!changed && serverHasIt && !(this.opts.mustConnect?.(docId) ?? false)) {
+      if (
+        !changed &&
+        serverHasIt &&
+        !(this.opts.mustConnect?.(docId) ?? false) &&
+        !(bridge.doc && this.opts.holdsUnsent?.(docId, bridge.doc))
+      ) {
         await this.releaseQuietly(docId);
         this.streak = 0;
         this.progress.doc(docId, "synced");

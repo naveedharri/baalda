@@ -461,6 +461,34 @@ describe("inbound folder creation", () => {
   });
 });
 
+describe("a folder that leaves the disk just before the watcher says so", () => {
+  const server = { notes: [{ id: "d1", rel_path: "a.md" }], folders: [{ id: "f1", path: "Ideas" }] };
+  for (const taken of [true, false]) {
+    it(taken ? "is handed over once, not made again" : "is made again when the session can't take it", async () => {
+      const disk = new FakeDisk();
+      disk.notes.set("a.md", "d1");
+      disk.folders.add("Ideas");
+      const left: string[] = [];
+      const { reg, host, api } = await twoPasses({ disk, first: server, then: server });
+      host.folderLeftDisk = (p) => (left.push(p), taken);
+      // Renamed on disk: the new name must not register as a new folder yet.
+      disk.folders.delete("Ideas");
+      disk.folders.add("Thoughts");
+      vi.mocked(api.createFolder).mockClear();
+      await reg.pull();
+      expect(left).toEqual(["Ideas"]);
+      expect(vi.mocked(ipc.ensureFolder).mock.calls.length).toBe(taken ? 0 : 1);
+      expect(vi.mocked(api.createFolder).mock.calls.length).toBe(taken ? 0 : 1);
+      // Judged and kept: the next pass puts it back.
+      if (taken) {
+        await reg.pull();
+        expect(left).toEqual(["Ideas"]);
+        expect(ipc.ensureFolder).toHaveBeenCalledWith("Ideas", null);
+      }
+    });
+  }
+});
+
 describe("inbound rename", () => {
   it("moves the file and leaves exactly ONE note behind", async () => {
     const disk = new FakeDisk();
@@ -522,11 +550,63 @@ describe("inbound rename", () => {
     expect(ipc.flushDeferredLinks).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps a note where it is when its rename is refused, instead of writing it again at the new path", async () => {
-    // 30 notes renamed one by one in a 30-note vault: past the cap, refused. The
-    // notes must stay mapped at the paths they still have on disk. Re-mapping
-    // them to the server paths wrote each one again there and left the old
-    // file unmapped, which registered as a duplicate.
+  it("moves a note renamed between a pass's two listings in the NEXT pass, never writing it twice", async () => {
+    const disk = new FakeDisk();
+    disk.notes.set("a.md", "d1");
+    disk.notes.set("b.md", "d2");
+    install(disk);
+    const state: ServerState = { notes: [{ id: "d1", rel_path: "a.md" }, { id: "d2", rel_path: "b.md" }] };
+    const api = fakeApi(state);
+    const reg = new VaultRegistry(api);
+    const asked: number[] = [];
+    reg.setInboundHost({ ...recordingHost().host, pullAfter: (ms) => asked.push(ms) });
+    await reg.reconcile({ organizationId: ORG, vaultName: "v" });
+
+    // The first listing has only a's rename. While it is applied, b is renamed.
+    const mid = [{ id: "d1", rel_path: "a2.md" }, { id: "d2", rel_path: "b.md" }];
+    const last = [{ id: "d1", rel_path: "a2.md" }, { id: "d2", rel_path: "b2.md" }];
+    state.notes = last;
+    vi.mocked(api.listNoteRegistryPaged).mockImplementationOnce(async () => ({ notes: mid, tombstones: [] }) as never);
+    await reg.pull();
+    expect([...disk.notes].sort()).toEqual([["a2.md", "d1"], ["b.md", "d2"]]);
+    expect(asked).toContain(0);
+
+    await reg.pull();
+    expect([...disk.notes].sort()).toEqual([["a2.md", "d1"], ["b2.md", "d2"]]);
+    expect(api.createNote).not.toHaveBeenCalled();
+    expect(reg.failures()).toEqual([]);
+  });
+
+  it("says where a moved file IS while its pass still runs", async () => {
+    const disk = new FakeDisk();
+    disk.notes.set("a.md", "d1");
+    install(disk);
+    const state: ServerState = { notes: [{ id: "d1", rel_path: "a.md" }] };
+    const api = fakeApi(state);
+    const reg = new VaultRegistry(api);
+    const seen: unknown[] = [];
+    reg.setInboundHost({
+      ...recordingHost().host,
+      releaseDoc: async () => void seen.push(["moving", reg.isBeingMoved("d1")]),
+    });
+    await reg.reconcile({ organizationId: ORG, vaultName: "v" });
+    // A teammate's text for it lands between the move and the end of the pass.
+    state.notes = [{ id: "d1", rel_path: "b.md" }];
+    const list = vi.mocked(api.listNoteRegistryPaged).getMockImplementation()!;
+    let calls = 0;
+    vi.mocked(api.listNoteRegistryPaged).mockImplementation(async (...a) => {
+      if (++calls === 2) seen.push([reg.isBeingMoved("d1"), reg.filePathForDocId("d1")]);
+      return list(...a);
+    });
+    await reg.pull();
+    expect(seen).toEqual([["moving", true], [false, "b.md"]]);
+    expect(reg.pathForDocId("d1")).toBe("b.md");
+  });
+
+  it("follows every note of a big rename, once each", async () => {
+    // 30 notes renamed one by one in a 30-note vault (a script, an AI tidying
+    // names). This was past a safety limit and refused again on every pass, so
+    // this computer kept the old names for good.
     const disk = new FakeDisk();
     const before: Array<{ id: string; rel_path: string }> = [];
     const after: Array<{ id: string; rel_path: string }> = [];
@@ -550,12 +630,12 @@ describe("inbound rename", () => {
 
     await reg.reconcile({ organizationId: ORG, vaultName: "v" });
 
-    expect(ipc.renamePath).not.toHaveBeenCalled();
+    expect(ipc.renamePath).toHaveBeenCalledTimes(30);
     expect(ipc.writeNoteIfMissing).not.toHaveBeenCalled();
     expect(vi.mocked(api.createNote)).not.toHaveBeenCalled();
-    expect([...disk.notes.keys()].sort()).toEqual(before.map((n) => n.rel_path).sort());
-    expect(reg.getMapping("n0.md")?.docId).toBe("d0");
-    expect(reg.failures().some((f) => f.kind === "inbound-blocked" && /safety limit/.test(f.reason))).toBe(true);
+    expect([...disk.notes.keys()].sort()).toEqual(after.map((n) => n.rel_path).sort());
+    expect(reg.getMapping("renamed 0.md")?.docId).toBe("d0");
+    expect(reg.failures()).toEqual([]);
   });
 
   it("removes a followed file whose id was released while its move ran", async () => {

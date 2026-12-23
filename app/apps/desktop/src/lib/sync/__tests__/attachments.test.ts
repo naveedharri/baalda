@@ -186,6 +186,32 @@ describe("AttachmentSync.reconcile (two-way)", () => {
     expect(local.has("Team/guide.pdf")).toBe(true);
   });
 
+  it("a file that was here a pass ago and is gone now was deleted, never downloaded back", async () => {
+    const bytes = new Uint8Array([4, 4, 4]);
+    const { deps, local } = makeDeps([{ relPath: "Team/guide.pdf", bytes }], [{ id: "srv1", relPath: "Team/guide.pdf", bytes }]);
+    deps.writeTreeLocal = async (relPath, b) => void local.set(relPath, b);
+    const pending = new Set<string>();
+    deps.isDeletePending = (p) => pending.has(p);
+    deps.fileLeftDisk = vi.fn((p: string) => void pending.add(p));
+    const sync = new AttachmentSync(deps);
+    await sync.reconcile();
+    local.delete("Team/guide.pdf"); // the watcher has not said so yet
+    expect(await sync.reconcile()).toEqual({ uploaded: 0, downloaded: 0 });
+    expect(deps.fileLeftDisk).toHaveBeenCalledTimes(1);
+    // Judged and kept for the team: the next pass brings it back.
+    pending.clear();
+    expect(await sync.reconcile()).toEqual({ uploaded: 0, downloaded: 1 });
+    expect(deps.fileLeftDisk).toHaveBeenCalledTimes(1);
+  });
+
+  it("a file missing when the app starts is downloaded, not taken for a delete", async () => {
+    const { deps, local } = makeDeps([], [{ id: "srv1", relPath: "Team/guide.pdf", bytes: new Uint8Array([4]) }]);
+    deps.writeTreeLocal = async (relPath, b) => void local.set(relPath, b);
+    deps.fileLeftDisk = vi.fn();
+    expect(await new AttachmentSync(deps).reconcile()).toEqual({ uploaded: 0, downloaded: 1 });
+    expect(deps.fileLeftDisk).not.toHaveBeenCalled();
+  });
+
   it("a file skipped for an open delete window is owed a pass when that window closes", async () => {
     // A teammate's move lands the file here (the watcher opens a window on the
     // arrival path) and their edit arrives inside it: the replacement is
@@ -923,6 +949,37 @@ describe("AttachmentSync upload transport (intent → PUT → complete)", () => 
     ]);
   });
 
+  it("a picture named after another type, refused at the last step, is not sent again every pass", async () => {
+    const { deps, log } = makeTransport([{ relPath: "attachments/shot.png", bytes: new Uint8Array([1]) }], () => SINGLE_INTENT, {
+      completeUpload: async () => {
+        throw serverError(400, "content_type_mismatch");
+      },
+    });
+    const sync = new AttachmentSync(deps);
+    await sync.reconcile();
+    await sync.reconcile();
+    await sync.reconcile();
+    expect(log.puts).toHaveLength(1);
+  });
+
+  it("a file whose folder is not on the server waits, and goes the moment the folder is known", async () => {
+    let known = false;
+    const registerFile = vi.fn(async () => {
+      if (!known) throw serverError(400, "path_folder_mismatch");
+      return { id: "f1" };
+    });
+    const { deps } = makeTransport([{ relPath: "Private/a.png", bytes: new Uint8Array([1]) }], () => SINGLE_INTENT, {
+      registerFile: registerFile as never,
+      localFileIds: async () => new Map([["Private/a.png", "f1"]]),
+      isFolderKnown: () => known,
+    });
+    const sync = new AttachmentSync(deps);
+    for (let i = 0; i < 5; i++) expect((await sync.reconcile()).uploaded).toBe(0);
+    expect(registerFile).toHaveBeenCalledTimes(1);
+    known = true;
+    expect((await sync.reconcile()).uploaded).toBe(1);
+  });
+
   // #407: an older server refuses a type the app now syncs (.tar/.gz/.7z) with
   // 415. Never retried, and said ONCE in plain words, not once per file/pass.
   it("tells the person once when the server refuses a file type (415)", async () => {
@@ -1352,6 +1409,30 @@ describe("AttachmentSync download transport (presigned URL)", () => {
     // Remembered per server, like the upload probe.
     await sync.reconcile();
     expect(log.downloadUrls).toEqual(["blob-1"]);
+  });
+
+  it("a file the server has no bytes for is not asked again every pass, and others keep the direct way", async () => {
+    let gone = 0;
+    const { deps, log } = makeDownload(null, {
+      listServer: async () => [
+        { id: "gone", relPath: "attachments/gone.png", sha256: "aa", size: 1 },
+        { id: "blob-2", relPath: "attachments/b.png", sha256: "bb", size: 2 },
+      ],
+      downloadUrl: async (id) => {
+        if (id === "gone") {
+          gone++;
+          throw Object.assign(new Error("x"), { status: 404, body: { error: "Blob not found" } });
+        }
+        return { url: "https://s3.test/b", expiresAt: null, direct: true } as never;
+      },
+    });
+    const sync = new AttachmentSync(deps);
+    await sync.reconcile();
+    await sync.reconcile();
+    await sync.reconcile();
+    expect(gone).toBe(1);
+    expect(log.legacyDownloads).toEqual([]);
+    expect(log.fetches.length).toBeGreaterThan(0);
   });
 
   it("uses the webview fetch when the Rust command is missing, and only then", async () => {

@@ -53,6 +53,8 @@ Sign-ins are kept in `~/.config/baalda/credentials.json` (on Windows `%APPDATA%\
 
 For your own server, add `--server https://notes.example.com` to `baalda login` once; later commands use the last server you signed in to. You can be signed in to several servers at once: a folder always stays with the server it already syncs with, and different folders can sync with different servers at the same time.
 
+Vault keys on your server are optional: the command line works with `BAALDA_VAULT_KEYS` off (the default) or on. `baalda doctor` shows which it is. With them off you need version 0.1.128 or later.
+
 ## Commands
 
 | Command | What it does |

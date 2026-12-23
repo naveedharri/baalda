@@ -16,6 +16,7 @@ describe("security headers", () => {
       const res = await app.request(path);
       expect(res.headers.get("x-content-type-options"), path).toBe("nosniff");
       expect(res.headers.get("x-frame-options"), path).toBe("DENY");
+      expect(res.headers.get("x-robots-tag"), path).toBe("noindex");
       expect(res.headers.get("referrer-policy"), path).toBe("same-origin");
     }
   });

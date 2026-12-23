@@ -55,9 +55,9 @@ import {
   hasMagicSignature,
   isAllowedMime,
   maxBytesForMime,
-  mimeMatchesBytes,
   normalizeMime,
   sniffMime,
+  storedMime,
 } from "../../blobs/formats.js";
 import {
   BlobStoreError,
@@ -487,7 +487,7 @@ blobRoutes.post(
       return c.json({ error: "This vault is read-only for you" }, 403);
     }
 
-    const mime = normalizeMime(c.req.header("content-type")) || "application/octet-stream";
+    let mime = normalizeMime(c.req.header("content-type")) || "application/octet-stream";
     if (!isAllowedMime(mime)) {
       if (BLOB_MIME_ENFORCE === "reject") {
         return c.json(
@@ -576,11 +576,12 @@ blobRoutes.post(
 
       // Do the bytes agree with the declared type? Only for formats that HAVE a
       // signature — text has none, and `application/octet-stream` declares
-      // nothing to contradict. An unrecognisable prefix is not evidence of a
-      // lie, so only a positive, contradicting identification is refused.
+      // nothing to contradict. A file named after another type is kept under its
+      // real one (see `storedMime`), as long as it fits that type's size.
       if (hasMagicSignature(mime)) {
         const sniffed = await sniffMime(buf.subarray(0, SNIFF_BYTES));
-        if (!mimeMatchesBytes(mime, sniffed)) {
+        const real = storedMime(mime, sniffed);
+        if (!real) {
           return c.json(
             {
               error: `Content-Type ${mime} does not match the uploaded bytes (${sniffed})`,
@@ -589,6 +590,10 @@ blobRoutes.post(
             400,
           );
         }
+        if (buf.byteLength > Math.min(maxBytesForMime(real), store.maxBytes(categoryForMime(real)))) {
+          return c.json({ error: `Too large for ${real}`, code: "attachment_too_large" }, 413);
+        }
+        mime = real;
       }
 
       // Dedupe per vault by content hash: return the existing row if present.
@@ -1516,8 +1521,6 @@ blobRoutes.put(
       // with the stream (the Postgres provider collects it, because pg cannot
       // stream a parameter in), but nothing on this side holds a second copy.
       const hash = createHash("sha256");
-      const head: Buffer[] = [];
-      let headBytes = 0;
       let received = 0;
       const meter = new Transform({
         transform(chunk, _enc, cb) {
@@ -1528,11 +1531,6 @@ blobRoutes.put(
             return;
           }
           hash.update(buf);
-          if (headBytes < SNIFF_BYTES) {
-            const take = buf.subarray(0, SNIFF_BYTES - headBytes);
-            head.push(take);
-            headBytes += take.byteLength;
-          }
           cb(null, buf);
         },
       });
@@ -1579,20 +1577,6 @@ blobRoutes.put(
           { error: "The bytes do not hash to the declared sha256", code: "sha_mismatch" },
           400,
         );
-      }
-      const mime = row.mime ?? "application/octet-stream";
-      if (hasMagicSignature(mime)) {
-        const sniffed = await sniffMime(Buffer.concat(head));
-        if (!mimeMatchesBytes(mime, sniffed)) {
-          await dropUploadedObject(store, row, key);
-          return c.json(
-            {
-              error: `Content-Type ${mime} does not match the uploaded bytes (${sniffed})`,
-              code: "content_type_mismatch",
-            },
-            400,
-          );
-        }
       }
       // 204 and not the metadata: `complete` is what publishes the blob, and a
       // client that treated a 2xx here as "done" would have a blob nobody can
@@ -1867,11 +1851,20 @@ blobRoutes.post("/blobs/:id/complete", async (c) => {
       // entry name inside the archive rather than by its first four bytes.
       const peeked = await store.peek(key, SNIFF_BYTES);
       const sniffed = peeked ? await sniffMime(peeked) : null;
-      if (!mimeMatchesBytes(mime, sniffed)) {
+      const real = storedMime(mime, sniffed);
+      if (!real) {
         return reject(
           `Content-Type ${mime} does not match the uploaded bytes (${sniffed})`,
           "content_type_mismatch",
         );
+      }
+      if (real !== mime) {
+        // Named after another type (a JPEG called `.png`): kept, under its real
+        // type, as long as it fits that type's size.
+        if (head.size > Math.min(maxBytesForMime(real), store.maxBytes(categoryForMime(real)))) {
+          return reject(`Too large for ${real}`, "content_type_mismatch");
+        }
+        await pool.query("UPDATE blobs SET mime = $2 WHERE id = $1 AND status = 'pending'", [row.id, real]);
       }
     }
 

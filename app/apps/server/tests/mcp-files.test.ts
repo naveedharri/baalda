@@ -105,6 +105,17 @@ describe("MCP file tools", () => {
     expect(names).not.toContain("attach_file");
   });
 
+  it("a call that leaves vaultId out means the token's only vault, and still names a missing query", async () => {
+    await seedVaultGrant(org, "edit");
+    const hit = await call(ownerToken, "search_notes", { query: "forecast" });
+    expect(hit.isError).toBe(false);
+    expect(hit.data.results.map((r: { relPath: string }) => r.relPath)).toEqual(["Team/q3.xlsx"]);
+    expect((await call(ownerToken, "search_notes", {})).text).toContain("query");
+    // Two collections: which one is meant can't be told, so it is asked for.
+    await seedVault(org);
+    expect((await call(ownerToken, "search_notes", { query: "forecast" })).text).toContain("vaultId");
+  });
+
   it("list_attachments follows the folder share", async () => {
     await seedVaultGrant(org, "edit");
     const asOwner = await call(ownerToken, "list_attachments", { vaultId: vault });

@@ -231,6 +231,85 @@ describe("the mint paths report a 401", () => {
     }
   });
 
+  it("an app the server calls too old (426) asks again after minutes, not seconds; other failures stay quick", async () => {
+    for (const [status, atLeast, below] of [
+      [426, 5 * 60_000, Infinity],
+      [500, 0, 10_000],
+    ] as const) {
+      const waits: number[] = [];
+      const statuses: string[] = [];
+      const sockets: FakeSocket[] = [];
+      const engine = new VaultSyncEngine({
+        api: api(status, { code: "client_outdated" }),
+        vaultId: "v1",
+        sink: { knownDocs: () => [], stateVector: async () => null, recentDocs: () => [], applyUpdate: async () => {}, drop: () => {} },
+        wsFactory: (url) => {
+          const s = new FakeSocket(url);
+          sockets.push(s);
+          return s;
+        },
+        onStatus: (s) => statuses.push(s),
+        reconnect: { baseMs: 500, maxMs: 8_000 },
+        random: () => 1,
+        setTimeoutImpl: (_fn, ms) => {
+          waits.push(ms);
+          return 0 as never;
+        },
+      });
+      engine.start();
+      sockets[0].open();
+      await vi.waitFor(() => expect(statuses).toContain("error"));
+      const last = waits[waits.length - 1];
+      expect(last).toBeGreaterThanOrEqual(atLeast);
+      expect(last).toBeLessThan(below);
+      engine.stop();
+    }
+  });
+
+  it("after a 426 clears, a dropped connection is retried quickly again", async () => {
+    let status = 426;
+    const impl = (async () => ({
+      ok: status === 200,
+      status,
+      headers: { get: () => null },
+      text: async () => JSON.stringify(status === 200 ? { token: "tok" } : { code: "client_outdated" }),
+    })) as unknown as typeof fetch;
+    const timers: Array<{ fn: () => void; ms: number }> = [];
+    const sockets: FakeSocket[] = [];
+    const sent: unknown[] = [];
+    const engine = new VaultSyncEngine({
+      api: new ApiClient({ baseUrl: "http://localhost:3010", token: "sess", fetchImpl: impl }),
+      vaultId: "v1",
+      sink: { knownDocs: () => [], stateVector: async () => null, recentDocs: () => [], applyUpdate: async () => {}, drop: () => {} },
+      wsFactory: (url) => {
+        const s = new FakeSocket(url);
+        s.send = (...a: unknown[]) => void sent.push(a);
+        sockets.push(s);
+        return s;
+      },
+      reconnect: { baseMs: 500, maxMs: 8_000 },
+      random: () => 1,
+      setTimeoutImpl: (fn, ms) => {
+        timers.push({ fn, ms });
+        return 0 as never;
+      },
+    });
+    engine.start();
+    sockets[0].open();
+    await vi.waitFor(() => expect(timers).toHaveLength(1));
+    expect(timers[0].ms).toBe(5 * 60_000);
+
+    status = 200;
+    timers[0].fn();
+    await vi.waitFor(() => expect(sockets).toHaveLength(2));
+    sockets[1].open();
+    await vi.waitFor(() => expect(sent.length).toBeGreaterThan(0)); // the hello went out
+    sockets[1].onclose?.({ code: 1006 });
+    await vi.waitFor(() => expect(timers).toHaveLength(2));
+    expect(timers[1].ms).toBeLessThan(10_000);
+    engine.stop();
+  });
+
   it("the vault channel reports it too — the only mint left when no note is open", async () => {
     let rejected = 0;
     const statuses: string[] = [];

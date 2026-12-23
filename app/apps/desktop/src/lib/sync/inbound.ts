@@ -383,6 +383,13 @@ export function isSafeFolderPath(path: string): boolean {
  * error. A runaway client is stopped at the source instead, by the outbound
  * disk-delete cap (`docSession.drainDiskDeletes`), and checkpoints bring back a
  * mistaken delete.
+ *
+ * Teammates' RENAMES have none either (2026-12-22), for the same reasons: a
+ * rename is planned only for a note the server lists under the same id at
+ * another path, and it destroys nothing. The old 30% cap refused every note of a
+ * big rename (a script or an AI tidying a vault's names), again on every pass,
+ * so the other computers kept all the old names for good. The server limits how
+ * many of someone else's notes one person may rename at once.
  */
 /**
  * Revocation gets a more generous budget than deletion.
@@ -400,9 +407,6 @@ export function isSafeFolderPath(path: string): boolean {
  */
 function revokeCap(mapped: number): number {
   return Math.max(20, Math.ceil(mapped * 0.5));
-}
-function renameCap(mapped: number): number {
-  return Math.max(20, Math.ceil(mapped * 0.3));
 }
 
 /** Parents before children, so a folder's parent always exists first. */
@@ -915,33 +919,4 @@ function applyBreakers(
     if (t.binary && t.reason === "revoked") owed.add(t.docId);
   }
   plan.needsAccessCheck = [...owed];
-  // A rename that a teammate's FOLDER move explains is not counted: the
-  // folder's own server id moved from `mf.from` to `mf.to` and the note keeps
-  // the same place under it. That is identity evidence, not a path diff, and
-  // a move destroys nothing. Without this a teammate renaming one big folder
-  // (more than 30% of the vault) was refused on every other device, which then
-  // wrote the notes again at the new path and left the old files behind.
-  const rCap = renameCap(mapped);
-  const folderMoves = plan.movedFolders.map((mf) => [pathKey(mf.from) + "/", pathKey(mf.to) + "/"] as const);
-  const explained = (r: InboundRename): boolean => {
-    const from = pathKey(r.from);
-    const to = pathKey(r.to);
-    return folderMoves.some(
-      ([f, t]) => from.startsWith(f) && to.startsWith(t) && from.slice(f.length) === to.slice(t.length),
-    );
-  };
-  const unexplained = plan.renames.filter((r) => !explained(r));
-  if (unexplained.length > rCap) {
-    const refused = new Set(unexplained);
-    for (const r of unexplained) {
-      plan.rejected.push({
-        kind: "rename",
-        path: r.to,
-        docId: r.docId,
-        reason: `refused: ${unexplained.length} moves in one pass exceeds the ${rCap} safety limit`,
-        capped: true,
-      });
-    }
-    plan.renames = plan.renames.filter((r) => !refused.has(r));
-  }
 }

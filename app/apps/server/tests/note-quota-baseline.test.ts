@@ -9,6 +9,7 @@ import { authHeaders, createOrg, signUp, type TestUser } from "./helpers/auth.js
 import { seedVault, seedVaultGrant } from "./helpers/seed.js";
 import { ensureAccountForOrg } from "../src/billing/accounts.js";
 import { effectiveNoteLimit } from "../src/billing/note-quota.js";
+import { createMcpToken } from "../src/mcp/tokens.js";
 
 /**
  * The Free plan's note limit on the Team model: a vault that existed when the
@@ -68,6 +69,19 @@ async function vaultWith(notes: number, baseline: number | null): Promise<{ orgI
   );
   if (baseline !== null) await pool.query("UPDATE vaults SET free_note_baseline = $2 WHERE id = $1", [vaultId, baseline]);
   return { orgId: org.id, vaultId };
+}
+
+/** The same refusal over the AI tools: a plain, coded answer, never "Internal error". */
+async function mcpRefusal(orgId: string, vaultId: string): Promise<string> {
+  const { token } = await createMcpToken({ userId: owner.userId, organizationId: orgId }, "t");
+  const res = await app.fetch(
+    new Request("http://local/api/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "create_note", arguments: { vaultId, relPath: "One more.md" } } }),
+    }),
+  );
+  return JSON.stringify(await res.json());
 }
 
 async function addUntilRefused(vaultId: string, max: number): Promise<number> {
@@ -137,5 +151,12 @@ describe("Free note limit with an existing-vault allowance (team model)", () => 
     const res = await post("/api/notes", { vaultId, relPath: "One-more.md" });
     expect(res.status).toBe(402);
     expect(((await res.json()) as { error: string }).error).not.toMatch(/\d/);
+  });
+
+  it("an AI tool past the limit gets the same refusal", async () => {
+    const { orgId, vaultId } = await vaultWith(5, null);
+    const answer = await mcpRefusal(orgId, vaultId);
+    expect(answer).toContain("note_limit_reached");
+    expect(answer).not.toContain("Internal error");
   });
 });

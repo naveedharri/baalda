@@ -47,7 +47,7 @@ class FakeWs extends EventEmitter {
 
 const pubsubs: InMemoryPubSub[] = [];
 
-function channelWith(readable: () => Set<string>): {
+function channelWith(readable: () => Set<string>, gate?: () => Promise<void> | undefined): {
   channel: VaultChannel;
   pubsub: InMemoryPubSub;
 } {
@@ -62,7 +62,11 @@ function channelWith(readable: () => Set<string>): {
     // A COPY per call. Handing back the same Set the test mutates would make
     // `prev` and `next` the same object inside `refreshAcl`, so no add or removal
     // could ever be detected — the fake would hide the very thing under test.
-    listReadableDocs: async () => new Set(readable()),
+    listReadableDocs: async () => {
+      const read = new Set(readable());
+      await gate?.();
+      return read;
+    },
     loadDiff: async (docId: string): Promise<DocDiff> => ({
       update: new Uint8Array([docId.charCodeAt(0)]),
       serverStateVector: new Uint8Array(),
@@ -123,7 +127,60 @@ describe("VaultChannel — reauth is for ACL changes, not every structural write
     readable.add("B"); // a note this user can now read appeared
     await channel.publishRegistryChanged("v1", "client-2");
     await waitFor(() => ws.countOf("reauth") === 1);
-    // …and says so, so a client whose idle pulls are braked pulls at once.
+    // …but nobody's access moved: said here, every member's app sent the notes
+    // the server had refused it again each time anyone added a note. The new
+    // note itself travels with the `registry` frame, which clients never brake.
+    expect(ws.controls().find((c) => c.t === "reauth")).toEqual({ t: "reauth" });
+    expect(ws.countOf("registry")).toBe(1);
+  });
+
+  it("a note added by a teammate at the same moment never hides a real access change", async () => {
+    const readable = new Set(["A"]);
+    const { channel } = channelWith(() => readable);
+    const ws = await connected(channel, "client-1");
+
+    readable.add("B");
+    // Both refreshes are in flight; whichever lands first carries the news.
+    await Promise.all([channel.publishAclChanged("v1"), channel.publishRegistryChanged("v1", "client-2")]);
+    await waitFor(() => ws.countOf("reauth") >= 1);
+    expect(ws.controls().filter((c) => c.t === "reauth")).toContainEqual({ t: "reauth", readableChanged: true });
+  });
+
+  it("a slower look for a teammate's note, begun before an access change, does not use up its news", async () => {
+    const readable = new Set(["A"]);
+    let hold: Promise<void> | undefined;
+    const { channel } = channelWith(() => readable, () => hold);
+    const ws = await connected(channel, "client-1");
+
+    let release!: () => void;
+    hold = new Promise((r) => (release = r));
+    readable.add("B"); // a teammate's new note
+    await channel.publishRegistryChanged("v1", "client-2");
+    await new Promise((r) => setTimeout(r, 20)); // that look has read the set and is held
+
+    let releaseAcl!: () => void;
+    hold = new Promise((r) => (releaseAcl = r));
+    readable.add("C"); // now a folder is shared with this member
+    await channel.publishAclChanged("v1");
+    await new Promise((r) => setTimeout(r, 20));
+    release();
+    await waitFor(() => ws.countOf("reauth") === 1);
+    releaseAcl();
+    await waitFor(() => ws.countOf("reauth") === 2);
+    expect(ws.controls().filter((c) => c.t === "reauth")).toEqual([
+      { t: "reauth" },
+      { t: "reauth", readableChanged: true },
+    ]);
+  });
+
+  it("a move that takes a note out of reach is still an access change", async () => {
+    const readable = new Set(["A", "B"]);
+    const { channel } = channelWith(() => readable);
+    const ws = await connected(channel, "client-1");
+
+    readable.delete("B"); // not deleted: moved somewhere this member can't see
+    await channel.publishRegistryChanged("v1", "client-2");
+    await waitFor(() => ws.countOf("reauth") === 1);
     expect(ws.controls().find((c) => c.t === "reauth")).toEqual({ t: "reauth", readableChanged: true });
   });
 

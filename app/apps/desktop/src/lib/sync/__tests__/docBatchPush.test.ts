@@ -87,6 +87,7 @@ function pusher(
     readFile?: (relPath: string) => Promise<string>;
     discard?: (docId: string) => Promise<void>;
     skip?: (docId: string) => boolean;
+    holdsUnsent?: (docId: string) => boolean;
     /** Held before every request answers — a slow uplink, for backpressure. */
     gate?: Promise<void>;
   } = {},
@@ -102,6 +103,7 @@ function pusher(
     markPushed: (docId) => pushed.push(docId),
     onFailure: (f) => failures.push(f),
     skip: opts.skip,
+    holdsUnsent: opts.holdsUnsent,
     deps: {
       acquire: async (docId, relPath) => {
         const existing = bridges.get(docId);
@@ -306,6 +308,30 @@ describe("ingesting the file first (the local-change drain)", () => {
     await h.p.run();
     expect(h.requests).toHaveLength(1);
     expect(h.pushed).toEqual(["b"]);
+  });
+});
+
+describe("a line merged while the note's last version was on its way", () => {
+  it("is sent although the file and the doc agree and the note counts as sent", async () => {
+    const { io, fs } = harness({ "b.md": "first\nmore\n" });
+    const bridge = await NoteBridge.open(io, { docId: "b", path: "b.md", seedFromFile: false });
+    bridge.edit((t) => t.insert(0, "first\nmore\n"));
+    await bridge.whenPersisted();
+    const asked: string[] = [];
+    const h = pusher(
+      io,
+      [{ docId: "b", relPath: "b.md", serverEmpty: false, ingestFromFile: true, settledIfUnchanged: true }],
+      {
+        readFile: (p) => fs.readFile(p),
+        holdsUnsent: (id) => {
+          asked.push(id);
+          return true;
+        },
+      },
+    );
+    await h.p.run();
+    expect(asked).toEqual(["b"]);
+    expect(h.requests).toHaveLength(1);
   });
 });
 

@@ -1837,10 +1837,11 @@ function VersioningTab({ canManage }: { canManage: boolean }) {
   const manualWaiting = Number.isFinite(nextManualMs) && nextManualMs > now;
 
   useEffect(() => {
+    if (!canManage) return; // only owners and admins may see them
     void useStore.getState().refreshCheckpoints();
     const id = window.setInterval(() => setNow(Date.now()), 30_000);
     return () => window.clearInterval(id);
-  }, []);
+  }, [canManage]);
 
   const create = async () => {
     setError(null);
@@ -1878,6 +1879,17 @@ function VersioningTab({ canManage }: { canManage: boolean }) {
       setError(e instanceof Error ? e.message : String(e));
     }
   };
+
+  if (!canManage) {
+    return (
+      <div className="versioning-tab">
+        <p className="versioning-lede">
+          Checkpoints save the whole vault. Only the vault's owner and admins can see and use them.
+          To go back to an earlier version of one note, open the note and choose Version history.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="versioning-tab">

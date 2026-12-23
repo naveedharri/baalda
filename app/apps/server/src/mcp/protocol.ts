@@ -1,5 +1,5 @@
 import { inc } from "../metrics/sync-metrics.js";
-import { McpToolError, type McpContext } from "./service.js";
+import { McpToolError, onlyVaultOf, type McpContext } from "./service.js";
 import { TOOLS, TOOLS_BY_NAME } from "./tools.js";
 
 /** Tool calls slower than this are logged by name (see `tools/call`). */
@@ -130,7 +130,7 @@ export async function handleMcpMessage(
         inc("mcp.tool.unknown");
         return ok(msg.id, toolError(`Unknown tool: ${params.name}`, "unknown_tool"));
       }
-      const args =
+      let args =
         params.arguments && typeof params.arguments === "object"
           ? (params.arguments as Record<string, unknown>)
           : {};
@@ -139,6 +139,13 @@ export async function handleMcpMessage(
       // refusals (by code) and crashes from the `[sync-metrics]` lines.
       const started = Date.now();
       try {
+        // A token reaches one vault, so a call that forgot to name it means that
+        // one. Refused, assistants tried again with the same words.
+        const required = (tool.inputSchema as { required?: string[] }).required ?? [];
+        if (required.includes("vaultId") && !args.vaultId) {
+          const only = await onlyVaultOf(ctx.auth);
+          if (only) args = { ...args, vaultId: only };
+        }
         const data = await tool.handler(ctx, args);
         inc(`mcp.tool.${tool.name}.ok`);
         return ok(msg.id, toolResult(data));

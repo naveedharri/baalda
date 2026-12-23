@@ -1,4 +1,4 @@
-import { withNoteQuota, NoteQuotaError } from "../billing/note-quota.js";
+import { withNoteQuota, noteLimitMessage } from "../billing/note-quota.js";
 import { createHash, randomUUID } from "node:crypto";
 import { pool } from "../db/pool.js";
 import { resolveResource } from "../permissions/lookup.js";
@@ -322,6 +322,14 @@ async function requireVaultInScope(auth: McpAuth, vaultId: string): Promise<stri
   // would let a token probe which ids exist outside its vault.
   const valid = rows.map((r) => `${r.id} (${r.name})`).join(", ");
   throw notFound("vault", vaultId, valid ? `. Use a vaultId from list_vaults: ${valid}` : "");
+}
+
+/** The only vault this token reaches, for a call that left `vaultId` out. */
+export async function onlyVaultOf(auth: McpAuth): Promise<string | null> {
+  const { rows } = await pool.query<{ id: string }>("SELECT id FROM vaults WHERE organization_id = $1 LIMIT 2", [
+    auth.organizationId,
+  ]);
+  return rows.length === 1 ? rows[0].id : null;
 }
 
 /** The refusal for an id that does not exist OR lives outside the token's vault. */
@@ -1066,7 +1074,7 @@ export async function createNote(
 
   const docId = randomUUID();
   await withNoteQuota(input.vaultId, pool, async (db, remaining, cap) => {
-    if (remaining !== null && remaining <= 0) throw new NoteQuotaError(cap);
+    if (remaining !== null && remaining <= 0) throw new McpToolError(noteLimitMessage(cap), "note_limit_reached");
     await db.query(
     `INSERT INTO notes (id, vault_id, folder_id, title, rel_path, doc_id, created_by)
      VALUES ($1, $2, $3, $4, $5, $1, $6)`,

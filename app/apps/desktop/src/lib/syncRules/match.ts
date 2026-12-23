@@ -31,7 +31,82 @@ export const MAX_PATTERN_LINES = 500;
 interface Rule {
   readonly negate: boolean;
   readonly dirOnly: boolean;
-  readonly re: RegExp;
+  readonly re: { test(path: string): boolean };
+}
+
+/** Compare as the "i" flag does: one character's upper case, when it is one. */
+function foldChar(c: string): string {
+  const u = c.toUpperCase();
+  return u.length === c.length ? u : c;
+}
+
+/**
+ * The same language as {@link globToRegex}, matched in one pass over the path.
+ * JavaScript's regular expressions try every way to split a path between the
+ * wildcards, so a line with many `*` took minutes on one long file name and
+ * froze the app of everyone in the vault. Rust's never backtrack. `?` is one
+ * character here, as in Rust, where the regex above counts an emoji as two.
+ */
+class GlobMatcher {
+  /** "*" within a folder name, "**" anything, "?" one character, "/" + optional
+   *  = zero or more whole folders, else the character itself. */
+  private readonly tokens: { kind: "char" | "one" | "star" | "any" | "folders"; c: string }[] = [];
+
+  constructor(
+    glob: string,
+    anchored: boolean,
+    private readonly exactCase: boolean,
+  ) {
+    const chars = [...glob];
+    if (!anchored) this.tokens.push({ kind: "folders", c: "" });
+    for (let i = 0; i < chars.length; i++) {
+      const c = chars[i];
+      if (c === "*" && chars[i + 1] === "*") {
+        const atSegStart = i === 0 || chars[i - 1] === "/";
+        const folders = atSegStart && chars[i + 2] === "/";
+        this.tokens.push({ kind: folders ? "folders" : "any", c: "" });
+        i += folders ? 2 : 1;
+      } else if (c === "*") this.tokens.push({ kind: "star", c: "" });
+      else if (c === "?") this.tokens.push({ kind: "one", c: "" });
+      else this.tokens.push({ kind: "char", c: exactCase ? c : foldChar(c) });
+    }
+  }
+
+  test(path: string): boolean {
+    const t = this.tokens;
+    const n = t.length;
+    // at[i]: the first i tokens match what was read. A "folders" token also has
+    // a state of its own, inside[i]: somewhere in the folders it takes.
+    let at = new Uint8Array(n + 1);
+    let inside = new Uint8Array(n);
+    const settle = (s: Uint8Array): void => {
+      for (let i = 0; i < n; i++) if (s[i] && t[i].kind !== "char" && t[i].kind !== "one") s[i + 1] = 1;
+    };
+    at[0] = 1;
+    settle(at);
+    for (const raw of path) {
+      const c = this.exactCase ? raw : foldChar(raw);
+      const next = new Uint8Array(n + 1);
+      const nextInside = new Uint8Array(n);
+      for (let i = 0; i < n; i++) {
+        const k = t[i].kind;
+        if (k === "folders") {
+          if (!at[i] && !inside[i]) continue;
+          nextInside[i] = 1;
+          if (raw === "/") next[i + 1] = 1;
+        } else if (!at[i]) continue;
+        else if (k === "char") {
+          if (t[i].c === c) next[i + 1] = 1;
+        } else if (k === "one") {
+          if (raw !== "/") next[i + 1] = 1;
+        } else if (k === "any" || raw !== "/") next[i] = 1;
+      }
+      settle(next);
+      at = next;
+      inside = nextInside;
+    }
+    return at[n] === 1;
+  }
 }
 
 /** Characters escaped in the regex body: the same set as Rust's `REGEX_SPECIAL`. */
@@ -66,7 +141,10 @@ export function globToRegex(glob: string): string {
 
 /** One line → a rule, or null for a blank or a comment. Mirrors Rust `compile_line`. */
 export function compileLine(raw: string): Rule | null {
-  let line = raw.replace(/[\r \t]+$/, "").replace(/^[ \t]+/, "");
+  let line = raw.normalize("NFC").replace(/^[ \t]+/, "");
+  let end = line.length;
+  while (end > 0 && "\r \t".includes(line[end - 1])) end--;
+  line = line.slice(0, end);
   if (line === "" || line.startsWith("#")) return null;
   let negate = false;
   if (line.startsWith("!")) {
@@ -76,7 +154,9 @@ export function compileLine(raw: string): Rule | null {
     line = line.slice(1);
   }
   const dirOnly = line.endsWith("/");
-  line = line.replace(/\/+$/, "");
+  end = line.length;
+  while (end > 0 && line[end - 1] === "/") end--; // a regex here is slow on a long run of slashes
+  line = line.slice(0, end);
   if (line === "") return null;
   const anchored = line.includes("/");
   line = line.replace(/^\/+/, "");
@@ -84,6 +164,11 @@ export function compileLine(raw: string): Rule | null {
   const body = globToRegex(line);
   const src = anchored ? `^${body}$` : `^(?:.*/)?${body}$`;
   const exactCase = dirOnly && !anchored && BUILD_DIRS.includes(line);
+  // At most one wildcard (`*.log`, every default line): the regex is the
+  // quicker one and has nothing to try twice.
+  if (/[*?].*[*?]|\?/su.test(line)) {
+    return { negate, dirOnly, re: new GlobMatcher(line, anchored, exactCase) };
+  }
   try {
     return { negate, dirOnly, re: new RegExp(src, exactCase ? "" : "i") };
   } catch {
@@ -162,7 +247,8 @@ export class SyncRuleSet {
   /** The verdict for this path ALONE, ignoring the folders above it. */
   excludesEntry(rel: string, isDir: boolean): boolean {
     if (this.rules.length === 0) return false;
-    const path = rel.replace(/^\/+|\/+$/g, "");
+    // A Mac can spell é as e + accent on disk; the rule was typed as one letter.
+    const path = rel.replace(/^\/+|\/+$/g, "").normalize("NFC");
     if (path === "") return false;
     let excluded = false;
     for (const rule of this.rules) {

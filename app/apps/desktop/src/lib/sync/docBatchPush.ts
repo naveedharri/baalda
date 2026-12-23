@@ -145,6 +145,9 @@ export interface DocBatchPusherOptions {
    * vector the inbound destruction gate reads (`VaultRegistry.recordAck`).
    */
   markAcked?: (docId: string, sv: Uint8Array) => void;
+  /** Overrules `settledIfUnchanged`: asked right after the ingest, since a merge
+   *  can land between building the work list and reaching this note. */
+  holdsUnsent?: (docId: string, doc: Y.Doc) => boolean;
   /** Docs to leave alone — the open note, whose editor owns its provider. */
   skip?: (docId: string) => boolean;
   progress?: SyncProgressSink;
@@ -349,7 +352,7 @@ export class DocBatchPusher {
       if (item.ingestFromFile && bridge.serialize().length > 0) {
         const changed = await bridge.ingestNow();
         if (this.shouldStop()) return;
-        if (!changed && item.settledIfUnchanged) {
+        if (!changed && item.settledIfUnchanged && !this.opts.holdsUnsent?.(docId, bridge.doc)) {
           // Our own egest echoing back through the watcher: the file and the doc
           // agree and the server already holds that state. Nothing to send — and
           // deliberately NOT `markPushed`, which is already true; this only

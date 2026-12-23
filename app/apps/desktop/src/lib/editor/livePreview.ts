@@ -748,9 +748,16 @@ function redundantInlineTitleRange(
   // CommonMark permits up to three leading spaces. Requiring whitespace after
   // `#` avoids treating a hashtag as a heading. A closing hash sequence only
   // closes when whitespace precedes it.
-  const match = /^ {0,3}#[\t ]+(.+?)[\t ]*$/.exec(line.text);
+  // (Trimmed by hand: with `+?…*$` a heading with a long run of spaces froze
+  // the app of everyone who opened the note.)
+  const match = /^ {0,3}#[\t ]+(\S.*)$/.exec(line.text);
   if (!match) return null;
-  const heading = match[1].replace(/[\t ]+#+[\t ]*$/, "");
+  let heading = match[1].trimEnd();
+  const open = /[^#]#*$/.exec(heading.slice(-200));
+  const hashes = open ? open[0].length - 1 : 0;
+  if (hashes > 0 && /[\t ]/.test(heading[heading.length - hashes - 1])) {
+    heading = heading.slice(0, -hashes).trimEnd();
+  }
   if (heading !== inlineTitle) return null;
   return [line.from, line.to];
 }

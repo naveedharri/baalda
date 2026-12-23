@@ -412,7 +412,13 @@ pub fn create_note(vault: &Path, parent_rel: &str, name: &str) -> AppResult<Stri
     // visible duplicate of the title the app already shows — and the heading the
     // old title-follow rule renamed the file from. Obsidian-exact: a new note is
     // a blank sheet.
-    std::fs::write(&abs, "")?;
+    // Never over a file that landed here since the check (a teammate's).
+    if let Err(e) = std::fs::OpenOptions::new().write(true).create_new(true).open(&abs) {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            return Err(AppError::new("a note with that name already exists"));
+        }
+        return Err(e.into());
+    }
     Ok(rel)
 }
 

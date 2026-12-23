@@ -331,10 +331,12 @@ jobs:
       max-parallel: 1
       matrix:
         include:
-          - platform: 'macos-latest'
+          # Intel Macs build both Mac apps: Apple chip machines are often short.
+          # The macOS 26 one, so the Xcode (and the look it gives) stays the same.
+          - platform: 'macos-26-intel'
             args: '--target aarch64-apple-darwin'
             targets: '["app", "dmg"]'
-          - platform: 'macos-latest'
+          - platform: 'macos-26-intel'
             args: '--target x86_64-apple-darwin'
             targets: '["app", "dmg"]'
           - platform: 'ubuntu-22.04'
@@ -450,7 +452,7 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.platform == 'macos-26-intel' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Rust cache
         uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2

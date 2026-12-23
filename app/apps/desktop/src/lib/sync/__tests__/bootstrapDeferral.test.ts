@@ -32,6 +32,8 @@ vi.mock("../../ipc", () => ({
   listNoteTitles: vi.fn(async () => [] as Array<{ id: string; path: string; title: string }>),
   writeNote: vi.fn(async () => {}),
   writeNoteIfMissing: vi.fn(async () => true),
+  noteExists: vi.fn(async () => true),
+  renamePath: vi.fn(async () => {}),
   rebindNoteId: vi.fn(async () => true),
   materializeNotesBatch: vi.fn(
     async (items: Array<{ relPath: string; docId: string | null }>) =>
@@ -255,5 +257,28 @@ describe("PR4 — no placeholders for notes a bootstrap download will create", (
 
     expect(batchedPaths()).toEqual(["Moved/N0.md"]);
     pathSpy.mockRestore();
+  });
+
+  it("a note renamed while its file was being created is moved, never written twice", async () => {
+    const notes = serverOnly(1);
+    const api = fakeApi(notes);
+    const reg = new VaultRegistry(api);
+    reg.setInboundHost(host({ follows: true }).h);
+    await reconcileWithTree(reg, { organizationId: ORG, vaultName: "v" }, emptyTree());
+    expect(reg.pendingFromBootstrapCount()).toBe(1);
+
+    // The next pass has read the disk (no file yet) and waits for its listing;
+    // the note's text lands meanwhile, at the old name. The listing has the new.
+    vi.mocked(api.listNoteRegistryPaged).mockImplementation(async () => {
+      reg.markMaterialized("Remote/N0.md");
+      return { notes: [{ ...notes[0], rel_path: "Remote/Plan.md" }], tombstones: [] } as never;
+    });
+    await reg.pull();
+
+    expect(vi.mocked(ipc.renamePath).mock.calls.map((c) => c.slice(0, 2))).toEqual([["Remote/N0.md", "Remote/Plan.md"]]);
+    expect(ipc.writeNoteIfMissing).not.toHaveBeenCalled();
+    expect(reg.pendingFromBootstrapCount()).toBe(0);
+    expect(reg.getMapping("Remote/Plan.md")?.docId).toBe("srv-0");
+    expect(reg.getMapping("Remote/N0.md")).toBeNull();
   });
 });

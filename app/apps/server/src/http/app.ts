@@ -285,6 +285,25 @@ export function createApp(given: AppDeps): Hono {
   };
   const app = new Hono();
 
+  // Text the database cannot hold (an id or a name with a NUL in it, a number or
+  // date out of range) is the caller's bad request, wherever it is noticed, not
+  // a fault of the server. Everything else answers as Hono does by itself.
+  app.onError((err, c) => {
+    if ("getResponse" in err) return (err as { getResponse(): Response }).getResponse();
+    const code = (err as { code?: unknown }).code;
+    if (typeof code === "string" && /^22[0-9A-Z]{3}$/.test(code)) {
+      return c.json({ error: "Something in this request is not valid", code: "invalid_input" }, 400);
+    }
+    console.error(err);
+    return c.text("Internal Server Error", 500);
+  });
+  // A body of `null` reads as an empty one: every route looks fields up in it.
+  app.use("/api/*", async (c, next) => {
+    const json = c.req.json.bind(c.req);
+    c.req.json = (async () => (await json()) ?? {}) as typeof c.req.json;
+    await next();
+  });
+
   // CORS must run before any route (incl. Better Auth) so cross-origin browser
   // clients — chiefly the Tauri webview — succeed and can read auth headers.
   // Applied to everything; also answers OPTIONS preflights for /api/*.
@@ -371,6 +390,8 @@ export function createApp(given: AppDeps): Hono {
     };
     add("X-Content-Type-Options", "nosniff");
     add("Referrer-Policy", "same-origin");
+    // An app's own server, never a page for search engines.
+    add("X-Robots-Tag", "noindex");
     if (!c.req.path.startsWith("/p/")) add("X-Frame-Options", "DENY");
   });
 

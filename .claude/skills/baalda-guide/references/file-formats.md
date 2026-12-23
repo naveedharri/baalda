@@ -11,6 +11,9 @@ four different things in Baalda and people usually mean one of them:
 | **Attachment** | Any file dragged onto an open note. Copied into the vault's hidden `attachments/` folder, linked from the note, synced to teammates | Anything: `.docx` `.xlsx` `.pptx` `.csv` `.zip` `.mp4`, code files, and so on |
 | **Ignored** | Not shown, not indexed, not synced | Types Baalda can't handle (for example `.dmg`, `.exe`, files with no extension), plus whatever the vault's `.baaldaignore` lists. By default that is `node_modules`, `dist`, `build`, `target`, `vendor`, `venv`, `__pycache__`, any dot-folder like `.github`, and `.tfvars` files. An owner or admin can change that file (see below) |
 
+A picture or document whose name ends in the wrong type (a JPEG called `.png`) syncs too. A program renamed to
+look like a picture does not.
+
 Source: `app/apps/desktop/src-tauri/src/vault.rs` (`ALLOWED_EXTS`, `DENIED_DIRS`),
 `app/apps/desktop/src/lib/sync/registry.ts` (`NOTE_EXTS`), `app/apps/desktop/src/lib/preview.ts`,
 `app/apps/desktop/src/lib/attachments.ts`.

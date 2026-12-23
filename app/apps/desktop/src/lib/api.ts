@@ -4301,7 +4301,7 @@ export class ApiClient {
     return data;
   }
 
-  /** A note collection's checkpoints, newest first, plus its cadence (any vault member). */
+  /** A note collection's checkpoints, newest first, plus its cadence (owner/admin). */
   async listCheckpoints(vaultId: string): Promise<CheckpointList> {
     const { data } = await this.request<{
       checkpoints?: VaultCheckpoint[];

@@ -188,6 +188,45 @@ describe("HTTP merge after adopt / conflict", () => {
   });
 });
 
+describe("a new note edited while its create was being answered", () => {
+  async function run(h: Harness, sent: string, server: Y.Doc, seed: Uint8Array): Promise<NoteBridge> {
+    const b = await NoteBridge.open(h.io, { docId: "d", path: PATH, seedFromFile: false });
+    b.fileCameFrom(seed, await h.io.sha256(sent));
+    b.applyRemote(Y.encodeStateAsUpdate(server));
+    await mergeFileAfterPull(b, { ingestFromFile: true, preIngested: false });
+    await b.flushEgest();
+    return b;
+  }
+
+  it.each([
+    ["text put on top", (t: string) => `---\ntitle: x\n---\n\n${t}`],
+    ["a rewrite", () => "Something else entirely\n"],
+    ["a line taken out", (t: string) => t.replace("two\n", "")],
+  ])("%s: the newer file goes up, our older text never replaces it", async (_n, change) => {
+    const sent = "one\ntwo\nthree\n";
+    const server = serverDoc(sent);
+    const h = makeHarness({ [PATH]: change(sent) });
+    const b = await run(h, sent, server, Y.encodeStateAsUpdate(server));
+    expect(b.serialize()).toBe(change(sent));
+    expect(h.fs.get(PATH)).toBe(change(sent));
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(b.doc));
+    expect(server.getText("content").toString()).toBe(change(sent));
+    b.destroy();
+  });
+
+  it("keeps a teammate's line that landed on top of the sent text", async () => {
+    const sent = "one\ntwo\nthree\n";
+    const server = serverDoc(sent);
+    const seed = Y.encodeStateAsUpdate(server);
+    server.getText("content").insert(sent.length, "teammate\n");
+    const h = makeHarness({ [PATH]: `top\n${sent}` });
+    const b = await run(h, sent, server, seed);
+    expect(b.serialize()).toBe(`top\n${sent}teammate\n`);
+    expect(h.fs.get(PATH)).toBe(b.serialize());
+    b.destroy();
+  });
+});
+
 describe("one-step seed with no local CRDT", () => {
   it("throwaway seed applied after the answer, then a pull of the same ops: no doubling", async () => {
     const fileText = "Fresh note\nwith two lines\n";

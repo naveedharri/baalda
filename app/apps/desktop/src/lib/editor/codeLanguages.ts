@@ -16,8 +16,9 @@
 // CodeMirror's hardcoded `defaultHighlightStyle`.
 
 import { LanguageDescription, LanguageSupport, StreamLanguage } from "@codemirror/language";
+import { safeDescription } from "./safeParser";
 
-export const codeLanguages: LanguageDescription[] = [
+const languages: LanguageDescription[] = [
   LanguageDescription.of({
     name: "javascript",
     alias: ["js", "mjs", "cjs", "node", "jsx"],
@@ -98,3 +99,5 @@ export const codeLanguages: LanguageDescription[] = [
       ),
   }),
 ];
+
+export const codeLanguages: LanguageDescription[] = languages.map(safeDescription);

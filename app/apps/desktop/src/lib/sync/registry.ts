@@ -550,6 +550,14 @@ export interface InboundHost {
    * pull neither re-materializes these nor treats them as anything else.
    */
   heldDocIds?(): ReadonlySet<string>;
+  /** Files left the disk and it is not decided yet whether they were deleted or
+   *  renamed. Answering true promises another pull once it is. */
+  renamesUndecided?(): boolean;
+  /** The file of a note this device just registered is gone: judge it like any
+   *  other file removed from disk (a rename or a delete). False: not taken. */
+  noteLeftDisk?(relPath: string): boolean;
+  /** The same for a registered folder that was here in the previous pass. */
+  folderLeftDisk?(relPath: string): boolean;
   /**
    * PR4 (receiving side without placeholders): asked once per pull that is
    * about to materialize server-only notes, `count` of them. When a bootstrap
@@ -664,6 +672,10 @@ export interface ReconcileInput {
    *  folder or note is sent: the vault-key gate keys the new vault here, so
    *  its first notes go up encrypted. "paused" ends the pass (`paused`). */
   afterCollectionCreated?: (vaultId: string) => Promise<"proceed" | "paused">;
+  /** Runs once this pass has adopted the collection it CREATED, right before
+   *  the first folder or note is sent: the sync session starts here, so the
+   *  notes go up with their text instead of empty with the text to follow. */
+  onCollectionReady?: () => void;
 }
 
 /** A folder/note that could NOT be registered, after retries. Surfaced so the
@@ -1152,6 +1164,11 @@ export class VaultRegistry {
     ]);
     clearTimeout(timer);
     return true;
+  }
+
+  /** Is `folder` ("" = the top level) mapped to a server folder here? */
+  isFolderKnown(folder: string): boolean {
+    return folder === "" || this.folderByPath.has(folder) || this.folderByPath.has(this.canonicalFolderPath(folder) ?? folder);
   }
 
   /** Is `path` known to the server as a note or a folder (exact spelling)? */
@@ -1675,6 +1692,8 @@ export class VaultRegistry {
     this.ackedSvs.clear();
     this.serverTombstones.clear();
     this.lastListed = null;
+    this.seenOnDisk = null;
+    this.leftFolders.clear();
     // A surviving baseline is exactly the cross-vault confusion this method
     // exists to prevent — it would tell vault B that vault A's notes moved.
     this.baselineDocs.clear();
@@ -1841,6 +1860,61 @@ export class VaultRegistry {
     if (docId === undefined) return;
     this.pendingFromBootstrap.delete(key);
     this.pendingFromBootstrapByDoc.delete(docId);
+    this.arrivedAt.set(docId, relPath);
+  }
+
+  /**
+   * Where a deferred note's file was just created, until the next pass reads
+   * the disk (see {@link settleArrivals}).
+   */
+  private readonly arrivedAt = new Map<string, string>();
+
+  /**
+   * A deferred note's text arrives beside the pulls, so its file can be created
+   * AFTER a pass read the disk. When that same pass follows a rename of the
+   * note, it saw no file to move: it wrote an empty one at the new name, and the
+   * real one stayed behind at the old name for good (a note made and renamed
+   * within a few seconds, as everyone names a new note). Move it instead.
+   * Returns the paths that now have their file.
+   */
+  private async settleArrivals(): Promise<string[]> {
+    const landed: string[] = [];
+    for (const [docId, at] of [...this.arrivedAt]) {
+      const to = this.pathForDocId(docId);
+      if (!to || samePath(to, at)) continue;
+      this.arrivedAt.delete(docId);
+      if (this.stopRun()) break;
+      // The old name may be another note's by now.
+      const holder = this.getMapping(at)?.docId;
+      if ((holder && holder !== docId) || this.unmaterializable.skip(to)) continue;
+      const there = await ipc.noteExists(at, this.epoch()).catch(() => false);
+      if (!there || this.stale()) continue;
+      this.movedNow.set(docId, null);
+      await this.host?.releaseDoc(docId);
+      if (this.stale()) break;
+      this.noteOwnMove(at, to);
+      try {
+        await ipc.renamePath(at, to, this.epoch());
+        this.movedNow.delete(docId); // the mapping already says `to`
+        this.host?.notePathChanged(docId, at, to);
+        landed.push(to);
+      } catch (e) {
+        this.movedNow.delete(docId);
+        this.forgetOwnMove(at, to);
+        if (ipc.isVaultMismatch(e)) break;
+        console.warn(`[registry] moving ${at} to ${to} failed`, e);
+      }
+    }
+    return landed;
+  }
+
+  /** The same, for a file created while a pass was already past its own look. */
+  settleArrivalsSoon(): void {
+    const step = async () => (this.stale() ? false : (await this.settleArrivals()).length > 0);
+    this.pullChain = this.pullChain.then(step, step).then(
+      () => false,
+      () => false,
+    );
   }
 
   /**
@@ -1932,6 +2006,25 @@ export class VaultRegistry {
    * path more than once); the entry ends when the file is written back
    * (`markMaterialized`, {@link forgetOwnRemoval}) or ages out.
    */
+  /**
+   * Notes this pass moved for a teammate, docId → where the file is NOW (null
+   * while the move itself runs). The mapping names the old path until the pass
+   * ends, and a teammate's text arriving in between was written there: the old
+   * file came back, and the moved one stayed as it was (a new note named and
+   * then filled stayed empty on everyone else's computer).
+   */
+  private readonly movedNow = new Map<string, string | null>();
+
+  /** Its file is changing place this moment: hold what arrives for it. */
+  isBeingMoved(docId: string): boolean {
+    return this.movedNow.get(docId) === null;
+  }
+
+  /** Where the note's file is, also between a move and the end of its pass. */
+  filePathForDocId(docId: string): string | null {
+    return this.movedNow.get(docId) ?? this.pathForDocId(docId);
+  }
+
   /** Whether this pass is removing `docId` right now (see {@link removingDocs}). */
   isBeingRemoved(docId: string): boolean {
     return this.removingDocs.has(docId);
@@ -3529,10 +3622,6 @@ export class VaultRegistry {
     }
 
     for (const r of plan.rejected) {
-      if (r.kind === "rename" && r.capped && r.docId) {
-        const at = this.byDocId.get(r.docId);
-        if (at) this.heldRenames.set(r.docId, at);
-      }
       this.recordFailure({
         kind: "inbound-blocked",
         path: r.path,
@@ -3558,6 +3647,12 @@ export class VaultRegistry {
       // empty, for the whole team.
       if (this.isOwnDelete(path)) continue;
       if (this.unmaterializable.skip(path)) continue;
+      // Here a pass ago: it left the disk just now (see `seenOnDisk`).
+      if (this.inLeftFolder(path)) continue;
+      if (this.seenOnDisk?.folders.has(pathKey(path)) && this.host?.folderLeftDisk?.(path) === true) {
+        this.leftFolders.add(pathKey(path));
+        continue;
+      }
       try {
         // Only a directory this call actually created is a disk change — and it
         // is OUR change, so its watcher echo is remembered and consumed rather
@@ -3595,6 +3690,7 @@ export class VaultRegistry {
         continue;
       }
       // Nothing may still hold the old path when we move it.
+      this.movedNow.set(move.docId, null);
       await this.host?.releaseDoc(move.docId);
       if (this.stale()) return { changedDisk, suppress: plan.suppress };
       // Ours, before the watcher can report it: a pass that follows a big folder
@@ -3632,12 +3728,14 @@ export class VaultRegistry {
           }
         }
         changedDisk = true;
+        this.movedNow.set(move.docId, move.to);
         this.host?.notePathChanged(move.docId, move.from, move.to);
         // The file was held open for a while: a teammate's edit that came
         // meanwhile may not have reached it. Written out once the mapping
         // below points at the new path (see `renamesLanded`).
         if (this.renameRetryDocs.delete(move.docId) || retried) this.renamesLanded.add(move.docId);
       } catch (e) {
+        this.movedNow.delete(move.docId);
         if (ipc.isVaultMismatch(e)) return { changedDisk, suppress: plan.suppress };
         // Not moved: the old path is still this note, and deleting it is a real delete.
         this.forgetOwnMove(move.from, move.to);
@@ -4986,6 +5084,7 @@ export class VaultRegistry {
     if (previous !== undefined && previous !== relPath) this.byPath.delete(previous);
     this.byPath.set(relPath, { vaultId, docId });
     this.byDocId.set(docId, relPath);
+    this.movedNow.delete(docId);
     // Registered: a held refusal for this path is answered.
     if (this.heldRefused.size > 0) this.heldRefused.delete(pathKey(relPath));
     this.notifyMapChanged();
@@ -5132,6 +5231,7 @@ export class VaultRegistry {
     });
     // Epoch-pinned like every other read here: a vault switch mid-walk makes Rust
     // reject it, which `stale()` then turns into a clean drop.
+    this.arrivedAt.clear();
     const tree = await this.readFullTree();
     if (this.stale()) return { seeded: false };
     // The prime already parsed it (one read per boot); it is consumed here so a
@@ -5156,9 +5256,13 @@ export class VaultRegistry {
     // Start the listings for the id we already believe in, so they fly alongside
     // the validation rather than behind it. See `prefetchedListings`.
     if (cfg.serverVaultId) this.prefetchListings(cfg.serverVaultId);
+    const listed = this.listedVaults;
+    this.listedVaults = null;
     const vaults = await (earlyVaults && cfg.serverVaultId === earlyVaultId
       ? earlyVaults.catch(() => this.api.listVaults())
-      : this.api.listVaults());
+      : listed
+        ? listed.catch(() => this.api.listVaults())
+        : this.api.listVaults());
     if (this.stale()) return { seeded: false };
     const inOrg = vaults.filter((v) => vaultOrgId(v) === input.organizationId);
     let vaultId = cfg.serverVaultId ?? null;
@@ -5190,7 +5294,9 @@ export class VaultRegistry {
       vaultId = vault.id;
     }
     if (this.stale()) return { seeded: false };
-    // A brand-new collection is keyed before anything is sent to it.
+    // A brand-new collection is keyed before anything is sent to it. Reading its
+    // (empty) listings needs no key, so they are asked for alongside.
+    if (createdCollection) this.prefetchListings(vaultId);
     if (createdCollection && input.afterCollectionCreated) {
       const verdict = await input.afterCollectionCreated(vaultId);
       if (this.stale()) return { seeded: false };
@@ -5308,7 +5414,8 @@ export class VaultRegistry {
       }
     }
 
-    await this.syncStructure(vaultId, workingTree, { inbound: true });
+    if (createdCollection) input.onCollectionReady?.();
+    await this.syncStructure(vaultId, workingTree, { inbound: true }).finally(() => this.movedNow.clear());
     return { seeded };
   }
 
@@ -5359,6 +5466,21 @@ export class VaultRegistry {
     const tracked = this.trackRegistration(run);
     this.queuedPull = tracked;
     return tracked;
+  }
+
+  /** The collection list asked for before the first pass; that pass uses it. */
+  private listedVaults: ReturnType<VaultRegistry["api"]["listVaults"]> | null = null;
+  /** Ask for the collections now: the key gate reads them, then the first pass
+   *  does, and each asking on its own was a round trip more when sync is turned
+   *  on. */
+  listVaultsEarly(): ReturnType<VaultRegistry["api"]["listVaults"]> {
+    if (!this.listedVaults) {
+      this.listedVaults = this.api.listVaults();
+      this.listedVaults.catch(() => {
+        /* asked again where it is needed */
+      });
+    }
+    return this.listedVaults;
   }
 
   /** Pulls asked for and not yet finished (running or queued). */
@@ -5426,12 +5548,13 @@ export class VaultRegistry {
     if (this.host?.confirmVaultRoot && !(await this.host.confirmVaultRoot())) return false;
     if (this.stale()) return false;
     const vaultId = this.serverVaultId;
+    this.arrivedAt.clear();
     const tree = await this.readFullTree();
     if (this.stale()) return false;
     // The vault id must not have moved on either (a reconcile for another vault
     // could have re-pointed it while we were reading the tree).
     if (this.serverVaultId !== vaultId) return false;
-    return this.syncStructure(vaultId, tree, { inbound: true });
+    return this.syncStructure(vaultId, tree, { inbound: true }).finally(() => this.movedNow.clear());
   }
 
   /**
@@ -5598,6 +5721,7 @@ export class VaultRegistry {
     // 1. Inbound: apply the server's structural changes to disk. Runs first so the
     //    outbound steps below see a tree that already agrees about paths.
     this.heldRenames = new Map();
+    this.leftFolders.clear();
     if (opts.inbound) {
       const applied = await this.applyInbound(vaultId, {
         folders,
@@ -5638,6 +5762,25 @@ export class VaultRegistry {
         if (this.stale()) return false;
         const planned = serverNotes;
         serverNotes = this.filterServerNotes(fresh.notes);
+        // A note a teammate renamed BETWEEN the two listings: nothing above moved
+        // its file, so the steps below would map it at the new name, write an
+        // empty file there and leave the real one at the old name for good. It
+        // keeps its planned place for this pass, and the next one moves it.
+        {
+          const here = new Set(notes.map((x) => pathKey(x.path)));
+          const was = new Map(planned.map((n) => [noteDocId(n), n] as const));
+          let late = false;
+          serverNotes = serverNotes.map((n) => {
+            const before = was.get(noteDocId(n));
+            const from = before ? noteRelPath(before) : null;
+            const to = noteRelPath(n);
+            if (!before || !from || !to || samePath(from, to)) return n;
+            if (!here.has(pathKey(from)) || here.has(pathKey(to))) return n;
+            late = true;
+            return before;
+          });
+          if (late) this.host?.pullAfter?.(0);
+        }
         // A note the PLANNED listing had and this one lacks was deleted (or its
         // access removed) while the pass ran. Nothing above judged that, so the
         // steps below would see a local note missing from the server and register
@@ -5910,7 +6053,10 @@ export class VaultRegistry {
         !insideDeadFolder(f.path) &&
         !this.hiddenPaths.has(pathKey(f.path)) &&
         !heldByOwnDelete(f.path) &&
-        !this.isHeldRefusal(f.path),
+        !this.isHeldRefusal(f.path) &&
+        // A folder just left the disk: this may be where it went, and registered
+        // now as a new one it lost its sharing. Judged first; a pass follows.
+        this.leftFolders.size === 0,
     );
 
     // 3. Notes: adopt by relPath, create missing. Any first-run seeding happened
@@ -6049,6 +6195,26 @@ export class VaultRegistry {
         missingNotes = missingNotes.filter((n) => !taken.has(pathKey(n.path)));
       }
     }
+
+    // Notes that were here a pass ago and are not now (see `seenOnDisk`), before
+    // anything registers: a new file may be the other half of a rename.
+    const leftNotes = new Set<string>();
+    if (this.seenOnDisk) {
+      const undecided = this.host?.heldDocIds?.() ?? null;
+      for (const rp of resolvedNotePaths) {
+        const key = pathKey(rp);
+        if (localNotePathCi.has(key) || !this.seenOnDisk.notes.has(key) || !priorMappedCi.has(key)) continue;
+        const docId = this.byPath.get(rp)?.docId;
+        if (docId && undecided?.has(docId)) continue; // already heard
+        if (this.inLeftFolder(rp) || this.host?.noteLeftDisk?.(rp) === true) leftNotes.add(key);
+      }
+    }
+
+    // A mapped note's file just left the disk and the session has not decided
+    // yet whether that is a delete or a rename. A new file may be its other
+    // half: registered now, one note became two (its old name came back beside
+    // it). The session asks for another pass the moment it has decided.
+    if (missingNotes.length > 0 && this.host?.renamesUndecided?.() === true) missingNotes = [];
 
     // Announce the phase only when there is something to create. A pull with
     // nothing missing — the common case: the server broadcast `registry-changed`
@@ -6268,7 +6434,10 @@ export class VaultRegistry {
           resolvedNotePathsCi.add(pathKey(rp));
           // 201, not 200: a row the server MADE (see `api.createNote`). An
           // adopted one may already hold content and must never be announced.
-          if (out.value.created && noteId) createdNow.push(noteId);
+          if (out.value.created && noteId) {
+            createdNow.push(noteId);
+            this.bornHere.add(noteId);
+          }
           checkpoint.touch();
           mutated = true;
           this.sink.item("ok");
@@ -6369,11 +6538,21 @@ export class VaultRegistry {
     // disk would be "server-only" here and get an empty file written at the other
     // spelling — which on a case-insensitive filesystem is the SAME file.
     const localNotePaths = new Set(notes.map((n) => pathKey(n.path)));
+    for (const rp of await this.settleArrivals()) {
+      localNotePaths.add(pathKey(rp));
+      mutated = true;
+    }
+    if (this.stale()) return mutated;
     // Removed from disk in a live bulk delete the user has not answered yet
     // (#221): neither restored nor deleted until they do.
     const held = this.host?.heldDocIds?.() ?? null;
     const toMaterialize = [...resolvedNotePaths].filter((rp) => {
-      if (localNotePaths.has(pathKey(rp))) return false;
+      const born = this.bornHere.size > 0 ? (this.byPath.get(rp)?.docId ?? null) : null;
+      if (localNotePaths.has(pathKey(rp))) {
+        // Mapped before this pass looked: any later removal is heard normally.
+        if (born && priorMappedCi.has(pathKey(rp))) this.bornHere.delete(born);
+        return false;
+      }
       // Same stale-listing race as the inbound folder step: a note this device
       // just deleted in-app must not come back as a placeholder, which would
       // also re-create its deleted parent folders on disk.
@@ -6384,8 +6563,16 @@ export class VaultRegistry {
         const docId = this.byPath.get(rp)?.docId;
         if (docId && held.has(docId)) return false;
       }
+      // Asked once: put back by the drain (too many at once), it comes back here
+      // and is written like any other.
+      if (leftNotes.has(pathKey(rp))) {
+        if (born) this.bornHere.delete(born);
+        return false;
+      }
+      if (born && this.bornHere.delete(born) && this.host?.noteLeftDisk?.(rp) === true) return false;
       return true;
     });
+    this.seenOnDisk = { notes: localNotePaths, folders: onDiskFoldersCi };
     this.passDrift = {
       missingMapped: toMaterialize.filter((rp) => priorMappedCi.has(pathKey(rp))).length,
       unmappedLocal: missingNotes.length,
@@ -6760,6 +6947,35 @@ export class VaultRegistry {
   private readonly registeredBlank = new Set<string>();
 
   /**
+   * Notes this device registered in this session whose file no later pass has
+   * seen yet. A file renamed or deleted while its create was being answered
+   * sent its removal before the note was mapped, and it was dropped; the next
+   * pass then "restored" the old name as an empty note for everyone. For these
+   * a missing file IS that removal.
+   */
+  private readonly bornHere = new Set<string>();
+
+  /**
+   * What the previous pass of this session found on disk (path keys). A pass can
+   * read the disk in the moment between a file leaving it and the watcher saying
+   * so (a teammate's change asks for a pass at any time): it took the note for
+   * one missing since before the start and wrote it back, and the delete was
+   * lost for everyone. Something that was here a pass ago was removed just now:
+   * it is handed to the session like the watcher's own report, once.
+   */
+  private seenOnDisk: { notes: ReadonlySet<string>; folders: ReadonlySet<string> } | null = null;
+  /** Folders this pass handed over that way: nothing under them is written back. */
+  private leftFolders = new Set<string>();
+
+  /** Is `rp` one of {@link leftFolders}, or inside one? */
+  private inLeftFolder(rp: string): boolean {
+    if (this.leftFolders.size === 0) return false;
+    const segs = pathKey(rp).split("/");
+    for (let i = segs.length; i > 0; i--) if (this.leftFolders.has(segs.slice(0, i).join("/"))) return true;
+    return false;
+  }
+
+  /**
    * Does the server hold this note's content? {@link isPushed}, or a one-step
    * create the server has answered and this device is still settling. Only for
    * the disk-delete gate: a delete of such a note is a real delete.
@@ -6806,6 +7022,10 @@ export class VaultRegistry {
         }
         // States are built per outer group, so memory stays at
         // REGISTRY_CONCURRENCY × 100 notes rather than the whole import.
+        if (this.host?.renamesUndecided?.() === true) {
+          for (const _ of outerGroup) this.sink.item("ok");
+          return;
+        }
         const gone = new Set<string>();
         const seeds = oneStep ? await this.buildSeeds(outerGroup, ctx.idByPath, gone) : new Map<string, NoteSeedState>();
         // A file deleted between the listing and its state build is not a new
@@ -7016,6 +7236,7 @@ export class VaultRegistry {
               !!seed,
               !!localDocId && res.docId === localDocId,
             );
+            if (res.status === "created") this.bornHere.add(res.docId);
             if (!seed && res.status === "created" && !this.pushed.has(res.docId)) {
               this.registeredBlank.add(res.docId);
             }

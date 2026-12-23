@@ -96,6 +96,13 @@ function fakeStore() {
         doc: new Y.Doc(),
         serialize: () => "",
         applyRemote: () => void store.applied.push(d),
+        fileCameFrom: () => void store.log.push(`from-sent-text:${d}`),
+        reconcileAfterPull: async () => false,
+        seedFromFileIfEmpty: async () => false,
+        ingestNow: async () => {
+          store.log.push(`read-file:${d}`);
+          return true;
+        },
         flushEgest: async () => {},
       };
     },
@@ -137,7 +144,7 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("noteSeeded when the file changed during registration (#406)", () => {
-  it("fresh empty seed, file filled meanwhile: not settled, local CRDT cleared, merged", async () => {
+  it("fresh empty seed, file filled meanwhile: not settled, merged, and nothing local thrown away", async () => {
     const { sm, merge, localChanges } = manager();
     const seed = await seedOf("", true);
     disk.files.set(REL, FILLED); // the fill landed while the request was in flight
@@ -147,22 +154,29 @@ describe("noteSeeded when the file changed during registration (#406)", () => {
     expect(fakeRegistry.markPushed).not.toHaveBeenCalled();
     expect(fakeRegistry.recordAck).not.toHaveBeenCalled();
     expect(store.applied).toEqual([]); // the stale seed is never written over the file
-    expect(store.log).toEqual(["promote:d", "demote:d", "drop:d"]);
-    expect(ipc.clearYjsDoc).toHaveBeenCalledWith("d", 1);
+    expect(store.log).toEqual(["promote:d", "demote:d"]);
+    // The server holds nothing: text already taken in here may be on its way up,
+    // and thrown away it came back as a second copy of itself.
+    expect(ipc.clearYjsDoc).not.toHaveBeenCalled();
     expect(merge).toHaveBeenCalledWith(["d"]);
     expect(localChanges.size).toBe(0);
   });
 
-  it("fresh partial seed, file grew meanwhile: merged, never settled", async () => {
-    const { sm, merge } = manager();
+  // It went to the merge too, which took the server's text (our own, older) over
+  // the file's: an edit made within seconds of creating a note was put back.
+  it("fresh partial seed, file grew meanwhile: read as an edit of what was sent, and queued", async () => {
+    const { sm, merge, localChanges } = manager();
     const seed = await seedOf("# README\n", true);
     disk.files.set(REL, FILLED);
 
     await sm.noteSeeded("d", null, seed);
 
-    expect(fakeRegistry.markPushed).not.toHaveBeenCalled();
-    expect(store.applied).toEqual([]);
-    expect(merge).toHaveBeenCalledWith(["d"]);
+    expect(store.log).toEqual(["promote:d", "from-sent-text:d", "read-file:d", "demote:d"]);
+    expect(store.applied).toEqual(["d"]);
+    expect(merge).not.toHaveBeenCalled();
+    expect(ipc.clearYjsDoc).not.toHaveBeenCalled();
+    expect(localChanges.get("d")).toBe(REL);
+    expect((sm as unknown as { divergedDocs: Set<string> }).divergedDocs.has("d")).toBe(true);
   });
 
   it("fresh seed, file unchanged: applied and settled exactly as before", async () => {

@@ -441,7 +441,11 @@ export function createVersionRoutes(deps: VersionRouteDeps): Hono {
     const vaultId = c.req.param("vaultId");
     const role = await vaultRole(vaultId, session.userId);
     if (role === undefined) return c.json({ error: "Unknown vault" }, 404);
-    if (!role) return c.json({ error: "Not a member of this vault" }, 403);
+    // Like making, deleting and reverting one: labels and note counts describe
+    // the whole vault, and most members see only a part of it.
+    if (role !== "owner" && role !== "admin") {
+      return c.json({ error: "Only a vault owner/admin can see checkpoints" }, 403);
+    }
     const schedule = await checkpointSchedule(pool, vaultId, { fresh: true });
     const nextAt = await nextManualCheckpointAt(pool, vaultId, schedule);
     return c.json({

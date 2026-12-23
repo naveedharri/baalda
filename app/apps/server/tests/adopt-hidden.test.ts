@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import * as Y from "yjs";
 import { createApp } from "../src/http/app.js";
 import { pool } from "../src/db/pool.js";
 import { resetDb } from "./helpers/db.js";
@@ -99,6 +100,43 @@ describe("adopting a path a hidden note holds", () => {
     expect(body.results[3]).toMatchObject({ status: "adopted", docId: openId });
     const { rows } = await pool.query<{ n: string }>("SELECT count(*) AS n FROM notes WHERE vault_id = $1", [vault]);
     expect(Number(rows[0].n)).toBe(4);
+  });
+
+  it("a hidden note's id at a new path is refused without its path, title or folder", async () => {
+    await pool.query("UPDATE notes SET title = 'Secret plan' WHERE id = ANY($1)", [hiddenIds]);
+    const d = new Y.Doc();
+    d.getText("content").insert(0, "mine");
+    const state = Buffer.from(Y.encodeStateAsUpdate(d)).toString("base64");
+    const answers: unknown[] = [];
+    for (const [i, id] of hiddenIds.entries()) {
+      for (const extra of [{}, { state }]) {
+        const one = await post(member, "/api/notes", { vaultId: vault, relPath: `Team/new-${i}.md`, docId: id, ...extra });
+        expect(one.status).toBe(409);
+        answers.push(await one.json());
+      }
+    }
+    for (const extra of [{}, { state }]) {
+      const res = await post(member, `/api/vaults/${vault}/notes/batch`, {
+        items: [...hiddenIds.map((docId, i) => ({ docId, relPath: `Team/new-${i}.md`, ...extra })), { docId: openId, relPath: "Team/other.md" }],
+      });
+      const { results } = (await res.json()) as { results: Array<Record<string, unknown>> };
+      // The note they CAN read still answers with where it lives.
+      expect(results[3]).toMatchObject({ status: "adopted", docId: openId, relPath: "Team/open.md" });
+      for (const r of results.slice(0, 3)) expect(r).toMatchObject({ status: "conflict", code: "doc_id_conflict" });
+      answers.push(results.slice(0, 3));
+    }
+    const said = JSON.stringify(answers);
+    for (const secret of ["hidden.md", "Board", "plan.md", "root.md", "Secret plan"]) expect(said).not.toContain(secret);
+    const { rows } = await pool.query("SELECT folder_id FROM notes WHERE id = ANY($1) AND folder_id IS NOT NULL", [hiddenIds]);
+    for (const r of rows) if (r.folder_id !== team) expect(said).not.toContain(r.folder_id);
+    // Exactly what an id of another vault answers, so it says nothing about this one.
+    const other = await seedNote(await seedVault((await createOrg(owner, "Else", "else-co")).id), null, "x.md", owner.userId);
+    const elsewhere = (await (await post(member, "/api/notes", { vaultId: vault, relPath: "Team/new-9.md", docId: other })).json()) as Record<string, unknown>;
+    expect({ ...elsewhere, docId: "" }).toEqual({ ...(answers[0] as Record<string, unknown>), docId: "" });
+    // Nothing moved, nothing written.
+    const after = await pool.query("SELECT rel_path FROM notes WHERE id = ANY($1) ORDER BY rel_path", [hiddenIds]);
+    expect(after.rows.map((r) => r.rel_path).sort()).toEqual(["Board/plan.md", "Team/hidden.md", "root.md"].sort());
+    expect((await pool.query("SELECT 1 FROM doc_updates WHERE doc_id = ANY($1)", [hiddenIds])).rowCount).toBe(0);
   });
 
   it("someone who reads the whole vault adopts every path", async () => {

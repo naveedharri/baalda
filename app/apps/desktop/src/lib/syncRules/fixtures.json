@@ -521,5 +521,73 @@
         false
       ]
     ]
+  },
+  {
+    "name": "an accent matches however the disk spells it",
+    "patterns": "Résumés/\n",
+    "cases": [
+      [
+        "Résumés",
+        true,
+        true
+      ],
+      [
+        "Résumés",
+        true,
+        true
+      ],
+      [
+        "Resumes",
+        true,
+        false
+      ]
+    ]
+  },
+  {
+    "name": "? is one character, an emoji too",
+    "patterns": "?.md\n",
+    "cases": [
+      [
+        "🎉.md",
+        false,
+        true
+      ],
+      [
+        "ab.md",
+        false,
+        false
+      ]
+    ]
+  },
+  {
+    "name": "many wildcards in one line",
+    "patterns": "*a*b?c*\n**/x/**/y\n",
+    "cases": [
+      [
+        "zzazzbqczz",
+        false,
+        true
+      ],
+      [
+        "zzazzbczz",
+        false,
+        false
+      ],
+      [
+        "x/y",
+        false,
+        true
+      ],
+      [
+        "p/x/q/r/y",
+        false,
+        true
+      ],
+      [
+        "p/x/q/r/yy",
+        false,
+        false
+      ]
+    ]
   }
 ]

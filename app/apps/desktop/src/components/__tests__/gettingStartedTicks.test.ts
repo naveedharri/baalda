@@ -7,7 +7,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-const src = (p: string) => readFileSync(join(__dirname, "..", p), "utf8");
+// A Windows checkout has CRLF line ends.
+const src = (p: string) => readFileSync(join(__dirname, "..", p), "utf8").replace(/\r\n/g, "\n");
 
 describe("Getting started hears its steps", () => {
   it("the invite dialog says an invite went out", () => {

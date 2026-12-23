@@ -546,3 +546,18 @@ export function mimeMatchesBytes(declared: string, sniffed: string | null): bool
   if (d === s) return true;
   return EQUIVALENT_MIME.some((group) => group.has(d) && group.has(s));
 }
+
+/**
+ * The type to store for bytes declared as one thing that turn out to be another.
+ *
+ * A picture named `.png` that is really a JPEG or WebP (browsers save them that
+ * way every day) used to be refused, so it never reached the team, and the app
+ * sent it again on every pass. The name on disk is the person's to choose; what
+ * matters is that the stored type is the true one, because it decides what a
+ * page may show inline. Null = the bytes are a type we don't take (a program
+ * called `.png`): refused.
+ */
+export function storedMime(declared: string, sniffed: string | null): string | null {
+  if (!hasMagicSignature(declared) || mimeMatchesBytes(declared, sniffed)) return declared;
+  return isAllowedMime(sniffed) ? normalizeMime(sniffed) : null;
+}
