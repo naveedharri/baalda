@@ -243,6 +243,27 @@ describe("attachment allowance of vaults made before the Free limit", () => {
     expect(body.limitBytes).toBe(had + extra);
   });
 
+  it("a new version at an attachment's path replaces the older one, so the limit stays true", async () => {
+    process.env.POLAR_ACCESS_TOKEN = "test-token";
+    const rel = `attachments/${randomUUID()}.png`;
+    for (let i = 0; i < 3; i++) {
+      const body = Buffer.concat([PNG, Buffer.from([i])]);
+      const res = await app.fetch(
+        new Request(`http://local/api/vaults/${vaultId}/blobs`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${owner.token}`, "content-type": "image/png", "x-rel-path": rel },
+          body,
+        }),
+      );
+      expect(res.status).toBe(201);
+    }
+    const { rows } = await pool.query<{ size: string }>(
+      "SELECT size FROM blobs WHERE vault_id = $1 AND rel_path = $2 AND status = 'ready'",
+      [vaultId, rel],
+    );
+    expect(rows.map((r) => Number(r.size))).toEqual([PNG.byteLength + 1]);
+  });
+
   it("a new version of an attachment the server holds is never held back", async () => {
     const id = await occupy(LIMIT_BYTES * 3);
     const { rows } = await pool.query<{ rel_path: string }>(`SELECT rel_path FROM blobs WHERE id = $1`, [id]);

@@ -788,7 +788,7 @@ function staleBase(c: Context, current: BlobRow) {
  * content keeps its bytes.
  */
 export async function retireSupersededDocBlobs(docId: string | null, keepBlobId: string): Promise<void> {
-  if (!docId) return;
+  if (!docId) return retireSupersededPathBlobs(keepBlobId);
   // Two uploads finishing together each mark their row ready, then each retire
   // "every row but mine": the first deleted the second's row, the second the
   // first's, and the file was left with NO version. A third device then saw a
@@ -821,6 +821,51 @@ export async function retireSupersededDocBlobs(docId: string | null, keepBlobId:
     // Never fail an upload that has already landed over housekeeping — a stale
     // sibling is a duplicate listing, not lost content.
     console.warn(`[blobs] could not retire superseded rows for file ${docId}:`, err);
+  } finally {
+    client?.release();
+  }
+}
+
+/**
+ * The same for an embedded attachment (no file id): a new version at the same
+ * path replaces the older one. The storage limit lets such a version through
+ * counting only what it grows by (`checkStorageQuota`), which is true only if
+ * the older one goes; kept, each new content under one name added its full
+ * size uncounted. Same one-at-a-time rule as above, so two uploads finishing
+ * together always leave exactly one.
+ */
+async function retireSupersededPathBlobs(keepBlobId: string): Promise<void> {
+  let client: PoolClient | null = null;
+  try {
+    const { rows } = await pool.query<{ vault_id: string; rel_path: string | null }>(
+      "SELECT vault_id, rel_path FROM blobs WHERE id = $1 AND doc_id IS NULL AND status = 'ready'",
+      [keepBlobId],
+    );
+    const kept = rows[0];
+    if (!kept?.rel_path || !safeAttachmentRelPath(kept.rel_path)) return;
+    client = await pool.connect();
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+      `blob-retire-path:${kept.vault_id}:${kept.rel_path}`,
+    ]);
+    const { rowCount } = await client.query(
+      `DELETE FROM blobs
+        WHERE vault_id = $1 AND rel_path = $2 AND doc_id IS NULL AND status = 'ready'
+          AND id <> COALESCE(
+            (SELECT id FROM blobs WHERE id = $3 AND doc_id IS NULL AND status = 'ready'),
+            (SELECT id FROM blobs WHERE vault_id = $1 AND rel_path = $2 AND doc_id IS NULL AND status = 'ready'
+              ORDER BY updated_at DESC, id DESC LIMIT 1)
+          )`,
+      [kept.vault_id, kept.rel_path, keepBlobId],
+    );
+    await client.query("COMMIT");
+    if (rowCount) {
+      blobsDeleted();
+      console.info(`[blobs] retired ${rowCount} superseded attachment row(s)`);
+    }
+  } catch (err) {
+    await client?.query("ROLLBACK").catch(() => {});
+    console.warn("[blobs] could not retire superseded attachment rows:", err);
   } finally {
     client?.release();
   }
@@ -1033,7 +1078,7 @@ async function checkStorageQuota(
         WHERE vault_id = $1 AND status = 'ready'
           AND ($3::text IS NULL OR id <> $3)
           AND (($2::text IS NOT NULL AND doc_id = $2)
-               OR ($2::text IS NULL AND $4::text IS NOT NULL AND lower(rel_path) = lower($4)))`,
+               OR ($2::text IS NULL AND $4::text IS NOT NULL AND doc_id IS NULL AND rel_path = $4))`,
       [vaultId, docId, excludeBlobId, relPath],
     );
     if (held[0]?.size != null) {
