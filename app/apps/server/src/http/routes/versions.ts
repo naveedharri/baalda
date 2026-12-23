@@ -88,9 +88,15 @@ function versionSummary(r: VersionRow) {
   };
 }
 
-function csvCell(value: string | number): string {
-  const s = String(value);
-  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+/**
+ * One CSV cell. Text a note's author chose (its path, its lines) that starts
+ * like a formula gets a leading quote mark, so a spreadsheet shows it as text
+ * instead of running it. Numbers stay numbers.
+ */
+export function csvCell(value: string | number): string {
+  let s = String(value);
+  if (typeof value === "string" && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return /[",\n\r\t]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
 /** One row per candidate; `apply` is prefilled yes only for a lossless restore. */
