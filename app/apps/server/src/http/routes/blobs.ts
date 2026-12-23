@@ -1979,28 +1979,35 @@ blobRoutes.put("/vaults/:vaultId/blobs/:blobId/text", async (c) => {
     return c.json({ error: "sha256 must be 64 hex characters", code: "invalid_sha256" }, 400);
   }
 
+  // Write access and sight of the blob AS IT IS STORED, before anything about
+  // it changes (see `canSeeBlob`: unseen is not found).
+  if (!(await canWriteBlob(session.userId, row))) {
+    if (await refusedForBilling(org)) return c.json(ACCOUNT_READ_ONLY_BODY, 402);
+    return c.json({ error: "This vault is read-only for you" }, 403);
+  }
+  if (!(await canSeeBlob(session.userId, row))) return c.json({ error: "Blob not found" }, 404);
+
   // A `docId` here does the same job it does at intent: a file whose bytes were
   // already in the vault (a dedupe hit, a teammate's earlier upload) gets its
   // doc identity — and with it its real ACL — from whichever call learns it
-  // first. The gate below then judges the ADOPTED id, never the claimed one.
+  // first. Only a file the caller may edit, holding exactly these bytes, can
+  // claim the blob; the gate below then judges the ADOPTED id.
   const claimedDoc = normalizeDocId(body.docId);
-  if (claimedDoc && !row.doc_id) {
+  if (claimedDoc && !row.doc_id && shaEquals(sha256, row.sha256)) {
     const located = await resolveBlobRelPath(vaultId, claimedDoc, row.rel_path);
     if (located?.docId) {
+      if (!(await canEditDoc(session.userId, located.docId))) {
+        if (await refusedForBilling(org)) return c.json(ACCOUNT_READ_ONLY_BODY, 402);
+        return c.json({ error: "This file is read-only for you" }, 403);
+      }
       await adoptDocId(row.id, located.docId);
       row.doc_id = located.docId;
     }
   }
 
-  // Write access, and for a tree file `edit` on the file itself: this text is
-  // what the vault's search says the file contains, so writing it is a write to
-  // that doc, not merely to the vault's blob store.
-  if (!(await canWriteBlob(session.userId, row))) {
-    if (await refusedForBilling(org)) return c.json(ACCOUNT_READ_ONLY_BODY, 402);
-    return c.json({ error: "This vault is read-only for you" }, 403);
-  }
-  // Unseen is not found (see `canSeeBlob`).
-  if (!(await canSeeBlob(session.userId, row))) return c.json({ error: "Blob not found" }, 404);
+  // For a tree file `edit` on the file itself: this text is what the vault's
+  // search says the file contains, so writing it is a write to that doc, not
+  // merely to the vault's blob store.
   if (row.doc_id && !(await canEditDoc(session.userId, row.doc_id))) {
     if (await refusedForBilling(org)) return c.json(ACCOUNT_READ_ONLY_BODY, 402);
     return c.json({ error: "This file is read-only for you" }, 403);
