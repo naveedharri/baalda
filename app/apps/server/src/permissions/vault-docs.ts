@@ -333,6 +333,71 @@ async function deniedDocsInVault(
 }
 
 /**
+ * The denies the queries above cannot see: a deleted note whose folder was
+ * hard-deleted has no `folder_id` left, so a No access row on that folder (or
+ * on one of its ancestors) matched nothing, and the deleted listing named it to
+ * someone the row kept out (a grant above reaches it by path through
+ * `folder_tombstones`). The rows outlive the folder, keyed by its id, which its
+ * tombstone keeps; so the same rules are applied by PATH here:
+ *  - `user`: the deepest of the person's own rows on the note's old folder
+ *    chain is `denied`, and the note has no row of its own (as `USER_DECISION_CTE`);
+ *  - `org`: a team `denied` row sits on that chain (as the org deny subtree).
+ * A deleted folder's row counts only for notes made before it was deleted, like
+ * its grants. Only deleted notes with no folder are judged; live ones and those
+ * still in a folder keep the queries above.
+ */
+async function deadFolderDenies(
+  db: Queryable,
+  userId: string,
+  organizationId: string,
+  vaultId: string,
+): Promise<{ user: Set<string>; org: Set<string> }> {
+  const out = { user: new Set<string>(), org: new Set<string>() };
+  const { rows: rules } = await db.query<{ path: string; perm: string; pt: string; dead_at: string | null }>(
+    `SELECT lower(COALESCE(ft.path, f.path)) AS path, s.permission AS perm, s.principal_type AS pt,
+            ft.deleted_at::text AS dead_at
+       FROM shares s
+       LEFT JOIN folder_tombstones ft ON ft.id = s.resource_id AND ft.vault_id = $3
+       LEFT JOIN folders f ON f.id = s.resource_id AND f.vault_id = $3
+      WHERE s.resource_type = 'folder'
+        AND (ft.id IS NOT NULL OR f.id IS NOT NULL)
+        AND ((s.principal_type = 'user' AND s.principal_id = $1 AND s.permission IN ('edit', 'view', 'readonly', 'denied'))
+          OR (s.principal_type = 'org' AND s.principal_id = $2 AND s.permission = 'denied'))`,
+    [userId, organizationId, vaultId],
+  );
+  const denies = rules.filter((r) => r.perm === "denied");
+  if (denies.length === 0) return out;
+  const { rows: notes } = await db.query<{ id: string; path: string; created_at: string; own: boolean }>(
+    `SELECT n.id, lower(n.rel_path) AS path, n.created_at::text AS created_at,
+            EXISTS (SELECT 1 FROM shares u
+                     WHERE u.resource_type = 'file' AND u.resource_id = n.id
+                       AND u.principal_type = 'user' AND u.principal_id = $3
+                       AND u.permission IN ('edit', 'view', 'readonly', 'denied')) AS own
+       FROM notes n
+      WHERE n.vault_id = $1 AND n.deleted_at IS NOT NULL AND n.folder_id IS NULL
+        AND lower(n.rel_path) LIKE ANY ($2::text[])`,
+    [vaultId, [...new Set(denies.map((d) => d.path.replace(/[\\%_]/g, "\\$&") + "/%"))], userId],
+  );
+  if (notes.length === 0) return out;
+  const time = (s: string) => new Date(s).getTime();
+  for (const n of notes) {
+    const chain = new Set<string>();
+    const parts = n.path.split("/");
+    for (let i = 1; i < parts.length; i++) chain.add(parts.slice(0, i).join("/"));
+    const applies = rules.filter((r) => chain.has(r.path) && (r.dead_at === null || time(r.dead_at) >= time(n.created_at)));
+    if (applies.some((r) => r.pt === "org")) out.org.add(n.id);
+    if (n.own) continue;
+    const own = applies.filter((r) => r.pt === "user");
+    if (own.length === 0) continue;
+    const depthOf = (r: { path: string }) => r.path.split("/").length;
+    const deepest = Math.max(...own.map(depthOf));
+    // Two rows at one depth (a folder and its deleted namesake): No access wins.
+    if (own.some((r) => depthOf(r) === deepest && r.perm === "denied")) out.user.add(n.id);
+  }
+  return out;
+}
+
+/**
  * Note/file ids in this vault that an item-level Private hides from `userId` —
  * a per-member deny, or the team's (org) deny. The registry's adopt-by-path
  * refuses exactly these when the caller cannot read them: answering with their
@@ -810,9 +875,15 @@ async function listDocsInVault(
   // nearly everything.
   const userDenied = await deniedDocsInVault(db, "user", userId, vaultId);
   // Read-only below (never mutated), so a shared instance is safe.
-  const orgDenied = await shareRead(shared, `orgDenied\u0000${organizationId}\u0000${vaultId}`, () =>
+  let orgDenied = await shareRead(shared, `orgDenied\u0000${organizationId}\u0000${vaultId}`, () =>
     deniedDocsInVault(db, "org", organizationId, vaultId),
   );
+  if (opts.deleted) {
+    // …and the denies on folders that no longer exist (`deadFolderDenies`).
+    const dead = await deadFolderDenies(db, userId, organizationId, vaultId);
+    for (const id of dead.user) userDenied.add(id);
+    if (dead.org.size > 0) orgDenied = new Set([...orgDenied, ...dead.org]);
+  }
 
   // A SEALED vault (the Access panel's Private) stops authorship keeping a doc,
   // exactly as an item set Private does — the resolver's posture branch skips
