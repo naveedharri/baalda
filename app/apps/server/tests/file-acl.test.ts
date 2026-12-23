@@ -180,6 +180,37 @@ describe("file ACL (blobs with a doc_id)", () => {
       expect(await canWriteBlob(member, orphanRow())).toBe(true);
     });
 
+    it("No access on the file itself is not undone by edit rights on its folder", async () => {
+      await seedShare(org, "folder", teamFolder, member, "edit");
+      expect(await canWriteBlob(member, fileRow())).toBe(true);
+      await pool.query(
+        `INSERT INTO shares (id, org_id, resource_type, resource_id, principal_type, principal_id, permission)
+         VALUES ($1, $2, 'file', $3, 'user', $4, 'denied')`,
+        [randomUUID(), org, fileDoc, member],
+      );
+      expect(await canWriteBlob(member, fileRow())).toBe(false);
+      // A new file in the same folder is still theirs to add.
+      expect(await canWriteBlob(member, { vault_id: vault, rel_path: "Team/new.xlsx", doc_id: null })).toBe(true);
+    });
+
+    it("a file set Private can't be replaced through the folder either", async () => {
+      // The team may edit the folder; the file inside is set Private.
+      await pool.query(
+        `INSERT INTO shares (id, org_id, resource_type, resource_id, principal_type, principal_id, permission)
+         VALUES ($1, $2, 'folder', $3, 'org', $2, 'edit')`,
+        [randomUUID(), org, teamFolder],
+      );
+      expect(await canWriteBlob(member, fileRow())).toBe(true);
+      await pool.query(
+        `INSERT INTO shares (id, org_id, resource_type, resource_id, principal_type, principal_id, permission)
+         VALUES ($1, $2, 'file', $3, 'org', $2, 'denied')`,
+        [randomUUID(), org, fileDoc],
+      );
+      expect(await canWriteBlob(member, fileRow())).toBe(false);
+      // The owner of a never-shared vault still writes where nobody is kept out.
+      expect(await canWriteBlob(owner, { vault_id: vault, rel_path: "attachments/x.png", doc_id: null })).toBe(true);
+    });
+
     it("refuses everything in a read-only vault", async () => {
       await seedVaultGrant(org, "view");
       expect(await canWriteBlob(member, fileRow())).toBe(false);

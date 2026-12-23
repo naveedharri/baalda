@@ -70,7 +70,11 @@ describe("with the switch on, Microsoft still makes new accounts", () => {
     try {
       const start = await authMod.auth.handler(post("/sign-in/social", { provider: "microsoft", callbackURL: `${base}/` }));
       const state = new URL(((await start.json()) as { url: string }).url).searchParams.get("state")!;
-      const back = await authMod.auth.handler(new Request(`${base}/api/auth/callback/microsoft?code=c&state=${state}`));
+      // The browser that started it comes back with its cookies.
+      const cookie = start.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+      const back = await authMod.auth.handler(
+        new Request(`${base}/api/auth/callback/microsoft?code=c&state=${state}`, { headers: { cookie } }),
+      );
       expect(back.headers.get("location")).not.toContain("error=");
       const { rows } = await pool.query(`SELECT a."providerId" FROM "user" u JOIN account a ON a."userId" = u.id WHERE u.email = $1`, [email]);
       expect(rows.map((r) => r.providerId)).toEqual(["microsoft"]);

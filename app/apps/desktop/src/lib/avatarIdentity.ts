@@ -12,7 +12,7 @@
 //
 // Pure and dependency-free (no DiceBear), so eager modules may import it.
 import { useSyncExternalStore } from "react";
-import { characterSeed } from "./profileAvatar";
+import { characterSeed, isShowablePhoto } from "./profileAvatar";
 
 export interface AvatarIdentity {
   userId?: string | null;
@@ -36,7 +36,7 @@ export function resolveAvatar({ userId, name, image }: AvatarIdentity): Resolved
   const picked = characterSeed(image);
   const fallback = (userId && userId.trim()) || (name && name.trim()) || "?";
   return {
-    photo: !picked && image ? image : null,
+    photo: !picked && isShowablePhoto(image) ? image! : null,
     seed: picked ?? fallback,
   };
 }
@@ -49,7 +49,7 @@ const WIRE_IMAGE_MAX = 512;
 export function wireAvatarImage(image: string | null | undefined): string | undefined {
   if (!image || image.length > WIRE_IMAGE_MAX) return undefined;
   if (characterSeed(image)) return image;
-  return /^https?:\/\//i.test(image) ? image : undefined;
+  return isShowablePhoto(image) ? image : undefined;
 }
 
 // ---- who has which picture --------------------------------------------------

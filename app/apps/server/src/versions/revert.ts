@@ -52,6 +52,30 @@ function sharedDocId(err: unknown): boolean {
 /** The checkpoint disappeared (pruned/deleted) between the request and the lock. */
 export class RevertError extends Error {}
 
+/**
+ * Restoring the checkpoint's folders onto today's tree would put a folder
+ * inside itself (a deleted folder's place now taken by one of its own
+ * sub-folders): nothing was changed.
+ */
+export class RevertFolderLoopError extends RevertError {}
+
+/** The first folder id found on a parent loop, or null when the tree has none. */
+export function findFolderLoop(rows: Array<{ id: string; parent_id: string | null }>): string | null {
+  const parent = new Map(rows.map((r) => [r.id, r.parent_id]));
+  const clear = new Set<string>();
+  for (const start of parent.keys()) {
+    const seen = new Set<string>();
+    let at: string | null | undefined = start;
+    while (at && !clear.has(at)) {
+      if (seen.has(at)) return at;
+      seen.add(at);
+      at = parent.get(at);
+    }
+    for (const id of seen) clear.add(id);
+  }
+  return null;
+}
+
 /** The checkpoint's structure is past the revert size limit: nothing was changed. */
 export class RevertTooLargeError extends RevertError {}
 
@@ -240,6 +264,15 @@ export async function revertVaultToCheckpoint(
           [folder.id, vaultId, parentId, folder.name, folder.path, folder.sort],
         );
         foldersCreated++;
+      }
+      const { rows: tree } = await db.query<{ id: string; parent_id: string | null }>(
+        "SELECT id, parent_id FROM folders WHERE vault_id = $1",
+        [vaultId],
+      );
+      if (findFolderLoop(tree)) {
+        throw new RevertFolderLoopError(
+          "This version can't be restored over today's folders: a folder would end up inside itself.",
+        );
       }
 
       // ── notes ──────────────────────────────────────────────────────────────

@@ -3,7 +3,9 @@ import { createApp } from "../src/http/app.js";
 import { testAppDeps } from "./helpers/app.js";
 import { pool } from "../src/db/pool.js";
 import { resetDb } from "./helpers/db.js";
-import { signIn, signUp } from "./helpers/auth.js";
+import { createOrg, signIn, signUp } from "./helpers/auth.js";
+import { createMcpToken, verifyMcpToken } from "../src/mcp/tokens.js";
+import { dropUnprovenWaysIn } from "../src/auth/address-proof.js";
 import { __setMailerForTests, memoryOutbox } from "../src/email/mailer.js";
 import { __clearResetThrottle } from "../src/http/routes/password-reset.js";
 
@@ -85,6 +87,39 @@ describe("password reset", () => {
     expect(replay.status).toBe(400);
   });
 
+  it("a reset removes the MCP tokens made before it", async () => {
+    const alice = await signUp("alice@reset.io", "old-password-1");
+    const org = await createOrg(alice, "Reset", `reset-${Date.now()}`);
+    const { token } = await createMcpToken({ userId: alice.userId, organizationId: org.id }, "Old tool");
+    expect(await verifyMcpToken(token)).not.toBeNull();
+    await post("/api/password-reset/request", { email: "alice@reset.io" });
+    const reset = await post("/api/auth/reset-password", { newPassword: "new-password-2", token: lastResetToken("alice@reset.io") });
+    expect(reset.status).toBe(200);
+    expect(await verifyMcpToken(token)).toBeNull();
+  });
+
+  it("an unconfirmed account taken back by its address's owner loses the MCP tokens made before", async () => {
+    const squatter = await signUp("owner@reset.io", "squatter-password-1");
+    const org = await createOrg(squatter, "Squat", `squat-${Date.now()}`);
+    const { token } = await createMcpToken({ userId: squatter.userId, organizationId: org.id }, "Kept tool");
+    await pool.query(`UPDATE "user" SET "emailVerified" = false WHERE id = $1`, [squatter.userId]);
+    expect(await dropUnprovenWaysIn(pool, squatter.userId, "google")).toBe(true);
+    expect(await verifyMcpToken(token)).toBeNull();
+  });
+
+  it("a password change removes the MCP tokens made before it", async () => {
+    const alice = await signUp("alice@reset.io", "old-password-1");
+    const org = await createOrg(alice, "Change", `change-${Date.now()}`);
+    const { token } = await createMcpToken({ userId: alice.userId, organizationId: org.id }, "Old tool");
+    const res = await post(
+      "/api/auth/change-password",
+      { currentPassword: "old-password-1", newPassword: "new-password-2" },
+      { authorization: `Bearer ${alice.token}` },
+    );
+    expect(res.status).toBe(200);
+    expect(await verifyMcpToken(token)).toBeNull();
+  });
+
   it("keeps only a hash of the reset token in the database; an older plain row still works", async () => {
     await signUp("hash@reset.io", "old-password-1");
     expect((await post("/api/password-reset/request", { email: "hash@reset.io" })).status).toBe(200);
@@ -146,6 +181,20 @@ describe("password reset", () => {
       expect((await post("/api/password-reset/request", { email: "dave@reset.io" })).status).toBe(200);
     }
     expect((await post("/api/password-reset/request", { email: "dave@reset.io" })).status).toBe(429);
+  });
+
+  it("one caller can ask about only so many addresses an hour", async () => {
+    const from = { "x-real-ip": "203.0.113.50" };
+    for (let i = 0; i < 20; i++) {
+      expect((await post("/api/password-reset/request", { email: `n${i}@reset.io` }, from)).status).toBe(404);
+    }
+    // Refused before the lookup: the answer says nothing about the address.
+    expect((await post("/api/password-reset/request", { email: "n99@reset.io" }, from)).status).toBe(429);
+    expect((await post("/api/password-reset/request", { email: "n99@reset.io" }, { "x-real-ip": "198.51.100.8" })).status).toBe(404);
+    // A private address names no one (no proxy in front): never one shared count.
+    for (let i = 0; i < 25; i++) {
+      expect((await post("/api/password-reset/request", { email: `p${i}@reset.io` }, { "x-real-ip": "10.0.0.5" })).status).toBe(404);
+    }
   });
 
   it("lets an account with no password (Google-only) set one via reset", async () => {

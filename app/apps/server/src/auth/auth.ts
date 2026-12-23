@@ -3,11 +3,13 @@ import { betterAuth } from "better-auth";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { bearer, deviceAuthorization, mcp, organization } from "better-auth/plugins";
 import { CLI_CLIENT_ID, CODE_MINUTES, POLL_SECONDS, cliSignInBefore } from "./cli-sign-in.js";
+import { oauthStateBoundBefore } from "./oauth-state-binding.js";
 import { clearPasswordWrap, hashPassword, verifyPassword } from "./login-pepper.js";
 import pg from "pg";
 import { config } from "../config.js";
 import { pool as appPool, workMem } from "../db/pool.js";
 import { revokeUserOAuthGrants } from "../mcp/oauth-token-endpoint.js";
+import { revokeUserMcpTokens } from "../mcp/tokens.js";
 import { dropMicrosoftAfterReset, dropUnprovenWaysIn } from "./address-proof.js";
 import { BRAND_NAME } from "../brand.js";
 import { canAddMember, canCreateOrganization } from "../billing/entitlements.js";
@@ -230,9 +232,12 @@ export const auth = betterAuth({
       await clearPasswordWrap(user.id).catch((err: unknown) =>
         console.error(`[auth] clearing the password wrap after a reset failed: ${(err as Error).name}`),
       );
-      // AI connectors set up with the old password stop too.
+      // AI connectors and MCP tokens made with the old password stop too.
       await revokeUserOAuthGrants(appPool, user.id).catch((err: unknown) =>
         console.error(`[auth] disconnecting AI connectors after a reset failed: ${(err as Error).name}`),
+      );
+      await revokeUserMcpTokens(appPool, user.id).catch((err: unknown) =>
+        console.error(`[auth] removing MCP tokens after a reset failed: ${(err as Error).name}`),
       );
       await dropMicrosoftAfterReset(appPool, user.id).catch((err: unknown) =>
         console.error(`[auth] removing a Microsoft sign-in after a reset failed: ${(err as Error).name}`),
@@ -298,7 +303,8 @@ export const auth = betterAuth({
     // State + PKCE still live server-side in the verification table (default
     // storeStateStrategy "database"), single-use and short-lived, so we skip
     // only the redundant cookie check — the same thing Better Auth's own
-    // oauth-proxy plugin does for cross-origin flows.
+    // oauth-proxy plugin does for cross-origin flows. Every other sign-in is
+    // still tied to its browser, by auth/oauth-state-binding.ts.
     skipStateCookieCheck: true,
   },
   // The profile picture (`image`) is validated on every update — see
@@ -310,6 +316,9 @@ export const auth = betterAuth({
     // Signing in the command line: off switch and limits (auth/cli-sign-in.ts).
     before: createAuthMiddleware(async (ctx) => {
       await cliSignInBefore(ctx, appPool);
+      // Google/Microsoft sign-ins come back to the browser that started them
+      // (auth/oauth-state-binding.ts; the desktop hand-off excepted).
+      await oauthStateBoundBefore(ctx as never);
     }),
     after: createAuthMiddleware(async (ctx) => {
       if (ctx.path !== "/organization/leave") return;

@@ -62,6 +62,9 @@ function microsoftAnswers(claims: Record<string, unknown>, photo?: Uint8Array) {
 async function signInWithMicrosoft(
   callbackQuery?: (state: string) => string,
   urls: { callbackURL: string; errorCallbackURL: string } = { callbackURL: finish, errorCallbackURL: finish },
+  /** A browser that started a sign-in carries its cookies back; the desktop's
+   *  older start (from its own window) does not. */
+  carryCookies = urls.callbackURL !== finish,
 ): Promise<URL> {
   const start = await authMod.auth.handler(
     new Request(`${base}/api/auth/sign-in/social`, {
@@ -74,7 +77,10 @@ async function signInWithMicrosoft(
   const { url } = (await start.json()) as { url: string };
   const state = new URL(url).searchParams.get("state")!;
   const q = callbackQuery ? callbackQuery(state) : `code=the-code&state=${encodeURIComponent(state)}`;
-  const back = await authMod.auth.handler(new Request(`${base}/api/auth/callback/microsoft?${q}`));
+  const started = start.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+  const back = await authMod.auth.handler(
+    new Request(`${base}/api/auth/callback/microsoft?${q}`, carryCookies ? { headers: { cookie: started } } : {}),
+  );
   expect([302, 303]).toContain(back.status);
   lastCookies = back.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
   return new URL(back.headers.get("location")!, base);
@@ -149,8 +155,9 @@ describe("Microsoft sign-in, end to end", () => {
     // The rest of the desktop hand-off: the browser's session becomes a
     // one-time code for the app's listener (state kept), and the app trades it
     // for a sign-in on this very account.
-    const { desktopOauthRoutes } = await import("../src/http/routes/desktop-oauth.js");
-    const hop = await desktopOauthRoutes.request(`/desktop-auth/finish${loc.search}`, { headers: { cookie: lastCookies } });
+    const { desktopOauthRoutes, DESKTOP_FLOW_COOKIE, flowCookieValue } = await import("../src/http/routes/desktop-oauth.js");
+    const flow = `${DESKTOP_FLOW_COOKIE}=${flowCookieValue(new URL(loc.searchParams.get("redirect")!).toString())}`;
+    const hop = await desktopOauthRoutes.request(`/desktop-auth/finish${loc.search}`, { headers: { cookie: `${lastCookies}; ${flow}` } });
     const toApp = new URL(hop.headers.get("location")!);
     expect(toApp.searchParams.get("state")).toBe("3f1c9a2e-7b4d-4e8a-9c11-2a6f5b0d8e47");
     expect(toApp.searchParams.get("error")).toBeNull();
@@ -324,6 +331,80 @@ describe("Microsoft sign-in, end to end", () => {
     expect(new URL(retry2).searchParams.has("error")).toBe(false);
     expect(new URL(authorize2).searchParams.has("error")).toBe(false);
     expect(new URL(authorize2).searchParams.get("client_id")).toBe("some-client");
+  });
+
+  it("a sign-in for the AI connect page comes back only to the browser that started it", async () => {
+    const { oauthConnectRoutes } = await import("../src/http/routes/oauth-connect.js");
+    const loginQuery = `client_id=some-client&response_type=code&redirect_uri=${encodeURIComponent("https://claude.ai/cb")}&state=abc`;
+    const page = await (await oauthConnectRoutes.request(`/oauth/login?${loginQuery}`)).text();
+    const authorize = JSON.parse(/const AFTER_URL = (".*?");/.exec(page)![1]!) as string;
+    const start = await authMod.auth.handler(
+      new Request(`${base}/api/auth/sign-in/social`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: base },
+        body: JSON.stringify({ provider: "microsoft", callbackURL: authorize, errorCallbackURL: authorize }),
+      }),
+    );
+    const state = new URL(((await start.json()) as { url: string }).url).searchParams.get("state")!;
+    // Someone else's browser opening the address the starter stopped at.
+    const elsewhere = await authMod.auth.handler(
+      new Request(`${base}/api/auth/callback/microsoft?code=the-code&state=${encodeURIComponent(state)}`),
+    );
+    // Sent back to start again, signed in as nobody.
+    expect([302, 303]).toContain(elsewhere.status);
+    expect(new URL(elsewhere.headers.get("location")!, base).searchParams.get("error")).toBe("state_mismatch");
+    expect(elsewhere.headers.getSetCookie().some((c) => c.includes("session_token=") && !/max-age=0/i.test(c))).toBe(false);
+  });
+
+  it("naming the hand-off page does not excuse a new account sent somewhere else", async () => {
+    const start = await authMod.auth.handler(
+      new Request(`${base}/api/auth/sign-in/social`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: base },
+        body: JSON.stringify({ provider: "microsoft", callbackURL: finish, errorCallbackURL: finish, newUserCallbackURL: `${base}/` }),
+      }),
+    );
+    const state = new URL(((await start.json()) as { url: string }).url).searchParams.get("state")!;
+    microsoftAnswers(personal(`newuser-${run}@outlook.com`));
+    const back = await authMod.auth.handler(
+      new Request(`${base}/api/auth/callback/microsoft?code=the-code&state=${encodeURIComponent(state)}`),
+    );
+    expect(new URL(back.headers.get("location")!, base).searchParams.get("error")).toBe("state_mismatch");
+    expect(back.headers.getSetCookie().some((c) => c.includes("session_token=") && !/max-age=0/i.test(c))).toBe(false);
+  });
+
+  it("the desktop hand-off a browser did not start leaves it signed in as nobody, and Continue still works", async () => {
+    const { desktopOauthRoutes } = await import("../src/http/routes/desktop-oauth.js");
+    const email = `cookieless-${run}@outlook.com`;
+    microsoftAnswers(personal(email));
+    const loc = await signInWithMicrosoft();
+    expect(loc.pathname).toBe("/api/desktop-auth/finish");
+    // The callback set a session; the browser carries it to finish, with no flow cookie.
+    const page = await desktopOauthRoutes.request(`/desktop-auth/finish${loc.search}`, { headers: { cookie: lastCookies } });
+    expect(page.status).toBe(200);
+    const expired = page.headers.getSetCookie().filter((c) => c.includes("session_token="));
+    expect(expired.length).toBeGreaterThan(0);
+    expect(expired.every((c) => /max-age=0/i.test(c))).toBe(true);
+    const html = await page.text();
+    const handle = /name="handle" value="([^"]+)"/.exec(html)?.[1];
+    const redirect = /name="redirect" value="([^"]+)"/.exec(html)?.[1]?.replace(/&amp;/g, "&");
+    expect(handle).toBeTruthy();
+    const form = new URLSearchParams({ redirect: redirect!, handle: handle! });
+    const cont = await desktopOauthRoutes.request("/desktop-auth/finish", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: base },
+      body: form.toString(),
+    });
+    expect(cont.status).toBe(302);
+    const code = new URL(cont.headers.get("location")!).searchParams.get("code");
+    expect(code).toBeTruthy();
+    // Once only.
+    const again = await desktopOauthRoutes.request("/desktop-auth/finish", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: base },
+      body: form.toString(),
+    });
+    expect(new URL(again.headers.get("location")!).searchParams.get("error")).toBe("no_session");
   });
 
   it("the connect page shows no message for odd error text, only a plain one", async () => {

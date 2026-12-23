@@ -12,6 +12,8 @@ import {
 } from "./sync/hocuspocus.js";
 import { attachSyncUpgrade } from "./sync/http-upgrade.js";
 import { createPubSub } from "./sync/pubsub.js";
+import { createKickFanout } from "./sync/kicks.js";
+import { connectSetGenerations } from "./permissions/set-builds.js";
 import { VaultChannel } from "./sync/vault-channel.js";
 import {
   setAppearanceChangedPublisher,
@@ -171,6 +173,16 @@ async function main() {
       console.error("[sign-ins] closing connections failed:", (err as Error).message);
     }
   });
+  // Note-socket kicks reach every instance (sync/kicks.ts). (`sync` is created
+  // below; these only run on a request or a message, after startup.)
+  // Readable-set announcements reach every instance (permissions/set-builds.ts).
+  // …and drop this instance's display-only readable sets too.
+  await connectSetGenerations(pubsub, invalidateReadableCache);
+  const kicks = await createKickFanout(pubsub, {
+    doc: (vaultId, docId) => disconnectDoc(sync, vaultId, docId),
+    evict: (vaultId, docId) => evictDoc(sync, vaultId, docId),
+    user: (vaultId, userId) => void disconnectUserInVault(sync, vaultId, userId),
+  });
   setSignedOutPublisher((userId) => {
     void pubsub.publish(SIGNED_OUT_TOPIC, new TextEncoder().encode(userId)).catch(broadcastFailed("signed-out"));
   });
@@ -181,7 +193,7 @@ async function main() {
     // without this an open note kept streaming to a removed member until the
     // token expired. A reconnect fails at onAuthenticate (no membership).
     // (`sync` is created below; this only runs on a request, after startup.)
-    disconnectUserInVault(sync, vaultId, userId);
+    kicks.user(vaultId, userId);
     void vaultChannel
       .publishMemberRemoved(vaultId, orgId, userId, reason)
       .catch(broadcastFailed("member-removed"));
@@ -429,8 +441,8 @@ async function main() {
   });
 
   const app = createApp({
-    disconnectDoc: (vaultId, docId) => disconnectDoc(sync, vaultId, docId),
-    evictDoc: (vaultId, docId) => evictDoc(sync, vaultId, docId),
+    disconnectDoc: (vaultId, docId) => kicks.doc(vaultId, docId),
+    evictDoc: (vaultId, docId) => kicks.evict(vaultId, docId),
     // Share create/revoke → subscribers re-evaluate their readable-doc set.
     onAclChanged: (vaultId, users) => {
       invalidateReadableCache(vaultId);

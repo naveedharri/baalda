@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 import { EventEmitter } from "node:events";
-import { afterEach, describe, expect, it } from "vitest";
-import { VaultChannel, type VaultChannelDeps } from "../src/sync/vault-channel.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  HELLO_TURN_IDLE_MS,
+  HELLO_TURN_LAPSES_MAX,
+  PRE_HELLO_PER_ADDRESS,
+  VaultChannel,
+  isPrivateAddress,
+  type VaultChannelDeps,
+} from "../src/sync/vault-channel.js";
 import { InMemoryPubSub } from "../src/sync/pubsub.js";
 import { Admission } from "../src/http/admission.js";
 
@@ -143,6 +150,61 @@ describe("hello turns", () => {
     expect(b.closedWith).toBeNull();
     open();
     await waitFor(() => b.ready());
+  });
+
+  it("a connection that sends nothing gives its turn back to the next in line", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { ch } = channel(new Admission(1, 10, 600_000), async () => new Set<string>());
+      const silent = new FakeWs();
+      const next = new FakeWs();
+      ch.handleConnection(silent as never);
+      ch.handleConnection(next as never);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(silent.paused).toBe(false); // holds the only turn
+      expect(next.paused).toBe(true);
+      await vi.advanceTimersByTimeAsync(HELLO_TURN_IDLE_MS);
+      expect(next.paused).toBe(false); // the turn moved on
+      expect(silent.paused).toBe(true); // back in line, still connected
+      expect(silent.closedWith).toBeNull();
+      // Silent for every turn it gets: closed in the end.
+      await vi.advanceTimersByTimeAsync(HELLO_TURN_IDLE_MS * 2 * (HELLO_TURN_LAPSES_MAX + 1));
+      expect(silent.closedWith).not.toBeNull();
+      expect(next.closedWith).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a forwarded address is believed only from a proxy's private address", () => {
+    for (const a of ["10.1.2.3", "127.0.0.1", "172.20.0.5", "192.168.1.9", "100.64.0.2", "::1", "fd00::1", "::ffff:10.0.0.1"]) {
+      expect(isPrivateAddress(a), a).toBe(true);
+    }
+    for (const a of ["203.0.113.9", "8.8.8.8", "172.32.0.1", "2001:db8::1", "::ffff:8.8.8.8"]) {
+      expect(isPrivateAddress(a), a).toBe(false);
+    }
+  });
+
+  it("one address can keep only so many connections waiting for their hello", async () => {
+    const { ch } = channel(new Admission(1, 10_000, 600_000), async () => new Set<string>());
+    const waiting: FakeWs[] = [];
+    for (let i = 0; i < PRE_HELLO_PER_ADDRESS; i++) {
+      const w = new FakeWs();
+      ch.handleConnection(w as never, "203.0.113.9");
+      waiting.push(w);
+    }
+    const over = new FakeWs();
+    ch.handleConnection(over as never, "203.0.113.9");
+    expect(over.closedWith).not.toBeNull();
+    const elsewhere = new FakeWs();
+    ch.handleConnection(elsewhere as never, "198.51.100.7");
+    expect(elsewhere.closedWith).toBeNull();
+    // One leaves: a place opens for that address again.
+    waiting[0]!.close();
+    const next = new FakeWs();
+    ch.handleConnection(next as never, "203.0.113.9");
+    expect(next.closedWith).toBeNull();
+    for (const w of [...waiting, elsewhere, next]) w.close();
   });
 
   it("waiting too long closes the connection so it reconnects later", async () => {

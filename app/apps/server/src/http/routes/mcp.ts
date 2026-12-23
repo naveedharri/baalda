@@ -24,6 +24,7 @@ import { vaultKeysEnabled } from "../../crypto/config.js";
 import { keyRequiredResponse, VK_HEADER } from "../../crypto/transport.js";
 import { keysForMint } from "../../mcp/token-keys.js";
 import { readTokenSecret } from "../../mcp/token-secret.js";
+import { takeHeavyTurn } from "../admission.js";
 
 /**
  * The tool catalog every connection can reach (identical for all tokens; the
@@ -283,12 +284,20 @@ export function createMcpRoutes(deps: McpDeps): Hono {
       }
     }
 
+    // A turn among the heavy requests, taken only now: the token is verified,
+    // the body read and the rate limit paid (http/admission.ts).
+    const turn = await takeHeavyTurn(c, rateLimitKey(auth));
+    if (turn instanceof Response) return turn;
     const responses = [];
     let toolCalls = 0;
-    for (const m of messages) {
-      if ((m as JsonRpcRequest)?.method === "tools/call") toolCalls++;
-      const res = await handleMcpMessage(m as JsonRpcRequest, ctx);
-      if (res) responses.push(res);
+    try {
+      for (const m of messages) {
+        if ((m as JsonRpcRequest)?.method === "tools/call") toolCalls++;
+        const res = await handleMcpMessage(m as JsonRpcRequest, ctx);
+        if (res) responses.push(res);
+      }
+    } finally {
+      turn?.();
     }
 
     // Attribute real tool work to the connection (token-auth only; OAuth has no row).

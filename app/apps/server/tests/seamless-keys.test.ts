@@ -139,14 +139,28 @@ describe("seamless vault keys", () => {
     }, s.vk)).status).toBe(400);
   });
 
-  it("B1 without vaultKeys is unchanged; invitee's existing account key is reported", async () => {
+  it("B1: the invitee's account and key go back only to an app sealing the vault key now", async () => {
     const s = await setup();
     const existing = await signUp("existing@seamless.test");
     const pk = await publishKey(existing);
     const res = await call(s.owner, "POST", `/orgs/${s.orgId}/invitations`, { emails: ["existing@seamless.test"] });
     expect(res.status).toBe(200);
     const { results } = (await res.json()) as { results: Array<Record<string, unknown>> };
-    expect(results[0]).toMatchObject({ publicKey: b64(pk), inviteeUserId: existing.userId });
+    // Without key material it says nothing about whether the address has an account.
+    expect(results[0]).toMatchObject({ publicKey: null, inviteeUserId: null });
+    const sealing = await call(
+      s.owner,
+      "POST",
+      `/orgs/${s.orgId}/invitations`,
+      {
+        emails: ["existing@seamless.test"],
+        vaultKeys: { vaultId: s.vaultId, generation: 1, items: [{ email: "existing@seamless.test", wrappedVk: b64(randomBytes(72)), secret: secret() }] },
+      },
+      s.vk,
+    );
+    expect(sealing.status).toBe(200);
+    const sealed = (await sealing.json()) as { results: Array<Record<string, unknown>> };
+    expect(sealed.results[0]).toMatchObject({ publicKey: b64(pk), inviteeUserId: existing.userId });
     const mail = memoryOutbox.find((m) => m.to === "existing@seamless.test");
     expect(JSON.stringify(mail)).not.toContain("#k=");
   });

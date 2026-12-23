@@ -151,6 +151,13 @@ describe("oversized-doc repair", () => {
     if (state) Y.applyUpdate(doc, state);
     expect(doc.getText("content").toString()).toBe("# Recovered\n");
     expect(await docStoredBytes(docId)).toBeLessThan(1_000);
+    // …and an owner's reset keeps the text it replaced as a version.
+    const { rows } = await pool.query<{ cause: string; content: string }>(
+      `SELECT v.cause, COALESCE(v.content, t.content) AS content FROM note_versions v
+         LEFT JOIN note_texts t ON t.doc_id = v.doc_id AND t.sha256 = v.sha256 WHERE v.doc_id = $1`,
+      [docId],
+    );
+    expect(rows).toContainEqual({ cause: "pre-revert", content: "x".repeat(200_000) });
   });
 
   it("EVICTS the doc, not merely disconnecting it", async () => {
@@ -209,6 +216,32 @@ describe("oversized-doc repair", () => {
     );
     expect(rows).toContainEqual({ cause: "pre-revert", content: "the team's plan" });
   });
+
+  it("a teammate's reset of a STUCK note keeps the text it replaces as a version", async () => {
+    const owner = await signUp("own-stuck@t.com");
+    const editor = await signUp("ed-stuck@t.com");
+    const org = await seedOrg("Acme", "acme-stuck");
+    await seedMember(org, owner.userId, "owner");
+    await seedMember(org, editor.userId, "member");
+    const vault = await seedVault(org);
+    const docId = await seedNote(vault, null, "huge.md", owner.userId);
+    const huge = "y".repeat(config.maxNoteMb * 1024 * 1024 + 64);
+    await seedDocContent(docId, huge);
+    await seedShare(org, "file", docId, editor.userId, "edit");
+    expect(await docStoredBytes(docId)).toBeGreaterThan(config.maxNoteMb * 1024 * 1024);
+
+    const res = await api(editor, `/api/notes/${docId}/reset-crdt`, {
+      method: "POST",
+      body: JSON.stringify({ content: "short" }),
+    });
+    expect(res.status).toBe(200);
+    const { rows } = await pool.query<{ cause: string; len: number; head: string }>(
+      `SELECT v.cause, length(COALESCE(v.content, t.content)) AS len, left(COALESCE(v.content, t.content), 3) AS head
+         FROM note_versions v LEFT JOIN note_texts t ON t.doc_id = v.doc_id AND t.sha256 = v.sha256 WHERE v.doc_id = $1`,
+      [docId],
+    );
+    expect(rows).toContainEqual({ cause: "pre-revert", len: huge.length, head: "yyy" });
+  }, 120_000);
 
   it("refuses a replacement that is itself over the cap", async () => {
     // Otherwise the repair hands back a doc stuck in exactly the same way.

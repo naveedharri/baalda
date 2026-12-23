@@ -7,6 +7,7 @@ import { pool } from "../../db/pool.js";
 import { emailEnabled, sendMail } from "../../email/mailer.js";
 import { resetPasswordEmail } from "../../email/templates.js";
 import { isAgentEmail } from "../../agents/address.js";
+import { clientAddress, isPrivateAddress } from "../client-address.js";
 
 /**
  * `POST /api/password-reset/request { email }` — ask for a reset link, and be
@@ -38,6 +39,14 @@ export const passwordResetRoutes = new Hono();
 /** Per-address throttle: a burst of requests for one email is either a stuck
  *  retry loop or someone hammering the oracle; neither needs more mail. */
 const resetThrottle = new MailThrottle(60 * 60_000, 5);
+/** Per caller: one computer asking for many addresses is checking which have
+ *  accounts, or sending mail to people who didn't ask. Counted before the
+ *  lookup, so a refusal says nothing. */
+const callerThrottle = new MailThrottle(60 * 60_000, 20);
+/** The whole server's reset mail per hour, so no number of callers turns this
+ *  into a way to mail every account. */
+export const RESET_MAIL_PER_HOUR = 500;
+const allResetMail = new MailThrottle(60 * 60_000, RESET_MAIL_PER_HOUR);
 
 /** Bounded (MailThrottle): a stream of made-up addresses never makes every
  *  call walk a growing map. */
@@ -48,6 +57,8 @@ function throttled(email: string, now = Date.now()): boolean {
 /** Tests only. */
 export function __clearResetThrottle(): void {
   resetThrottle.clear();
+  callerThrottle.clear();
+  allResetMail.clear();
 }
 
 passwordResetRoutes.post("/password-reset/request", async (c) => {
@@ -60,7 +71,11 @@ passwordResetRoutes.post("/password-reset/request", async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
   if (!email || !email.includes("@")) return c.json({ error: "invalid_email" }, 400);
-  if (throttled(email)) {
+  // A private address means nothing in front said who is calling (a server
+  // with no proxy headers): everyone would share that one count, and one
+  // person could stop resets for all. The whole-server budget still holds.
+  const caller = clientAddress(c);
+  if ((caller && !isPrivateAddress(caller) && !callerThrottle.take(caller)) || throttled(email)) {
     return c.json(
       { error: "too_many_requests", message: "Too many reset requests for this address. Try again in an hour." },
       429,
@@ -86,6 +101,12 @@ passwordResetRoutes.post("/password-reset/request", async (c) => {
     expiresAt: new Date(Date.now() + RESET_TOKEN_TTL_SECONDS * 1000),
   });
 
+  if (!allResetMail.take("all")) {
+    return c.json(
+      { error: "too_many_requests", message: "Too many reset requests right now. Try again in an hour." },
+      429,
+    );
+  }
   const url = `${config.betterAuthUrl}/reset-password?token=${encodeURIComponent(token)}`;
   try {
     await sendMail(

@@ -16,6 +16,7 @@ import type { DocCrypto } from "../crypto/doc-crypto.js";
 import { verifyVk } from "../crypto/vk-check.js";
 import { serverVaultKey } from "../crypto/server-keys.js";
 import { syncWsMaxPayload } from "./ws-limits.js";
+import { mintedByLiveCredential } from "../tokens/credential-live.js";
 
 /**
  * Hocuspocus sync server (spec 03 §3, 04 §4).
@@ -294,6 +295,16 @@ export function createSyncServer(
       if (claims.docId !== parsed.docId || claims.vaultId !== parsed.vaultId) {
         throw new Error("Sync token does not match requested document");
       }
+      // A computer that was signed out (or a removed MCP token) can't come
+      // back with a token it kept from before.
+      let live: boolean;
+      try {
+        live = await mintedByLiveCredential(claims, pool);
+      } catch (err) {
+        console.error(`[onAuthenticate] sign-in check failed for ${data.documentName}:`, err);
+        throw new Error("Could not verify access to this document");
+      }
+      if (!live) throw new Error("This sign-in has ended");
 
       // The DB is the authority on permission; the token's `readOnly` claim is
       // only a hint.

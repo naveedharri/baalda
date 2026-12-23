@@ -12,8 +12,9 @@
 // rotate: changing or losing it breaks every `p1$` login.
 //
 // Never log a password, a hash, the pepper or an unlock key.
-import { createHmac, hkdfSync } from "node:crypto";
-import { Algorithm, hash as argonHash, verify as argonVerify } from "@node-rs/argon2";
+import { throttleKey, unlockBucket } from "./signin-throttle.js";
+import { createHash, createHmac, hkdfSync } from "node:crypto";
+import { Algorithm, hash as argonHash, hashRaw as argonHashRaw, verify as argonVerify } from "@node-rs/argon2";
 import { pool } from "../db/pool.js";
 
 const argonOpts = { algorithm: Algorithm.Argon2id } as const;
@@ -112,6 +113,8 @@ export async function clearPasswordWrap(userId: string, db: Pick<typeof pool, "q
       WHERE user_id = $1 AND priv_wrapped_password IS NOT NULL`,
     [userId],
   );
+  // Wrong guesses at the old password's unlock no longer say anything.
+  await db.query("DELETE FROM signin_throttle WHERE email = $1", [throttleKey(unlockBucket(userId))]);
 }
 
 /**
@@ -121,6 +124,22 @@ export async function clearPasswordWrap(userId: string, db: Pick<typeof pool, "q
 export function deriveUnlockKey(pepper: Buffer, userId: string, password: string): Buffer {
   const ikm = createHmac("sha256", pepper).update(password, "utf8").digest();
   const out = Buffer.from(hkdfSync("sha256", ikm, Buffer.from(userId, "utf8"), "baalda-account-unlock-v1", 32));
+  ikm.fill(0);
+  return out;
+}
+
+/**
+ * The same key's second version: the password goes through argon2id (the
+ * sign-in hash's cost, the pepper as its secret) before HKDF, so each guess
+ * against a stored wrap costs what a guess against the login hash costs.
+ * Wraps record which version made them (`user_keys.password_wrap_kdf`).
+ */
+export async function deriveUnlockKeyV2(pepper: Buffer, userId: string, password: string): Promise<Buffer> {
+  const secret = Buffer.from(hkdfSync("sha256", pepper, Buffer.alloc(0), "baalda-account-unlock-argon-v2", 32));
+  const salt = createHash("sha256").update(userId, "utf8").digest();
+  const ikm = Buffer.from(await argonHashRaw(password, { ...argonOpts, secret, salt, outputLen: 32 }));
+  secret.fill(0);
+  const out = Buffer.from(hkdfSync("sha256", ikm, Buffer.from(userId, "utf8"), "baalda-account-unlock-v2", 32));
   ikm.fill(0);
   return out;
 }

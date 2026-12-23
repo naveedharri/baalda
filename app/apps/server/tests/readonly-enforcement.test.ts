@@ -10,7 +10,7 @@ import { createSyncServer, type SyncContext } from "../src/sync/hocuspocus.js";
 import { formatDocName } from "../src/sync/doc-name.js";
 import { mintSyncToken } from "../src/tokens/sync-token.js";
 import { mintVaultToken } from "../src/tokens/vault-token.js";
-import { VaultChannel } from "../src/sync/vault-channel.js";
+import { VaultChannel, verifyVaultMember } from "../src/sync/vault-channel.js";
 import { InMemoryPubSub } from "../src/sync/pubsub.js";
 import { loadDocState } from "../src/yjs/persistence.js";
 import { createMcpToken } from "../src/mcp/tokens.js";
@@ -643,6 +643,16 @@ describe("revocation: narrowing to read-only reaches live sockets", () => {
     await expectAuthRejected(f.vault, f.note, stale.token!);
   });
 
+  it("a token minted before its sign-in was ended is REJECTED", async () => {
+    const f = await fixture();
+    await seedVaultGrant(f.orgId, "edit");
+    const kept = await mint(f.member, f.note);
+    expect(kept.readOnly).toBe(false);
+    // "Sign it out": the sign-in is gone; access itself is unchanged.
+    await pool.query(`DELETE FROM session WHERE "userId" = $1`, [f.member.userId]);
+    await expectAuthRejected(f.vault, f.note, kept.token!);
+  });
+
 });
 
 // ═══ 3. MCP ══════════════════════════════════════════════════════════════════
@@ -944,6 +954,16 @@ describe("other write surfaces", () => {
     expect(after.rows).toEqual(before.rows);
     expect(await serverText(f.note)).toBe("");
     ws.close();
+  });
+
+  it("a vault token kept from before its sign-in was ended opens no channel", async () => {
+    const f = await fixture();
+    const res = await req(f.member, "POST", "/api/vault-sync-token", { vaultId: f.vault });
+    expect(res.status).toBe(200);
+    const { token } = (await res.json()) as { token: string };
+    await expect(verifyVaultMember(token)).resolves.toMatchObject({ userId: f.member.userId });
+    await pool.query(`DELETE FROM session WHERE "userId" = $1`, [f.member.userId]);
+    await expect(verifyVaultMember(token)).rejects.toThrow();
   });
 });
 

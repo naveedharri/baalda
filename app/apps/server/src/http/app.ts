@@ -55,7 +55,7 @@ import { createBulkRoutes } from "./routes/bulk.js";
 import { bootstrapRoutes } from "./routes/bootstrap.js";
 import { syncTokenRoutes } from "./routes/sync-token.js";
 import { vaultTokenRoutes } from "./routes/vault-token.js";
-import { desktopOauthRoutes } from "./routes/desktop-oauth.js";
+import { DESKTOP_AUTH_BEGIN_FEATURE, desktopOauthRoutes } from "./routes/desktop-oauth.js";
 import { SITE_ICON_PNG_BASE64 } from "../site-icon.js";
 import { bugReportRoutes } from "./routes/bug-reports.js";
 import { createShareRoutes, type ShareDeps } from "./routes/shares.js";
@@ -87,6 +87,7 @@ import type { BillingProvider } from "../billing/provider.js";
 import type { DocWriter } from "../mcp/doc-writer.js";
 import { pool } from "../db/pool.js";
 import { handleMcpToken, isMcpGetSessionPath, isMcpTokenPath, revokeUserOAuthGrants } from "../mcp/oauth-token-endpoint.js";
+import { revokeUserMcpTokens } from "../mcp/tokens.js";
 import { rewrapOnIssue } from "../mcp/oauth-grant-keys.js";
 import { desktopReleaseStatus } from "../sync/release-watch.js";
 
@@ -317,6 +318,8 @@ export function createApp(given: AppDeps): Hono {
       allowHeaders: [
         "Content-Type",
         "Authorization",
+        // A computer that signed in before (auth/known-signin.ts).
+        "X-Baalda-Known-Signin",
         "x-file-name",
         "x-rel-path",
         // Content hash a client declares before an attachment upload, so known
@@ -355,6 +358,8 @@ export function createApp(given: AppDeps): Hono {
         // "Server busy, try again in N seconds": without this the webview hides
         // it and the app falls back to its own, shorter, waits.
         "Retry-After",
+        // The known-computer token a password sign-in hands back (auth/known-signin.ts).
+        "X-Baalda-Known-Signin",
       ],
       // Lets the webview reuse a preflight instead of sending an OPTIONS before
       // every call: without it half of all requests were preflights. Browsers
@@ -368,6 +373,19 @@ export function createApp(given: AppDeps): Hono {
 
   // Listings and MCP calls take turns once many run at once (http/admission.ts).
   app.use("/api/*", heavyAdmission());
+
+  // The guards below compare sign-in paths exactly; Better Auth routes the
+  // request itself. A path only in a form those comparisons would miss
+  // (a doubled or trailing slash, an encoded slash or dot) is refused here, so
+  // it can never reach Better Auth past them.
+  app.use("/api/auth/*", async (c, next) => {
+    const path = new URL(c.req.url).pathname;
+    // (The AI connector's token endpoint has always taken a trailing slash; it
+    // is matched by its own tolerant check, so that one form stays.)
+    const plain = isMcpTokenPath(path) ? path.replace(/\/+$/, "") : path;
+    if (/\/\/|\/$|%2f|%2e|%5c|\\/i.test(plain)) return c.json({ error: "not_found" }, 404);
+    return next();
+  });
 
   // Baseline safety headers on everything this server answers, where a route
   // did not set its own: no type sniffing, no address of our pages (a reset
@@ -463,6 +481,7 @@ export function createApp(given: AppDeps): Hono {
         AGENT_ACCOUNTS_FEATURE,
         // A token can be copied again (mcp/token-secret.ts).
         TOKEN_COPY_FEATURE,
+        DESKTOP_AUTH_BEGIN_FEATURE,
         SKILLS_FEATURE,
         SKILL_ACCESS_FEATURE,
         // In-app messages (`/api/messages`, docs/MESSAGES.md).
@@ -623,6 +642,9 @@ export function createApp(given: AppDeps): Hono {
       );
       await revokeUserOAuthGrants(pool, session.userId).catch((err: unknown) =>
         console.error(`[auth] disconnecting AI connectors after a change failed: ${(err as Error).name}`),
+      );
+      await revokeUserMcpTokens(pool, session.userId).catch((err: unknown) =>
+        console.error(`[auth] removing MCP tokens after a change failed: ${(err as Error).name}`),
       );
     }
     return res;

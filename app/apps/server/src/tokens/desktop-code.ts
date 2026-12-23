@@ -35,19 +35,44 @@ interface Entry extends DesktopCodePayload {
 const CODE_TTL_MS = 60_000;
 
 const store = new Map<string, Entry>();
+/** The one outstanding code of each sign-in (session token → code). */
+const bySession = new Map<string, string>();
+/** At most this many codes at once; past it the oldest goes. */
+export const MAX_DESKTOP_CODES = 10_000;
+/** Expired codes are swept at most this often, not on every call. */
+const SWEEP_EVERY_MS = 5_000;
+let lastSweep = 0;
+
+function forget(code: string): void {
+  const entry = store.get(code);
+  store.delete(code);
+  if (entry && bySession.get(entry.token) === code) bySession.delete(entry.token);
+}
 
 function sweep(now: number): void {
+  if (now - lastSweep < SWEEP_EVERY_MS) return;
+  lastSweep = now;
   for (const [code, entry] of store) {
-    if (entry.expiresAt <= now) store.delete(code);
+    if (entry.expiresAt <= now) forget(code);
   }
 }
 
 /** Mint a single-use code bound to the given session. Returns the code string. */
-export function mintDesktopCode(payload: DesktopCodePayload): string {
+export function mintDesktopCode(payload: DesktopCodePayload, ttlMs = CODE_TTL_MS): string {
   const now = Date.now();
   sweep(now);
+  // One outstanding code per sign-in: a new one replaces the last, so asking
+  // again and again holds one entry, not one per request.
+  const previous = bySession.get(payload.token);
+  if (previous) forget(previous);
+  while (store.size >= MAX_DESKTOP_CODES) {
+    const oldest = store.keys().next().value;
+    if (oldest === undefined) break;
+    forget(oldest);
+  }
   const code = randomBytes(32).toString("base64url");
-  store.set(code, { ...payload, expiresAt: now + CODE_TTL_MS });
+  store.set(code, { ...payload, expiresAt: now + ttlMs });
+  bySession.set(payload.token, code);
   return code;
 }
 
@@ -57,7 +82,7 @@ export function redeemDesktopCode(code: string): DesktopCodePayload | null {
   sweep(now);
   const entry = store.get(code);
   if (!entry) return null;
-  store.delete(code); // single-use, even on the expiry path below
+  forget(code); // single-use, even on the expiry path below
   if (entry.expiresAt <= now) return null;
   return { token: entry.token, userId: entry.userId, email: entry.email };
 }
@@ -65,4 +90,6 @@ export function redeemDesktopCode(code: string): DesktopCodePayload | null {
 /** Test-only: clear the store between cases. */
 export function __clearDesktopCodes(): void {
   store.clear();
+  bySession.clear();
+  lastSweep = 0;
 }

@@ -785,6 +785,17 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
       // account's lock, with this member counted, so two people can't both
       // take the last seat.
       if (teamModel()) await lockAccountSeats(client, organizationId);
+      else if (!liveInvite) {
+        // The free-tier cap, asked again under the vault's own lock: checked
+        // only before the transaction, people joining at the same moment all
+        // fit and the vault went past its limit.
+        await client.query(`SELECT 1 FROM organization WHERE id = $1 FOR UPDATE`, [organizationId]);
+        const seat = await canAddMember(organizationId, client);
+        if (!seat.allowed) {
+          await client.query("ROLLBACK");
+          return c.json({ error: "member_limit_reached", limit: seat.limit }, 402);
+        }
+      }
       await client.query(
         `INSERT INTO member (id, "organizationId", "userId", role, "createdAt")
          VALUES ($1, $2, $3, $4, now())`,

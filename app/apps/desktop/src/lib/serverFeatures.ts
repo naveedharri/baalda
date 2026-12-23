@@ -125,6 +125,8 @@ export const FOLDER_DELETE_IF_EMPTY = "folder-delete-if-empty";
 export const FOLDER_SWAP = "folder-swap";
 /** The same route takes `{cycle: [ids]}`: folders trading places in a ring. */
 export const FOLDER_CYCLE = "folder-cycle";
+/** The server starts a social sign-in from the browser (ties the handoff to it). */
+export const DESKTOP_AUTH_BEGIN = "desktop-auth-begin";
 
 const featureCache = new Map<string, Promise<ServerHealth | null>>();
 

@@ -126,8 +126,9 @@ describe("an attachment copied into a folder (#343)", () => {
     const drop = await upload(owner, vault, PNG, "attachments/pic.png");
 
     const copy = await copyIntoFolder(member, vault);
-    // Same bytes: nothing moves, but the copy is NOT the attachment's row.
-    expect(copy.deduped).toBe(true);
+    // Same bytes, but this member cannot read the attachment, so a hash alone
+    // gets them nothing: they send the bytes, into a row of their own.
+    expect(copy.deduped).toBeFalsy();
     expect(copy.blob?.id).not.toBe(drop.blobId);
     expect(await attachmentRows(vault)).toEqual([{ id: drop.blobId, doc_id: null }]);
 
@@ -147,6 +148,24 @@ describe("an attachment copied into a folder (#343)", () => {
     expect(again.blob?.id).toBe(drop.blobId);
     // The attachment still holds its bytes: the copy shared content, not the row.
     expect(await bytesOf(drop.blobId!)).toEqual(PNG);
+  });
+
+  it("a copier who can read the attachment reuses its bytes, never its row", async () => {
+    const { owner, vault } = await setup();
+    // Can edit everything, as a vault's creator gets: they read every attachment.
+    const { rows: [v] } = await pool.query<{ organization_id: string }>("SELECT organization_id FROM vaults WHERE id = $1", [vault]);
+    await pool.query(
+      `INSERT INTO shares (id, org_id, resource_type, resource_id, principal_type, principal_id, permission)
+       VALUES (gen_random_uuid()::text, $1, 'vault', $1, 'user', $2, 'edit')`,
+      [v.organization_id, owner.userId],
+    );
+    const drop = await upload(owner, vault, PNG, "attachments/pic.png");
+    const reg = await call(owner, "POST", "/api/files", { vaultId: vault, docId: "file-own", path: "Projects/pic.png" });
+    expect(reg.status).toBeLessThan(300);
+    const copy = await upload(owner, vault, PNG, "Projects/pic.png", "file-own");
+    expect(copy.deduped).toBe(true);
+    expect(copy.blob?.id).not.toBe(drop.blobId);
+    expect(await attachmentRows(vault)).toEqual([{ id: drop.blobId, doc_id: null }]);
   });
 
   it("keeps the attachment's row when the copy is deleted", async () => {

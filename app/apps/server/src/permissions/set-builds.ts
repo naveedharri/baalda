@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import type { PubSub } from "../sync/pubsub.js";
 // SPDX-License-Identifier: Apache-2.0
 /**
  * How "the notes and files this person can read in this vault" is built when
@@ -47,10 +49,51 @@ export function vaultSetGeneration(vaultId: string): number {
   return generations.get(vaultId) ?? 0;
 }
 
-/** Called before every announcement (and on receiving one) for the vault. */
+/** Called before every announcement for the vault: here, and on every other
+ *  server instance (`connectSetGenerations`), so a listing paged on another
+ *  instance never keeps a set from before an access change it was not told of. */
 export function bumpVaultSetGeneration(vaultId: string): void {
+  bumpVaultSetGenerationHere(vaultId);
+  tellPeers?.(vaultId);
+}
+
+/** The same, on this instance only: for an announcement another instance made
+ *  (it has already told the rest). */
+export function bumpVaultSetGenerationHere(vaultId: string): void {
   generations.set(vaultId, vaultSetGeneration(vaultId) + 1);
   for (const [key, entry] of listingSets) if (entry.vaultId === vaultId) listingSets.delete(key);
+}
+
+export const SET_GENERATION_TOPIC = "set-generation";
+let tellPeers: ((vaultId: string) => void) | null = null;
+
+/** Joins this instance to every other one's announcements (index.ts, once). */
+export async function connectSetGenerations(
+  pubsub: PubSub,
+  onPeerChange: (vaultId: string) => void = () => {},
+): Promise<void> {
+  const instanceId = randomUUID();
+  await pubsub.subscribe(SET_GENERATION_TOPIC, (payload) => {
+    try {
+      const m = JSON.parse(new TextDecoder().decode(payload)) as { from?: string; vaultId?: unknown };
+      if (m.from !== instanceId && typeof m.vaultId === "string") {
+        bumpVaultSetGenerationHere(m.vaultId);
+        onPeerChange(m.vaultId);
+      }
+    } catch {
+      // A malformed message changes nothing.
+    }
+  });
+  tellPeers = (vaultId) => {
+    void pubsub
+      .publish(SET_GENERATION_TOPIC, new TextEncoder().encode(JSON.stringify({ from: instanceId, vaultId })))
+      .catch((err) => console.error("[sets] telling other instances failed:", err));
+  };
+}
+
+/** Tests only. */
+export function __disconnectSetGenerations(): void {
+  tellPeers = null;
 }
 
 let free = SET_BUILD_SLOTS;

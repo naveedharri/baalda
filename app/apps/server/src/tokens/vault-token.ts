@@ -12,6 +12,10 @@ import { config } from "../config.js";
 export interface VaultTokenClaims {
   userId: string;
   vaultId: string;
+  /** The sign-in that minted it (see tokens/credential-live.ts). */
+  sid?: string;
+  /** The MCP token that minted it. */
+  tid?: string;
 }
 
 const secret = new TextEncoder().encode(config.jwtSecret);
@@ -22,7 +26,12 @@ export async function mintVaultToken(
   claims: VaultTokenClaims,
   ttlSeconds: number = config.syncTokenTtlSeconds,
 ): Promise<string> {
-  return new SignJWT({ userId: claims.userId, vaultId: claims.vaultId })
+  return new SignJWT({
+    userId: claims.userId,
+    vaultId: claims.vaultId,
+    ...(claims.sid ? { sid: claims.sid } : {}),
+    ...(claims.tid ? { tid: claims.tid } : {}),
+  })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
     .setIssuer(ISSUER)
@@ -39,5 +48,10 @@ export async function verifyVaultToken(token: string): Promise<VaultTokenClaims>
   if (typeof payload.userId !== "string" || typeof payload.vaultId !== "string") {
     throw new Error("Malformed vault token claims");
   }
-  return { userId: payload.userId, vaultId: payload.vaultId };
+  return {
+    userId: payload.userId,
+    vaultId: payload.vaultId,
+    sid: typeof payload.sid === "string" ? payload.sid : undefined,
+    tid: typeof payload.tid === "string" ? payload.tid : undefined,
+  };
 }

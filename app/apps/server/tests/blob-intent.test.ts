@@ -5,7 +5,7 @@ import { testAppDeps } from "./helpers/app.js";
 import { pool } from "../src/db/pool.js";
 import { resetDb } from "./helpers/db.js";
 import { signUp, type TestUser } from "./helpers/auth.js";
-import { seedMember, seedOrg, seedVault, seedVaultGrant } from "./helpers/seed.js";
+import { seedMember, seedOrg, seedVault, seedVaultGrant , sealVault, seedFolder, seedShare, seedFile, seedBlob } from "./helpers/seed.js";
 import { mintUploadToken } from "../src/blobs/upload-token.js";
 
 /**
@@ -508,6 +508,37 @@ describe("blob intent → PUT → complete", () => {
 describe("GET /api/blobs/:id/url", () => {
   beforeEach(async () => {
     await resetDb();
+  });
+
+  it("a known hash alone never binds bytes the caller can't read to a file of theirs", async () => {
+    const owner = await signUp("owner@claimed-sha.com");
+    const org = await seedOrg("Acme", "claimed-sha");
+    await seedMember(org, owner.userId, "owner");
+    const vault = await seedVault(org);
+    await sealVault(org);
+    const mia = await signUp("mia@claimed-sha.com");
+    await seedMember(org, mia.userId, "member");
+    const mine = await seedFolder(vault, null, "Mine", "Mine");
+    await seedShare(org, "folder", mine, mia.userId, "edit");
+    const miaFile = await seedFile(vault, mine, "Mine/x.png");
+    // An attachment no note of hers links, and bytes stranded on a deleted file.
+    const secretSha = shaOf(Buffer.from("secret"));
+    const strandedSha = shaOf(Buffer.from("stranded"));
+    const secret = await seedBlob(vault, org, "attachments/secret.png", { sha256: secretSha });
+    const stranded = await seedBlob(vault, org, "Private/report.png", { sha256: strandedSha, docId: "gone-file" });
+
+    for (const [sha, row, docBefore] of [[secretSha, secret, null], [strandedSha, stranded, "gone-file"]] as const) {
+      const res = await intent(mia, vault, { sha256: sha, size: PNG.byteLength, mime: "image/png", relPath: "Mine/x.png", docId: miaFile });
+      expect(res.status).toBe(200);
+      const plan = (await res.json()) as Intent;
+      // Asked for the bytes instead of being handed the stored copy.
+      expect(plan.deduped).toBeFalsy();
+      expect(plan.blobId).not.toBe(row);
+      const { rows } = await pool.query<{ doc_id: string | null }>("SELECT doc_id FROM blobs WHERE id = $1", [row]);
+      expect(rows[0]?.doc_id ?? null).toBe(docBefore);
+      const copies = await pool.query("SELECT 1 FROM blobs WHERE doc_id = $1 AND status = 'ready'", [miaFile]);
+      expect(copies.rowCount).toBe(0);
+    }
   });
 
   it("answers the same callers the download does, and nobody else", async () => {

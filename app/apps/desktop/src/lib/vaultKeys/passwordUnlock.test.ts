@@ -90,6 +90,35 @@ describe("password unlock (seamless keys F)", () => {
     expect(await s.ensureAccountKeys()).toEqual({ state: "ready", isNew: false });
   });
 
+  it("a wrap made with the first key: a new device opens it with that key and writes it again under the stretched one", async () => {
+    const first = randomBytes(32);
+    const stretched = randomBytes(32);
+    const wrap = toBase64(wrapAccountKeyWithUnlock(first, "u1", pubB64, pair.privateKey));
+    const { api, state } = serverWith(
+      { publicKey: pubB64, privWrappedPassword: wrap },
+      { unlockKey: toBase64(stretched), kdf: 2, legacyUnlockKey: toBase64(first) },
+    );
+    const keys = keysWith(null);
+    expect(await sessionOf(api, keys).unlockWithPassword("pw")).toBe("unlocked");
+    expect(keys.setAccountPrivateKey).toHaveBeenCalledWith(pair.privateKey);
+    expect(state.puts).toHaveLength(1);
+    expect(unwrapAccountKeyWithUnlock(stretched, "u1", pubB64, fromBase64(state.puts[0]))).toEqual(pair.privateKey);
+    expect(api.putPasswordWrap).toHaveBeenCalledWith(state.puts[0], 2);
+  });
+
+  it("a device holding the key moves a first-key wrap to the stretched key", async () => {
+    const first = randomBytes(32);
+    const stretched = randomBytes(32);
+    const wrap = toBase64(wrapAccountKeyWithUnlock(first, "u1", pubB64, pair.privateKey));
+    const { api, state } = serverWith(
+      { publicKey: pubB64, privWrappedPassword: wrap },
+      { unlockKey: toBase64(stretched), kdf: 2, legacyUnlockKey: toBase64(first) },
+    );
+    expect(await sessionOf(api, keysWith(pair.privateKey)).unlockWithPassword("pw")).toBe("wrap-written");
+    expect(unwrapAccountKeyWithUnlock(stretched, "u1", pubB64, fromBase64(state.puts[0]))).toEqual(pair.privateKey);
+    expect(api.putPasswordWrap).toHaveBeenCalledWith(state.puts[0], 2);
+  });
+
   it("refuses a wrap whose key is not the account key /me/keys names (falls back to approval)", async () => {
     const other = generateAccountKeypair();
     // A wrap of another private key, bound to the listed public key.
@@ -135,10 +164,15 @@ function client(status: number, body: unknown, seen: Array<{ method: string; url
 }
 
 describe("F wire shapes", () => {
-  it("POST /api/me/keys/unlock { password } → { unlockKey }", async () => {
+  it("POST /api/me/keys/unlock { password, kdf: 2 } → { unlockKey } (an older server ignores kdf)", async () => {
     const seen: Array<{ method: string; url: string; body: unknown }> = [];
     expect(await client(200, { unlockKey: "a2V5" }, seen).unlockAccountKey("pw")).toEqual({ unlockKey: "a2V5" });
-    expect(seen[0]).toMatchObject({ method: "POST", url: expect.stringMatching(/^http:\/\/server\.test\/api\/me\/keys\/unlock(\?|$)/), body: { password: "pw" } });
+    expect(seen[0]).toMatchObject({ method: "POST", url: expect.stringMatching(/^http:\/\/server\.test\/api\/me\/keys\/unlock(\?|$)/), body: { password: "pw", kdf: 2 } });
+    expect(await client(200, { unlockKey: "a2V5", kdf: 2, legacyUnlockKey: "b2xk" }).unlockAccountKey("pw")).toEqual({
+      unlockKey: "a2V5",
+      kdf: 2,
+      legacyUnlockKey: "b2xk",
+    });
   });
   it("401 wrong_password, 409 no_password, 503 password_unlock_off", async () => {
     expect(await client(401, { error: "wrong_password" }).unlockAccountKey("pw")).toBe("wrong-password");

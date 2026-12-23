@@ -713,6 +713,21 @@ describe("billing", () => {
       expect(res.status).toBe(200);
     });
 
+    it("people joining at the same moment can't take more than the last free seat", async () => {
+      const owner = await signUp("jcrace@billing.com");
+      const org = await createOrg(owner, "JcRace", "jc-race-org");
+      const codeRes = await req(app, "GET", "/api/orgs/join-code", { token: owner.token });
+      const { code } = (await codeRes.json()) as { code: string };
+      await fillSeatsToCap(org.id, owner.userId, "jcr");
+      await pool.query(`DELETE FROM invitation WHERE id = $1`, [`jcr-inv${SEAT_CAP - 1}`]);
+      const joiners = await Promise.all([0, 1, 2, 3].map((i) => signUp(`jcrace${i}@billing.com`)));
+      const answers = await Promise.all(
+        joiners.map((j) => req(app, "POST", "/api/orgs/join", { token: j.token, body: { code } })),
+      );
+      expect(answers.filter((r) => r.status === 200)).toHaveLength(1);
+      expect(answers.filter((r) => r.status === 402)).toHaveLength(3);
+    });
+
     it("a paid vault has no member cap on join-code redemption", async () => {
       const owner = await signUp("jcp@billing.com");
       const org = await createOrg(owner, "JcPaid", "jcp-org");

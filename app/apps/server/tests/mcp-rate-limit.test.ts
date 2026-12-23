@@ -64,6 +64,10 @@ describe("TokenBuckets", () => {
     expect(toolCallCost("list_notes", { vaultId: "v" })).toBe(COST_WHOLE_VAULT_LIST);
     expect(toolCallCost("list_notes", { vaultId: "v", limit: 200 })).toBe(1);
     expect(toolCallCost("list_notes", { vaultId: "v", cursor: "c" })).toBe(1);
+    // A big page costs like the small pages it stands for.
+    expect(toolCallCost("list_notes", { vaultId: "v", limit: 5000 })).toBe(10);
+    expect(toolCallCost("list_notes", { vaultId: "v", limit: "2000", cursor: "c" })).toBe(4);
+    expect(toolCallCost("list_notes", { vaultId: "v", limit: 99999 })).toBe(10);
     expect(toolCallCost("list_notes", { vaultId: "v", pathPrefix: "A/" })).toBeGreaterThan(1);
     expect(toolCallCost("search_notes", { vaultId: "v", query: "q" })).toBeGreaterThan(1);
     expect(toolCallCost("read_note", { docId: "d" })).toBe(1);

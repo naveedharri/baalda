@@ -38,6 +38,11 @@ vaultTokenRoutes.post("/vault-sync-token", async (c) => {
   const outdated = await refuseKeyIncapableClient(c, vaultId);
   if (outdated) return outdated;
 
-  const token = await mintVaultToken({ userId: session.userId, vaultId });
+  const token = await mintVaultToken({
+    userId: session.userId,
+    vaultId,
+    sid: session.sessionId,
+    tid: session.token?.id,
+  });
   return c.json({ token, vaultId });
 });

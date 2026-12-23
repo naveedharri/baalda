@@ -8,6 +8,10 @@ describe("isValidProfileImage", () => {
     expect(isValidProfileImage("character:baalda-7")).toBe(true);
     expect(isValidProfileImage("data:image/png;base64,iVBORw0KGgo=")).toBe(true);
     expect(isValidProfileImage("https://lh3.googleusercontent.com/a/abc=s96-c")).toBe(true);
+    // Any other address would have every teammate's app fetch from it.
+    expect(isValidProfileImage("https://tracker.example/me.png")).toBe(false);
+    expect(isValidProfileImage("http://lh3.googleusercontent.com/a/abc")).toBe(false);
+    expect(isValidProfileImage("https://lh3.googleusercontent.com.evil.test/a")).toBe(false);
   });
 
   it("refuses anything else", () => {

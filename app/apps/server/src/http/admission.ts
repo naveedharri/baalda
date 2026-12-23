@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { MiddlewareHandler } from "hono";
+import type { Context, MiddlewareHandler } from "hono";
+import { createHash } from "node:crypto";
 import { inc } from "../metrics/sync-metrics.js";
+import { callerAddress } from "../members/join-code-guard.js";
 
 /**
  * A bound on the requests that can each hold a lot of memory and database
@@ -28,20 +30,36 @@ export const HEAVY_WAIT_MS = 90_000;
 /** The desktop gives up on an access check after 30 s (`ACCESS_CHECK_TIMEOUT_MS`). */
 export const HEAVY_SHORT_WAIT_MS = 20_000;
 const RETRY_AFTER_S = 5;
+/**
+ * Most slots one caller (one sign-in or token) holds at once. More of its
+ * requests wait in the same line, so one caller can't take every slot and
+ * leave everyone else to wait out their turn. A desktop's listings at launch
+ * fit well under it.
+ */
+export const HEAVY_PER_CALLER = 8;
 
-const HEAVY: Array<[method: string, pattern: RegExp, waitMs: number]> = [
+/**
+ * `byRoute`: the route takes its own turn ({@link takeHeavyTurn}) once it knows
+ * who is asking and has read the body, so a body sent slowly holds no slot and
+ * nobody unknown gets one.
+ */
+const HEAVY: Array<[method: string, pattern: RegExp, waitMs: number, byRoute?: true]> = [
   ["GET", /^\/api\/(notes|folders|files)\/?$/, HEAVY_WAIT_MS],
   ["GET", /^\/api\/vaults\/[^/]+\/(blobs|locks|access-board|access-tree|file-tombstones|shrink-events|trash)\/?$/, HEAVY_WAIT_MS],
   ["GET", /^\/api\/graph(\/|$)/, HEAVY_WAIT_MS],
   ["GET", /^\/api\/vaults\/[^/]+\/graph(\/|$)/, HEAVY_WAIT_MS],
-  ["POST", /^\/api\/vaults\/[^/]+\/access-check\/?$/, HEAVY_SHORT_WAIT_MS],
-  ["POST", /^\/api\/mcp\/?$/, HEAVY_SHORT_WAIT_MS],
+  ["POST", /^\/api\/vaults\/[^/]+\/access-check\/?$/, HEAVY_SHORT_WAIT_MS, true],
+  ["POST", /^\/api\/mcp\/?$/, HEAVY_SHORT_WAIT_MS, true],
 ];
+
+function heavyEntry(method: string, path: string) {
+  for (const e of HEAVY) if (e[0] === method && e[1].test(path)) return e;
+  return null;
+}
 
 /** How long a heavy request may wait for its turn, or null for a light one. */
 export function heavyWaitMs(method: string, path: string): number | null {
-  for (const [m, re, wait] of HEAVY) if (m === method && re.test(path)) return wait;
-  return null;
+  return heavyEntry(method, path)?.[2] ?? null;
 }
 
 export function isHeavyRequest(method: string, path: string): boolean {
@@ -57,6 +75,7 @@ export const SHORT_TURNS_IN_A_ROW = 3;
 interface Waiter {
   go: () => void;
   timer: ReturnType<typeof setTimeout>;
+  key: string | undefined;
 }
 
 export class Admission {
@@ -71,24 +90,43 @@ export class Admission {
    */
   private readonly waitingShort: Waiter[] = [];
   private shortRun = 0;
+  /** Slots held per caller key ({@link HEAVY_PER_CALLER}). */
+  private readonly byKey = new Map<string, number>();
 
   constructor(
     private readonly slots = HEAVY_SLOTS,
     private readonly queueMax = HEAVY_QUEUE_MAX,
     private readonly waitMs = HEAVY_WAIT_MS,
+    private readonly perKey = Number.POSITIVE_INFINITY,
   ) {}
+
+  private underCap(key: string | undefined): boolean {
+    return key === undefined || (this.byKey.get(key) ?? 0) < this.perKey;
+  }
+
+  private hold(key: string | undefined): void {
+    if (key !== undefined) this.byKey.set(key, (this.byKey.get(key) ?? 0) + 1);
+  }
+
+  private unhold(key: string | undefined): void {
+    if (key === undefined) return;
+    const n = (this.byKey.get(key) ?? 1) - 1;
+    if (n <= 0) this.byKey.delete(key);
+    else this.byKey.set(key, n);
+  }
 
   /**
    * Resolves a release function, or null when the request should be turned
    * away: the line is full, the wait ran out, or `signal` (the caller hung
    * up) fired while it waited.
    */
-  acquire(opts: { waitMs?: number; signal?: AbortSignal } = {}): Promise<(() => void) | null> {
-    const { signal } = opts;
+  acquire(opts: { waitMs?: number; signal?: AbortSignal; key?: string } = {}): Promise<(() => void) | null> {
+    const { signal, key } = opts;
     if (signal?.aborted) return Promise.resolve(null);
-    if (this.running < this.slots) {
+    if (this.running < this.slots && this.underCap(key)) {
       this.running++;
-      return Promise.resolve(this.releaser());
+      this.hold(key);
+      return Promise.resolve(this.releaser(key));
     }
     if (this.queued >= this.queueMax) return Promise.resolve(null);
     const wait = Math.min(opts.waitMs ?? this.waitMs, this.waitMs);
@@ -105,9 +143,11 @@ export class Admission {
         go: () => {
           clearTimeout(entry.timer);
           signal?.removeEventListener("abort", leave);
-          resolve(this.releaser());
+          this.hold(key);
+          resolve(this.releaser(key));
         },
         timer: setTimeout(leave, wait),
+        key,
       };
       entry.timer.unref?.();
       signal?.addEventListener("abort", leave, { once: true });
@@ -116,21 +156,27 @@ export class Admission {
   }
 
   /** Who goes next: short-wait requests first, a listing after every few. */
+  /** Who goes next: short-wait requests first, a listing after every few;
+   *  a caller already at its cap is passed over, keeping its place. */
   private nextWaiter(): Waiter | undefined {
-    const shortFirst = this.waitingShort.length > 0 && (this.waiting.length === 0 || this.shortRun < SHORT_TURNS_IN_A_ROW);
+    const shortAt = this.waitingShort.findIndex((w) => this.underCap(w.key));
+    const longAt = this.waiting.findIndex((w) => this.underCap(w.key));
+    const shortFirst = shortAt >= 0 && (longAt < 0 || this.shortRun < SHORT_TURNS_IN_A_ROW);
     if (shortFirst) {
       this.shortRun++;
-      return this.waitingShort.shift();
+      return this.waitingShort.splice(shortAt, 1)[0];
     }
+    if (longAt < 0) return undefined;
     this.shortRun = 0;
-    return this.waiting.shift();
+    return this.waiting.splice(longAt, 1)[0];
   }
 
-  private releaser(): () => void {
+  private releaser(key: string | undefined): () => void {
     let done = false;
     return () => {
       if (done) return;
       done = true;
+      this.unhold(key);
       const next = this.nextWaiter();
       // The slot passes straight to the next in line; `running` is unchanged.
       if (next) next.go();
@@ -146,16 +192,56 @@ export class Admission {
   }
 }
 
-export function heavyAdmission(gate = new Admission()): MiddlewareHandler {
+const SESSION_COOKIE = /(?:^|;\s*)(?:__Secure-)?better-auth\.session_token=([^;]*)/;
+
+/**
+ * Who is asking, before the route has checked it, for {@link HEAVY_PER_CALLER}:
+ * the sign-in's token (from the bearer or the session cookie, never the whole
+ * header, which a caller could vary at will), else the caller's address. A
+ * made-up token counts as its own caller, but it is refused at once and holds
+ * its slot only that long.
+ */
+export function callerKey(headers: Headers): string {
+  const bearer = /^Bearer\s+(\S+)/i.exec(headers.get("authorization") ?? "")?.[1];
+  const cookie = SESSION_COOKIE.exec(headers.get("cookie") ?? "")?.[1];
+  const who = bearer ? `t:${bearer}` : cookie ? `t:${decodeURIComponent(cookie).split(".")[0]}` : `a:${callerAddress(headers) ?? ""}`;
+  return createHash("sha256").update(who).digest("base64url").slice(0, 22);
+}
+
+type TakeTurn = (key: string) => Promise<(() => void) | null>;
+const TURN = "heavyTurn";
+
+function busy(c: Context): Response {
+  inc("http.busy");
+  c.header("Retry-After", String(RETRY_AFTER_S));
+  return c.json({ error: "The server is busy. Try again shortly", code: "server_busy" }, 503);
+}
+
+/**
+ * For a route the gate leaves to itself (`byRoute` above): take a turn for
+ * `key` (the person or token the route has verified). Resolves the release
+ * function (call it when done), a 503 response to return, or null when no gate
+ * is mounted.
+ */
+export async function takeHeavyTurn(c: Context, key: string): Promise<(() => void) | Response | null> {
+  const take = (c.get as (k: string) => TakeTurn | undefined)(TURN);
+  if (!take) return null;
+  const release = await take(`u:${key}`);
+  return release ?? busy(c);
+}
+
+export function heavyAdmission(gate = new Admission(HEAVY_SLOTS, HEAVY_QUEUE_MAX, HEAVY_WAIT_MS, HEAVY_PER_CALLER)): MiddlewareHandler {
   return async (c, next) => {
-    const waitMs = heavyWaitMs(c.req.method, c.req.path);
-    if (waitMs === null) return next();
-    const release = await gate.acquire({ waitMs, signal: c.req.raw.signal });
-    if (!release) {
-      inc("http.busy");
-      c.header("Retry-After", String(RETRY_AFTER_S));
-      return c.json({ error: "The server is busy. Try again shortly", code: "server_busy" }, 503);
+    const entry = heavyEntry(c.req.method, c.req.path);
+    if (!entry) return next();
+    const [, , waitMs, byRoute] = entry;
+    const signal = c.req.raw.signal;
+    if (byRoute) {
+      (c.set as (k: string, v: TakeTurn) => void)(TURN, (key) => gate.acquire({ waitMs, signal, key }));
+      return next();
     }
+    const release = await gate.acquire({ waitMs, signal, key: callerKey(c.req.raw.headers) });
+    if (!release) return busy(c);
     try {
       await next();
     } finally {

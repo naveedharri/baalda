@@ -259,6 +259,23 @@ export async function revokeMcpToken(
   return (rowCount ?? 0) > 0;
 }
 
+/**
+ * Remove every MCP token a person made, with its key rows. Run where every
+ * other way in goes too (an unconfirmed account taken back by its address's
+ * owner, a password reset or change), so whoever had the account before keeps
+ * nothing through a token they made.
+ */
+export async function revokeUserMcpTokens(db: Queryable, userId: string): Promise<number> {
+  const { rows } = await db.query<{ n: string }>(
+    `WITH gone AS (DELETE FROM mcp_tokens WHERE user_id = $1 RETURNING id),
+          k AS (DELETE FROM mcp_token_keys WHERE token_id IN (SELECT id FROM gone)),
+          a AS (DELETE FROM mcp_token_allow WHERE token_id IN (SELECT id FROM gone))
+     SELECT count(*) AS n FROM gone`,
+    [userId],
+  );
+  return Number(rows[0]?.n ?? 0);
+}
+
 /** Longest client string we retain — a User-Agent, trimmed so it can't bloat the row. */
 const CLIENT_MAX = 200;
 

@@ -3,6 +3,7 @@
 // Seamless keys F: the password unlocks the account key. Peppered login
 // hashes (`p1$`), in-place rehash after sign-in, `POST /me/keys/unlock`
 // sharing the sign-in throttle, and `PUT /me/keys/password-wrap`.
+import { clearPasswordWrap } from "../src/auth/login-pepper.js";
 import { createHmac, hkdfSync, randomBytes } from "node:crypto";
 import { hash as argonHash, Algorithm } from "@node-rs/argon2";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -122,6 +123,25 @@ describe("password unlocks the account key (F)", () => {
     expect(signin.status).toBe(429);
   });
 
+  it("a password reset ends an unlock lock along with the old password", async () => {
+    const u = await signUp("reset@unlock.test", "password-reset-1");
+    for (let i = 0; i < MAX_FAILURES; i++) await call(u, "POST", "/api/me/keys/unlock", { password: `wrong-${i}` });
+    expect((await call(u, "POST", "/api/me/keys/unlock", { password: "password-reset-1" })).status).toBe(429);
+    await clearPasswordWrap(u.userId);
+    expect((await call(u, "POST", "/api/me/keys/unlock", { password: "password-reset-1" })).status).toBe(200);
+  });
+
+  it("a stranger's wrong sign-ins never lock a signed-in person out of unlocking", async () => {
+    const u = await signUp("calm@unlock.test", "password-calm-1");
+    for (let i = 0; i < MAX_FAILURES; i++) {
+      await call(null, "POST", "/api/auth/sign-in/email", { email: "calm@unlock.test", password: `wrong-${i}` });
+    }
+    const signin = await call(null, "POST", "/api/auth/sign-in/email", { email: "calm@unlock.test", password: "password-calm-1" });
+    expect(signin.status).toBe(429);
+    const ok = await call(u, "POST", "/api/me/keys/unlock", { password: "password-calm-1" });
+    expect(ok.status).toBe(200);
+  });
+
 
   it("50 simultaneous wrong unlocks get at most 5 password checks; the rest 429", async () => {
     const u = await signUp("burst@unlock.test", "password-burst-1");
@@ -140,7 +160,7 @@ describe("password unlocks the account key (F)", () => {
     expect((await call(null, "POST", "/api/me/keys/unlock", { password: "x" })).status).toBe(401);
   });
 
-  it("password-wrap: needs an account key; round-trips in GET /me/keys; moves to history on key replacement", async () => {
+  it("password-wrap: needs an account key; round-trips in GET /me/keys; cleared, not kept in history, on key replacement", async () => {
     const u = await signUp("wrap@unlock.test", "password-wrap-1");
     const wrap = b64(randomBytes(96));
     const none = await call(u, "PUT", "/api/me/keys/password-wrap", { privWrapped: wrap });
@@ -153,11 +173,44 @@ describe("password unlocks the account key (F)", () => {
     expect(await (await call(u, "GET", "/api/me/keys")).json()).toMatchObject({ privWrappedPassword: wrap });
 
     // Lost every device: the account key is replaced. The old password wrap
-    // is kept in history and cleared on the live row.
+    // is cleared on the live row and not kept in history (nothing reads it,
+    // and it is one more thing to guess the password against).
     expect((await call(u, "PUT", "/api/me/keys", { publicKey: b64(randomBytes(32)) })).status).toBe(200);
     expect(await (await call(u, "GET", "/api/me/keys")).json()).toMatchObject({ privWrappedPassword: null });
     const { rows } = await pool.query("SELECT priv_wrapped_password FROM user_key_history WHERE user_id = $1", [u.userId]);
-    expect(rows.map((r) => r.priv_wrapped_password?.toString("base64"))).toEqual([wrap]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].priv_wrapped_password).toBeNull();
+  });
+
+  it("version 2: a stretched key, the old one only while the stored wrap is old, and the wrap records its version", async () => {
+    const u = await signUp("v2@unlock.test", "password-v2-1");
+    expect((await call(u, "PUT", "/api/me/keys", { publicKey: b64(randomBytes(32)) })).status).toBe(200);
+    const v1 = expectedUnlockKey(u.userId, "password-v2-1");
+    const ask = async (kdf?: 2) =>
+      (await (await call(u, "POST", "/api/me/keys/unlock", { password: "password-v2-1", ...(kdf ? { kdf } : {}) })).json()) as {
+        unlockKey: string;
+        legacyUnlockKey?: string;
+        kdf?: number;
+      };
+
+    // A version 1 wrap: an older computer still gets the key it was made with;
+    // a newer one gets the stretched key plus the old one to rewrite it.
+    expect((await call(u, "PUT", "/api/me/keys/password-wrap", { privWrapped: b64(randomBytes(96)) })).status).toBe(200);
+    expect((await ask()).unlockKey).toBe(v1);
+    const fresh = await ask(2);
+    expect(fresh.kdf).toBe(2);
+    expect(fresh.legacyUnlockKey).toBe(v1);
+    expect(fresh.unlockKey).not.toBe(v1);
+    expect(Buffer.from(fresh.unlockKey, "base64")).toHaveLength(32);
+
+    // Rewritten as version 2: the old key is never handed out again, to anyone.
+    expect((await call(u, "PUT", "/api/me/keys/password-wrap", { privWrapped: b64(randomBytes(96)), kdf: 2 })).status).toBe(200);
+    const after = await ask(2);
+    expect(after.legacyUnlockKey).toBeUndefined();
+    expect(after.unlockKey).toBe(fresh.unlockKey); // the same password, the same key
+    expect((await ask()).unlockKey).toBe(fresh.unlockKey);
+    const { rows } = await pool.query("SELECT password_wrap_kdf FROM user_keys WHERE user_id = $1", [u.userId]);
+    expect(rows[0].password_wrap_kdf).toBe(2);
   });
 
   // The wrap sits under an unlock key derived from the password it was made

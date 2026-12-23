@@ -9,10 +9,15 @@ import { clearThrottle, lockedForSeconds, recordFailure, withPasswordSlot } from
 /** Issue #237: failed sign-ins are throttled per account, from any IP. */
 const app = createApp(testAppDeps());
 
-function attempt(email: string, password: string, ip: string) {
+function attempt(email: string, password: string, ip: string, known?: string) {
   return app.request("/api/auth/sign-in/email", {
     method: "POST",
-    headers: { "content-type": "application/json", "x-real-ip": ip, origin: "http://localhost" },
+    headers: {
+      "content-type": "application/json",
+      "x-real-ip": ip,
+      origin: "http://localhost",
+      ...(known ? { "x-baalda-known-signin": known } : {}),
+    },
     body: JSON.stringify({ email, password }),
   });
 }
@@ -51,6 +56,54 @@ describe("sign-in throttle", () => {
     expect(statuses.filter((s) => s === 401).length).toBeLessThanOrEqual(5);
     expect(statuses.filter((s) => s === 429).length).toBeGreaterThanOrEqual(45);
     expect(statuses.every((s) => s === 401 || s === 429)).toBe(true);
+  });
+
+  it("a stranger's wrong guesses never lock out a computer that signed in before", async () => {
+    await signUp("owner@known.test", "correct-horse-battery");
+    const first = await attempt("owner@known.test", "correct-horse-battery", "10.1.1.1");
+    expect(first.status).toBe(200);
+    const token = first.headers.get("x-baalda-known-signin");
+    expect(token).toBeTruthy();
+
+    // Someone else locks the address…
+    expect(await failN("owner@known.test", 5)).toEqual([401, 401, 401, 401, 401]);
+    expect((await attempt("owner@known.test", "correct-horse-battery", "10.9.9.9")).status).toBe(429);
+    // …but the owner's computer still signs in, and keeps its token.
+    const again = await attempt("owner@known.test", "correct-horse-battery", "10.1.1.1", token!);
+    expect(again.status).toBe(200);
+    expect(again.headers.get("x-baalda-known-signin")).toBe(token);
+    // The stranger stays locked out: the owner's success did not lift it.
+    expect((await attempt("owner@known.test", "correct-horse-battery", "10.9.9.9")).status).toBe(429);
+  });
+
+  it("a known computer's own wrong guesses still stop at five; a forged or another address's token is a stranger", async () => {
+    await signUp("own2@known.test", "correct-horse-battery");
+    await signUp("other@known.test", "correct-horse-battery");
+    const token = (await attempt("own2@known.test", "correct-horse-battery", "10.1.1.1")).headers.get("x-baalda-known-signin")!;
+    const otherToken = (await attempt("other@known.test", "correct-horse-battery", "10.1.1.1")).headers.get("x-baalda-known-signin")!;
+    for (let i = 0; i < 5; i++) expect((await attempt("own2@known.test", "nope-nope-nope", "10.1.1.1", token)).status).toBe(401);
+    expect((await attempt("own2@known.test", "correct-horse-battery", "10.1.1.1", token)).status).toBe(429);
+    // The shared bucket was untouched by those, so a fresh computer may still try.
+    expect((await attempt("own2@known.test", "correct-horse-battery", "10.2.2.2")).status).toBe(200);
+    // Another address's token, or a made-up one, counts as no token.
+    await recordFailure("other@known.test");
+    for (let i = 0; i < 4; i++) await recordFailure("other@known.test");
+    expect((await attempt("other@known.test", "correct-horse-battery", "10.1.1.1", token)).status).toBe(429);
+    expect((await attempt("other@known.test", "correct-horse-battery", "10.1.1.1", "AAAAAAAAAAAAAAAAAAAAAA.forged")).status).toBe(429);
+    expect((await attempt("other@known.test", "correct-horse-battery", "10.1.1.1", otherToken)).status).toBe(200);
+  });
+
+  it("a password change ends every known-computer token made before it", async () => {
+    await signUp("moved@known.test", "correct-horse-battery");
+    const token = (await attempt("moved@known.test", "correct-horse-battery", "10.1.1.1")).headers.get("x-baalda-known-signin")!;
+    expect(token).toBeTruthy();
+    // The password changes (a reset): the stored hash moves.
+    await pool.query(
+      `UPDATE account SET password = password || 'x' WHERE "userId" = (SELECT id FROM "user" WHERE email = 'moved@known.test')`,
+    );
+    // Guesses with the old token now land in the shared count and lock it.
+    for (let i = 0; i < 5; i++) expect((await attempt("moved@known.test", "nope-nope-nope", "10.1.1.1", token)).status).toBe(401);
+    expect((await attempt("moved@known.test", "anything-at-all", "10.7.7.7")).status).toBe(429);
   });
 
   it("escalates the lockout 1 min → 5 min → 15 min", async () => {

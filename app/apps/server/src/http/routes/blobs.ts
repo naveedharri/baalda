@@ -516,7 +516,7 @@ blobRoutes.post(
     // header is verified against the real hash below.
     const claimedSha = normalizeSha(c.req.header("x-sha256"));
     if (claimedSha) {
-      const hit = await findBlob(vaultId, claimedSha, docId);
+      const hit = await claimableHit(c, await findBlob(vaultId, claimedSha, docId), session.userId, vaultId, docId);
       if (hit) return c.json({ ...toMeta(await claimDoc(hit, docId, relPath)), deduped: true }, 200);
     }
     // `x-base-sha256` / `?baseSha=`: the version this edit started from (see
@@ -603,6 +603,9 @@ blobRoutes.post(
       if (existing) {
         return c.json({ ...toMeta(await claimDoc(existing, docId, relPath)), deduped: true }, 200);
       }
+      // New bytes count against the storage limit here exactly as at intent.
+      const quota = await checkStorageQuota(vaultId, org, ab.byteLength, null, docId, relPath);
+      if (quota) return c.json(quota, 402);
 
       const id = randomUUID();
       // The object key follows the provider exactly as the intent route does
@@ -700,6 +703,33 @@ blobRoutes.post(
  * doc's own row wins, because adopting the unclaimed one would leave two rows
  * claiming the same content for the same doc.
  */
+/**
+ * A dedupe hit found only by the hash the client CLAIMED (no bytes sent yet)
+ * may be bound to the caller's file only if the caller can already read it, or
+ * it already is that file's. Knowing a hash is no proof of holding the
+ * content: otherwise anyone who knew (or guessed) a file's hash could copy its
+ * bytes onto a file of their own and download them, or rebind someone else's
+ * attachment. A hit refused here is treated as a miss, and the bytes are asked
+ * for. Without a file id the row's binding is never changed, so the answer
+ * stays as it was.
+ */
+async function claimableHit(
+  c: Context,
+  hit: BlobRow | undefined,
+  userId: string,
+  vaultId: string,
+  docId: string | null,
+): Promise<BlobRow | undefined> {
+  if (!hit || !docId || hit.doc_id === docId) return hit;
+  let crypto: ReturnType<typeof docCryptoOf> | undefined;
+  if (!hit.doc_id) {
+    const vkr = await requireVaultKey(c, vaultId);
+    if (!vkr.ok) return undefined;
+    crypto = docCryptoOf(vaultId, vkr);
+  }
+  return (await canReadAttachment(userId, vaultId, hit.rel_path, hit.doc_id, undefined, crypto)) ? hit : undefined;
+}
+
 async function findBlob(
   vaultId: string,
   sha256: string,
@@ -785,7 +815,7 @@ function staleBase(c: Context, current: BlobRow) {
  * content keeps its bytes.
  */
 export async function retireSupersededDocBlobs(docId: string | null, keepBlobId: string): Promise<void> {
-  if (!docId) return;
+  if (!docId) return retireSupersededPathBlobs(keepBlobId);
   // Two uploads finishing together each mark their row ready, then each retire
   // "every row but mine": the first deleted the second's row, the second the
   // first's, and the file was left with NO version. A third device then saw a
@@ -818,6 +848,51 @@ export async function retireSupersededDocBlobs(docId: string | null, keepBlobId:
     // Never fail an upload that has already landed over housekeeping — a stale
     // sibling is a duplicate listing, not lost content.
     console.warn(`[blobs] could not retire superseded rows for file ${docId}:`, err);
+  } finally {
+    client?.release();
+  }
+}
+
+/**
+ * The same for an embedded attachment (no file id): a new version at the same
+ * path replaces the older one. The storage limit lets such a version through
+ * counting only what it grows by (`checkStorageQuota`), which is true only if
+ * the older one goes; kept, each new content under one name added its full
+ * size uncounted. Same one-at-a-time rule as above, so two uploads finishing
+ * together always leave exactly one.
+ */
+async function retireSupersededPathBlobs(keepBlobId: string): Promise<void> {
+  let client: PoolClient | null = null;
+  try {
+    const { rows } = await pool.query<{ vault_id: string; rel_path: string | null }>(
+      "SELECT vault_id, rel_path FROM blobs WHERE id = $1 AND doc_id IS NULL AND status = 'ready'",
+      [keepBlobId],
+    );
+    const kept = rows[0];
+    if (!kept?.rel_path || !safeAttachmentRelPath(kept.rel_path)) return;
+    client = await pool.connect();
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+      `blob-retire-path:${kept.vault_id}:${kept.rel_path}`,
+    ]);
+    const { rowCount } = await client.query(
+      `DELETE FROM blobs
+        WHERE vault_id = $1 AND rel_path = $2 AND doc_id IS NULL AND status = 'ready'
+          AND id <> COALESCE(
+            (SELECT id FROM blobs WHERE id = $3 AND doc_id IS NULL AND status = 'ready'),
+            (SELECT id FROM blobs WHERE vault_id = $1 AND rel_path = $2 AND doc_id IS NULL AND status = 'ready'
+              ORDER BY updated_at DESC, id DESC LIMIT 1)
+          )`,
+      [kept.vault_id, kept.rel_path, keepBlobId],
+    );
+    await client.query("COMMIT");
+    if (rowCount) {
+      blobsDeleted();
+      console.info(`[blobs] retired ${rowCount} superseded attachment row(s)`);
+    }
+  } catch (err) {
+    await client?.query("ROLLBACK").catch(() => {});
+    console.warn("[blobs] could not retire superseded attachment rows:", err);
   } finally {
     client?.release();
   }
@@ -1030,7 +1105,7 @@ async function checkStorageQuota(
         WHERE vault_id = $1 AND status = 'ready'
           AND ($3::text IS NULL OR id <> $3)
           AND (($2::text IS NOT NULL AND doc_id = $2)
-               OR ($2::text IS NULL AND $4::text IS NOT NULL AND lower(rel_path) = lower($4)))`,
+               OR ($2::text IS NULL AND $4::text IS NOT NULL AND doc_id IS NULL AND rel_path = $4))`,
       [vaultId, docId, excludeBlobId, relPath],
     );
     if (held[0]?.size != null) {
@@ -1255,7 +1330,7 @@ blobRoutes.post("/vaults/:vaultId/blobs/intent", async (c) => {
   // Already here → the answer is a blob id and NOT ONE BYTE of the file. This
   // is the case the whole flow exists for: a fresh device with a vault full of
   // attachments settles them all with one round trip each.
-  const hit = await findBlob(vaultId, sha256, docId);
+  const hit = await claimableHit(c, await findBlob(vaultId, sha256, docId), session.userId, vaultId, docId);
   if (hit) return dedupedAnswer(hit);
 
   // Optional `baseSha`: refuse an edit of a version the doc has moved on from,
@@ -1285,6 +1360,7 @@ blobRoutes.post("/vaults/:vaultId/blobs/intent", async (c) => {
        RETURNING ${BLOB_ROW_COLUMNS}`,
       [randomUUID(), vaultId, org, sha256, mime, relPath, filename, session.userId],
     );
+    // An empty file holds nothing to read, so no possession check.
     const empty = rows[0] ?? (await findBlob(vaultId, sha256, docId));
     if (!empty) return c.json({ error: "Upload conflicted. Retry" }, 409);
     return dedupedAnswer(empty);
@@ -1343,7 +1419,7 @@ blobRoutes.post("/vaults/:vaultId/blobs/intent", async (c) => {
     if (!row) {
       // Someone finished uploading this content between the dedupe read and the
       // insert. The winner's row is the answer, not a 409.
-      const winner = await findBlob(vaultId, sha256, docId);
+      const winner = await claimableHit(c, await findBlob(vaultId, sha256, docId), session.userId, vaultId, docId);
       if (winner) return dedupedAnswer(winner);
       return c.json({ error: "Upload conflicted. Retry" }, 409);
     }
@@ -1976,28 +2052,35 @@ blobRoutes.put("/vaults/:vaultId/blobs/:blobId/text", async (c) => {
     return c.json({ error: "sha256 must be 64 hex characters", code: "invalid_sha256" }, 400);
   }
 
+  // Write access and sight of the blob AS IT IS STORED, before anything about
+  // it changes (see `canSeeBlob`: unseen is not found).
+  if (!(await canWriteBlob(session.userId, row))) {
+    if (await refusedForBilling(org)) return c.json(ACCOUNT_READ_ONLY_BODY, 402);
+    return c.json({ error: "This vault is read-only for you" }, 403);
+  }
+  if (!(await canSeeBlob(session.userId, row))) return c.json({ error: "Blob not found" }, 404);
+
   // A `docId` here does the same job it does at intent: a file whose bytes were
   // already in the vault (a dedupe hit, a teammate's earlier upload) gets its
   // doc identity — and with it its real ACL — from whichever call learns it
-  // first. The gate below then judges the ADOPTED id, never the claimed one.
+  // first. Only a file the caller may edit, holding exactly these bytes, can
+  // claim the blob; the gate below then judges the ADOPTED id.
   const claimedDoc = normalizeDocId(body.docId);
-  if (claimedDoc && !row.doc_id) {
+  if (claimedDoc && !row.doc_id && shaEquals(sha256, row.sha256)) {
     const located = await resolveBlobRelPath(vaultId, claimedDoc, row.rel_path);
     if (located?.docId) {
+      if (!(await canEditDoc(session.userId, located.docId))) {
+        if (await refusedForBilling(org)) return c.json(ACCOUNT_READ_ONLY_BODY, 402);
+        return c.json({ error: "This file is read-only for you" }, 403);
+      }
       await adoptDocId(row.id, located.docId);
       row.doc_id = located.docId;
     }
   }
 
-  // Write access, and for a tree file `edit` on the file itself: this text is
-  // what the vault's search says the file contains, so writing it is a write to
-  // that doc, not merely to the vault's blob store.
-  if (!(await canWriteBlob(session.userId, row))) {
-    if (await refusedForBilling(org)) return c.json(ACCOUNT_READ_ONLY_BODY, 402);
-    return c.json({ error: "This vault is read-only for you" }, 403);
-  }
-  // Unseen is not found (see `canSeeBlob`).
-  if (!(await canSeeBlob(session.userId, row))) return c.json({ error: "Blob not found" }, 404);
+  // For a tree file `edit` on the file itself: this text is what the vault's
+  // search says the file contains, so writing it is a write to that doc, not
+  // merely to the vault's blob store.
   if (row.doc_id && !(await canEditDoc(session.userId, row.doc_id))) {
     if (await refusedForBilling(org)) return c.json(ACCOUNT_READ_ONLY_BODY, 402);
     return c.json({ error: "This file is read-only for you" }, 403);

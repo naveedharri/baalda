@@ -53,6 +53,7 @@ import {
   PASSWORD_UNLOCK_OFF,
   accountKeyPepper,
   deriveUnlockKey,
+  deriveUnlockKeyV2,
   upgradeLoginHash,
   verifyPassword,
 } from "../../auth/login-pepper.js";
@@ -60,6 +61,7 @@ import {
   clearThrottle,
   lockedForSeconds,
   recordFailure,
+  unlockBucket,
   throttledResponse,
   withPasswordSlot,
 } from "../../auth/signin-throttle.js";
@@ -926,10 +928,13 @@ export function createVaultKeyRoutes(): Hono {
           await client.query(
             `INSERT INTO user_key_history (user_id, public_key, priv_wrapped_recovery, priv_wrapped_password, created_at)
              VALUES ($1, $2, $3, $4, $5)`,
-            [session.userId, cur[0].public_key, cur[0].priv_wrapped_recovery, cur[0].priv_wrapped_password, cur[0].created_at],
+            // The password wrap is NOT kept: nothing reads it, and a copy of the
+            // old private key under a password that may still be current is
+            // one more thing a stolen database could guess at.
+            [session.userId, cur[0].public_key, cur[0].priv_wrapped_recovery, null, cur[0].created_at],
           );
-          // The password wrap held the OLD private key: kept in history, cleared
-          // here so no device unlocks a key that no longer matches publicKey.
+          // The password wrap held the OLD private key: cleared here so no
+          // device unlocks a key that no longer matches publicKey.
           await client.query(
             `UPDATE user_keys SET public_key = $2, priv_wrapped_recovery = $3, created_at = now(), key_changed_at = now(),
                     priv_wrapped_password = NULL, password_wrap_at = NULL
@@ -999,12 +1004,20 @@ export function createVaultKeyRoutes(): Hono {
     if (!password || password.length > 1024) {
       return c.json({ error: "password is required", code: "invalid_argument" }, 400);
     }
+    // A computer that asks for version 2 gets the stretched key, plus the first
+    // one while the stored wrap is still version 1 so it can open it and write
+    // it again as 2. An older computer gets the key its wrap was made with.
+    const wantsV2 = body?.kdf === 2;
     // Shares the email sign-in throttle (#237): a locked account is refused
     // before any check, and a wrong password here counts as a failed sign-in.
     // Check → verify → record run in the account's password slot (one at a
     // time per email, across instances), so a burst cannot outrun the lock.
-    const verdict = await withPasswordSlot(session.email, async () => {
-      const wait = await lockedForSeconds(session.email);
+    // Refused only by its own bucket: the caller is signed in, so a stranger's
+    // wrong sign-ins never lock them out of unlocking. Guesses here still stop
+    // at five, and also count toward the address's sign-in lock.
+    const bucket = unlockBucket(session.userId);
+    const verdict = await withPasswordSlot(bucket, async () => {
+      const wait = await lockedForSeconds(bucket);
       if (wait > 0) return throttledResponse(wait);
       const { rows } = await pool.query<{ password: string | null }>(
         `SELECT password FROM account WHERE "userId" = $1 AND "providerId" = 'credential' AND password IS NOT NULL LIMIT 1`,
@@ -1014,20 +1027,39 @@ export function createVaultKeyRoutes(): Hono {
         return c.json({ error: "This account signs in without a password", code: "no_password" }, 409);
       }
       if (!(await verifyPassword({ hash: rows[0].password, password }))) {
+        await recordFailure(bucket);
+        // …and in the address's shared count, so unlock is no second place to guess.
         await recordFailure(session.email);
         return c.json({ error: "Wrong password", code: "wrong_password" }, 401);
       }
-      await clearThrottle(session.email);
+      await clearThrottle(bucket);
       return "ok" as const;
     });
     if (verdict === null) return throttledResponse(1); // slot stayed busy
     if (verdict !== "ok") return verdict;
     await upgradeLoginHash({ userId: session.userId }, password);
-    const key = deriveUnlockKey(pepper, session.userId, password);
-    const unlockKey = key.toString("base64");
-    key.fill(0);
+    const { rows: wrapRows } = await pool.query<{ kdf: number; has: boolean }>(
+      "SELECT password_wrap_kdf AS kdf, priv_wrapped_password IS NOT NULL AS has FROM user_keys WHERE user_id = $1",
+      [session.userId],
+    );
+    const storedV1 = wrapRows[0]?.has === true && wrapRows[0].kdf !== 2;
+    const encode = (key: Buffer) => {
+      const s = key.toString("base64");
+      key.fill(0);
+      return s;
+    };
     c.header("Cache-Control", "no-store");
-    return c.json({ unlockKey });
+    if (!wantsV2) {
+      const v2Stored = wrapRows[0]?.has === true && wrapRows[0].kdf === 2;
+      return c.json({
+        unlockKey: encode(v2Stored ? await deriveUnlockKeyV2(pepper, session.userId, password) : deriveUnlockKey(pepper, session.userId, password)),
+      });
+    }
+    return c.json({
+      unlockKey: encode(await deriveUnlockKeyV2(pepper, session.userId, password)),
+      kdf: 2,
+      ...(storedV1 ? { legacyUnlockKey: encode(deriveUnlockKey(pepper, session.userId, password)) } : {}),
+    });
   });
 
   routes.put("/me/keys/password-wrap", async (c) => {
@@ -1039,9 +1071,10 @@ export function createVaultKeyRoutes(): Hono {
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
     const privWrapped = b64(body?.privWrapped);
     if (!privWrapped) return c.json({ error: "privWrapped is required", code: "invalid_argument" }, 400);
+    const kdf = body?.kdf === 2 ? 2 : 1;
     const { rowCount } = await pool.query(
-      "UPDATE user_keys SET priv_wrapped_password = $2, password_wrap_at = now() WHERE user_id = $1",
-      [session.userId, privWrapped],
+      "UPDATE user_keys SET priv_wrapped_password = $2, password_wrap_at = now(), password_wrap_kdf = $3 WHERE user_id = $1",
+      [session.userId, privWrapped, kdf],
     );
     if (!rowCount) return c.json({ error: "This account has no security key yet", code: "no_account_key" }, 409);
     return c.json({ stored: true });

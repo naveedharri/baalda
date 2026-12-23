@@ -102,7 +102,7 @@ owner, admin, member.
 
 ## Can I share a note with someone who does not use Baalda?
 Yes. "Copy link" on a note offers a public link: a read-only web page anyone with the link can
-open. Revoke it any time. There is also a private link that only works for teammates with access.
+open. Revoke it any time (the note's maker can always take it down, even with view-only access now). There is also a private link that only works for teammates with access.
 
 ## Does editing the title at the top of a note rename the file?
 Yes — that title *is* the file name. Type a new one and press Enter and the file is renamed on

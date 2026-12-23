@@ -94,8 +94,10 @@ export interface VaultKeysApi {
   ): Promise<Array<{ userId: string; publicKey: string; shared: boolean; keyChangedAt?: string | null }>>;
   postPendingShare?(vaultId: string, body: { userId: string; sealedVk: string }, vkBase64: string): Promise<void>;
   /** Seamless keys F (optional: older test fakes omit them ⇒ always E). */
-  unlockAccountKey?(password: string): Promise<{ unlockKey: string } | "wrong-password" | "unavailable">;
-  putPasswordWrap?(privWrapped: string): Promise<void>;
+  unlockAccountKey?(
+    password: string,
+  ): Promise<{ unlockKey: string; kdf?: 2; legacyUnlockKey?: string } | "wrong-password" | "unavailable">;
+  putPasswordWrap?(privWrapped: string, kdf?: 2): Promise<void>;
   /** Seamless keys B/C (optional: older fakes omit them ⇒ today's behaviour). */
   putInviteWrap?(
     vaultId: string,
@@ -243,7 +245,7 @@ export function createVaultKeySession(deps: VaultKeySessionDeps) {
   let accountMismatch = false;
   /** The derived unlock key (never the password) while a key may still arrive
    *  after a password sign-in (`PASSWORD_WRAP_WINDOW_MS`). Memory only. */
-  let pendingUnlock: { key: Uint8Array; until: number } | null = null;
+  let pendingUnlock: { key: Uint8Array; kdf?: 2; until: number } | null = null;
   const now = () => Date.now();
   const enabled = async () => (await deps.features()).has(VAULT_KEYS);
 
@@ -265,7 +267,7 @@ export function createVaultKeySession(deps: VaultKeySessionDeps) {
     const remote = await api.getMyKeys();
     if (!self || !priv || !remote || !sameKey(publicKeyFromPrivate(priv), remote.publicKey) || !api.putPasswordWrap) return;
     if (!wrapOpens(pending.key, self, remote)) {
-      await api.putPasswordWrap(toBase64(wrapAccountKeyWithUnlock(pending.key, self, remote.publicKey, priv)));
+      await api.putPasswordWrap(toBase64(wrapAccountKeyWithUnlock(pending.key, self, remote.publicKey, priv)), pending.kdf);
     }
     pendingUnlock = null;
   }
@@ -295,17 +297,21 @@ export function createVaultKeySession(deps: VaultKeySessionDeps) {
     const answer = await api.unlockAccountKey(password);
     if (answer === "wrong-password" || answer === "unavailable") return answer;
     let unlockKey: Uint8Array;
+    let legacyKey: Uint8Array | null = null;
     try {
       unlockKey = fromBase64(answer.unlockKey);
+      if (answer.legacyUnlockKey) legacyKey = fromBase64(answer.legacyUnlockKey);
     } catch {
       return "fallback";
     }
     if (unlockKey.length !== 32) return "fallback";
+    if (legacyKey && legacyKey.length !== 32) legacyKey = null;
+    const kdf = answer.kdf;
     const remote = await api.getMyKeys();
     const local = await keys.getAccountPrivateKey();
     if (!remote) {
       // No account key yet: the first run publishes one; wrap it then.
-      pendingUnlock = { key: unlockKey, until: now() + PASSWORD_WRAP_WINDOW_MS };
+      pendingUnlock = { key: unlockKey, kdf, until: now() + PASSWORD_WRAP_WINDOW_MS };
       return "fallback";
     }
     if (local) {
@@ -313,17 +319,31 @@ export function createVaultKeySession(deps: VaultKeySessionDeps) {
         accountMismatch = true;
         return "disabled";
       }
+      // A wrap made with the first key does not open with the stretched one:
+      // written again here, so it moves to the stretched key.
       if (wrapOpens(unlockKey, self, remote)) return "wrap-current";
-      await api.putPasswordWrap(toBase64(wrapAccountKeyWithUnlock(unlockKey, self, remote.publicKey, local)));
+      await api.putPasswordWrap(toBase64(wrapAccountKeyWithUnlock(unlockKey, self, remote.publicKey, local)), kdf);
       return "wrap-written";
     }
-    const priv = wrapOpens(unlockKey, self, remote);
+    let priv = wrapOpens(unlockKey, self, remote);
+    let viaLegacy = false;
+    if (!priv && legacyKey) {
+      priv = wrapOpens(legacyKey, self, remote);
+      viaLegacy = priv !== null;
+    }
+    legacyKey?.fill(0);
     if (!priv) {
-      pendingUnlock = { key: unlockKey, until: now() + PASSWORD_WRAP_WINDOW_MS };
+      pendingUnlock = { key: unlockKey, kdf, until: now() + PASSWORD_WRAP_WINDOW_MS };
       return "fallback";
     }
     await keys.setAccountPrivateKey(priv);
     await keys.deleteDeviceLinkKey().catch(() => {});
+    // Opened with the first key: write it again under the stretched one.
+    if (viaLegacy) {
+      await api
+        .putPasswordWrap(toBase64(wrapAccountKeyWithUnlock(unlockKey, self, remote.publicKey, priv)), kdf)
+        .catch(() => {});
+    }
     return "unlocked";
   }
 

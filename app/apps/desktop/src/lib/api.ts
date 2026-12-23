@@ -1,4 +1,5 @@
 import type { PinnedItem } from "./pins";
+import { KNOWN_SIGNIN_HEADER, knownSignIn, rememberKnownSignIn } from "./auth/knownSignIn";
 import type {
   MemberSkillAccess,
   SkillAccessLevel,
@@ -2238,13 +2239,24 @@ export class ApiClient {
    * `unavailable` (409 `no_password` / 503 `password_unlock_off` / 404 on an
    * older server); anything else (429 throttle, 5xx) throws.
    */
-  async unlockAccountKey(password: string): Promise<{ unlockKey: string } | "wrong-password" | "unavailable"> {
+  async unlockAccountKey(
+    password: string,
+  ): Promise<{ unlockKey: string; kdf?: 2; legacyUnlockKey?: string } | "wrong-password" | "unavailable"> {
     try {
-      const { data } = await this.request<{ unlockKey?: string }>("POST", "/api/me/keys/unlock", {
-        body: { password },
-      });
+      // `kdf: 2` asks for the stretched key; a server that knows it answers
+      // `kdf: 2` (plus the first key while the stored wrap is still made with
+      // it), an older server just the first key.
+      const { data } = await this.request<{ unlockKey?: string; kdf?: number; legacyUnlockKey?: string }>(
+        "POST",
+        "/api/me/keys/unlock",
+        { body: { password, kdf: 2 } },
+      );
       if (typeof data?.unlockKey !== "string") throw new ApiError(500, "Unexpected unlock answer");
-      return { unlockKey: data.unlockKey };
+      return {
+        unlockKey: data.unlockKey,
+        ...(data.kdf === 2 ? { kdf: 2 as const } : {}),
+        ...(data.kdf === 2 && typeof data.legacyUnlockKey === "string" ? { legacyUnlockKey: data.legacyUnlockKey } : {}),
+      };
     } catch (e) {
       if (e instanceof ApiError) {
         // Only the server's password verdict is "wrong": a 401 for a session
@@ -2261,8 +2273,8 @@ export class ApiClient {
   }
 
   /** `PUT /api/me/keys/password-wrap` → `{ stored: true }`. */
-  async putPasswordWrap(privWrapped: string): Promise<void> {
-    await this.request("PUT", "/api/me/keys/password-wrap", { body: { privWrapped } });
+  async putPasswordWrap(privWrapped: string, kdf?: 2): Promise<void> {
+    await this.request("PUT", "/api/me/keys/password-wrap", { body: { privWrapped, ...(kdf ? { kdf } : {}) } });
   }
 
   /** Approve a pending device: the account private key sealed to its key. */
@@ -2411,7 +2423,7 @@ export class ApiClient {
        *  (MCP token mint, a note's public link): carries `X-Baalda-VK`. */
       vaultScope?: string | null;
     } = {},
-  ): Promise<{ data: T; authToken: string | null; status: number }> {
+  ): Promise<{ data: T; authToken: string | null; status: number; knownSignin?: string | null }> {
     const url = new URL(this.baseUrl + path);
     if (opts.query) {
       for (const [k, v] of Object.entries(opts.query)) {
@@ -2472,6 +2484,7 @@ export class ApiClient {
 
     // Better Auth returns the opaque session token in this header on sign-in/up.
     const authToken = opts.captureAuthToken ? res.headers.get("set-auth-token") : null;
+    const knownSignin = opts.captureAuthToken ? res.headers.get(KNOWN_SIGNIN_HEADER) : null;
 
     let parsed: unknown = undefined;
     if (text) {
@@ -2517,7 +2530,7 @@ export class ApiClient {
     // the body does not: `POST /api/notes` answers 201 for a row it created and
     // 200 for one it adopted, and only the first is provably empty on the
     // server. Every other caller destructures `data` and never sees this.
-    return { data: parsed as T, authToken, status: res.status };
+    return { data: parsed as T, authToken, status: res.status, knownSignin };
   }
 
   // ---- Reachability -------------------------------------------------------
@@ -2625,11 +2638,13 @@ export class ApiClient {
     user: AuthUser;
     token: string | null;
   }> {
-    const { data, authToken } = await this.request<{ user: AuthUser; token?: string }>(
+    const known = knownSignIn(this.baseUrl, input.email);
+    const { data, authToken, knownSignin } = await this.request<{ user: AuthUser; token?: string }>(
       "POST",
       "/api/auth/sign-in/email",
-      { body: input, captureAuthToken: true },
+      { body: input, captureAuthToken: true, ...(known ? { headers: { [KNOWN_SIGNIN_HEADER]: known } } : {}) },
     );
+    rememberKnownSignIn(this.baseUrl, input.email, knownSignin ?? null);
     const token = authToken ?? data.token ?? null;
     if (token) this.token = token;
     return { user: data.user, token };

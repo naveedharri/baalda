@@ -28,8 +28,8 @@ type Queryable = Pick<typeof defaultPool, "query">;
  *  - entries live {@link READABLE_CACHE_TTL_MS} at most;
  *  - every ACL change and every registry change on this instance drops the
  *    vault's entries at once ({@link invalidateReadableCache}, wired in
- *    index.ts beside the broadcasts), so only another instance's change can be
- *    served stale, and only for the TTL;
+ *    index.ts beside the broadcasts), and another instance's change drops them
+ *    here too (`connectSetGenerations` in `set-builds.ts`);
  *  - membership is NOT cached: both routes check the caller's role first,
  *    uncached, so a removed member is refused immediately.
  */

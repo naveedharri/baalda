@@ -145,6 +145,22 @@ describe("only the token's vault", () => {
     expect(((await check.json()) as { member: string[] }).member).toEqual([orgA]);
   });
 
+  it("its socket tokens open while it lives and stop once it is removed", async () => {
+    const note = await seedNote(vaultA, null, "s.md", person);
+    const vt = (await (await req(tokenA, "POST", "/api/vault-sync-token", { vaultId: vaultA })).json()) as { token: string };
+    const st = (await (await req(tokenA, "POST", "/api/sync-token", { docId: note })).json()) as { token: string };
+    const { verifyVaultMember } = await import("../src/sync/vault-channel.js");
+    const { verifySyncToken } = await import("../src/tokens/sync-token.js");
+    const { mintedByLiveCredential } = await import("../src/tokens/credential-live.js");
+    await expect(verifyVaultMember(vt.token)).resolves.toMatchObject({ userId: person, vaultId: vaultA });
+    const claims = await verifySyncToken(st.token);
+    expect(claims.tid).toBeTruthy();
+    expect(await mintedByLiveCredential(claims)).toBe(true);
+    await pool.query("DELETE FROM mcp_tokens WHERE user_id = $1", [person]);
+    await expect(verifyVaultMember(vt.token)).rejects.toThrow();
+    expect(await mintedByLiveCredential(claims)).toBe(false);
+  });
+
   it("names who it speaks for", async () => {
     const res = await req(tokenA, "GET", "/api/token/session");
     expect(res.status).toBe(200);

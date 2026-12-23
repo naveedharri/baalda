@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { takeHeavyTurn } from "../admission.js";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { parseState, seedRegistered } from "../../registry/seed-on-register.js";
@@ -9,6 +10,7 @@ import { forListingPage, recentListingSet } from "../../permissions/set-builds.j
 import {
   canCreateIn,
   canDeleteItem,
+  subtreeAllEditable,
   canRenameItem,
   RENAME_NOT_CREATOR_MESSAGE,
   canEditDoc,
@@ -582,6 +584,11 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
     );
     const present = new Set(rows.map((r) => r.id));
     const inVault = ids.filter((id) => present.has(id));
+    // A turn among the heavy requests, taken only now: the caller is known and
+    // its body is read (http/admission.ts).
+    const turn = await takeHeavyTurn(c, session.userId);
+    if (turn instanceof Response) return turn;
+    try {
     // Bounded concurrency rather than a sequential await per doc.
     // `effectivePermission` is roughly seven queries (locate, ancestry, two
     // deny checks, role, vault baseline, share), so 2000 ids in series is
@@ -608,6 +615,9 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
       if ((await effectivePermission(session.userId, id, pool, resolverCache)) === "none") none.push(id);
     });
     return c.json({ none });
+    } finally {
+      turn?.();
+    }
   });
 
   // ── confirmed-empty notes / stalled uploads (#257) ───────────────────────
@@ -1034,6 +1044,12 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
     const ifEmpty = c.req.query("ifEmpty");
     if ((ifEmpty === "1" || ifEmpty === "true") && !(await folderIsEmpty(pool, id))) {
       return c.json({ error: "This folder is not empty", code: "folder_not_empty" }, 409);
+    }
+    // Like deleting one note: everything the folder takes with it must be
+    // editable by the caller (a view-only or padlocked note is not theirs to
+    // remove by removing its folder).
+    if (!(await subtreeAllEditable(pool, session.userId, id))) {
+      return c.json({ error: "Something in this folder is view-only for you", code: "no_edit_permission" }, 403);
     }
     const { deletedNoteIds } = await deleteFolderCascade(pool, id, session.userId);
     // Their derived index rows go with them (see the single-note delete below)…

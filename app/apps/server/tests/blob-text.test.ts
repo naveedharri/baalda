@@ -264,6 +264,24 @@ describe("blobs bound to a files doc", () => {
     expect(body.blob.docId).toBe(fileDoc);
   });
 
+  it("a member who can't write changes nothing about a blob through the text route", async () => {
+    const drop = await uploadBlob(owner.token, vault, new Uint8Array([4, 4, 4]), "attachments/shared.bin");
+    await pool.query("DELETE FROM shares WHERE resource_type = 'vault'");
+    await seedVaultGrant(org, "view");
+    const viewer = await signUp(`viewer+${randomUUID()}@docid.test`);
+    await seedMember(org, viewer.userId, "member");
+    const res = await putText(viewer.token, vault, drop.id, {
+      chars: 1,
+      content: "x",
+      source: "client",
+      sha256: drop.sha256,
+      docId: fileDoc,
+    });
+    expect(res.status).toBe(403);
+    const { rows } = await pool.query("SELECT doc_id FROM blobs WHERE id = $1", [drop.id]);
+    expect(rows[0].doc_id).toBeNull();
+  });
+
   it("a member can download the file exactly when the folder is shared", async () => {
     await pool.query("DELETE FROM shares WHERE resource_type = 'vault'");
     const member = await signUp(`member+${randomUUID()}@docid.test`);

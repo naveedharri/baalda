@@ -9,7 +9,11 @@ export const PROFILE_IMAGE_MAX_CHARS = 96 * 1024;
 
 const CHARACTER_RE = /^character:[A-Za-z0-9-]{1,64}$/;
 const IMAGE_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/;
-const URL_RE = /^https?:\/\/\S{1,2040}$/;
+/** A sign-in provider's photo: Google's photo hosts only (Microsoft photos are
+ *  stored as data, see microsoft-profile.ts). Any other address would have
+ *  every teammate's app fetch from a host the picture's owner picked, telling
+ *  it when they are online and from where. Mirrors desktop `isShowablePhoto`. */
+const URL_RE = /^https:\/\/lh[3-6]\.googleusercontent\.com\/\S{1,2000}$/;
 
 /** null/undefined clear the picture back to the default character. */
 export function isValidProfileImage(image: unknown): boolean {

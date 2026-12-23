@@ -23,6 +23,7 @@
 //      stay on every computer. They are NOT told "you left" (member-removed):
 //      that frame makes an app delete the vault's folder, and it would reach
 //      only the apps that happen to be open.
+import { clearAccountThrottles } from "../auth/signin-throttle.js";
 import { pool } from "../db/pool.js";
 import { isActiveStatus } from "../billing/store.js";
 
@@ -124,7 +125,7 @@ export async function removeUserRows(userId: string, email: string, leftOrgIds: 
     ]) {
       await client.query(sql, [userId]);
     }
-    await client.query("DELETE FROM signin_throttle WHERE email = lower($1)", [email]);
+    await clearAccountThrottles(email, userId, client);
     await client.query(`DELETE FROM "user" WHERE id = $1`, [userId]);
     await client.query("COMMIT");
   } catch (err) {
