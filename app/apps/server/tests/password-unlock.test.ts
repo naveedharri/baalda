@@ -151,7 +151,7 @@ describe("password unlocks the account key (F)", () => {
     expect((await call(null, "POST", "/api/me/keys/unlock", { password: "x" })).status).toBe(401);
   });
 
-  it("password-wrap: needs an account key; round-trips in GET /me/keys; moves to history on key replacement", async () => {
+  it("password-wrap: needs an account key; round-trips in GET /me/keys; cleared, not kept in history, on key replacement", async () => {
     const u = await signUp("wrap@unlock.test", "password-wrap-1");
     const wrap = b64(randomBytes(96));
     const none = await call(u, "PUT", "/api/me/keys/password-wrap", { privWrapped: wrap });
@@ -164,11 +164,13 @@ describe("password unlocks the account key (F)", () => {
     expect(await (await call(u, "GET", "/api/me/keys")).json()).toMatchObject({ privWrappedPassword: wrap });
 
     // Lost every device: the account key is replaced. The old password wrap
-    // is kept in history and cleared on the live row.
+    // is cleared on the live row and not kept in history (nothing reads it,
+    // and it is one more thing to guess the password against).
     expect((await call(u, "PUT", "/api/me/keys", { publicKey: b64(randomBytes(32)) })).status).toBe(200);
     expect(await (await call(u, "GET", "/api/me/keys")).json()).toMatchObject({ privWrappedPassword: null });
     const { rows } = await pool.query("SELECT priv_wrapped_password FROM user_key_history WHERE user_id = $1", [u.userId]);
-    expect(rows.map((r) => r.priv_wrapped_password?.toString("base64"))).toEqual([wrap]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].priv_wrapped_password).toBeNull();
   });
 
   it("version 2: a stretched key, the old one only while the stored wrap is old, and the wrap records its version", async () => {

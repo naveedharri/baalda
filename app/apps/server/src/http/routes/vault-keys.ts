@@ -927,10 +927,13 @@ export function createVaultKeyRoutes(): Hono {
           await client.query(
             `INSERT INTO user_key_history (user_id, public_key, priv_wrapped_recovery, priv_wrapped_password, created_at)
              VALUES ($1, $2, $3, $4, $5)`,
-            [session.userId, cur[0].public_key, cur[0].priv_wrapped_recovery, cur[0].priv_wrapped_password, cur[0].created_at],
+            // The password wrap is NOT kept: nothing reads it, and a copy of the
+            // old private key under a password that may still be current is
+            // one more thing a stolen database could guess at.
+            [session.userId, cur[0].public_key, cur[0].priv_wrapped_recovery, null, cur[0].created_at],
           );
-          // The password wrap held the OLD private key: kept in history, cleared
-          // here so no device unlocks a key that no longer matches publicKey.
+          // The password wrap held the OLD private key: cleared here so no
+          // device unlocks a key that no longer matches publicKey.
           await client.query(
             `UPDATE user_keys SET public_key = $2, priv_wrapped_recovery = $3, created_at = now(), key_changed_at = now(),
                     priv_wrapped_password = NULL, password_wrap_at = NULL
