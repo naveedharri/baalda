@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { MiddlewareHandler } from "hono";
+import { createHash } from "node:crypto";
 import { inc } from "../metrics/sync-metrics.js";
+import { callerAddress } from "../members/join-code-guard.js";
 
 /**
  * A bound on the requests that can each hold a lot of memory and database
@@ -28,6 +30,13 @@ export const HEAVY_WAIT_MS = 90_000;
 /** The desktop gives up on an access check after 30 s (`ACCESS_CHECK_TIMEOUT_MS`). */
 export const HEAVY_SHORT_WAIT_MS = 20_000;
 const RETRY_AFTER_S = 5;
+/**
+ * Most slots one caller (one sign-in or token) holds at once. More of its
+ * requests wait in the same line, so one caller can't take every slot and
+ * leave everyone else to wait out their turn. A desktop's listings at launch
+ * fit well under it.
+ */
+export const HEAVY_PER_CALLER = 8;
 
 const HEAVY: Array<[method: string, pattern: RegExp, waitMs: number]> = [
   ["GET", /^\/api\/(notes|folders|files)\/?$/, HEAVY_WAIT_MS],
@@ -57,6 +66,7 @@ export const SHORT_TURNS_IN_A_ROW = 3;
 interface Waiter {
   go: () => void;
   timer: ReturnType<typeof setTimeout>;
+  key: string | undefined;
 }
 
 export class Admission {
@@ -71,24 +81,43 @@ export class Admission {
    */
   private readonly waitingShort: Waiter[] = [];
   private shortRun = 0;
+  /** Slots held per caller key ({@link HEAVY_PER_CALLER}). */
+  private readonly byKey = new Map<string, number>();
 
   constructor(
     private readonly slots = HEAVY_SLOTS,
     private readonly queueMax = HEAVY_QUEUE_MAX,
     private readonly waitMs = HEAVY_WAIT_MS,
+    private readonly perKey = Number.POSITIVE_INFINITY,
   ) {}
+
+  private underCap(key: string | undefined): boolean {
+    return key === undefined || (this.byKey.get(key) ?? 0) < this.perKey;
+  }
+
+  private hold(key: string | undefined): void {
+    if (key !== undefined) this.byKey.set(key, (this.byKey.get(key) ?? 0) + 1);
+  }
+
+  private unhold(key: string | undefined): void {
+    if (key === undefined) return;
+    const n = (this.byKey.get(key) ?? 1) - 1;
+    if (n <= 0) this.byKey.delete(key);
+    else this.byKey.set(key, n);
+  }
 
   /**
    * Resolves a release function, or null when the request should be turned
    * away: the line is full, the wait ran out, or `signal` (the caller hung
    * up) fired while it waited.
    */
-  acquire(opts: { waitMs?: number; signal?: AbortSignal } = {}): Promise<(() => void) | null> {
-    const { signal } = opts;
+  acquire(opts: { waitMs?: number; signal?: AbortSignal; key?: string } = {}): Promise<(() => void) | null> {
+    const { signal, key } = opts;
     if (signal?.aborted) return Promise.resolve(null);
-    if (this.running < this.slots) {
+    if (this.running < this.slots && this.underCap(key)) {
       this.running++;
-      return Promise.resolve(this.releaser());
+      this.hold(key);
+      return Promise.resolve(this.releaser(key));
     }
     if (this.queued >= this.queueMax) return Promise.resolve(null);
     const wait = Math.min(opts.waitMs ?? this.waitMs, this.waitMs);
@@ -105,9 +134,11 @@ export class Admission {
         go: () => {
           clearTimeout(entry.timer);
           signal?.removeEventListener("abort", leave);
-          resolve(this.releaser());
+          this.hold(key);
+          resolve(this.releaser(key));
         },
         timer: setTimeout(leave, wait),
+        key,
       };
       entry.timer.unref?.();
       signal?.addEventListener("abort", leave, { once: true });
@@ -116,21 +147,27 @@ export class Admission {
   }
 
   /** Who goes next: short-wait requests first, a listing after every few. */
+  /** Who goes next: short-wait requests first, a listing after every few;
+   *  a caller already at its cap is passed over, keeping its place. */
   private nextWaiter(): Waiter | undefined {
-    const shortFirst = this.waitingShort.length > 0 && (this.waiting.length === 0 || this.shortRun < SHORT_TURNS_IN_A_ROW);
+    const shortAt = this.waitingShort.findIndex((w) => this.underCap(w.key));
+    const longAt = this.waiting.findIndex((w) => this.underCap(w.key));
+    const shortFirst = shortAt >= 0 && (longAt < 0 || this.shortRun < SHORT_TURNS_IN_A_ROW);
     if (shortFirst) {
       this.shortRun++;
-      return this.waitingShort.shift();
+      return this.waitingShort.splice(shortAt, 1)[0];
     }
+    if (longAt < 0) return undefined;
     this.shortRun = 0;
-    return this.waiting.shift();
+    return this.waiting.splice(longAt, 1)[0];
   }
 
-  private releaser(): () => void {
+  private releaser(key: string | undefined): () => void {
     let done = false;
     return () => {
       if (done) return;
       done = true;
+      this.unhold(key);
       const next = this.nextWaiter();
       // The slot passes straight to the next in line; `running` is unchanged.
       if (next) next.go();
@@ -146,11 +183,22 @@ export class Admission {
   }
 }
 
-export function heavyAdmission(gate = new Admission()): MiddlewareHandler {
+/** Who is asking, for {@link HEAVY_PER_CALLER}: their sign-in or token, else their address. */
+export function callerKey(headers: Headers): string {
+  const who = headers.get("authorization") || headers.get("cookie") || callerAddress(headers) || "";
+  return createHash("sha256").update(who).digest("base64url").slice(0, 22);
+}
+
+export function heavyAdmission(gate = new Admission(HEAVY_SLOTS, HEAVY_QUEUE_MAX, HEAVY_WAIT_MS, HEAVY_PER_CALLER)): MiddlewareHandler {
   return async (c, next) => {
     const waitMs = heavyWaitMs(c.req.method, c.req.path);
     if (waitMs === null) return next();
-    const release = await gate.acquire({ waitMs, signal: c.req.raw.signal });
+    // The body arrives before the turn is taken: a caller sending it slowly
+    // waits on its own connection, not in a slot everyone shares. (Read as
+    // text, which the route's own `c.req.json()` reuses; a body over its limit
+    // throws here and is answered 413 as before.)
+    if (c.req.method !== "GET" && c.req.method !== "HEAD") await c.req.text();
+    const release = await gate.acquire({ waitMs, signal: c.req.raw.signal, key: callerKey(c.req.raw.headers) });
     if (!release) {
       inc("http.busy");
       c.header("Retry-After", String(RETRY_AFTER_S));

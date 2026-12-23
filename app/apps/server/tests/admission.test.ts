@@ -14,6 +14,58 @@ import {
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
+describe("one caller can't take every slot", () => {
+  it("a caller at its cap waits while others still get in, and goes when its own slot frees", async () => {
+    const gate = new Admission(4, 100, 5_000, 2);
+    const a1 = await gate.acquire({ key: "a" });
+    const a2 = await gate.acquire({ key: "a" });
+    let a3: (() => void) | null = null;
+    void gate.acquire({ key: "a" }).then((r) => (a3 = r));
+    await tick();
+    expect(a3).toBeNull(); // two slots free, but "a" holds its two
+    const b1 = await gate.acquire({ key: "b" });
+    expect(b1).not.toBeNull();
+    b1!(); // someone else's release passes "a" over
+    await tick();
+    expect(a3).toBeNull();
+    a1!();
+    await tick();
+    expect(a3).not.toBeNull();
+    a2!();
+    a3!();
+    expect(gate.inFlight).toBe(0);
+  });
+
+  it("a request still sending its body holds no slot", async () => {
+    const app = new Hono();
+    app.use("/api/*", heavyAdmission(new Admission(1, 10, 5_000, 1)));
+    app.post("/api/mcp", async (c) => c.json(await c.req.json()));
+    app.get("/api/notes", (c) => c.json({ ok: true }));
+    let finish!: () => void;
+    const slow = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"a":'));
+        finish = () => {
+          controller.enqueue(new TextEncoder().encode("1}"));
+          controller.close();
+        };
+      },
+    });
+    const pending = app.request("/api/mcp", {
+      method: "POST",
+      body: slow,
+      headers: { authorization: "Bearer slow", "content-type": "application/json" },
+      duplex: "half",
+    } as RequestInit);
+    await tick();
+    const other = await app.request("/api/notes", { headers: { authorization: "Bearer other" } });
+    expect(other.status).toBe(200);
+    finish();
+    const res = await pending;
+    expect(await res.json()).toEqual({ a: 1 }); // the route still reads the body
+  });
+});
+
 describe("heavy-request admission", () => {
   it("names the heavy routes and leaves the light ones alone", () => {
     expect(isHeavyRequest("GET", "/api/notes")).toBe(true);
