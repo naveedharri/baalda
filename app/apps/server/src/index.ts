@@ -176,7 +176,8 @@ async function main() {
   // Note-socket kicks reach every instance (sync/kicks.ts). (`sync` is created
   // below; these only run on a request or a message, after startup.)
   // Readable-set announcements reach every instance (permissions/set-builds.ts).
-  await connectSetGenerations(pubsub);
+  // …and drop this instance's display-only readable sets too.
+  await connectSetGenerations(pubsub, invalidateReadableCache);
   const kicks = await createKickFanout(pubsub, {
     doc: (vaultId, docId) => disconnectDoc(sync, vaultId, docId),
     evict: (vaultId, docId) => evictDoc(sync, vaultId, docId),

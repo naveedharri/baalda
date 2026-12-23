@@ -13,7 +13,8 @@ describe("readable-set announcements across instances", () => {
 
   it("an announcement here moves the generation on another instance too", async () => {
     const bus = new InMemoryPubSub();
-    await connectSetGenerations(bus);
+    const dropped: string[] = [];
+    await connectSetGenerations(bus, (v) => dropped.push(v));
     // Another instance on the same bus, seen as a raw subscriber.
     const heard: string[] = [];
     await bus.subscribe("set-generation", (p) => heard.push(JSON.parse(new TextDecoder().decode(p)).vaultId));
@@ -25,5 +26,7 @@ describe("readable-set announcements across instances", () => {
     // A peer's announcement moves ours.
     await bus.publish("set-generation", new TextEncoder().encode(JSON.stringify({ from: "peer", vaultId: "v-fan" })));
     expect(vaultSetGeneration("v-fan")).toBe(before + 2);
+    // …and drops this instance's readable cache for it; our own never does.
+    expect(dropped).toEqual(["v-fan"]);
   });
 });

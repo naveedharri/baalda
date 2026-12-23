@@ -68,12 +68,18 @@ export const SET_GENERATION_TOPIC = "set-generation";
 let tellPeers: ((vaultId: string) => void) | null = null;
 
 /** Joins this instance to every other one's announcements (index.ts, once). */
-export async function connectSetGenerations(pubsub: PubSub): Promise<void> {
+export async function connectSetGenerations(
+  pubsub: PubSub,
+  onPeerChange: (vaultId: string) => void = () => {},
+): Promise<void> {
   const instanceId = randomUUID();
   await pubsub.subscribe(SET_GENERATION_TOPIC, (payload) => {
     try {
       const m = JSON.parse(new TextDecoder().decode(payload)) as { from?: string; vaultId?: unknown };
-      if (m.from !== instanceId && typeof m.vaultId === "string") bumpVaultSetGenerationHere(m.vaultId);
+      if (m.from !== instanceId && typeof m.vaultId === "string") {
+        bumpVaultSetGenerationHere(m.vaultId);
+        onPeerChange(m.vaultId);
+      }
     } catch {
       // A malformed message changes nothing.
     }
