@@ -13,6 +13,7 @@ import {
 import { attachSyncUpgrade } from "./sync/http-upgrade.js";
 import { createPubSub } from "./sync/pubsub.js";
 import { createKickFanout } from "./sync/kicks.js";
+import { connectSetGenerations } from "./permissions/set-builds.js";
 import { VaultChannel } from "./sync/vault-channel.js";
 import {
   setAppearanceChangedPublisher,
@@ -174,6 +175,8 @@ async function main() {
   });
   // Note-socket kicks reach every instance (sync/kicks.ts). (`sync` is created
   // below; these only run on a request or a message, after startup.)
+  // Readable-set announcements reach every instance (permissions/set-builds.ts).
+  await connectSetGenerations(pubsub);
   const kicks = await createKickFanout(pubsub, {
     doc: (vaultId, docId) => disconnectDoc(sync, vaultId, docId),
     evict: (vaultId, docId) => evictDoc(sync, vaultId, docId),

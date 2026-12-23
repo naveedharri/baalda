@@ -8,7 +8,7 @@ import { verifyVaultToken } from "../tokens/vault-token.js";
 import { mintedByLiveCredential } from "../tokens/credential-live.js";
 import { clientAddressFrom } from "../http/client-address.js";
 import { listReadableDocsInVault, type SharedVaultReads } from "../permissions/vault-docs.js";
-import { bumpVaultSetGeneration } from "../permissions/set-builds.js";
+import { bumpVaultSetGeneration, bumpVaultSetGenerationHere } from "../permissions/set-builds.js";
 import { Admission } from "../http/admission.js";
 import { freshStateVectors, listEmptyDocs, loadDocDiff, rankEmptyIds, relationToCached } from "../yjs/persistence.js";
 import { deletedNotesAmong } from "../trash/access.js";
@@ -1600,7 +1600,8 @@ class VaultConnection {
       this.vaultId &&
       (msg.type === "acl-changed" || msg.type === "registry-changed" || msg.type === "member-removed")
     ) {
-      bumpVaultSetGeneration(this.vaultId);
+      // Here only: whoever announced it has told every instance already.
+      bumpVaultSetGenerationHere(this.vaultId);
     }
     if (msg.type === "update") {
       if (!this.aclLoaded) {
