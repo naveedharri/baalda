@@ -6,6 +6,7 @@ import {
   HELLO_TURN_LAPSES_MAX,
   PRE_HELLO_PER_ADDRESS,
   VaultChannel,
+  isPrivateAddress,
   type VaultChannelDeps,
 } from "../src/sync/vault-channel.js";
 import { InMemoryPubSub } from "../src/sync/pubsub.js";
@@ -172,6 +173,15 @@ describe("hello turns", () => {
       expect(next.closedWith).not.toBeNull();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("a forwarded address is believed only from a proxy's private address", () => {
+    for (const a of ["10.1.2.3", "127.0.0.1", "172.20.0.5", "192.168.1.9", "100.64.0.2", "::1", "fd00::1", "::ffff:10.0.0.1"]) {
+      expect(isPrivateAddress(a), a).toBe(true);
+    }
+    for (const a of ["203.0.113.9", "8.8.8.8", "172.32.0.1", "2001:db8::1", "::ffff:8.8.8.8"]) {
+      expect(isPrivateAddress(a), a).toBe(false);
     }
   });
 
