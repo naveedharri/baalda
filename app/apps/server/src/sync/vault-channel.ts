@@ -6,6 +6,7 @@ import { type PubSub, vaultTopic } from "./pubsub.js";
 import { decodeUserEvent, MESSAGES_CAP, TRANSFERS_CAP, VAULT_LIST_CAP, USER_EVENTS_CAP, userTopic } from "./user-events.js";
 import { verifyVaultToken } from "../tokens/vault-token.js";
 import { mintedByLiveCredential } from "../tokens/credential-live.js";
+import { callerAddress } from "../members/join-code-guard.js";
 import { listReadableDocsInVault, type SharedVaultReads } from "../permissions/vault-docs.js";
 import { bumpVaultSetGeneration } from "../permissions/set-builds.js";
 import { Admission } from "../http/admission.js";
@@ -215,6 +216,8 @@ export class VaultChannel {
   /** Live connections, so the shared heartbeat has something to sweep. Entries
    *  remove themselves from `cleanup()`, i.e. on close/terminate/failure. */
   private readonly connections = new Set<VaultConnection>();
+  /** Connections per address that have not sent their hello yet. */
+  private readonly preHello = new Map<string, number>();
   private heartbeat: ReturnType<typeof setInterval> | null = null;
   private readonly registryCoalesceMs: number;
   /** Pending structural-change broadcasts, per vault: the timer that will fire
@@ -525,7 +528,13 @@ export class VaultChannel {
       if (pathname !== config.vaultSyncPath && pathname !== `${config.vaultSyncPath}/`) {
         return; // not ours — leave it for other upgrade handlers (e.g. /sync)
       }
-      wss.handleUpgrade(req, socket, head, (ws) => this.handleConnection(ws));
+      const headers = new Headers();
+      for (const name of ["x-real-ip", "x-forwarded-for"]) {
+        const value = req.headers[name];
+        if (typeof value === "string") headers.set(name, value);
+      }
+      const address = callerAddress(headers) ?? req.socket.remoteAddress ?? null;
+      wss.handleUpgrade(req, socket, head, (ws) => this.handleConnection(ws, address));
     });
     // One interval for the whole channel; cleared when the server shuts the
     // WebSocketServer down (index.ts `vaultWss.close()`), and unref'd so it can
@@ -595,8 +604,31 @@ export class VaultChannel {
   }
 
   /** Drive one connection through hello -> backfill -> live fanout. */
-  handleConnection(ws: WebSocket): void {
+  handleConnection(ws: WebSocket, address?: string | null): void {
+    if (address && (this.preHello.get(address) ?? 0) >= PRE_HELLO_PER_ADDRESS) {
+      try {
+        ws.send(JSON.stringify({ t: "err", message: "server busy" }));
+        ws.close(WS_CLOSE_PROTOCOL, "server busy");
+      } catch {
+        /* already gone */
+      }
+      return;
+    }
+    const enterPreHello = address
+      ? () => {
+          this.preHello.set(address, (this.preHello.get(address) ?? 0) + 1);
+          let left = false;
+          return () => {
+            if (left) return;
+            left = true;
+            const n = (this.preHello.get(address) ?? 1) - 1;
+            if (n <= 0) this.preHello.delete(address);
+            else this.preHello.set(address, n);
+          };
+        }
+      : undefined;
     const conn = new VaultConnection(ws, this.pubsub, {
+      enterPreHello,
       listReadableDocs: this.listReadableDocs,
       loadDiff: this.loadDiff,
       freshVectors: this.freshVectors,
@@ -627,6 +659,8 @@ export class VaultChannel {
 interface ConnDeps {
   /** Bounds how many hellos are answered at once; absent = no bound (tests). */
   helloGate?: Admission;
+  /** Counts this connection against its address until its first frame. */
+  enterPreHello?: () => () => void;
   listReadableDocs: typeof listReadableDocsInVault;
   loadDiff: typeof loadDocDiff;
   /** Batched cached-vector lookup; null = ask `loadDiff` per doc (tests that inject one). */
@@ -666,6 +700,21 @@ export const HELLO_QUEUE_MAX = 5_000;
  * to the back of the queue.
  */
 export const HELLO_WAIT_MS = 600_000;
+/**
+ * A turn granted to a connection that has sent nothing yet is given back after
+ * this long, and the connection waits at the back of the line again (paused),
+ * so silent sockets can't sit on every turn. A real app's hello is usually
+ * already waiting in the buffers by its turn.
+ */
+export const HELLO_TURN_IDLE_MS = 5_000;
+/** Turns a silent connection may hold before it is closed (6 × 5 s = the old 30 s). */
+export const HELLO_TURN_LAPSES_MAX = 6;
+/**
+ * Connections from one address that may wait for their hello at once. Generous,
+ * so an office behind one address reconnecting after a restart still gets in;
+ * past it a new one is told the server is busy and tries again later.
+ */
+export const PRE_HELLO_PER_ADDRESS = 200;
 
 /** Docs per batched cached-vector read in the connect backfill. */
 const SETTLE_CHUNK = 1000;
@@ -721,7 +770,12 @@ class VaultConnection {
   private closed = false;
   private helloTimer: ReturnType<typeof setTimeout> | undefined;
   /** Resolves true once this connection may read its hello (`ConnDeps.helloGate`). */
-  private readonly helloTurn: Promise<boolean>;
+  private helloTurn: Promise<boolean>;
+  /** Gives a silent connection's turn back ({@link HELLO_TURN_IDLE_MS}). */
+  private turnIdleTimer: ReturnType<typeof setTimeout> | undefined;
+  private turnLapses = 0;
+  /** Called once: at the first frame, or when the connection goes. */
+  private leavePreHello: (() => void) | null = null;
   private releaseHelloTurn: (() => void) | null = null;
   /** Paused, waiting for a hello turn (no liveness verdict meanwhile). */
   private waitingTurn = false;
@@ -789,29 +843,13 @@ class VaultConnection {
     // and the readable set until `ready`. Only so many are answered at once;
     // the rest wait with their socket paused, so an unread hello stays
     // in the network buffers, not on our heap.
+    this.leavePreHello = deps.enterPreHello?.() ?? null;
     const gate = deps.helloGate;
     if (!gate) {
       this.helloTurn = Promise.resolve(true);
       armHelloTimer();
     } else {
-      ws.pause?.();
-      this.waitingTurn = true;
-      this.helloTurn = gate.acquire().then((release) => {
-        this.waitingTurn = false;
-        this.alive = true; // the clock starts now, not while it was paused
-        if (!release) {
-          this.fail("server busy");
-          return false;
-        }
-        if (this.closed) {
-          release();
-          return false;
-        }
-        this.releaseHelloTurn = release;
-        armHelloTimer();
-        ws.resume?.();
-        return true;
-      });
+      this.helloTurn = this.waitForTurn(gate);
     }
 
     ws.on("message", (data, isBinary) => {
@@ -831,6 +869,43 @@ class VaultConnection {
     ws.on("error", (err) => {
       console.error("Vault channel socket error:", err);
       this.cleanup();
+    });
+  }
+
+  /**
+   * Wait, paused, for a hello turn. A turn whose connection still has sent
+   * nothing after {@link HELLO_TURN_IDLE_MS} is given back and the wait starts
+   * again at the back of the line; after {@link HELLO_TURN_LAPSES_MAX} such
+   * turns the connection is closed.
+   */
+  private waitForTurn(gate: Admission): Promise<boolean> {
+    this.ws.pause?.();
+    this.waitingTurn = true;
+    return gate.acquire().then((release) => {
+      this.waitingTurn = false;
+      this.alive = true; // the clock starts now, not while it was paused
+      if (!release) {
+        this.fail("server busy");
+        return false;
+      }
+      if (this.closed) {
+        release();
+        return false;
+      }
+      this.releaseHelloTurn = release;
+      this.ws.resume?.();
+      if (!this.helloSeen) {
+        this.turnIdleTimer = setTimeout(() => {
+          if (this.helloSeen || this.closed) return;
+          this.giveBackHelloTurn();
+          if (++this.turnLapses >= HELLO_TURN_LAPSES_MAX) {
+            this.fail("hello timeout");
+            return;
+          }
+          this.helloTurn = this.waitForTurn(gate);
+        }, HELLO_TURN_IDLE_MS);
+      }
+      return true;
     });
   }
 
@@ -869,6 +944,9 @@ class VaultConnection {
     // connection's turn either way, and give the turn back at `ready` (or
     // wherever answering the hello stops).
     this.helloSeen = true;
+    clearTimeout(this.turnIdleTimer);
+    this.leavePreHello?.();
+    this.leavePreHello = null;
     if (!(await this.helloTurn)) return;
     try {
       return await this.onHello(text);
@@ -2076,6 +2154,9 @@ class VaultConnection {
     }
     this.closed = true;
     clearTimeout(this.helloTimer);
+    clearTimeout(this.turnIdleTimer);
+    this.leavePreHello?.();
+    this.leavePreHello = null;
     if (this.presenceTimer) clearTimeout(this.presenceTimer);
     this.giveBackHelloTurn();
     this.stopSampler();
