@@ -516,7 +516,7 @@ blobRoutes.post(
     // header is verified against the real hash below.
     const claimedSha = normalizeSha(c.req.header("x-sha256"));
     if (claimedSha) {
-      const hit = await findBlob(vaultId, claimedSha, docId);
+      const hit = await claimableHit(c, await findBlob(vaultId, claimedSha, docId), session.userId, vaultId, docId);
       if (hit) return c.json({ ...toMeta(await claimDoc(hit, docId, relPath)), deduped: true }, 200);
     }
     // `x-base-sha256` / `?baseSha=`: the version this edit started from (see
@@ -703,6 +703,33 @@ blobRoutes.post(
  * doc's own row wins, because adopting the unclaimed one would leave two rows
  * claiming the same content for the same doc.
  */
+/**
+ * A dedupe hit found only by the hash the client CLAIMED (no bytes sent yet)
+ * may be bound to the caller's file only if the caller can already read it, or
+ * it already is that file's. Knowing a hash is no proof of holding the
+ * content: otherwise anyone who knew (or guessed) a file's hash could copy its
+ * bytes onto a file of their own and download them, or rebind someone else's
+ * attachment. A hit refused here is treated as a miss, and the bytes are asked
+ * for. Without a file id the row's binding is never changed, so the answer
+ * stays as it was.
+ */
+async function claimableHit(
+  c: Context,
+  hit: BlobRow | undefined,
+  userId: string,
+  vaultId: string,
+  docId: string | null,
+): Promise<BlobRow | undefined> {
+  if (!hit || !docId || hit.doc_id === docId) return hit;
+  let crypto: ReturnType<typeof docCryptoOf> | undefined;
+  if (!hit.doc_id) {
+    const vkr = await requireVaultKey(c, vaultId);
+    if (!vkr.ok) return undefined;
+    crypto = docCryptoOf(vaultId, vkr);
+  }
+  return (await canReadAttachment(userId, vaultId, hit.rel_path, hit.doc_id, undefined, crypto)) ? hit : undefined;
+}
+
 async function findBlob(
   vaultId: string,
   sha256: string,
@@ -1303,7 +1330,7 @@ blobRoutes.post("/vaults/:vaultId/blobs/intent", async (c) => {
   // Already here → the answer is a blob id and NOT ONE BYTE of the file. This
   // is the case the whole flow exists for: a fresh device with a vault full of
   // attachments settles them all with one round trip each.
-  const hit = await findBlob(vaultId, sha256, docId);
+  const hit = await claimableHit(c, await findBlob(vaultId, sha256, docId), session.userId, vaultId, docId);
   if (hit) return dedupedAnswer(hit);
 
   // Optional `baseSha`: refuse an edit of a version the doc has moved on from,
@@ -1333,6 +1360,7 @@ blobRoutes.post("/vaults/:vaultId/blobs/intent", async (c) => {
        RETURNING ${BLOB_ROW_COLUMNS}`,
       [randomUUID(), vaultId, org, sha256, mime, relPath, filename, session.userId],
     );
+    // An empty file holds nothing to read, so no possession check.
     const empty = rows[0] ?? (await findBlob(vaultId, sha256, docId));
     if (!empty) return c.json({ error: "Upload conflicted. Retry" }, 409);
     return dedupedAnswer(empty);
@@ -1391,7 +1419,7 @@ blobRoutes.post("/vaults/:vaultId/blobs/intent", async (c) => {
     if (!row) {
       // Someone finished uploading this content between the dedupe read and the
       // insert. The winner's row is the answer, not a 409.
-      const winner = await findBlob(vaultId, sha256, docId);
+      const winner = await claimableHit(c, await findBlob(vaultId, sha256, docId), session.userId, vaultId, docId);
       if (winner) return dedupedAnswer(winner);
       return c.json({ error: "Upload conflicted. Retry" }, 409);
     }
