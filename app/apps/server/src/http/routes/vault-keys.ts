@@ -53,6 +53,7 @@ import {
   PASSWORD_UNLOCK_OFF,
   accountKeyPepper,
   deriveUnlockKey,
+  deriveUnlockKeyV2,
   upgradeLoginHash,
   verifyPassword,
 } from "../../auth/login-pepper.js";
@@ -999,6 +1000,10 @@ export function createVaultKeyRoutes(): Hono {
     if (!password || password.length > 1024) {
       return c.json({ error: "password is required", code: "invalid_argument" }, 400);
     }
+    // A computer that asks for version 2 gets the stretched key, plus the first
+    // one while the stored wrap is still version 1 so it can open it and write
+    // it again as 2. An older computer gets the key its wrap was made with.
+    const wantsV2 = body?.kdf === 2;
     // Shares the email sign-in throttle (#237): a locked account is refused
     // before any check, and a wrong password here counts as a failed sign-in.
     // Check → verify → record run in the account's password slot (one at a
@@ -1023,11 +1028,28 @@ export function createVaultKeyRoutes(): Hono {
     if (verdict === null) return throttledResponse(1); // slot stayed busy
     if (verdict !== "ok") return verdict;
     await upgradeLoginHash({ userId: session.userId }, password);
-    const key = deriveUnlockKey(pepper, session.userId, password);
-    const unlockKey = key.toString("base64");
-    key.fill(0);
+    const { rows: wrapRows } = await pool.query<{ kdf: number; has: boolean }>(
+      "SELECT password_wrap_kdf AS kdf, priv_wrapped_password IS NOT NULL AS has FROM user_keys WHERE user_id = $1",
+      [session.userId],
+    );
+    const storedV1 = wrapRows[0]?.has === true && wrapRows[0].kdf !== 2;
+    const encode = (key: Buffer) => {
+      const s = key.toString("base64");
+      key.fill(0);
+      return s;
+    };
     c.header("Cache-Control", "no-store");
-    return c.json({ unlockKey });
+    if (!wantsV2) {
+      const v2Stored = wrapRows[0]?.has === true && wrapRows[0].kdf === 2;
+      return c.json({
+        unlockKey: encode(v2Stored ? await deriveUnlockKeyV2(pepper, session.userId, password) : deriveUnlockKey(pepper, session.userId, password)),
+      });
+    }
+    return c.json({
+      unlockKey: encode(await deriveUnlockKeyV2(pepper, session.userId, password)),
+      kdf: 2,
+      ...(storedV1 ? { legacyUnlockKey: encode(deriveUnlockKey(pepper, session.userId, password)) } : {}),
+    });
   });
 
   routes.put("/me/keys/password-wrap", async (c) => {
@@ -1039,9 +1061,10 @@ export function createVaultKeyRoutes(): Hono {
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
     const privWrapped = b64(body?.privWrapped);
     if (!privWrapped) return c.json({ error: "privWrapped is required", code: "invalid_argument" }, 400);
+    const kdf = body?.kdf === 2 ? 2 : 1;
     const { rowCount } = await pool.query(
-      "UPDATE user_keys SET priv_wrapped_password = $2, password_wrap_at = now() WHERE user_id = $1",
-      [session.userId, privWrapped],
+      "UPDATE user_keys SET priv_wrapped_password = $2, password_wrap_at = now(), password_wrap_kdf = $3 WHERE user_id = $1",
+      [session.userId, privWrapped, kdf],
     );
     if (!rowCount) return c.json({ error: "This account has no security key yet", code: "no_account_key" }, 409);
     return c.json({ stored: true });

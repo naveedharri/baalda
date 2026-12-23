@@ -160,6 +160,37 @@ describe("password unlocks the account key (F)", () => {
     expect(rows.map((r) => r.priv_wrapped_password?.toString("base64"))).toEqual([wrap]);
   });
 
+  it("version 2: a stretched key, the old one only while the stored wrap is old, and the wrap records its version", async () => {
+    const u = await signUp("v2@unlock.test", "password-v2-1");
+    expect((await call(u, "PUT", "/api/me/keys", { publicKey: b64(randomBytes(32)) })).status).toBe(200);
+    const v1 = expectedUnlockKey(u.userId, "password-v2-1");
+    const ask = async (kdf?: 2) =>
+      (await (await call(u, "POST", "/api/me/keys/unlock", { password: "password-v2-1", ...(kdf ? { kdf } : {}) })).json()) as {
+        unlockKey: string;
+        legacyUnlockKey?: string;
+        kdf?: number;
+      };
+
+    // A version 1 wrap: an older computer still gets the key it was made with;
+    // a newer one gets the stretched key plus the old one to rewrite it.
+    expect((await call(u, "PUT", "/api/me/keys/password-wrap", { privWrapped: b64(randomBytes(96)) })).status).toBe(200);
+    expect((await ask()).unlockKey).toBe(v1);
+    const fresh = await ask(2);
+    expect(fresh.kdf).toBe(2);
+    expect(fresh.legacyUnlockKey).toBe(v1);
+    expect(fresh.unlockKey).not.toBe(v1);
+    expect(Buffer.from(fresh.unlockKey, "base64")).toHaveLength(32);
+
+    // Rewritten as version 2: the old key is never handed out again, to anyone.
+    expect((await call(u, "PUT", "/api/me/keys/password-wrap", { privWrapped: b64(randomBytes(96)), kdf: 2 })).status).toBe(200);
+    const after = await ask(2);
+    expect(after.legacyUnlockKey).toBeUndefined();
+    expect(after.unlockKey).toBe(fresh.unlockKey); // the same password, the same key
+    expect((await ask()).unlockKey).toBe(fresh.unlockKey);
+    const { rows } = await pool.query("SELECT password_wrap_kdf FROM user_keys WHERE user_id = $1", [u.userId]);
+    expect(rows[0].password_wrap_kdf).toBe(2);
+  });
+
   // The wrap sits under an unlock key derived from the password it was made
   // with. After ANY password change it can never open again, but a non-null
   // column tells the desktop's conversion rule "a lost laptop is recoverable
