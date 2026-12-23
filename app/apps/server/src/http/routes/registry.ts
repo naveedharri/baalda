@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { takeHeavyTurn } from "../admission.js";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { parseState, seedRegistered } from "../../registry/seed-on-register.js";
@@ -582,6 +583,11 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
     );
     const present = new Set(rows.map((r) => r.id));
     const inVault = ids.filter((id) => present.has(id));
+    // A turn among the heavy requests, taken only now: the caller is known and
+    // its body is read (http/admission.ts).
+    const turn = await takeHeavyTurn(c, session.userId);
+    if (turn instanceof Response) return turn;
+    try {
     // Bounded concurrency rather than a sequential await per doc.
     // `effectivePermission` is roughly seven queries (locate, ancestry, two
     // deny checks, role, vault baseline, share), so 2000 ids in series is
@@ -608,6 +614,9 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
       if ((await effectivePermission(session.userId, id, pool, resolverCache)) === "none") none.push(id);
     });
     return c.json({ none });
+    } finally {
+      turn?.();
+    }
   });
 
   // ── confirmed-empty notes / stalled uploads (#257) ───────────────────────

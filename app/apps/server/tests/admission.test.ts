@@ -3,6 +3,8 @@ import { Hono } from "hono";
 import { describe, expect, it } from "vitest";
 import {
   Admission,
+  callerKey,
+  takeHeavyTurn,
   HEAVY_QUEUE_MAX,
   HEAVY_SHORT_WAIT_MS,
   HEAVY_SLOTS,
@@ -36,10 +38,19 @@ describe("one caller can't take every slot", () => {
     expect(gate.inFlight).toBe(0);
   });
 
-  it("a request still sending its body holds no slot", async () => {
+  it("a request still sending its body holds no slot: the route takes its turn after reading it", async () => {
     const app = new Hono();
     app.use("/api/*", heavyAdmission(new Admission(1, 10, 5_000, 1)));
-    app.post("/api/mcp", async (c) => c.json(await c.req.json()));
+    app.post("/api/mcp", async (c) => {
+      const body = await c.req.json();
+      const turn = await takeHeavyTurn(c, "token-1");
+      if (turn instanceof Response) return turn;
+      try {
+        return c.json(body);
+      } finally {
+        turn?.();
+      }
+    });
     app.get("/api/notes", (c) => c.json({ ok: true }));
     let finish!: () => void;
     const slow = new ReadableStream<Uint8Array>({
@@ -62,7 +73,16 @@ describe("one caller can't take every slot", () => {
     expect(other.status).toBe(200);
     finish();
     const res = await pending;
-    expect(await res.json()).toEqual({ a: 1 }); // the route still reads the body
+    expect(await res.json()).toEqual({ a: 1 });
+  });
+
+  it("the caller is the sign-in, not the whole header", () => {
+    const a = callerKey(new Headers({ cookie: "better-auth.session_token=tok.sig; junk=1" }));
+    const b = callerKey(new Headers({ cookie: "junk=2; better-auth.session_token=tok.sig2" }));
+    const c = callerKey(new Headers({ authorization: "Bearer tok" }));
+    expect(a).toBe(b);
+    expect(a).toBe(c);
+    expect(callerKey(new Headers({ cookie: "better-auth.session_token=other.sig" }))).not.toBe(a);
   });
 });
 

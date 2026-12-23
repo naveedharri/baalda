@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { MiddlewareHandler } from "hono";
+import type { Context, MiddlewareHandler } from "hono";
 import { createHash } from "node:crypto";
 import { inc } from "../metrics/sync-metrics.js";
 import { callerAddress } from "../members/join-code-guard.js";
@@ -38,19 +38,28 @@ const RETRY_AFTER_S = 5;
  */
 export const HEAVY_PER_CALLER = 8;
 
-const HEAVY: Array<[method: string, pattern: RegExp, waitMs: number]> = [
+/**
+ * `byRoute`: the route takes its own turn ({@link takeHeavyTurn}) once it knows
+ * who is asking and has read the body, so a body sent slowly holds no slot and
+ * nobody unknown gets one.
+ */
+const HEAVY: Array<[method: string, pattern: RegExp, waitMs: number, byRoute?: true]> = [
   ["GET", /^\/api\/(notes|folders|files)\/?$/, HEAVY_WAIT_MS],
   ["GET", /^\/api\/vaults\/[^/]+\/(blobs|locks|access-board|access-tree|file-tombstones|shrink-events|trash)\/?$/, HEAVY_WAIT_MS],
   ["GET", /^\/api\/graph(\/|$)/, HEAVY_WAIT_MS],
   ["GET", /^\/api\/vaults\/[^/]+\/graph(\/|$)/, HEAVY_WAIT_MS],
-  ["POST", /^\/api\/vaults\/[^/]+\/access-check\/?$/, HEAVY_SHORT_WAIT_MS],
-  ["POST", /^\/api\/mcp\/?$/, HEAVY_SHORT_WAIT_MS],
+  ["POST", /^\/api\/vaults\/[^/]+\/access-check\/?$/, HEAVY_SHORT_WAIT_MS, true],
+  ["POST", /^\/api\/mcp\/?$/, HEAVY_SHORT_WAIT_MS, true],
 ];
+
+function heavyEntry(method: string, path: string) {
+  for (const e of HEAVY) if (e[0] === method && e[1].test(path)) return e;
+  return null;
+}
 
 /** How long a heavy request may wait for its turn, or null for a light one. */
 export function heavyWaitMs(method: string, path: string): number | null {
-  for (const [m, re, wait] of HEAVY) if (m === method && re.test(path)) return wait;
-  return null;
+  return heavyEntry(method, path)?.[2] ?? null;
 }
 
 export function isHeavyRequest(method: string, path: string): boolean {
@@ -183,27 +192,56 @@ export class Admission {
   }
 }
 
-/** Who is asking, for {@link HEAVY_PER_CALLER}: their sign-in or token, else their address. */
+const SESSION_COOKIE = /(?:^|;\s*)(?:__Secure-)?better-auth\.session_token=([^;]*)/;
+
+/**
+ * Who is asking, before the route has checked it, for {@link HEAVY_PER_CALLER}:
+ * the sign-in's token (from the bearer or the session cookie, never the whole
+ * header, which a caller could vary at will), else the caller's address. A
+ * made-up token counts as its own caller, but it is refused at once and holds
+ * its slot only that long.
+ */
 export function callerKey(headers: Headers): string {
-  const who = headers.get("authorization") || headers.get("cookie") || callerAddress(headers) || "";
+  const bearer = /^Bearer\s+(\S+)/i.exec(headers.get("authorization") ?? "")?.[1];
+  const cookie = SESSION_COOKIE.exec(headers.get("cookie") ?? "")?.[1];
+  const who = bearer ? `t:${bearer}` : cookie ? `t:${decodeURIComponent(cookie).split(".")[0]}` : `a:${callerAddress(headers) ?? ""}`;
   return createHash("sha256").update(who).digest("base64url").slice(0, 22);
+}
+
+type TakeTurn = (key: string) => Promise<(() => void) | null>;
+const TURN = "heavyTurn";
+
+function busy(c: Context): Response {
+  inc("http.busy");
+  c.header("Retry-After", String(RETRY_AFTER_S));
+  return c.json({ error: "The server is busy. Try again shortly", code: "server_busy" }, 503);
+}
+
+/**
+ * For a route the gate leaves to itself (`byRoute` above): take a turn for
+ * `key` (the person or token the route has verified). Resolves the release
+ * function (call it when done), a 503 response to return, or null when no gate
+ * is mounted.
+ */
+export async function takeHeavyTurn(c: Context, key: string): Promise<(() => void) | Response | null> {
+  const take = (c.get as (k: string) => TakeTurn | undefined)(TURN);
+  if (!take) return null;
+  const release = await take(`u:${key}`);
+  return release ?? busy(c);
 }
 
 export function heavyAdmission(gate = new Admission(HEAVY_SLOTS, HEAVY_QUEUE_MAX, HEAVY_WAIT_MS, HEAVY_PER_CALLER)): MiddlewareHandler {
   return async (c, next) => {
-    const waitMs = heavyWaitMs(c.req.method, c.req.path);
-    if (waitMs === null) return next();
-    // The body arrives before the turn is taken: a caller sending it slowly
-    // waits on its own connection, not in a slot everyone shares. (Read as
-    // text, which the route's own `c.req.json()` reuses; a body over its limit
-    // throws here and is answered 413 as before.)
-    if (c.req.method !== "GET" && c.req.method !== "HEAD") await c.req.text();
-    const release = await gate.acquire({ waitMs, signal: c.req.raw.signal, key: callerKey(c.req.raw.headers) });
-    if (!release) {
-      inc("http.busy");
-      c.header("Retry-After", String(RETRY_AFTER_S));
-      return c.json({ error: "The server is busy. Try again shortly", code: "server_busy" }, 503);
+    const entry = heavyEntry(c.req.method, c.req.path);
+    if (!entry) return next();
+    const [, , waitMs, byRoute] = entry;
+    const signal = c.req.raw.signal;
+    if (byRoute) {
+      (c.set as (k: string, v: TakeTurn) => void)(TURN, (key) => gate.acquire({ waitMs, signal, key }));
+      return next();
     }
+    const release = await gate.acquire({ waitMs, signal, key: callerKey(c.req.raw.headers) });
+    if (!release) return busy(c);
     try {
       await next();
     } finally {
