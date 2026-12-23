@@ -370,6 +370,19 @@ export function createApp(given: AppDeps): Hono {
   // Listings and MCP calls take turns once many run at once (http/admission.ts).
   app.use("/api/*", heavyAdmission());
 
+  // The guards below compare sign-in paths exactly; Better Auth routes the
+  // request itself. A path only in a form those comparisons would miss
+  // (a doubled or trailing slash, an encoded slash or dot) is refused here, so
+  // it can never reach Better Auth past them.
+  app.use("/api/auth/*", async (c, next) => {
+    const path = new URL(c.req.url).pathname;
+    // (The AI connector's token endpoint has always taken a trailing slash; it
+    // is matched by its own tolerant check, so that one form stays.)
+    const plain = isMcpTokenPath(path) ? path.replace(/\/+$/, "") : path;
+    if (/\/\/|\/$|%2f|%2e|%5c|\\/i.test(plain)) return c.json({ error: "not_found" }, 404);
+    return next();
+  });
+
   // Baseline safety headers on everything this server answers, where a route
   // did not set its own: no type sniffing, no address of our pages (a reset
   // link carries its token) sent to other sites, and no framing of our pages
