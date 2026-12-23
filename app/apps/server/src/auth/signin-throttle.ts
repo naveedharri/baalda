@@ -25,6 +25,11 @@ export function throttleKey(email: string): string {
   return email.trim().toLowerCase();
 }
 
+/** The bucket of one signed-in person's password unlocks (stored lowercased, like every key). */
+export function unlockBucket(userId: string): string {
+  return `unlock:${userId}`;
+}
+
 /** The throttle key of one known computer's attempts for this address. */
 export function knownBucket(email: string, id: string): string {
   return `known:${id}:${throttleKey(email)}`;
@@ -97,6 +102,24 @@ export async function recordFailure(email: string): Promise<number> {
   } finally {
     client.release();
   }
+}
+
+/**
+ * Every count kept for one person: the address's own, each known computer's
+ * for that address, and their unlock count (account deletion).
+ */
+export async function clearAccountThrottles(
+  email: string,
+  userId: string,
+  db: Pick<typeof pool, "query"> = pool,
+): Promise<void> {
+  const key = throttleKey(email);
+  await db.query(
+    `DELETE FROM signin_throttle
+      WHERE email = $1 OR email = $2
+         OR (email LIKE 'known:%' AND right(email, length($1) + 1) = ':' || $1)`,
+    [key, throttleKey(unlockBucket(userId))],
+  );
 }
 
 /** Forget every failure and lockout for this account (success / password reset). */

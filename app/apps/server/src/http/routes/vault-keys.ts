@@ -61,6 +61,7 @@ import {
   clearThrottle,
   lockedForSeconds,
   recordFailure,
+  unlockBucket,
   throttledResponse,
   withPasswordSlot,
 } from "../../auth/signin-throttle.js";
@@ -1014,7 +1015,7 @@ export function createVaultKeyRoutes(): Hono {
     // Refused only by its own bucket: the caller is signed in, so a stranger's
     // wrong sign-ins never lock them out of unlocking. Guesses here still stop
     // at five, and also count toward the address's sign-in lock.
-    const bucket = `unlock:${session.userId}`;
+    const bucket = unlockBucket(session.userId);
     const verdict = await withPasswordSlot(bucket, async () => {
       const wait = await lockedForSeconds(bucket);
       if (wait > 0) return throttledResponse(wait);

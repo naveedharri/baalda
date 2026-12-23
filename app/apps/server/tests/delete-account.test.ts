@@ -145,11 +145,18 @@ describe("deleting", () => {
     );
     await pool.query(`INSERT INTO shrink_brake_events (id, vault_id, user_id, note_count) VALUES ('sb-1', 'v', $1, 1)`, [me.userId]).catch(() => undefined);
     await pool.query(`INSERT INTO signin_throttle (email, failures) VALUES (lower($1), 1)`, [me.email]).catch(() => undefined);
+    // The unlock count and a known computer's count name them too.
+    await pool.query(`INSERT INTO signin_throttle (email, failures) VALUES (lower($1), 1)`, [`unlock:${me.userId}`]);
+    await pool.query(`INSERT INTO signin_throttle (email, failures) VALUES ('known:abcdefghijklmnop:' || lower($1), 1)`, [me.email]);
+    // Someone else's known-computer count whose address merely ends the same way stays.
+    await pool.query(`INSERT INTO signin_throttle (email, failures) VALUES ('known:abcdefghijklmnop:x' || lower($1), 1)`, [me.email]);
     const res = await call(me, "POST", "/me/delete-account", { email: me.email, password: PASSWORD });
     expect(res.status).toBe(200);
     const left = (await whereIs(me.userId)).filter((h) => !KEPT.has(h));
     expect(left).toEqual([]);
     expect(await exists("SELECT 1 FROM signin_throttle WHERE email = lower($1)", [me.email])).toBe(false);
+    expect(await exists("SELECT 1 FROM signin_throttle WHERE email LIKE '%' || lower($1)", [me.email])).toBe(true);
+    expect(await exists("SELECT 1 FROM signin_throttle WHERE email = 'known:abcdefghijklmnop:' || lower($1)", [me.email])).toBe(false);
   });
 
   it("a new sign-in nobody has confirmed can't delete the account", async () => {

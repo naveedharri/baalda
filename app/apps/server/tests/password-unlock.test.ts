@@ -3,6 +3,7 @@
 // Seamless keys F: the password unlocks the account key. Peppered login
 // hashes (`p1$`), in-place rehash after sign-in, `POST /me/keys/unlock`
 // sharing the sign-in throttle, and `PUT /me/keys/password-wrap`.
+import { clearPasswordWrap } from "../src/auth/login-pepper.js";
 import { createHmac, hkdfSync, randomBytes } from "node:crypto";
 import { hash as argonHash, Algorithm } from "@node-rs/argon2";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -120,6 +121,14 @@ describe("password unlocks the account key (F)", () => {
     // The same lock applies to email sign-in (shared throttle).
     const signin = await call(null, "POST", "/api/auth/sign-in/email", { email: "lock@unlock.test", password: "password-lock-1" });
     expect(signin.status).toBe(429);
+  });
+
+  it("a password reset ends an unlock lock along with the old password", async () => {
+    const u = await signUp("reset@unlock.test", "password-reset-1");
+    for (let i = 0; i < MAX_FAILURES; i++) await call(u, "POST", "/api/me/keys/unlock", { password: `wrong-${i}` });
+    expect((await call(u, "POST", "/api/me/keys/unlock", { password: "password-reset-1" })).status).toBe(429);
+    await clearPasswordWrap(u.userId);
+    expect((await call(u, "POST", "/api/me/keys/unlock", { password: "password-reset-1" })).status).toBe(200);
   });
 
   it("a stranger's wrong sign-ins never lock a signed-in person out of unlocking", async () => {
