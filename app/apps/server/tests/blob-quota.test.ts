@@ -92,6 +92,24 @@ describe("storage quota", () => {
     expect(await res.json()).toMatchObject({ code: "storage_limit_reached" });
   });
 
+  it("the direct upload route meets the same limit", async () => {
+    process.env.POLAR_ACCESS_TOKEN = "test-token";
+    await occupy(LIMIT_BYTES);
+    const res = await app.fetch(
+      new Request(`http://local/api/vaults/${vaultId}/blobs`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${owner.token}`,
+          "content-type": "image/png",
+          "x-rel-path": `attachments/${randomUUID()}.png`,
+        },
+        body: PNG,
+      }),
+    );
+    expect(res.status).toBe(402);
+    expect(await res.json()).toMatchObject({ code: "storage_limit_reached" });
+  });
+
   it("counts pending rows in reported storage", async () => {
     process.env.POLAR_ACCESS_TOKEN = "test-token";
     await occupy(LIMIT_BYTES, "pending");

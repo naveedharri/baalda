@@ -603,6 +603,9 @@ blobRoutes.post(
       if (existing) {
         return c.json({ ...toMeta(await claimDoc(existing, docId, relPath)), deduped: true }, 200);
       }
+      // New bytes count against the storage limit here exactly as at intent.
+      const quota = await checkStorageQuota(vaultId, org, ab.byteLength, null, docId, relPath);
+      if (quota) return c.json(quota, 402);
 
       const id = randomUUID();
       // The object key follows the provider exactly as the intent route does
