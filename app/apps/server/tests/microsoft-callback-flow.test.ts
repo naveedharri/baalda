@@ -62,6 +62,9 @@ function microsoftAnswers(claims: Record<string, unknown>, photo?: Uint8Array) {
 async function signInWithMicrosoft(
   callbackQuery?: (state: string) => string,
   urls: { callbackURL: string; errorCallbackURL: string } = { callbackURL: finish, errorCallbackURL: finish },
+  /** A browser that started a sign-in carries its cookies back; the desktop's
+   *  older start (from its own window) does not. */
+  carryCookies = urls.callbackURL !== finish,
 ): Promise<URL> {
   const start = await authMod.auth.handler(
     new Request(`${base}/api/auth/sign-in/social`, {
@@ -74,7 +77,10 @@ async function signInWithMicrosoft(
   const { url } = (await start.json()) as { url: string };
   const state = new URL(url).searchParams.get("state")!;
   const q = callbackQuery ? callbackQuery(state) : `code=the-code&state=${encodeURIComponent(state)}`;
-  const back = await authMod.auth.handler(new Request(`${base}/api/auth/callback/microsoft?${q}`));
+  const started = start.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+  const back = await authMod.auth.handler(
+    new Request(`${base}/api/auth/callback/microsoft?${q}`, carryCookies ? { headers: { cookie: started } } : {}),
+  );
   expect([302, 303]).toContain(back.status);
   lastCookies = back.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
   return new URL(back.headers.get("location")!, base);
@@ -325,6 +331,27 @@ describe("Microsoft sign-in, end to end", () => {
     expect(new URL(retry2).searchParams.has("error")).toBe(false);
     expect(new URL(authorize2).searchParams.has("error")).toBe(false);
     expect(new URL(authorize2).searchParams.get("client_id")).toBe("some-client");
+  });
+
+  it("a sign-in for the AI connect page comes back only to the browser that started it", async () => {
+    const { oauthConnectRoutes } = await import("../src/http/routes/oauth-connect.js");
+    const loginQuery = `client_id=some-client&response_type=code&redirect_uri=${encodeURIComponent("https://claude.ai/cb")}&state=abc`;
+    const page = await (await oauthConnectRoutes.request(`/oauth/login?${loginQuery}`)).text();
+    const authorize = JSON.parse(/const AFTER_URL = (".*?");/.exec(page)![1]!) as string;
+    const start = await authMod.auth.handler(
+      new Request(`${base}/api/auth/sign-in/social`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: base },
+        body: JSON.stringify({ provider: "microsoft", callbackURL: authorize, errorCallbackURL: authorize }),
+      }),
+    );
+    const state = new URL(((await start.json()) as { url: string }).url).searchParams.get("state")!;
+    // Someone else's browser opening the address the starter stopped at.
+    const elsewhere = await authMod.auth.handler(
+      new Request(`${base}/api/auth/callback/microsoft?code=the-code&state=${encodeURIComponent(state)}`),
+    );
+    expect(elsewhere.status).toBe(403);
+    expect(elsewhere.headers.getSetCookie().some((c) => c.includes("session_token="))).toBe(false);
   });
 
   it("the connect page shows no message for odd error text, only a plain one", async () => {
