@@ -89,6 +89,14 @@ describe("one avatar rule on every surface", () => {
     expect(presence({ id: USER, name: NAME })).toContain(`src="${photo}"`);
   });
 
+  it("never loads a picture from any other web address", () => {
+    for (const bad of ["https://tracker.example/me.png", "http://lh3.googleusercontent.com/a/p", "https://lh3.googleusercontent.com.evil.test/a"]) {
+      expect(accountBar(bad)).not.toContain(bad);
+      expect(svgOf(accountBar(bad))).toBe(characterSvg(USER));
+      expect(wireAvatarImage(bad)).toBeUndefined();
+    }
+  });
+
   it("keeps big data: uploads off the presence wire but still shows them locally", () => {
     const upload = `data:image/png;base64,${"A".repeat(4000)}`;
     expect(wireAvatarImage(upload)).toBeUndefined();

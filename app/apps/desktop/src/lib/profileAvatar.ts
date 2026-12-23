@@ -18,6 +18,19 @@ export const PROFILE_IMAGE_MAX_CHARS = 96 * 1024;
  */
 export const PROFILE_CHARACTER_SEEDS = Array.from({ length: 24 }, (_, i) => `baalda-${i + 1}`);
 
+/**
+ * A picture this app will load: an uploaded `data:image` picture, or a
+ * Google photo. Never any other web address: a teammate could otherwise make
+ * every app that shows their face fetch from their own server, which tells it
+ * when each person is online and from where. Mirrors the server's rule
+ * (`server/src/auth/profile-image.ts`).
+ */
+export function isShowablePhoto(image: string | null | undefined): boolean {
+  if (!image) return false;
+  if (/^data:image\/(png|jpeg|webp);base64,/.test(image)) return true;
+  return /^https:\/\/lh[3-6]\.googleusercontent\.com\/\S+$/.test(image);
+}
+
 /** The character seed an image value names, or null when it isn't one. */
 export function characterSeed(image: string | null | undefined): string | null {
   if (!image?.startsWith(CHARACTER_PREFIX)) return null;
