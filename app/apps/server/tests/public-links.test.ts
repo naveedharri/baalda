@@ -158,6 +158,12 @@ describe("public note links", () => {
     expect((await mint(creator, ownDoc)).status).toBe(403);
     // An owner still may.
     expect((await mint(owner, ownDoc)).status).toBe(201);
+    // …and the creator may still take the link down: that only narrows.
+    const down = await app.fetch(
+      new Request(`http://local/api/notes/${ownDoc}/public-link`, { method: "DELETE", headers: authHeaders(creator) }),
+    );
+    expect(down.status).toBe(200);
+    expect((await pool.query("SELECT 1 FROM public_links WHERE doc_id = $1", [ownDoc])).rowCount).toBe(0);
   });
 
   it("a link stops when the person who made it can no longer read the note", async () => {

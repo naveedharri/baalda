@@ -121,6 +121,9 @@ export const publicLinkApiRoutes = new Hono();
 async function gate(
   userId: string,
   docId: string,
+  /** Removing a link only narrows who can read: the creator may do it on
+   *  Can view too (held to view, or an account lapse capping everyone). */
+  forRevoke = false,
 ): Promise<
   | { ok: true; note: NoteInfo }
   | { ok: false; status: 404 | 403; error: string }
@@ -139,7 +142,7 @@ async function gate(
   }
   // A creator held to Can view on their own note may not publish it: that
   // would undo the restriction for the widest possible audience.
-  if (!isAdmin && level !== "edit") {
+  if (!isAdmin && level !== "edit" && !forRevoke) {
     return { ok: false, status: 403, error: "You can only view this note" };
   }
   return { ok: true, note };
@@ -273,7 +276,7 @@ publicLinkApiRoutes.delete("/notes/:docId/public-link", async (c) => {
   const session = await getSession(c);
   if (!session) return c.json({ error: "Authentication required" }, 401);
   const docId = c.req.param("docId");
-  const g = await gate(session.userId, docId);
+  const g = await gate(session.userId, docId, true);
   if (!g.ok) return c.json({ error: g.error }, g.status);
 
   await pool.query("DELETE FROM public_links WHERE doc_id = $1", [docId]);
