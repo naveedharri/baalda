@@ -318,6 +318,8 @@ export function createApp(given: AppDeps): Hono {
       allowHeaders: [
         "Content-Type",
         "Authorization",
+        // A computer that signed in before (auth/known-signin.ts).
+        "X-Baalda-Known-Signin",
         "x-file-name",
         "x-rel-path",
         // Content hash a client declares before an attachment upload, so known
@@ -356,6 +358,8 @@ export function createApp(given: AppDeps): Hono {
         // "Server busy, try again in N seconds": without this the webview hides
         // it and the app falls back to its own, shorter, waits.
         "Retry-After",
+        // The known-computer token a password sign-in hands back (auth/known-signin.ts).
+        "X-Baalda-Known-Signin",
       ],
       // Lets the webview reuse a preflight instead of sending an OPTIONS before
       // every call: without it half of all requests were preflights. Browsers

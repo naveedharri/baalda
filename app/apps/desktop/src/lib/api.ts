@@ -1,4 +1,5 @@
 import type { PinnedItem } from "./pins";
+import { KNOWN_SIGNIN_HEADER, knownSignIn, rememberKnownSignIn } from "./auth/knownSignIn";
 import type {
   MemberSkillAccess,
   SkillAccessLevel,
@@ -2422,7 +2423,7 @@ export class ApiClient {
        *  (MCP token mint, a note's public link): carries `X-Baalda-VK`. */
       vaultScope?: string | null;
     } = {},
-  ): Promise<{ data: T; authToken: string | null; status: number }> {
+  ): Promise<{ data: T; authToken: string | null; status: number; knownSignin?: string | null }> {
     const url = new URL(this.baseUrl + path);
     if (opts.query) {
       for (const [k, v] of Object.entries(opts.query)) {
@@ -2483,6 +2484,7 @@ export class ApiClient {
 
     // Better Auth returns the opaque session token in this header on sign-in/up.
     const authToken = opts.captureAuthToken ? res.headers.get("set-auth-token") : null;
+    const knownSignin = opts.captureAuthToken ? res.headers.get(KNOWN_SIGNIN_HEADER) : null;
 
     let parsed: unknown = undefined;
     if (text) {
@@ -2528,7 +2530,7 @@ export class ApiClient {
     // the body does not: `POST /api/notes` answers 201 for a row it created and
     // 200 for one it adopted, and only the first is provably empty on the
     // server. Every other caller destructures `data` and never sees this.
-    return { data: parsed as T, authToken, status: res.status };
+    return { data: parsed as T, authToken, status: res.status, knownSignin };
   }
 
   // ---- Reachability -------------------------------------------------------
@@ -2636,11 +2638,13 @@ export class ApiClient {
     user: AuthUser;
     token: string | null;
   }> {
-    const { data, authToken } = await this.request<{ user: AuthUser; token?: string }>(
+    const known = knownSignIn(this.baseUrl, input.email);
+    const { data, authToken, knownSignin } = await this.request<{ user: AuthUser; token?: string }>(
       "POST",
       "/api/auth/sign-in/email",
-      { body: input, captureAuthToken: true },
+      { body: input, captureAuthToken: true, ...(known ? { headers: { [KNOWN_SIGNIN_HEADER]: known } } : {}) },
     );
+    rememberKnownSignIn(this.baseUrl, input.email, knownSignin ?? null);
     const token = authToken ?? data.token ?? null;
     if (token) this.token = token;
     return { user: data.user, token };

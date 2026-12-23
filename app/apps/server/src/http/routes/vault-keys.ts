@@ -1008,8 +1008,12 @@ export function createVaultKeyRoutes(): Hono {
     // before any check, and a wrong password here counts as a failed sign-in.
     // Check → verify → record run in the account's password slot (one at a
     // time per email, across instances), so a burst cannot outrun the lock.
-    const verdict = await withPasswordSlot(session.email, async () => {
-      const wait = await lockedForSeconds(session.email);
+    // Refused only by its own bucket: the caller is signed in, so a stranger's
+    // wrong sign-ins never lock them out of unlocking. Guesses here still stop
+    // at five, and also count toward the address's sign-in lock.
+    const bucket = `unlock:${session.userId}`;
+    const verdict = await withPasswordSlot(bucket, async () => {
+      const wait = await lockedForSeconds(bucket);
       if (wait > 0) return throttledResponse(wait);
       const { rows } = await pool.query<{ password: string | null }>(
         `SELECT password FROM account WHERE "userId" = $1 AND "providerId" = 'credential' AND password IS NOT NULL LIMIT 1`,
@@ -1019,10 +1023,12 @@ export function createVaultKeyRoutes(): Hono {
         return c.json({ error: "This account signs in without a password", code: "no_password" }, 409);
       }
       if (!(await verifyPassword({ hash: rows[0].password, password }))) {
+        await recordFailure(bucket);
+        // …and in the address's shared count, so unlock is no second place to guess.
         await recordFailure(session.email);
         return c.json({ error: "Wrong password", code: "wrong_password" }, 401);
       }
-      await clearThrottle(session.email);
+      await clearThrottle(bucket);
       return "ok" as const;
     });
     if (verdict === null) return throttledResponse(1); // slot stayed busy

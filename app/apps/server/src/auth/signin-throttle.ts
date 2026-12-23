@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { pool } from "../db/pool.js";
+import { KNOWN_SIGNIN_HEADER, knownSigninId, mintKnownSignin } from "./known-signin.js";
 
 /**
  * Per-account throttle for failed email/password sign-ins (issue #237).
@@ -9,6 +10,10 @@ import { pool } from "../db/pool.js";
  * client IP. After `MAX_FAILURES` inside `WINDOW_MS` the account is locked for
  * the next step of `LOCKOUT_LADDER_MS`; a success or a password reset clears it.
  * Keyed by the string, not the user row: unknown addresses behave identically.
+ *
+ * A computer that signed in before carries a known-computer token
+ * (`known-signin.ts`): its attempts count under their own key
+ * ({@link knownBucket}), so wrong guesses from strangers never lock it out.
  */
 export const MAX_FAILURES = 5;
 export const WINDOW_MS = 15 * 60_000;
@@ -18,6 +23,11 @@ const LOCKOUT_MEMORY_MS = 24 * 60 * 60_000;
 
 export function throttleKey(email: string): string {
   return email.trim().toLowerCase();
+}
+
+/** The throttle key of one known computer's attempts for this address. */
+export function knownBucket(email: string, id: string): string {
+  return `known:${id}:${throttleKey(email)}`;
 }
 
 /** Seconds until the account may try again, or 0 when it is not locked. */
@@ -151,15 +161,25 @@ export async function throttledSignIn(
     });
   }
 
-  const out = await withPasswordSlot(email, async () => {
-    const wait = await lockedForSeconds(email!);
+  // A known computer counts in its own bucket: a stranger's wrong guesses
+  // locked the shared one, never this. Its success leaves the shared bucket
+  // alone, so the stranger stays locked out.
+  const known = knownSigninId(email, req.headers.get(KNOWN_SIGNIN_HEADER));
+  const bucket = known ? knownBucket(email, known) : email;
+  const out = await withPasswordSlot(bucket, async () => {
+    const wait = await lockedForSeconds(bucket);
     if (wait > 0) return throttledResponse(wait);
     const res = await handler(req);
-    if (res.status === 401) await recordFailure(email!);
-    else if (res.ok) await clearThrottle(email!);
+    if (res.status === 401) await recordFailure(bucket);
+    else if (res.ok) await clearThrottle(bucket);
     return res;
   });
-  return out ?? throttledResponse(1);
+  if (!out) return throttledResponse(1);
+  if (!out.ok) return out;
+  // Right password: this computer is known from now on (the same token again).
+  const headers = new Headers(out.headers);
+  headers.set(KNOWN_SIGNIN_HEADER, known ? (req.headers.get(KNOWN_SIGNIN_HEADER) as string) : mintKnownSignin(email));
+  return new Response(out.body, { status: out.status, statusText: out.statusText, headers });
 }
 
 /** How long an attempt waits for the account's password slot before 429. */

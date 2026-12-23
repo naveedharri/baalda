@@ -122,6 +122,17 @@ describe("password unlocks the account key (F)", () => {
     expect(signin.status).toBe(429);
   });
 
+  it("a stranger's wrong sign-ins never lock a signed-in person out of unlocking", async () => {
+    const u = await signUp("calm@unlock.test", "password-calm-1");
+    for (let i = 0; i < MAX_FAILURES; i++) {
+      await call(null, "POST", "/api/auth/sign-in/email", { email: "calm@unlock.test", password: `wrong-${i}` });
+    }
+    const signin = await call(null, "POST", "/api/auth/sign-in/email", { email: "calm@unlock.test", password: "password-calm-1" });
+    expect(signin.status).toBe(429);
+    const ok = await call(u, "POST", "/api/me/keys/unlock", { password: "password-calm-1" });
+    expect(ok.status).toBe(200);
+  });
+
 
   it("50 simultaneous wrong unlocks get at most 5 password checks; the rest 429", async () => {
     const u = await signUp("burst@unlock.test", "password-burst-1");
