@@ -76,12 +76,19 @@ it("resolves deep deleted folders under wide shares without comparing paths pair
   // planner guesses one shared folder and builds its plan on that.
   await pool.query(`INSERT INTO shares (id, org_id, resource_type, resource_id, principal_type, principal_id, permission)
     SELECT 'o' || i, $1, 'vault', $1, 'user', 'someone' || i, 'edit' FROM generate_series(1, 16000) i`, [org]);
+  // No access rows on deleted folders too, so the dead-folder deny pass runs
+  // at this size: 100 of theirs on folders holding their notes, and many of
+  // the team's on folders under nothing of theirs.
+  await pool.query(`INSERT INTO shares (id, org_id, resource_type, resource_id, principal_type, principal_id, permission)
+    SELECT 'ud' || i, $1, 'folder', 'dead' || i, 'user', $2, 'denied' FROM generate_series(1, 100) i`, [org, user]);
+  await pool.query(`INSERT INTO shares (id, org_id, resource_type, resource_id, principal_type, principal_id, permission)
+    SELECT 'od' || i, $1, 'folder', 'lost' || i, 'org', $1, 'denied' FROM generate_series(1, 1500) i`, [org]);
   await pool.query("ANALYZE folders, folder_tombstones, shares, notes");
   const started = performance.now();
   const result = await listDeletedReadableDocsInVault(user, vault);
   const elapsed = performance.now() - started;
-  console.info(`deleted-readable 5856 folders / 5500 deep tombstones: ${Math.round(elapsed)} ms`);
-  expect(result.size).toBe(600);
+  console.info(`deleted-readable 5856 folders / 5500 deep tombstones / 1600 dead denies: ${Math.round(elapsed)} ms`);
+  expect(result.size).toBe(500);
   expect(elapsed).toBeLessThan(5000);
 });
 
