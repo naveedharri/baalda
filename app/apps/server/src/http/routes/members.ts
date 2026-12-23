@@ -3,6 +3,7 @@ import { setAuditActor } from "../../audit/access.js";
 import { Hono } from "hono";
 import { APIError } from "better-auth/api";
 import { pool } from "../../db/pool.js";
+import { invitationRecipientThrottle, invitationSenderThrottle } from "../../email/send-throttle.js";
 import { auth } from "../../auth/auth.js";
 import { config } from "../../config.js";
 import { emailEnabled, sendMail } from "../../email/mailer.js";
@@ -467,9 +468,18 @@ function inviteErrorCode(err: unknown): { code: string; status: number } {
  * fragment, which browsers never send to a server, and is never stored, logged
  * or echoed: a failure is logged with `#k=`/`&k=` values and S redacted.
  */
-async function emailInvitation(id: string, secret?: string): Promise<boolean> {
+async function emailInvitation(id: string, senderId: string, secret?: string): Promise<boolean> {
   const inv = await loadInvitation(pool, id);
   if (!inv || invitationState(inv) !== "pending") return false;
+  // The same limits as sending one again (routes/invitations.ts): one address
+  // gets a few of these a day, one person sends at most a team's worth an
+  // hour. Past them the invitation stands and its link can be shared.
+  if (
+    !invitationSenderThrottle.take(senderId) ||
+    !invitationRecipientThrottle.take(inv.email.trim().toLowerCase())
+  ) {
+    return false;
+  }
   try {
     await sendMail(
       invitationEmail({
@@ -615,7 +625,7 @@ memberRoutes.post("/orgs/:orgId/invitations", async (c) => {
         });
         if (stored) secret = keyItem.secret;
       }
-      const emailed = canEmail ? await emailInvitation(inv.id, secret) : false;
+      const emailed = canEmail ? await emailInvitation(inv.id, session.userId, secret) : false;
       const invitee = keysOn ? await inviteeKey(email) : null;
       results.push({
         email,

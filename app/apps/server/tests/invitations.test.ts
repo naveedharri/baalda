@@ -7,6 +7,7 @@ import { resetDb } from "./helpers/db.js";
 import { authHeaders, bearerHeaders, createOrg, signUp, type TestUser, signUpConfirmed, confirmEmail } from "./helpers/auth.js";
 import { __resetJoinCodeGuard, callerAddress, WRONG_PER_ACCOUNT } from "../src/members/join-code-guard.js";
 import { __setMailerForTests, memoryOutbox } from "../src/email/mailer.js";
+import { invitationRecipientThrottle, invitationSenderThrottle } from "../src/email/send-throttle.js";
 
 /**
  * Invitations by email (issue #99): the invite email, the landing page it links
@@ -56,9 +57,30 @@ describe("invitation emails + landing page", () => {
   beforeEach(async () => {
     await resetDb();
     memoryOutbox.length = 0;
+    invitationRecipientThrottle.clear();
+    invitationSenderThrottle.clear();
   });
   afterAll(async () => {
     await pool.end();
+  });
+
+  it("the invite-many route keeps to the same mail limits", async () => {
+    const owner = await signUp("owner@inv10.io");
+    const org = await createOrg(owner, "Acme", "acme-inv10");
+    const many = () =>
+      app.request(`/api/orgs/${org.id}/invitations`, {
+        method: "POST",
+        headers: authHeaders(owner),
+        body: JSON.stringify({ emails: ["flood@inv10.io"] }),
+      });
+    for (let i = 0; i < 5; i++) {
+      const res = await many();
+      expect(((await res.json()) as { results: Array<{ emailed: boolean }> }).results[0]!.emailed).toBe(true);
+    }
+    const sixth = (await (await many()).json()) as { results: Array<{ emailed: boolean; invitationId?: string }> };
+    expect(sixth.results[0]!.emailed).toBe(false);
+    expect(sixth.results[0]!.invitationId).toBeTruthy();
+    expect(memoryOutbox.filter((m) => m.to === "flood@inv10.io")).toHaveLength(5);
   });
 
   it("emails the invitee a link to /invite/:id that bounces into the app", async () => {
