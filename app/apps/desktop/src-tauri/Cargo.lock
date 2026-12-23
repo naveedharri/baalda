@@ -954,7 +954,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "0.1.129"
+version = "0.1.130"
 dependencies = [
  "arboard",
  "baalda-core",
