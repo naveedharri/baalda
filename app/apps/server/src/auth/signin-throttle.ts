@@ -164,7 +164,7 @@ export async function throttledSignIn(
   // A known computer counts in its own bucket: a stranger's wrong guesses
   // locked the shared one, never this. Its success leaves the shared bucket
   // alone, so the stranger stays locked out.
-  const known = knownSigninId(email, req.headers.get(KNOWN_SIGNIN_HEADER));
+  const known = await knownSigninId(email, req.headers.get(KNOWN_SIGNIN_HEADER));
   const bucket = known ? knownBucket(email, known) : email;
   const out = await withPasswordSlot(bucket, async () => {
     const wait = await lockedForSeconds(bucket);
@@ -176,9 +176,12 @@ export async function throttledSignIn(
   });
   if (!out) return throttledResponse(1);
   if (!out.ok) return out;
-  // Right password: this computer is known from now on (the same token again).
+  // Right password: this computer is known from now on (the same token again;
+  // a new one when the password hash moved, e.g. an old hash upgraded).
+  const token = known ? (req.headers.get(KNOWN_SIGNIN_HEADER) as string) : await mintKnownSignin(email);
+  if (!token) return out;
   const headers = new Headers(out.headers);
-  headers.set(KNOWN_SIGNIN_HEADER, known ? (req.headers.get(KNOWN_SIGNIN_HEADER) as string) : mintKnownSignin(email));
+  headers.set(KNOWN_SIGNIN_HEADER, token);
   return new Response(out.body, { status: out.status, statusText: out.statusText, headers });
 }
 

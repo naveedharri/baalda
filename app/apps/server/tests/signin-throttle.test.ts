@@ -93,6 +93,19 @@ describe("sign-in throttle", () => {
     expect((await attempt("other@known.test", "correct-horse-battery", "10.1.1.1", otherToken)).status).toBe(200);
   });
 
+  it("a password change ends every known-computer token made before it", async () => {
+    await signUp("moved@known.test", "correct-horse-battery");
+    const token = (await attempt("moved@known.test", "correct-horse-battery", "10.1.1.1")).headers.get("x-baalda-known-signin")!;
+    expect(token).toBeTruthy();
+    // The password changes (a reset): the stored hash moves.
+    await pool.query(
+      `UPDATE account SET password = password || 'x' WHERE "userId" = (SELECT id FROM "user" WHERE email = 'moved@known.test')`,
+    );
+    // Guesses with the old token now land in the shared count and lock it.
+    for (let i = 0; i < 5; i++) expect((await attempt("moved@known.test", "nope-nope-nope", "10.1.1.1", token)).status).toBe(401);
+    expect((await attempt("moved@known.test", "anything-at-all", "10.7.7.7")).status).toBe(429);
+  });
+
   it("escalates the lockout 1 min → 5 min → 15 min", async () => {
     const email = "ladder@example.com";
     const expected = [60, 300, 900, 900];
