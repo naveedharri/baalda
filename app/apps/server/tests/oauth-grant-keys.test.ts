@@ -494,6 +494,15 @@ describe("OAuth connector tokens: hashed storage + vault keys", () => {
 
   it("changing the password disconnects the person's AI connectors", async () => {
     const s = await setup();
+    // A sign-in code handed out before the change, not yet swapped for tokens.
+    const codeOf = (userId: string) =>
+      JSON.stringify({ clientId: CLIENT, redirectURI: "https://x", scope: "openid", userId, authTime: Date.now() });
+    await pool.query(
+      `INSERT INTO verification (id, identifier, value, "expiresAt", "createdAt", "updatedAt")
+       VALUES ('v1', 'pending-code', $1, now() + interval '10 minutes', now(), now()),
+              ('v2', 'someone-else-code', $2, now() + interval '10 minutes', now(), now())`,
+      [codeOf(s.owner.userId), codeOf("another-user")],
+    );
     const r1 = await refresh(s.refreshToken);
     expect(r1.status).toBe(200);
     expect((await tool(r1.body.access_token!, "read_note", { docId: s.docId })).isError).toBe(false);
@@ -504,6 +513,8 @@ describe("OAuth connector tokens: hashed storage + vault keys", () => {
     });
     expect(res.status).toBe(200);
     expect((await tool(r1.body.access_token!, "read_note", { docId: s.docId })).status).toBe(401);
+    expect((await pool.query("SELECT 1 FROM verification WHERE identifier = 'pending-code'")).rowCount).toBe(0);
+    expect((await pool.query("SELECT 1 FROM verification WHERE identifier = 'someone-else-code'")).rowCount).toBe(1);
     expect((await refresh(r1.body.refresh_token!)).status).toBe(401);
     expect((await pool.query(`SELECT 1 FROM "oauthAccessToken" WHERE "userId" = $1`, [s.owner.userId])).rowCount).toBe(0);
   });

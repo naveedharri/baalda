@@ -51,7 +51,17 @@ export async function revokeUserOAuthGrants(db: Queryable, userId: string): Prom
   const { rows } = await db.query<{ n: string }>(
     `WITH gone AS (DELETE FROM "oauthAccessToken" WHERE "userId" = $1 RETURNING id),
           k AS (DELETE FROM oauth_grant_keys WHERE grant_id IN (SELECT id FROM gone)),
-          a AS (DELETE FROM oauth_grant_allow WHERE grant_id IN (SELECT id FROM gone))
+          a AS (DELETE FROM oauth_grant_allow WHERE grant_id IN (SELECT id FROM gone)),
+          -- Sign-in codes handed out but not yet swapped for tokens, and the
+          -- consents behind them: made with the old password, they must not
+          -- open a new connection after it changed.
+          codes AS (
+            DELETE FROM verification
+             WHERE value LIKE '{"clientId":%'
+               AND position(('"userId":' || to_json($1::text)::text) IN value) > 0
+          ),
+          c1 AS (DELETE FROM "oauthConsent" WHERE "userId" = $1),
+          c2 AS (DELETE FROM oauth_consents WHERE user_id = $1)
      SELECT count(*) AS n FROM gone`,
     [userId],
   );
