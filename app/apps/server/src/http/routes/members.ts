@@ -743,9 +743,10 @@ export function createMemberShareRoutes(deps: AccessChangeDeps = {}) {
       // still readable and their open connections are left alone.
       for (const v of vaults) bumpVaultSetGeneration(v.id);
       for (const v of vaults) {
-        const after = await listReadableDocsInVault(targetId, v.id);
+        // Every note they could open re-checks their level: one they still
+        // read may have dropped from edit to view, and an open connection
+        // keeps the level it was admitted with.
         for (const docId of before.get(v.id) ?? []) {
-          if (after.has(docId)) continue;
           try {
             deps.disconnectDoc?.(v.id, docId);
             if (deps.disconnectDoc) disconnectedDocs++;

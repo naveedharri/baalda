@@ -104,17 +104,17 @@ describe("member shares reset", () => {
     expect(rec.aclBroadcasts).toContain(vaultId);
   });
 
-  it("disconnects nothing the member can still read, and leaves join snapshots alone", async () => {
+  it("a note still readable but dropped from edit to view is re-checked too, and join snapshots stay", async () => {
     const { owner, orgId, vaultId } = await setup();
     const m = await addMember(orgId, "m@reset.test");
     const note = await seedNote(vaultId, null, "n.md", owner.userId);
-    await seedVaultGrant(orgId, "edit");
+    await seedVaultGrant(orgId, "view");
     await seedShare(orgId, "file", note, m.userId, "edit");
     const snapsBefore = (await pool.query(`SELECT 1 FROM member_access_snapshots`)).rows.length;
 
     const body = (await (await reset(owner, orgId, m.userId)).json()) as { removed: number; disconnectedDocs: number };
-    expect(body).toEqual({ removed: 1, disconnectedDocs: 0 });
-    expect(rec.disconnected).toHaveLength(0);
+    expect(body).toEqual({ removed: 1, disconnectedDocs: 1 });
+    expect(rec.disconnected.map((d) => d.docId)).toEqual([note]);
     expect((await pool.query(`SELECT 1 FROM member_access_snapshots`)).rows.length).toBe(snapsBefore);
   });
 
