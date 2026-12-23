@@ -47,6 +47,11 @@ export const COST_WHOLE_VAULT_LIST = 20;
 export const COST_NARROWED_LIST = 5;
 /** Units for `search_notes`: ranks over the vault's whole index. */
 export const COST_SEARCH = 5;
+/** Notes per unit for a paged `list_notes`: a big page costs like several small ones. */
+export const NOTES_PER_UNIT = 500;
+/** The page sizes `list_notes` uses (mcp/service.ts `LIST_NOTES_DEFAULT_PAGE`/`LIST_NOTES_MAX_PAGE`). */
+const DEFAULT_PAGE = 500;
+const MAX_PAGE = 5000;
 
 /**
  * What one `tools/call` costs. Ordinary calls cost 1; listings and search that
@@ -57,7 +62,11 @@ export function toolCallCost(name: unknown, args: unknown): number {
   const a = args && typeof args === "object" ? (args as Record<string, unknown>) : {};
   const given = (k: string) => a[k] !== undefined && a[k] !== null;
   if (name === "list_notes") {
-    if (given("limit") || given("cursor")) return 1;
+    if (given("limit") || given("cursor")) {
+      const asked = Number(a.limit ?? DEFAULT_PAGE);
+      const page = Number.isFinite(asked) && asked > 0 ? Math.min(asked, MAX_PAGE) : DEFAULT_PAGE;
+      return Math.max(1, Math.ceil(page / NOTES_PER_UNIT));
+    }
     if (given("folderId") || given("pathPrefix")) return COST_NARROWED_LIST;
     return COST_WHOLE_VAULT_LIST;
   }
