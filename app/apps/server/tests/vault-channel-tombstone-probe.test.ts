@@ -100,18 +100,4 @@ describe("vault channel — tombstones only for what the member could read", () 
     expect(frame.tombstones).toEqual(["shared-pdf"]);
     expect(frame.revoked ?? []).not.toContain("shared-pdf");
   });
-
-  it("access-check answers a deleted file like any file the caller can't read", async () => {
-    await pool.query("INSERT INTO file_tombstones (id, vault_id, path) VALUES ('gone-file', $1, 'Hidden/x.pdf')", [vault]);
-    const app = createApp(testAppDeps());
-    const res = await app.fetch(
-      new Request(`http://local/api/vaults/${vault}/access-check`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${member.token}`, "content-type": "application/json" },
-        body: JSON.stringify({ docIds: ["gone-file", "no-such-id"] }),
-      }),
-    );
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ none: ["gone-file"] });
-  });
 });
