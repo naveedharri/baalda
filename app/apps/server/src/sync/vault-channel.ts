@@ -1190,9 +1190,20 @@ class VaultConnection {
       // other stays in `revoked`, answered exactly like a live doc they can't
       // read, so asking says nothing about notes hidden from them. Only a
       // connect that holds deleted ids pays for this set.
+      // Notes only: the set holds no tree files, and a deleted file named
+      // `revoked` would be removed as an access loss, so file tombstones keep
+      // their answer (an id the server picks from `notes`, never the client's
+      // list it came in).
       if (deleted.size > 0) {
-        const mayKnow = await this.deps.listDeletedReadable(this.userId, this.vaultId!);
-        deleted = new Set([...deleted].filter((id) => mayKnow.has(id)));
+        const { rows: noteRows } = await pool.query<{ id: string }>(
+          "SELECT id FROM notes WHERE vault_id = $1 AND id = ANY($2::text[])",
+          [this.vaultId, [...deleted]],
+        );
+        if (noteRows.length > 0) {
+          const mayKnow = await this.deps.listDeletedReadable(this.userId, this.vaultId!);
+          const notes = new Set(noteRows.map((r) => r.id));
+          deleted = new Set([...deleted].filter((id) => !notes.has(id) || mayKnow.has(id)));
+        }
       }
     } catch (err) {
       console.error("Vault channel tombstone probe failed:", err);

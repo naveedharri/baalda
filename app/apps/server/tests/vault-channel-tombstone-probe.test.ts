@@ -81,6 +81,26 @@ describe("vault channel — tombstones only for what the member could read", () 
     expect(new Set(frame.revoked as string[])).toEqual(new Set([secretGone, secretLive]));
   });
 
+  it("a deleted tree file the member could read still arrives as deleted", async () => {
+    await pool.query(
+      "INSERT INTO file_tombstones (id, vault_id, path) VALUES ('shared-pdf', $1, 'Shared/x.pdf')",
+      [vault],
+    );
+    const channel = new VaultChannel({ pubsub: new InMemoryPubSub() });
+    const ws = new FakeWs();
+    channel.handleConnection(ws as never);
+    const token = await mintVaultToken({ userId: member.userId, vaultId: vault });
+    ws.emit("message", Buffer.from(JSON.stringify({ t: "hello", token, manifest: {}, files: ["shared-pdf"], mode: "live-only" })), false);
+    const start = Date.now();
+    while (!ws.sent.some((c) => c.t === "ready")) {
+      if (Date.now() - start > 4000) throw new Error("timeout");
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const frame = ws.sent.find((c) => c.t === "ready")!;
+    expect(frame.tombstones).toEqual(["shared-pdf"]);
+    expect(frame.revoked ?? []).not.toContain("shared-pdf");
+  });
+
   it("access-check answers a deleted file like any file the caller can't read", async () => {
     await pool.query("INSERT INTO file_tombstones (id, vault_id, path) VALUES ('gone-file', $1, 'Hidden/x.pdf')", [vault]);
     const app = createApp(testAppDeps());
