@@ -10,6 +10,7 @@
 import type pg from "pg";
 import { clearPasswordWrap } from "./login-pepper.js";
 import { revokeUserOAuthGrants } from "../mcp/oauth-token-endpoint.js";
+import { revokeUserMcpTokens } from "../mcp/tokens.js";
 
 type Queryable = Pick<pg.Pool, "query">;
 
@@ -30,6 +31,7 @@ export async function dropUnprovenWaysIn(db: Queryable, userId: string, provider
   if ((gone.rowCount ?? 0) === 0) return false;
   await db.query(`DELETE FROM session WHERE "userId" = $1`, [userId]);
   await revokeUserOAuthGrants(db, userId);
+  await revokeUserMcpTokens(db, userId);
   await clearPasswordWrap(userId, db);
   console.warn(`[auth] address proven by ${providerId}: earlier ways in to an unconfirmed account removed (user=${userId})`);
   return true;

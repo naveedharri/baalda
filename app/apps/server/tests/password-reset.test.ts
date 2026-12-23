@@ -3,7 +3,9 @@ import { createApp } from "../src/http/app.js";
 import { testAppDeps } from "./helpers/app.js";
 import { pool } from "../src/db/pool.js";
 import { resetDb } from "./helpers/db.js";
-import { signIn, signUp } from "./helpers/auth.js";
+import { createOrg, signIn, signUp } from "./helpers/auth.js";
+import { createMcpToken, verifyMcpToken } from "../src/mcp/tokens.js";
+import { dropUnprovenWaysIn } from "../src/auth/address-proof.js";
 import { __setMailerForTests, memoryOutbox } from "../src/email/mailer.js";
 import { __clearResetThrottle } from "../src/http/routes/password-reset.js";
 
@@ -83,6 +85,39 @@ describe("password reset", () => {
     // Single use.
     const replay = await post("/api/auth/reset-password", { newPassword: "third-password-3", token });
     expect(replay.status).toBe(400);
+  });
+
+  it("a reset removes the MCP tokens made before it", async () => {
+    const alice = await signUp("alice@reset.io", "old-password-1");
+    const org = await createOrg(alice, "Reset", `reset-${Date.now()}`);
+    const { token } = await createMcpToken({ userId: alice.userId, organizationId: org.id }, "Old tool");
+    expect(await verifyMcpToken(token)).not.toBeNull();
+    await post("/api/password-reset/request", { email: "alice@reset.io" });
+    const reset = await post("/api/auth/reset-password", { newPassword: "new-password-2", token: lastResetToken("alice@reset.io") });
+    expect(reset.status).toBe(200);
+    expect(await verifyMcpToken(token)).toBeNull();
+  });
+
+  it("an unconfirmed account taken back by its address's owner loses the MCP tokens made before", async () => {
+    const squatter = await signUp("owner@reset.io", "squatter-password-1");
+    const org = await createOrg(squatter, "Squat", `squat-${Date.now()}`);
+    const { token } = await createMcpToken({ userId: squatter.userId, organizationId: org.id }, "Kept tool");
+    await pool.query(`UPDATE "user" SET "emailVerified" = false WHERE id = $1`, [squatter.userId]);
+    expect(await dropUnprovenWaysIn(pool, squatter.userId, "google")).toBe(true);
+    expect(await verifyMcpToken(token)).toBeNull();
+  });
+
+  it("a password change removes the MCP tokens made before it", async () => {
+    const alice = await signUp("alice@reset.io", "old-password-1");
+    const org = await createOrg(alice, "Change", `change-${Date.now()}`);
+    const { token } = await createMcpToken({ userId: alice.userId, organizationId: org.id }, "Old tool");
+    const res = await post(
+      "/api/auth/change-password",
+      { currentPassword: "old-password-1", newPassword: "new-password-2" },
+      { authorization: `Bearer ${alice.token}` },
+    );
+    expect(res.status).toBe(200);
+    expect(await verifyMcpToken(token)).toBeNull();
   });
 
   it("keeps only a hash of the reset token in the database; an older plain row still works", async () => {

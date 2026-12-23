@@ -87,6 +87,7 @@ import type { BillingProvider } from "../billing/provider.js";
 import type { DocWriter } from "../mcp/doc-writer.js";
 import { pool } from "../db/pool.js";
 import { handleMcpToken, isMcpGetSessionPath, isMcpTokenPath, revokeUserOAuthGrants } from "../mcp/oauth-token-endpoint.js";
+import { revokeUserMcpTokens } from "../mcp/tokens.js";
 import { rewrapOnIssue } from "../mcp/oauth-grant-keys.js";
 import { desktopReleaseStatus } from "../sync/release-watch.js";
 
@@ -623,6 +624,9 @@ export function createApp(given: AppDeps): Hono {
       );
       await revokeUserOAuthGrants(pool, session.userId).catch((err: unknown) =>
         console.error(`[auth] disconnecting AI connectors after a change failed: ${(err as Error).name}`),
+      );
+      await revokeUserMcpTokens(pool, session.userId).catch((err: unknown) =>
+        console.error(`[auth] removing MCP tokens after a change failed: ${(err as Error).name}`),
       );
     }
     return res;

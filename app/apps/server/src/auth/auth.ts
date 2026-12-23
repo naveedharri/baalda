@@ -8,6 +8,7 @@ import pg from "pg";
 import { config } from "../config.js";
 import { pool as appPool, workMem } from "../db/pool.js";
 import { revokeUserOAuthGrants } from "../mcp/oauth-token-endpoint.js";
+import { revokeUserMcpTokens } from "../mcp/tokens.js";
 import { dropMicrosoftAfterReset, dropUnprovenWaysIn } from "./address-proof.js";
 import { BRAND_NAME } from "../brand.js";
 import { canAddMember, canCreateOrganization } from "../billing/entitlements.js";
@@ -230,9 +231,12 @@ export const auth = betterAuth({
       await clearPasswordWrap(user.id).catch((err: unknown) =>
         console.error(`[auth] clearing the password wrap after a reset failed: ${(err as Error).name}`),
       );
-      // AI connectors set up with the old password stop too.
+      // AI connectors and MCP tokens made with the old password stop too.
       await revokeUserOAuthGrants(appPool, user.id).catch((err: unknown) =>
         console.error(`[auth] disconnecting AI connectors after a reset failed: ${(err as Error).name}`),
+      );
+      await revokeUserMcpTokens(appPool, user.id).catch((err: unknown) =>
+        console.error(`[auth] removing MCP tokens after a reset failed: ${(err as Error).name}`),
       );
       await dropMicrosoftAfterReset(appPool, user.id).catch((err: unknown) =>
         console.error(`[auth] removing a Microsoft sign-in after a reset failed: ${(err as Error).name}`),
