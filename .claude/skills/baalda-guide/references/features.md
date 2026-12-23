@@ -217,6 +217,8 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   someone else or delete it. You confirm by typing your email, and your password if your account
   has one. Every computer is signed out at once, you get a receipt by email, and it can't be undone;
   the notes already on your computers are never touched.
+- **Profile pictures**: an uploaded picture, a picked character, or your Google photo; pictures
+  from other web addresses are not shown.
 - **Live presence**: coloured cursors and selections in the note, "who is viewing" avatars,
   and small presence dots in the sidebar showing who is in which note or folder. Ping a
   teammate to get their attention.
@@ -268,7 +270,8 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
 - **Locks**: new locks can no longer be created from the app; read-only access is now given per
   person on the People and access page. A note or folder locked before this change still shows a
   padlock and stays read-only for everyone, admins included, until an owner or admin right-clicks
-  it (or selects several) and chooses Unlock. Anything you can only view because you were given Can view
+  it (or selects several) and chooses Unlock. A folder can only be deleted when you can edit
+  everything inside it, so a padlocked or view-only note never goes with its folder. Anything you can only view because you were given Can view
   (by name or through a group) shows a padlock too; it can't be unlocked, only changed on the
   People and access page.
 - **Changing something you can only view**: if you change a note or a file (a picture, a PDF)
@@ -279,7 +282,8 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
 - Not built (deferred): comments and @mentions, activity feed, audit log, sub-teams or custom
   roles, SSO/SAML, two-factor authentication, mandatory email verification.
 - **Public links**: turn a note into a read-only web page anyone with the link can read. Revoke
-  any time. The page shows the note's pictures, plays its videos and audio, and offers its PDFs and
+  any time; the person who made the note can always take its link down, even if they can only view
+  it now. The page shows the note's pictures, plays its videos and audio, and offers its PDFs and
   other files as links; the page title is the note's file name. Only files the note shows are
   reachable through the link. SVG and HTML files show by name only. **Private links** (`baalda://note/...`) open a note for teammates who already have
   access; they carry no access themselves.
