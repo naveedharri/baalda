@@ -626,7 +626,10 @@ memberRoutes.post("/orgs/:orgId/invitations", async (c) => {
         if (stored) secret = keyItem.secret;
       }
       const emailed = canEmail ? await emailInvitation(inv.id, session.userId, secret) : false;
-      const invitee = keysOn ? await inviteeKey(email) : null;
+      // The invitee's account and key go back only to an app sealing the vault
+      // key to them right now (`vaultKeys` above, checked against the vault):
+      // to anyone else they would say whether an address has an account here.
+      const invitee = vaultKeys ? await inviteeKey(email) : null;
       results.push({
         email,
         invitationId: inv.id,
