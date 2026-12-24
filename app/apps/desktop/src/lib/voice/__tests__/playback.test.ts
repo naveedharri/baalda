@@ -88,6 +88,35 @@ afterEach(() => {
 });
 
 describe("VoicePlayer", () => {
+  it("someone else's chunk under a teammate's stream id is a stream of their own", () => {
+    const talking: string[] = [];
+    const p = new VoicePlayer({ onSpeakingChange: (u, on) => talking.push(`${u}:${on}`) });
+    p.push({ streamId: "s", userId: "ann", seq: 0, audio: pcmChunk() });
+    p.push({ streamId: "s", userId: "eve", seq: 1, audio: pcmChunk(), final: true });
+    expect(talking).toEqual(["ann:true", "eve:true"]);
+    p.push({ streamId: "s", userId: "ann", seq: 1, audio: pcmChunk() });
+    expect(ctxOf().started).toHaveLength(3);
+    vi.advanceTimersByTime(1_000);
+    expect(talking).toEqual(["ann:true", "eve:true", "eve:false"]);
+  });
+
+  it("a stream whose end was lost is over after a while, and one person has only a few", () => {
+    const talking: string[] = [];
+    const p = new VoicePlayer({ onSpeakingChange: (u, on) => talking.push(`${u}:${on}`) });
+    for (let i = 0; i < 50; i++) p.push({ streamId: `s${i}`, userId: "eve", seq: 0, audio: pcmChunk() });
+    expect(ctxOf().sources.filter((s) => s.stopped)).toHaveLength(46);
+    expect(talking).toEqual(["eve:true"]);
+    vi.advanceTimersByTime(11_000);
+    expect(talking).toEqual(["eve:true", "eve:false"]);
+    expect(p.isPlaying()).toBe(false);
+  });
+
+  it("a rate no computer plays is taken as the usual one", () => {
+    const p = new VoicePlayer();
+    p.push({ streamId: "s", userId: "eve", seq: 0, audio: pcmChunk(), sampleRate: 1e9 });
+    expect(ctxOf().started[0].duration).toBeCloseTo(0.1);
+  });
+
   it("schedules consecutive chunks back-to-back with no gap", () => {
     const player = new VoicePlayer();
     for (let n = 0; n < 3; n++) {
@@ -183,7 +212,7 @@ describe("VoicePlayer", () => {
       audio: pcmChunk(),
       final: true,
     });
-    vi.runAllTimers();
+    vi.advanceTimersByTime(1_000);
 
     expect(events.filter(([, speaking]) => !speaking)).toHaveLength(0);
 

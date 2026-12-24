@@ -68,11 +68,17 @@ export function TalkButton() {
     const onHide = () => {
       if (document.hidden) stop();
     };
+    // The key may be let go while something else has the focus.
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === " " || e.key === "Enter") stop();
+    };
+    window.addEventListener("keyup", onKeyUp, true);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);
     window.addEventListener("blur", onUp);
     document.addEventListener("visibilitychange", onHide);
     return () => {
+      window.removeEventListener("keyup", onKeyUp, true);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
       window.removeEventListener("blur", onUp);
@@ -131,10 +137,9 @@ export function TalkButton() {
           e.preventDefault();
           start();
         }}
-        onKeyUp={(e) => {
-          if (e.key !== " " && e.key !== "Enter") return;
-          stop();
-        }}
+        // The focus went elsewhere (another page can take it): the key's release
+        // may never be heard.
+        onBlur={stop}
       >
         {MEGAPHONE_ICON}
       </button>

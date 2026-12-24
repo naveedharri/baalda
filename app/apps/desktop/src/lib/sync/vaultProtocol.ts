@@ -1,3 +1,4 @@
+import { plainColor } from "../presence/plainColor";
 import { parseVaultAppearanceSettings, type VaultAppearanceSettings } from "../appearanceSettings";
 
 // Client half of the vault replication channel framing (spec 05 §3.1). Mirrors
@@ -339,7 +340,7 @@ export function parseServerControl(text: string): ServerControl | null {
         userId: o.userId,
         docId: (o.docId as string | null) ?? null,
         name: o.name,
-        color: o.color,
+        color: plainColor(o.color) ?? "",
         status: o.status,
         ...(typeof o.moment === "string" ? { moment: o.moment } : {}),
       };
@@ -456,7 +457,7 @@ export function decodeVoiceFrame(bytes: Uint8Array): VoiceFrame | null {
   if (!parsed || typeof parsed !== "object") return null;
   const h = parsed as Record<string, unknown>;
   if (typeof h.s !== "string" || !h.s) return null;
-  if (typeof h.n !== "number" || !Number.isInteger(h.n) || h.n < 0) return null;
+  if (typeof h.n !== "number" || !Number.isSafeInteger(h.n) || h.n < 0) return null;
   // `u` is required inbound: an unattributed chunk can't be shown or grouped.
   if (typeof h.u !== "string" || !h.u) return null;
   return {
@@ -468,7 +469,7 @@ export function decodeVoiceFrame(bytes: Uint8Array): VoiceFrame | null {
       ...(typeof h.sr === "number" ? { sr: h.sr } : {}),
       u: h.u,
       ...(typeof h.m === "string" ? { m: h.m } : {}),
-      ...(typeof h.c === "string" ? { c: h.c } : {}),
+      ...(plainColor(h.c) ? { c: plainColor(h.c)! } : {}),
     },
     audio: bytes.subarray(3 + hLen),
   };

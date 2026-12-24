@@ -28,15 +28,30 @@ const LEAD_SECONDS = 0.08;
  */
 const MAX_DRIFT_SECONDS = 1.0;
 
+/** Transmissions one person can have open here: a press, and the ones still
+ *  playing out after quick presses before it. */
+const MAX_STREAMS_PER_USER = 4;
+
+/** A transmission with no chunk for this long is over: its last one was lost. */
+const IDLE_MS = 5_000;
+
+const DEFAULT_RATE = 16_000;
+/** What every audio system can play; anything else would throw. */
+const playableRate = (rate: number | undefined) =>
+  rate !== undefined && Number.isInteger(rate) && rate >= 8_000 && rate <= 96_000 ? rate : DEFAULT_RATE;
+
 interface Stream {
   orderer: ChunkOrderer;
-  /** Who is transmitting. Streams are keyed by streamId, but the "talking"
-   *  signal is per user, and one user can briefly own two streams. */
+  /** Who is transmitting. The "talking" signal is per user, and one user can
+   *  briefly own two streams. */
   userId: string;
   /** AudioContext time at which the next chunk should start. */
   cursor: number;
   sampleRate: number;
   live: Set<AudioBufferSourceNode>;
+  /** When the last chunk came, and the check that closes a silent stream. */
+  heardAt: number;
+  idle: ReturnType<typeof setTimeout> | null;
 }
 
 export interface VoicePlayerEvents {
@@ -113,6 +128,9 @@ export class VoicePlayer {
   /**
    * Accept one inbound chunk.
    *
+   * A stream belongs to the person the server named: the same `streamId` from
+   * someone else is another stream, never theirs.
+   *
    * `streamId` groups a transmission, `seq` orders it, `final` closes it. Two
    * teammates talking at once are two streams and both play — mixing is what
    * the AudioContext does for free, and cutting one off would be a worse
@@ -129,19 +147,26 @@ export class VoicePlayer {
     const ctx = this.audioContext();
     if (!ctx) return;
 
-    let stream = this.streams.get(opts.streamId);
+    const id = `${opts.userId}\u0000${opts.streamId}`;
+    let stream = this.streams.get(id);
     if (!stream) {
+      const theirs = [...this.streams].filter(([, s]) => s.userId === opts.userId);
+      if (theirs.length >= MAX_STREAMS_PER_USER) this.drop(theirs[0][0]);
       stream = {
         orderer: new ChunkOrderer(),
         userId: opts.userId,
         cursor: ctx.currentTime + LEAD_SECONDS,
-        sampleRate: opts.sampleRate ?? 16_000,
+        sampleRate: playableRate(opts.sampleRate),
         live: new Set(),
+        heardAt: Date.now(),
+        idle: null,
       };
-      this.streams.set(opts.streamId, stream);
-      this.events.onSpeakingChange?.(opts.userId, true);
+      this.streams.set(id, stream);
+      this.watchIdle(id, stream);
+      if (theirs.length === 0) this.events.onSpeakingChange?.(opts.userId, true);
     }
 
+    stream.heardAt = Date.now();
     for (const chunk of stream.orderer.push(opts.seq, opts.audio)) {
       this.schedule(ctx, stream, chunk);
     }
@@ -151,22 +176,46 @@ export class VoicePlayer {
       // Hold the entry until the audio actually finishes, so "talking" clears
       // when the listener stops hearing them, not when the last byte arrived.
       const endsIn = Math.max(0, stream.cursor - ctx.currentTime);
-      const id = opts.streamId;
-      const user = opts.userId;
-      setTimeout(
-        () => {
-          this.streams.delete(id);
-          // Only if this was their LAST stream. A second press landing before
-          // the first transmission finished playing (or a reconnect minting a
-          // new streamId mid-press) meant the older stream's timer cleared the
-          // indicator for a user who is still talking.
-          if (!this.stillSpeaking(user, id)) {
-            this.events.onSpeakingChange?.(user, false);
-          }
-        },
-        endsIn * 1000 + 50,
-      );
+      const ending = stream;
+      setTimeout(() => {
+        if (this.streams.get(id) === ending) this.forget(id);
+      }, endsIn * 1000 + 50);
     }
+  }
+
+  private watchIdle(id: string, stream: Stream): void {
+    stream.idle = setTimeout(() => {
+      if (this.streams.get(id) !== stream) return;
+      if (Date.now() - stream.heardAt >= IDLE_MS) this.forget(id);
+      else this.watchIdle(id, stream);
+    }, IDLE_MS);
+  }
+
+  /** Stop a stream's sound and forget it. */
+  private drop(id: string): void {
+    const stream = this.streams.get(id);
+    if (!stream) return;
+    for (const src of stream.live) {
+      try {
+        src.stop();
+      } catch {
+        /* already ended */
+      }
+    }
+    stream.live.clear();
+    this.forget(id);
+  }
+
+  private forget(id: string): void {
+    const stream = this.streams.get(id);
+    if (!stream) return;
+    if (stream.idle) clearTimeout(stream.idle);
+    this.streams.delete(id);
+    // Only if this was their LAST stream. A second press landing before
+    // the first transmission finished playing (or a reconnect minting a
+    // new streamId mid-press) meant the older stream's timer cleared the
+    // indicator for a user who is still talking.
+    if (!this.stillSpeaking(stream.userId, id)) this.events.onSpeakingChange?.(stream.userId, false);
   }
 
   private schedule(ctx: AudioContext, stream: Stream, pcm: Uint8Array): void {
@@ -200,6 +249,7 @@ export class VoicePlayer {
   /** Stop everything immediately and forget it (sign-out, vault switch, mute). */
   stopAll(): void {
     for (const stream of this.streams.values()) {
+      if (stream.idle) clearTimeout(stream.idle);
       for (const src of stream.live) {
         try {
           src.stop();

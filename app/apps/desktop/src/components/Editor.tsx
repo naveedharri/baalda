@@ -25,6 +25,7 @@ import { hasBillingLapsedLock, lockBlocksCaller, lockScopesByPath } from "../lib
 import { playPingSound } from "../lib/presence/ping";
 import { syncManager } from "../lib/sync/docSession";
 import { localOnlyNotice } from "../lib/createGate";
+import { plainColor } from "../lib/presence/plainColor";
 import { colorForUser, PRESENCE_OFFLINE, statusTone, ringShowsColor } from "../lib/presence/color";
 import type { ActivityStatus } from "../lib/prefs";
 import { StatusMoment } from "./StatusMoment";
@@ -58,6 +59,9 @@ interface Peer {
   lastActive: number | null;
 }
 
+/** One person's pings ring at most this often. */
+const PING_GAP_MS = 3_000;
+
 interface AwarenessPeerState {
   user?: { id?: string; name?: string; color?: string; status?: ActivityStatus; moment?: string; image?: string };
   activity?: { line?: number; at?: number };
@@ -78,7 +82,7 @@ function readPeers(awareness: Awareness): Peer[] {
       seen.set(u.id, {
         id: u.id,
         name: u.name ?? "Someone",
-        color: u.color ?? colorForUser(u.id),
+        color: plainColor(u.color) ?? colorForUser(u.id),
         ...(typeof u.image === "string" && u.image ? { image: u.image } : {}),
         status: statusFromWire(u.status, u.moment),
         line,
@@ -549,7 +553,7 @@ export function Editor() {
   const [pingFrom, setPingFrom] = useState<string | null>(null);
   const awarenessRef = useRef<Awareness | null>(null);
   // Pings already played, keyed by sender clientId + timestamp.
-  const seenPingsRef = useRef<Set<string>>(new Set());
+  const seenPingsRef = useRef<Map<number, { at: number; rang: number }>>(new Map());
   // The registry decides what opens this path. `editor` is the CRDT note
   // family (md/markdown/mdx/txt); everything else — an HTML page, an image, a
   // PDF, a spreadsheet, an unknown type — is `FilePreview`'s business.
@@ -872,12 +876,15 @@ export function Editor() {
           if (clientId === awareness!.clientID) return;
           const ping = (state as AwarenessPeerState).ping;
           if (!ping?.at || ping.to !== myUserId) return;
-          const key = `${clientId}:${ping.at}`;
-          // Only fresh pings ring — stale awareness replays stay silent.
-          if (seenPingsRef.current.has(key) || Date.now() - ping.at > 10_000) return;
-          seenPingsRef.current.add(key);
+          // Only fresh pings ring — stale awareness replays stay silent — and
+          // one person's never more often than the button lets anyone send.
+          const now = Date.now();
+          const last = seenPingsRef.current.get(clientId);
+          if (last?.at === ping.at || now - ping.at > 10_000) return;
+          if (last && now - last.rang < PING_GAP_MS) return;
+          seenPingsRef.current.set(clientId, { at: ping.at, rang: now });
           if (useStore.getState().mentionSound) playPingSound();
-          setPingFrom(ping.name ?? "Someone");
+          setPingFrom((state as AwarenessPeerState).user?.name ?? ping.name ?? "Someone");
           window.setTimeout(() => setPingFrom(null), 4000);
         });
       };
@@ -1044,11 +1051,15 @@ export function Editor() {
 
   const sendPing = (peer: Peer) => {
     const me = useStore.getState().session?.user;
-    awarenessRef.current?.setLocalStateField("ping", {
-      to: peer.id,
-      name: me?.name || me?.email || "Someone",
-      at: Date.now(),
-    });
+    const awareness = awarenessRef.current;
+    const ping = { to: peer.id, name: me?.name || me?.email || "Someone", at: Date.now() };
+    // Invisible people have no state here: the ping goes out by itself.
+    if (awareness && awareness.getLocalState() === null) {
+      awareness.setLocalState({ ping });
+      awareness.setLocalState(null);
+      return;
+    }
+    awareness?.setLocalStateField("ping", ping);
   };
 
   const showToolbar = peers.length > 0;
