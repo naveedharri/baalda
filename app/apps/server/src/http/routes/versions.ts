@@ -285,6 +285,8 @@ export function createVersionRoutes(deps: VersionRouteDeps): Hono {
   // back only the pairs they kept. Each restore is a forward write with a
   // pre-revert version, so it is undoable from the note's Version History.
 
+  const recoveryScans = new Map<string, Promise<RecoveryCandidate[]>>();
+
   routes.get("/vaults/:vaultId/recovery", async (c) => {
     const session = await getSession(c);
     if (!session) return c.json({ error: "Authentication required" }, 401);
@@ -296,11 +298,18 @@ export function createVersionRoutes(deps: VersionRouteDeps): Hono {
     }
     const vkr = await requireVaultKey(c, vaultId);
     if (!vkr.ok) return vkr.response;
-    const candidates = await listRecoveryCandidates(vaultId, {
-      docWriter: deps.docWriter,
-      canEdit: (docId) => canEditDoc(session.userId, docId),
-      crypto: docCryptoOf(vaultId, vkr),
-    });
+    // One scan of a vault per person at a time; asking again meanwhile gets its answer.
+    const scanKey = `${session.userId}\u0000${vaultId}`;
+    let scan = recoveryScans.get(scanKey);
+    if (!scan) {
+      scan = listRecoveryCandidates(vaultId, {
+        docWriter: deps.docWriter,
+        canEdit: (docId) => canEditDoc(session.userId, docId),
+        crypto: docCryptoOf(vaultId, vkr),
+      }).finally(() => recoveryScans.delete(scanKey));
+      recoveryScans.set(scanKey, scan);
+    }
+    const candidates = await scan;
     if (c.req.query("format") === "csv") {
       c.header("Content-Type", "text/csv; charset=utf-8");
       c.header("Content-Disposition", `attachment; filename="recovery-${vaultId}.csv"`);

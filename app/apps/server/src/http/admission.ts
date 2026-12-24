@@ -45,7 +45,7 @@ export const HEAVY_PER_CALLER = 8;
  */
 const HEAVY: Array<[method: string, pattern: RegExp, waitMs: number, byRoute?: true]> = [
   ["GET", /^\/api\/(notes|folders|files)\/?$/, HEAVY_WAIT_MS],
-  ["GET", /^\/api\/vaults\/[^/]+\/(blobs|locks|access-board|access-tree|file-tombstones|shrink-events|trash)\/?$/, HEAVY_WAIT_MS],
+  ["GET", /^\/api\/vaults\/[^/]+\/(blobs|locks|access-board|access-tree|file-tombstones|shrink-events|trash|recovery)\/?$/, HEAVY_WAIT_MS],
   ["GET", /^\/api\/graph(\/|$)/, HEAVY_WAIT_MS],
   ["GET", /^\/api\/vaults\/[^/]+\/graph(\/|$)/, HEAVY_WAIT_MS],
   ["POST", /^\/api\/vaults\/[^/]+\/access-check\/?$/, HEAVY_SHORT_WAIT_MS, true],
