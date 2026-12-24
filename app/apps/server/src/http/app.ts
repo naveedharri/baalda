@@ -46,7 +46,7 @@ import { SKILL_ACCESS_FEATURE, SKILLS_FEATURE } from "../skills/feature.js";
 import { passwordResetRoutes } from "./routes/password-reset.js";
 import { openLinkRoutes, publicBaseUrl } from "./routes/open-link.js";
 import { esc } from "./pages.js";
-import { createPublicPageRoutes, publicLinkApiRoutes } from "./routes/public-links.js";
+import { createPublicLinkApiRoutes, createPublicPageRoutes } from "./routes/public-links.js";
 import { ACCESS_BOARD_FEATURE } from "../permissions/access-board.js";
 import { blobRoutes, EMPTY_FILES_FEATURE, FILES_WITH_BYTES_FEATURE, setBlobRegistryNotifier } from "./routes/blobs.js";
 import { setAttachmentCleanupNotifier } from "../blobs/attachment-cleanup.js";
@@ -847,7 +847,7 @@ export function createApp(given: AppDeps): Hono {
   app.route("/api", createShrinkBrakeRoutes());
   app.route("/api", createRepairRoutes({ evictDoc: deps.evictDoc }));
   app.route("/api", createShareRoutes(deps));
-  app.route("/api", publicLinkApiRoutes);
+  app.route("/api", createPublicLinkApiRoutes({ docWriter: deps.docWriter }));
   const billingProvider = deps.billingProvider ?? new PolarBillingProvider();
   app.route(
     "/api",
