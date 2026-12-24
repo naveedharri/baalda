@@ -95,7 +95,7 @@ export function checkFailure(status: number | null): "unsupported" | "skip" {
 // The launch check asks only about these, so a folder bound by another
 // account or another server is never deleted on a `notMember` answer.
 
-const LEDGER_KEY = "context.knownMemberships";
+export const LEDGER_KEY = "context.knownMemberships";
 
 export function ledgerKey(serverUrl: string, userId: string): string {
   return `${serverUrl.replace(/\/+$/, "")}|${userId}`;

@@ -17,6 +17,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
+  getBaseUrl: () => "http://localhost:3010",
   listOrganizations: vi.fn(async () => [] as unknown[]),
   setActiveOrganization: vi.fn(async () => {}),
   listMembers: vi.fn(async () => [] as unknown[]),

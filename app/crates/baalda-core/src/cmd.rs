@@ -110,7 +110,7 @@ pub struct IndexReady {
 }
 
 /// Which vault a folder on disk belongs to, per its own `.context/config.json`.
-/// Both fields are optional: a never-synced folder has neither, and a folder
+/// Every field is optional: a never-synced folder has neither, and a folder
 /// written before the `organizationId` stamp existed has only the collection id.
 /// `Deserialize` too, so `peek_vault_stamp` can read it straight out of the file
 /// and let serde discard everything else (see that command for why that matters).
@@ -121,6 +121,9 @@ pub struct VaultStamp {
     pub organization_id: Option<String>,
     #[serde(default)]
     pub server_vault_id: Option<String>,
+    /// The server it syncs with; not there in a folder from before it was kept.
+    #[serde(default)]
+    pub server_url: Option<String>,
 }
 
 /// Read one file out of `.context/`. Absent is `None`, never an error — a vault

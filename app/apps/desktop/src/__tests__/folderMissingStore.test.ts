@@ -64,7 +64,7 @@ const ipcMock = vi.hoisted(() => ({
 vi.mock("../lib/ipc", () => ipcMock);
 
 import type { VaultInfo } from "../lib/ipc";
-import { useStore } from "../store";
+import { readOrgVaults, useStore } from "../store";
 
 const ORG = "org-a";
 const PATH = "/vaults/a";
@@ -336,5 +336,54 @@ describe("auto-recovery of a missing folder (2026-10-09)", () => {
     await useStore.getState().locateOriginalVaultFolder();
     expect(applyVaultFolder).toHaveBeenCalledWith(ORG, "/moved/a");
     expect(useStore.getState().folderAutoRestored).toBeNull();
+  });
+});
+
+describe("a folder used with another server", () => {
+  const FROM = "https://notes.old.example";
+
+  async function openVault() {
+    authManager.api.setActiveOrganization = vi.fn(async () => {});
+    ipcMock.folderExists.mockResolvedValue(true);
+    ipcMock.getRecentVaults.mockResolvedValue([{ path: "/v/team" }]);
+    ipcMock.peekVaultStamp.mockImplementation(async (p: string) =>
+      p === "/v/team" ? ({ organizationId: ORG, serverVaultId: "v1", serverUrl: FROM } as never) : null,
+    );
+    useStore.setState({
+      vault: null,
+      structureNotice: present,
+      folderServerAsk: null,
+      organizations: [{ id: ORG, name: "Team" }] as never,
+      session: { user: { id: "u1", name: "Ann", email: "ann@example.com" }, activeOrganizationId: null } as never,
+      enableSyncForVault: vi.fn(async () => {}) as never,
+      refreshVault: vi.fn(async () => {}) as never,
+    });
+    const opening = useStore.getState().setActiveOrganization(ORG);
+    await vi.waitFor(() => expect(useStore.getState().folderServerAsk).not.toBeNull());
+    expect(useStore.getState().folderServerAsk).toMatchObject({ name: "Team", path: "/v/team", from: FROM });
+    // Nothing opens before the person says so.
+    expect(applyVaultFolder).not.toHaveBeenCalled();
+    return opening;
+  }
+
+  it("is used only after a yes, and is this server's from then on", async () => {
+    const opening = openVault();
+    await vi.waitFor(() => expect(useStore.getState().folderServerAsk).not.toBeNull());
+    await new Promise((r) => setTimeout(r, 0));
+    useStore.getState().answerFolderServerAsk(true);
+    await opening;
+    expect(applyVaultFolder).toHaveBeenCalledWith(ORG, "/v/team");
+    expect(readOrgVaults()).toEqual({ [ORG]: "/v/team" });
+    expect(useStore.getState().folderServerAsk).toBeNull();
+  });
+
+  it("is left alone after a no: the vault gets a folder of its own", async () => {
+    const opening = openVault();
+    await vi.waitFor(() => expect(useStore.getState().folderServerAsk).not.toBeNull());
+    await new Promise((r) => setTimeout(r, 0));
+    useStore.getState().answerFolderServerAsk(false);
+    await opening;
+    expect(applyVaultFolder).toHaveBeenCalledTimes(1);
+    expect(applyVaultFolder.mock.calls[0]![1]).toBe("/root/team");
   });
 });

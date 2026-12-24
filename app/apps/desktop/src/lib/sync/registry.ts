@@ -182,6 +182,8 @@ interface VaultSyncConfig {
    * auto-creating a duplicate under the vaults root.
    */
   organizationId?: string;
+  /** The server this folder syncs with (`lib/vault/folderServer.ts`). */
+  serverUrl?: string;
   serverVaultId?: string;
   /** relPath → server docId (notes). */
   docs?: Record<string, string>;
@@ -982,6 +984,8 @@ export class VaultRegistry {
   } | null = null;
   /** The org this registry is reconciling under (see `VaultSyncConfig.organizationId`). */
   private organizationId: string | null = null;
+  /** The server these maps were read from, as the client named it then. */
+  private serverUrl: string | undefined;
   private byPath = new Map<string, DocMapping>();
   /** Reverse of byPath: docId → relPath, for the vault sync engine (spec 05). */
   private byDocId = new Map<string, string>();
@@ -1665,6 +1669,7 @@ export class VaultRegistry {
     this.primedConfig = null;
     this.serverVaultId = null;
     this.organizationId = null;
+    this.serverUrl = undefined;
     this.passDrift = null;
     this.byPath.clear();
     this.byDocId.clear();
@@ -3032,6 +3037,7 @@ export class VaultRegistry {
     for (const [docId, rp] of this.baselineDocs) baseline[docId] = rp;
     return {
       organizationId: this.organizationId ?? undefined,
+      serverUrl: this.serverUrl,
       serverVaultId: this.serverVaultId ?? undefined,
       docs,
       folders,
@@ -5165,6 +5171,7 @@ export class VaultRegistry {
     // Handed to `reconcile` so the file is read once per boot, not twice.
     this.primedConfig = cfg;
     this.organizationId = orgId;
+    this.serverUrl = this.api.getBaseUrl?.();
     this.serverVaultId = cfg.serverVaultId;
     // The layers above read the collection id off the scope.
     if (this.bound) this.bound.serverVaultId = cfg.serverVaultId;
@@ -5214,6 +5221,7 @@ export class VaultRegistry {
     }
     if (this.stale()) return { seeded: false };
     this.organizationId = input.organizationId;
+    this.serverUrl = this.api.getBaseUrl?.();
     this.failed = [];
     this.limitReached = null;
     this.accountReadOnly = false;

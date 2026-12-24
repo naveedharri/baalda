@@ -32,6 +32,7 @@ import { AppCrashFallback, logAppCrash } from "./components/AppCrashFallback";
 import { WindowsControls } from "./components/WindowsControls";
 import { UpgradeDialogHost } from "./components/UpgradeDialog";
 import { InviteConfirmHost } from "./components/InviteConfirmHost";
+import { FolderServerHost } from "./components/FolderServerHost";
 import { OAuthConsentHost } from "./components/OAuthConsentHost";
 import { initPlatform } from "./lib/platform";
 import { initAppZoom } from "./lib/appZoom";
@@ -75,6 +76,7 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <UpgradeDialogHost />
     <OAuthConsentHost />
     <InviteConfirmHost />
+    <FolderServerHost />
   </React.StrictMode>,
 );
 // Whether the classic scripts in index.html ran (the packaged CSP must allow

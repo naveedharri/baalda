@@ -127,6 +127,14 @@ import { announceInvited, forgetGettingStarted, markMadeHere, startGuidesOff } f
 import { profileUpdateBody } from "./lib/profileAvatar";
 import { isNewAccount } from "./lib/signupQuestions";
 import { seedWelcomeContent, setStartChoiceHandler, vaultIsEmpty, WELCOME_NOTE_PATH } from "./lib/vault/seed";
+import {
+  bindingsOn,
+  forgetFolderServer,
+  otherServerOf,
+  recordFolderServer,
+  recordOlderFolders,
+  vaultListsHere,
+} from "./lib/vault/folderServer";
 import { planLanding } from "./lib/vault/landing";
 import { foreignFolderMessage, planTurnOnSync } from "./lib/vault/turnOnSync";
 import { planUnsyncStamp } from "./lib/vault/unsyncPlan";
@@ -136,6 +144,7 @@ import {
   forgetMembership,
   frameTargetsMe,
   knownMemberships,
+  LEDGER_KEY,
   markMembershipCheckUnsupported,
   membershipCheckUnsupported,
   membershipLostNotice,
@@ -399,6 +408,9 @@ interface AppStore {
   inviteConfirm: InvitationPreview | null;
   /** "Join": accepts it. "Not now": the invitation stays in their list. */
   answerInviteConfirm: (join: boolean) => Promise<void>;
+  /** A folder of this vault was used with another server: use it here (`FolderServerHost`)? */
+  folderServerAsk: { name: string; path: string; from: string; to: string } | null;
+  answerFolderServerAsk: (use: boolean) => void;
   /**
    * A server URL an invite link is offering, awaiting the user's explicit yes.
    *
@@ -1190,13 +1202,24 @@ const slugify = slugifyName;
 // used with each vault and swap to it on switch.
 const ORG_VAULTS_KEY = "context.orgVaults";
 
-/** Persisted { orgId → absolute local folder path } binding, one folder per vault. */
-export function readOrgVaults(): Record<string, string> {
+/** Every { orgId → folder } binding on this computer, whichever server it is for. */
+function readAllOrgVaults(): Record<string, string> {
   try {
     return JSON.parse(localStorage.getItem(ORG_VAULTS_KEY) ?? "{}") as Record<string, string>;
   } catch {
     return {};
   }
+}
+
+/**
+ * Persisted { orgId → absolute local folder path } binding, one folder per
+ * vault, for the server in use: another server naming the same vault id must
+ * not get that folder (`lib/vault/folderServer.ts`).
+ */
+export function readOrgVaults(): Record<string, string> {
+  const all = readAllOrgVaults();
+  recordOlderFolders(all, () => vaultListsHere(`${KNOWN_VAULTS_KEY}:`, LEDGER_KEY));
+  return bindingsOn(authManager.getServerUrl(), all);
 }
 
 /**
@@ -1242,7 +1265,7 @@ export async function freeVaultFolder(name: string): Promise<string> {
     ipc.getVaultsRoot(),
     ipc.listVaultsRootDirs().catch(() => [] as string[]),
   ]);
-  const folder = `${root}/${uniqueFolderSlug(name, readOrgVaults(), onDisk)}`;
+  const folder = `${root}/${uniqueFolderSlug(name, readAllOrgVaults(), onDisk)}`;
   // No folder there now: a Getting started list saved under this path is from
   // one deleted outside the app, and must not show in the vault that lands here.
   forgetGettingStarted(folder);
@@ -1250,7 +1273,8 @@ export async function freeVaultFolder(name: string): Promise<string> {
 }
 
 function rememberOrgVault(orgId: string, vaultPath: string): void {
-  const map = readOrgVaults();
+  recordFolderServer(vaultPath, authManager.getServerUrl());
+  const map = readAllOrgVaults();
   // A local folder backs exactly ONE vault. Claiming it for `orgId` evicts
   // any other vault previously bound to the same folder — this is what
   // keeps every vault showing its own notes (and heals legacy state where
@@ -1280,6 +1304,13 @@ function rememberOrgVault(orgId: string, vaultPath: string): void {
  * duplicate copy materialized under the vaults root.
  */
 async function findExistingVaultFolder(orgId: string): Promise<string | null> {
+  return (await lookForVaultFolder(orgId)).here;
+}
+
+/** `here`: this vault's folder on the server in use. `other`: one used with another server. */
+async function lookForVaultFolder(
+  orgId: string,
+): Promise<{ here: string | null; other: { path: string; server: string } | null }> {
   const [recents, rootDirs] = await Promise.all([
     ipc
       .getRecentVaults()
@@ -1287,8 +1318,9 @@ async function findExistingVaultFolder(orgId: string): Promise<string | null> {
       .catch(() => [] as string[]),
     ipc.listVaultsRootDirs().catch(() => [] as string[]),
   ]);
-  const paths = [...new Set([...recents, ...rootDirs])];
-  const candidates = await Promise.all(
+  const bound = readAllOrgVaults()[orgId];
+  const paths = [...new Set([...recents, ...rootDirs, ...(bound ? [bound] : [])])];
+  const peeked = await Promise.all(
     paths.map(async (path) => ({
       path,
       stamp: await ipc.peekVaultStamp(path).catch(() => null),
@@ -1305,12 +1337,17 @@ async function findExistingVaultFolder(orgId: string): Promise<string | null> {
   } catch {
     // Offline / server error — the stamped (pass-1) match still works.
   }
-  return rediscoverVaultFolder({
+  const server = authManager.getServerUrl();
+  const elsewhere = (c: { path: string; stamp: ipc.VaultStamp | null }) =>
+    otherServerOf(c.path, server, c.stamp?.serverUrl);
+  const here = rediscoverVaultFolder({
     orgId,
-    candidates,
+    candidates: peeked.filter((c) => elsewhere(c) === null),
     orgVaults: readOrgVaults(),
     collectionIds,
   });
+  const other = here ? undefined : peeked.find((c) => c.stamp?.organizationId === orgId && elsewhere(c) !== null);
+  return { here, other: other ? { path: other.path, server: elsewhere(other) as string } : null };
 }
 
 /**
@@ -1321,9 +1358,23 @@ async function findExistingVaultFolder(orgId: string): Promise<string | null> {
  * binding, and what unmasks a folder that belongs to a different account.
  */
 async function peekStampedOrgId(path: string): Promise<string | null> {
-  const stamp = await ipc.peekVaultStamp(path).catch(() => null);
-  return stamp?.organizationId ?? null;
+  const stamp = await peekFolderHome(path);
+  // Another server's folder is no vault's folder here, whatever id it names.
+  return stamp.otherServer ? null : stamp.orgId;
 }
+
+/** The vault `path` is stamped for, and its server when that is not the one in use. */
+async function peekFolderHome(path: string): Promise<{ orgId: string | null; otherServer: string | null }> {
+  const stamp = await ipc.peekVaultStamp(path).catch(() => null);
+  const orgId = stamp?.organizationId ?? null;
+  return {
+    orgId,
+    otherServer: orgId ? otherServerOf(path, authManager.getServerUrl(), stamp?.serverUrl) : null,
+  };
+}
+
+/** The waiting answer to `folderServerAsk`; a new question answers the old one with no. */
+let settleFolderServerAsk: ((use: boolean) => void) | null = null;
 
 /** The collection id `path`'s stamp names for `orgId` (else null). */
 async function stampedVaultIdFor(path: string | null, orgId: string): Promise<string | null> {
@@ -1390,7 +1441,7 @@ const vaultsConfirmedGone = new Set<string>();
  * call, so `turnOnSyncForCurrentVault` can tell "this folder belongs to
  * another vault" apart from a genuine connection failure.
  */
-let lastSyncRefusal: { kind: "stamp-mismatch"; stampedOrgId: string } | { kind: "vault-key" } | null = null;
+let lastSyncRefusal: { kind: "stamp-mismatch"; stampedOrgId: string; server: string | null } | { kind: "vault-key" } | null = null;
 /** The waiting retry of a first sync that failed for a passing reason (enableRetry.ts). */
 let syncEnableRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let syncEnableRetryAttempt = 0;
@@ -1424,17 +1475,21 @@ async function clearVaultStamp(vault: ipc.VaultInfo, orgId: string): Promise<boo
  */
 export function forgetVaultPath(path: string): void {
   forgetGettingStarted(path);
-  for (const [orgId, p] of Object.entries(readOrgVaults())) {
+  for (const [orgId, p] of Object.entries(readAllOrgVaults())) {
     if (p !== path) continue;
-    forgetOrgVault(orgId);
+    forgetOrgVault(orgId, path);
     forgetLastVault(orgId);
   }
+  forgetFolderServer(path);
 }
 
-/** Drop a vault's remembered local folder (used when removing/deleting it). */
-function forgetOrgVault(orgId: string): void {
-  const map = readOrgVaults();
-  if (!(orgId in map)) return;
+/**
+ * Drop a vault's remembered local folder (used when removing/deleting it).
+ * Without `path`, only the binding of the server in use.
+ */
+function forgetOrgVault(orgId: string, path = readOrgVaults()[orgId]): void {
+  const map = readAllOrgVaults();
+  if (path === undefined || map[orgId] !== path) return;
   delete map[orgId];
   try {
     localStorage.setItem(ORG_VAULTS_KEY, JSON.stringify(map));
@@ -2148,6 +2203,7 @@ function signedOutLanding(closeVault: boolean) {
     authPrompt: null,
     invitePrompt: null,
     inviteConfirm: null,
+    folderServerAsk: null,
     // Ditto an unanswered connect offer: it belongs to the flow that raised
     // it, not to whoever signs in next.
     pendingServerLink: null,
@@ -2483,6 +2539,13 @@ export const useStore = create<AppStore>((set, get) => ({
   clearInvitePrompt: () => {
     clearPendingInvite();
     set({ invitePrompt: null });
+  },
+  folderServerAsk: null,
+  answerFolderServerAsk: (use) => {
+    const settle = settleFolderServerAsk;
+    settleFolderServerAsk = null;
+    set({ folderServerAsk: null });
+    settle?.(use);
   },
   inviteConfirm: null,
   answerInviteConfirm: async (join) => {
@@ -4425,7 +4488,17 @@ export const useStore = create<AppStore>((set, get) => ({
   turnOnSyncForCurrentVault: async (name) => {
     const vault = get().vault;
     if (!vault) throw new Error("Open a vault first.");
-    const stampedOrgId = await peekStampedOrgId(vault.path);
+    const home = await peekFolderHome(vault.path);
+    if (home.orgId && home.otherServer) {
+      const { orgId } = home;
+      if (!get().organizations.some((o) => o.id === orgId)) {
+        throw new Error(foreignFolderMessage(orgId, home.otherServer));
+      }
+      // This server lists the same vault: opening it asks which folder to use.
+      await get().setActiveOrganization(orgId);
+      return;
+    }
+    const stampedOrgId = home.orgId;
     // Which vault this folder belongs to (if any) decides what happens — NOT
     // whether the account happens to have an active vault. See `planTurnOnSync`
     // for why: `activeOrganizationId` survives opening a plain local folder, so
@@ -4458,7 +4531,7 @@ export const useStore = create<AppStore>((set, get) => ({
         // no amount of reconnecting fixes. Say so instead of blaming the network.
         const refusal = lastSyncRefusal;
         if (refusal?.kind === "stamp-mismatch") {
-          throw new Error(foreignFolderMessage(refusal.stampedOrgId));
+          throw new Error(foreignFolderMessage(refusal.stampedOrgId, refusal.server));
         }
         // Paused for the vault key (its state not known yet, e.g. the server
         // was briefly unreachable): sync starts by itself once it is, and the
@@ -4747,7 +4820,23 @@ export const useStore = create<AppStore>((set, get) => ({
       // of getting a duplicate materialized under the vaults root.
       let found: string | null = null;
       try {
-        found = await findExistingVaultFolder(organizationId);
+        const looked = await lookForVaultFolder(organizationId);
+        if (superseded()) return;
+        found = looked.here;
+        if (looked.other && !bound) {
+          const { path, server } = looked.other;
+          set({ switchingVault: null });
+          const use = await new Promise<boolean>((resolve) => {
+            settleFolderServerAsk?.(false);
+            settleFolderServerAsk = resolve;
+            set({ folderServerAsk: { name: orgName, path, from: server, to: authManager.getServerUrl() } });
+          });
+          if (superseded()) return;
+          if (use) {
+            rememberOrgVault(organizationId, path);
+            found = path;
+          }
+        }
       } catch (e) {
         console.warn("[vault] folder rediscovery failed", e);
       }
@@ -5126,7 +5215,9 @@ export const useStore = create<AppStore>((set, get) => ({
   handleMembershipLost: async (organizationId, reason, knownPath) => {
     const name =
       get().organizations.find((o) => o.id === organizationId)?.name ?? null;
-    const path = knownPath ?? readOrgVaults()[organizationId] ?? null;
+    let path: string | null = knownPath ?? readOrgVaults()[organizationId] ?? null;
+    // This server's word is about its own folders only.
+    if (path && (await peekFolderHome(path)).otherServer) path = null;
     // Re-list first: a vault the account still lists is a live membership
     // (owners always are), and a stale or replayed frame must not delete it.
     const refreshed = await authManager.currentSession().catch(() => null);
@@ -6031,14 +6122,14 @@ export const useStore = create<AppStore>((set, get) => ({
     // another vault's (possibly another account's) notes here. The planners
     // (`planTurnOnSync`, `planLanding`) already avoid routing such folders
     // this way; this guard covers every remaining caller.
-    const stamped = await peekStampedOrgId(vault.path);
+    const { orgId: stamped, otherServer } = await peekFolderHome(vault.path);
     if (stale()) return;
-    if (stamped && stamped !== orgId) {
-      lastSyncRefusal = { kind: "stamp-mismatch", stampedOrgId: stamped };
+    if (stamped && (stamped !== orgId || otherServer)) {
+      lastSyncRefusal = { kind: "stamp-mismatch", stampedOrgId: stamped, server: otherServer };
       set({ syncEnabled: false });
       resolveSyncGate();
       console.warn(
-        `[sync] not enabled: folder is stamped for vault ${stamped}, not active vault ${orgId}`,
+        `[sync] not enabled: folder is stamped for vault ${stamped}${otherServer ? " on another server" : ""}, not active vault ${orgId}`,
       );
       return;
     }

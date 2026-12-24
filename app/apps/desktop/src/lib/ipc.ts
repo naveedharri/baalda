@@ -427,6 +427,8 @@ export const folderExists = (path: string) =>
 export interface VaultStamp {
   organizationId: string | null;
   serverVaultId: string | null;
+  /** The server the folder syncs with; missing on a folder from before it was kept. */
+  serverUrl?: string | null;
 }
 /** The identity fields of an arbitrary folder's `.context/config.json`, WITHOUT
  *  opening it — null when the folder isn't a vault (or its config is

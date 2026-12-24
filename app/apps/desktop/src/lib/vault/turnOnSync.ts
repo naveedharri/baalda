@@ -20,6 +20,8 @@
 //
 // Pure: no store, no IPC.
 
+import { serverName } from "./folderServer";
+
 /** What the caller should do. */
 export type TurnOnSyncAction =
   /**
@@ -132,12 +134,17 @@ export function planTurnOnSync(input: TurnOnSyncInput): TurnOnSyncAction {
 
 /**
  * What the user is told when a folder is stamped for a vault this account
- * can't see. The stamp records only the vault id, not the server it lives on,
- * so "another server" (the usual case: a folder synced against production
- * while the app points elsewhere) and "another account on this server" can't
- * be told apart here — the sentence names both remedies.
+ * can't see. A folder that names its server gets the exact remedy; an older one
+ * records only the vault id, so "another server" and "another account on this
+ * server" can't be told apart and the sentence names both remedies.
  */
-export function foreignFolderMessage(orgId: string): string {
+export function foreignFolderMessage(orgId: string, server?: string | null): string {
+  if (server) {
+    return (
+      `This folder is synced with ${serverName(server)}. ` +
+      "Switch to it in Account Settings → Connection, or open a different folder."
+    );
+  }
   return (
     `This folder is already synced to a vault on another server or account (vault id ${orgId}). ` +
     "Switch the server URL in Settings → Connection to the one it was synced with, " +

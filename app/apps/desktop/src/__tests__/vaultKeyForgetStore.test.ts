@@ -201,6 +201,12 @@ describe("membership ended", () => {
     expect(secrets.has(VK)).toBe(true);
   });
 
+  it("never deletes a folder that syncs with another server, whatever id is named", async () => {
+    ipcMock.peekVaultStamp.mockResolvedValue({ organizationId: ORG, serverVaultId: "v1", serverUrl: "https://other.example" } as never);
+    await useStore.getState().handleMembershipLost(ORG, "removed", PATH);
+    expect(ipcMock.deleteDepartedVault).not.toHaveBeenCalled();
+  });
+
   it("a vault the account still lists keeps its key (and folder)", async () => {
     api.listOrganizations.mockResolvedValue([{ id: ORG, name: "A" }]);
     await useStore.getState().handleMembershipLost(ORG, "removed");
