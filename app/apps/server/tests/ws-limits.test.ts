@@ -10,6 +10,7 @@ import { InMemoryPubSub } from "../src/sync/pubsub.js";
 import { config } from "../src/config.js";
 import { vaultChannelMaxPayload, syncWsMaxPayload } from "../src/sync/ws-limits.js";
 import { pool } from "../src/db/pool.js";
+import { parseHello } from "../src/sync/vault-protocol.js";
 
 // A socket must refuse one huge message before anyone has signed in, rather
 // than hold it whole in memory (ws's own default is 100 MiB per message).
@@ -46,6 +47,10 @@ beforeAll(async () => {
   await sync.listen();
   const channel = new VaultChannel({
     pubsub,
+    identifyToken: async (token) => {
+      if (token === "bad") throw new Error("bad token");
+      return { userId: "u1" };
+    },
     verifyToken: async () => { throw new Error("bad token"); },
     listReadableDocs: async () => new Set<string>(),
     loadDiff: async () => ({ update: new Uint8Array(), serverStateVector: new Uint8Array(), upToDate: true, clientAhead: false }),
@@ -86,9 +91,32 @@ describe("WebSocket message caps", () => {
   });
 
   it("the vault channel refuses a message over its cap before hello", async () => {
-    const big = Buffer.alloc(vaultChannelMaxPayload() + MiB, 0x61);
+    const start = '{"t":"hello","token":"ok","filler":"';
+    const big = Buffer.concat([Buffer.from(start), Buffer.alloc(vaultChannelMaxPayload() + MiB, 0x61)]);
     const code = await sendOne(`ws://127.0.0.1:${port}${config.vaultSyncPath}`, big.toString("latin1"));
     expect(code).toBe(1009);
+  });
+
+  it("a caller nobody knows is cut off early, long before the cap", async () => {
+    let bytes = 0;
+    const count = (s: import("node:net").Socket) => s.on("data", (c: Buffer) => (bytes += c.length));
+    httpServer.on("connection", count);
+    const url = `ws://127.0.0.1:${port}${config.vaultSyncPath}`;
+    const filler = "x".repeat(20 * MiB);
+    // No sign-in named at the start, and one that is refused.
+    for (const first of [{ t: "hello", filler }, { t: "hello", token: "bad", filler }]) {
+      bytes = 0;
+      expect(await sendOne(url, JSON.stringify(first))).not.toBe("open");
+      expect(bytes).toBeLessThan(2 * MiB);
+    }
+    httpServer.off("connection", count);
+  });
+
+  it("only text shaped like a hello is parsed", () => {
+    const wrap = (manifest: string, more = "") => `{"t":"hello","token":"x","manifest":${manifest}${more}}`;
+    expect(parseHello(wrap('{"a":"AQ=="}', ',"held":["a"],"files":[],"caps":["x"]'))).not.toBeNull();
+    expect(parseHello(wrap(`{"a":[${Array(5000).fill("[]").join(",")}]}`))).toBeNull();
+    expect(parseHello(wrap("{}", `,"held":[${Array(80_000).fill("1").join(",")}]`))).toBeNull();
   });
 
   it("a whole big vault's first message is read, not refused for its size", async () => {

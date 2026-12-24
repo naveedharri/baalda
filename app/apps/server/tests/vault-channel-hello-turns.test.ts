@@ -2,8 +2,8 @@
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  HELLO_TURN_IDLE_MS,
-  HELLO_TURN_LAPSES_MAX,
+  HELLO_TIMEOUT_MS,
+  HELLO_TURN_MAX_MS,
   PRE_HELLO_PER_ADDRESS,
   VaultChannel,
   isPrivateAddress,
@@ -11,6 +11,7 @@ import {
 } from "../src/sync/vault-channel.js";
 import { InMemoryPubSub } from "../src/sync/pubsub.js";
 import { Admission } from "../src/http/admission.js";
+import { addressGroup } from "../src/http/client-address.js";
 
 /**
  * Only so many hellos are answered at once: the rest wait
@@ -63,7 +64,11 @@ afterEach(async () => {
   await Promise.all(pubsubs.splice(0).map((p) => p.close()));
 });
 
-function channel(gate: Admission, readable: () => Promise<Set<string>>) {
+function channel(
+  gate: Admission,
+  readable: (userId: string) => Promise<Set<string>>,
+  opts: { identify?: boolean } = {},
+) {
   const pubsub = new InMemoryPubSub();
   pubsubs.push(pubsub);
   const verified: string[] = [];
@@ -72,8 +77,9 @@ function channel(gate: Admission, readable: () => Promise<Set<string>>) {
     helloGate: gate,
     verifyToken: async (token: string) => {
       verified.push(token);
-      return { userId: "u1", vaultId: "v1" };
+      return { userId: opts.identify ? token : "u1", vaultId: "v1" };
     },
+    identifyToken: opts.identify ? async (token: string) => ({ userId: token }) : null,
     listReadableDocs: readable as VaultChannelDeps["listReadableDocs"],
     loadDiff: (async () => null) as VaultChannelDeps["loadDiff"],
     listEmpty: (async () => ({ empty: [], truncated: false })) as unknown as VaultChannelDeps["listEmpty"],
@@ -95,12 +101,11 @@ describe("hello turns", () => {
     const b = new FakeWs();
     ch.handleConnection(a as never);
     ch.handleConnection(b as never);
-    await new Promise((r) => setTimeout(r, 10));
-    expect(a.paused).toBe(false);
-    expect(b.paused).toBe(true);
     a.hello("a");
     b.hello("b");
     await new Promise((r) => setTimeout(r, 30));
+    expect(a.paused).toBe(false);
+    expect(b.paused).toBe(true);
     expect(verified).toEqual(["a"]);
     open();
     await waitFor(() => a.ready());
@@ -152,7 +157,7 @@ describe("hello turns", () => {
     await waitFor(() => b.ready());
   });
 
-  it("a connection that sends nothing gives its turn back to the next in line", async () => {
+  it("a connection that sends nothing takes no turn, and is closed in the end", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const { ch } = channel(new Admission(1, 10, 600_000), async () => new Set<string>());
@@ -160,20 +165,83 @@ describe("hello turns", () => {
       const next = new FakeWs();
       ch.handleConnection(silent as never);
       ch.handleConnection(next as never);
-      await vi.advanceTimersByTimeAsync(10);
-      expect(silent.paused).toBe(false); // holds the only turn
-      expect(next.paused).toBe(true);
-      await vi.advanceTimersByTimeAsync(HELLO_TURN_IDLE_MS);
-      expect(next.paused).toBe(false); // the turn moved on
-      expect(silent.paused).toBe(true); // back in line, still connected
+      next.hello();
       expect(silent.closedWith).toBeNull();
-      // Silent for every turn it gets: closed in the end.
-      await vi.advanceTimersByTimeAsync(HELLO_TURN_IDLE_MS * 2 * (HELLO_TURN_LAPSES_MAX + 1));
+      await vi.advanceTimersByTimeAsync(HELLO_TIMEOUT_MS);
       expect(silent.closedWith).not.toBeNull();
-      expect(next.closedWith).not.toBeNull();
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("one person's hellos never take every turn", async () => {
+    const { ch, verified } = channel(
+      new Admission(4, 100, 60_000, 2),
+      async (user) => (user === "slow" ? new Promise<Set<string>>(() => {}) : new Set<string>()),
+      { identify: true },
+    );
+    const slow = Array.from({ length: 6 }, () => new FakeWs());
+    for (const w of slow) {
+      ch.handleConnection(w as never);
+      w.hello("slow");
+    }
+    const other = new FakeWs();
+    ch.handleConnection(other as never);
+    other.hello("other");
+    await waitFor(() => other.ready());
+    expect(verified.filter((v) => v === "slow")).toHaveLength(2);
+  });
+
+  it("an answer that takes very long lets the next in line start", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let calls = 0;
+      const { ch } = channel(new Admission(1, 10, 600_000), async () =>
+        ++calls === 1 ? new Promise<Set<string>>(() => {}) : new Set<string>(),
+      );
+      const stuck = new FakeWs();
+      const next = new FakeWs();
+      ch.handleConnection(stuck as never);
+      ch.handleConnection(next as never);
+      stuck.hello();
+      next.hello();
+      await vi.advanceTimersByTimeAsync(HELLO_TURN_MAX_MS - 1000);
+      expect(next.ready()).toBe(false);
+      await vi.advanceTimersByTimeAsync(2000);
+      vi.useRealTimers();
+      await waitFor(() => next.ready());
+      expect(stuck.closedWith).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a note named many times as urgent is sent once", async () => {
+    const pubsub = new InMemoryPubSub();
+    pubsubs.push(pubsub);
+    let loads = 0;
+    const ch = new VaultChannel({
+      pubsub,
+      verifyToken: async () => ({ userId: "u1", vaultId: "v1" }),
+      listReadableDocs: async () => new Set(["d1"]),
+      loadDiff: async () => {
+        loads++;
+        return { update: new Uint8Array([0, 0]), serverStateVector: new Uint8Array(), upToDate: false, clientAhead: false };
+      },
+      listEmpty: (async () => ({ empty: [], truncated: false })) as unknown as VaultChannelDeps["listEmpty"],
+    });
+    const ws = new FakeWs();
+    ch.handleConnection(ws as never);
+    ws.emit("message", Buffer.from(JSON.stringify({ t: "hello", token: "x", manifest: {}, priority: Array(50).fill("d1") })), false);
+    await waitFor(() => ws.ready());
+    expect(loads).toBe(1);
+  });
+
+  it("addresses of one IPv6 network count as one caller", () => {
+    expect(addressGroup("2001:db8:1:2::5")).toBe(addressGroup("2001:db8:1:2:aaaa::9"));
+    expect(addressGroup("2001:db8:1:2::5")).not.toBe(addressGroup("2001:db8:1:3::5"));
+    expect(addressGroup("::ffff:203.0.113.9")).toBe("203.0.113.9");
+    expect(addressGroup("203.0.113.9")).not.toBe(addressGroup("203.0.113.10"));
   });
 
   it("a forwarded address is believed only from a proxy's private address", () => {
@@ -185,7 +253,7 @@ describe("hello turns", () => {
     }
   });
 
-  it("one address can keep only so many connections waiting for their hello", async () => {
+  it("one address can keep only so many connections that have not said who they are", async () => {
     const { ch } = channel(new Admission(1, 10_000, 600_000), async () => new Set<string>());
     const waiting: FakeWs[] = [];
     for (let i = 0; i < PRE_HELLO_PER_ADDRESS; i++) {
@@ -214,6 +282,7 @@ describe("hello turns", () => {
     ch.handleConnection(a as never);
     a.hello();
     ch.handleConnection(b as never);
+    b.hello();
     await waitFor(() => b.closedWith !== null);
     expect(a.closedWith).toBeNull();
   });

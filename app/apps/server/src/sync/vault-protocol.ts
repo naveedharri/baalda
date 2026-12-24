@@ -355,7 +355,26 @@ export function parsePresence(text: string): PresenceFrame | null {
   };
 }
 
+/**
+ * A hello is a few flat lists of ids and one flat map, so it opens a handful of
+ * brackets and is made of long entries. Text of any other shape would take many
+ * times its own size in memory once parsed; it is refused before that.
+ */
+const HELLO_BRACKETS_MAX = 64;
+const HELLO_ENTRY_MIN = 16;
+
+function looksLikeHello(text: string): boolean {
+  let brackets = 0;
+  for (const open of ["[", "{"]) {
+    for (let i = text.indexOf(open); i >= 0; i = text.indexOf(open, i + 1)) if (++brackets > HELLO_BRACKETS_MAX) return false;
+  }
+  let room = text.length / HELLO_ENTRY_MIN + 50_000;
+  for (let i = text.indexOf(","); i >= 0; i = text.indexOf(",", i + 1)) if (--room < 0) return false;
+  return true;
+}
+
 export function parseHello(text: string): HelloFrame | null {
+  if (!looksLikeHello(text)) return null;
   let v: unknown;
   try {
     v = JSON.parse(text);

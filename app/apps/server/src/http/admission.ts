@@ -72,6 +72,13 @@ export function isHeavyRequest(method: string, path: string): boolean {
  */
 export const SHORT_TURNS_IN_A_ROW = 3;
 
+/**
+ * What {@link Admission.acquire} hands out: call it when done. `passOn` gives
+ * the place to the next in line early, while the work still counts against its
+ * caller until the release itself.
+ */
+export type Release = (() => void) & { passOn: () => void };
+
 interface Waiter {
   go: () => void;
   timer: ReturnType<typeof setTimeout>;
@@ -120,7 +127,7 @@ export class Admission {
    * away: the line is full, the wait ran out, or `signal` (the caller hung
    * up) fired while it waited.
    */
-  acquire(opts: { waitMs?: number; signal?: AbortSignal; key?: string } = {}): Promise<(() => void) | null> {
+  acquire(opts: { waitMs?: number; signal?: AbortSignal; key?: string } = {}): Promise<Release | null> {
     const { signal, key } = opts;
     if (signal?.aborted) return Promise.resolve(null);
     if (this.running < this.slots && this.underCap(key)) {
@@ -171,17 +178,33 @@ export class Admission {
     return this.waiting.splice(longAt, 1)[0];
   }
 
-  private releaser(key: string | undefined): () => void {
+  private releaser(key: string | undefined): Release {
     let done = false;
-    return () => {
+    let hasSlot = true;
+    const passOn = () => {
+      if (!hasSlot) return;
+      hasSlot = false;
+      this.running--;
+      this.fill();
+    };
+    const release = () => {
       if (done) return;
       done = true;
       this.unhold(key);
-      const next = this.nextWaiter();
-      // The slot passes straight to the next in line; `running` is unchanged.
-      if (next) next.go();
-      else this.running--;
+      if (hasSlot) passOn();
+      else this.fill(); // one of this caller's own may have been waiting for this
     };
+    return Object.assign(release, { passOn });
+  }
+
+  /** Give every free slot to whoever may go next. */
+  private fill(): void {
+    while (this.running < this.slots) {
+      const next = this.nextWaiter();
+      if (!next) return;
+      this.running++;
+      next.go();
+    }
   }
 
   get inFlight(): number {

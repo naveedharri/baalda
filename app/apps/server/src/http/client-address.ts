@@ -13,6 +13,20 @@ export function isPrivateAddress(address: string): boolean {
 }
 
 /**
+ * The addresses one caller can pick from, as one name: an IPv6 network hands
+ * each customer a whole /64, so a count per exact address would not hold them.
+ */
+export function addressGroup(address: string): string {
+  const a = address.toLowerCase().split("%")[0]!;
+  if (!a.includes(":") || a.startsWith("::ffff:")) return a.replace(/^::ffff:/, "");
+  const [head = "", tail] = a.split("::");
+  const front = head ? head.split(":") : [];
+  const back = tail ? tail.split(":") : [];
+  const full = tail === undefined ? front : [...front, ...Array(Math.max(0, 8 - front.length - back.length)).fill("0"), ...back];
+  return `${full.slice(0, 4).map((h) => h.replace(/^0+(?=.)/, "")).join(":")}::/64`;
+}
+
+/**
  * Who is connecting: the socket's own address when it comes from the open
  * internet (nothing in front of us vouches for a forwarded header, so a client
  * could name any address there); the proxy's forwarded headers when the socket
