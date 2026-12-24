@@ -1007,6 +1007,10 @@ export const readBinaryFile = (relPath: string, expectedEpoch?: VaultEpoch) =>
 export const fileStat = (relPath: string, expectedEpoch?: VaultEpoch) =>
   invoke<FileStat>("file_stat", { relPath, expectedEpoch: expectedEpoch ?? null });
 
+/** Whether the `.pdf` at this absolute path (inside the open vault) really is
+ *  one: a web page under that name must never be put in a frame. */
+export const isRealPdf = (path: string) => invoke<boolean>("is_real_pdf", { path });
+
 /** Is there a file at this path? `false` only for a definite not-found; any
  *  other failure rejects (see `attachments.rs binary_exists`). */
 export const binaryExists = (relPath: string, expectedEpoch?: VaultEpoch) =>

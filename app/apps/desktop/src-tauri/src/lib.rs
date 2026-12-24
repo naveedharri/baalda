@@ -351,6 +351,7 @@ pub fn run() {
             commands::swap_note_ids,
             commands::read_binary_file,
             commands::file_stat,
+            commands::is_real_pdf,
             commands::binary_exists,
             commands::write_binary_file,
             commands::write_tree_binary,

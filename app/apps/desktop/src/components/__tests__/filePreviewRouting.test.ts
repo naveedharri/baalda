@@ -22,11 +22,13 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 
 const fileStat = vi.fn(async () => ({ size: 1234, modified: null }));
 const readBinaryFile = vi.fn(async () => new TextEncoder().encode("a,b\n1,2"));
+const isRealPdf = vi.fn(async (_path: string) => true);
 const openInFileManager = vi.fn(async () => {});
 const revealInFileManager = vi.fn(async () => {});
 
 vi.mock("../../lib/ipc", () => ({
   fileStat: (...a: unknown[]) => fileStat(...(a as [])),
+  isRealPdf: (path: string) => isRealPdf(path),
   readBinaryFile: (...a: unknown[]) => readBinaryFile(...(a as [])),
   openInFileManager: (...a: unknown[]) => openInFileManager(...(a as [])),
   revealInFileManager: (...a: unknown[]) => revealInFileManager(...(a as [])),
@@ -143,6 +145,16 @@ describe("FilePreview routing", () => {
       expect(viewerOf()).toBe(viewer);
     });
   }
+
+  it("frames a PDF only when the file really is one", async () => {
+    await mount(createElement(FilePreview, { path: "Docs/contract.pdf" }));
+    expect(isRealPdf).toHaveBeenCalledWith("/Vault/Docs/contract.pdf");
+    expect(host.querySelector("iframe")).not.toBeNull();
+    isRealPdf.mockResolvedValueOnce(false);
+    await mount(createElement(FilePreview, { path: "Docs/other.pdf" }));
+    expect(host.querySelector("iframe")).toBeNull();
+    expect(viewerOf()).toBe("card");
+  });
 
   it("gives an unknown type the card rather than a dead pane", async () => {
     await mount(createElement(FilePreview, { path: "misc/thing.wat" }));

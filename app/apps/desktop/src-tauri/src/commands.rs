@@ -2265,6 +2265,12 @@ pub async fn read_binary_file(
     baalda_core::cmd::read_binary_file(&state.inner, rel_path, expected_epoch).map(tauri::ipc::Response::new)
 }
 
+/// Whether a `.pdf` holds a real PDF (see `attachments::is_real_pdf`).
+#[tauri::command]
+pub async fn is_real_pdf(state: State<'_, AppState>, path: String) -> AppResult<bool> {
+    baalda_core::cmd::is_real_pdf(&state.inner, path)
+}
+
 /// Size + mtime of one vault file, without reading it. The file card prints a
 /// size for every non-note format, and a 25 MB video is not worth a round trip
 /// through the IPC bridge to learn how big it is.

@@ -55,6 +55,7 @@ import {
 } from "../media/blobMedia";
 import * as ipc from "../ipc";
 import { requestOpenFile } from "../openFileRequest";
+import { canFramePdf } from "../pdfFrame";
 import { fenceRenderKind } from "./fenceKind";
 import {
   MIN_IMAGE_WIDTH,
@@ -328,7 +329,12 @@ function commitImageWidth(view: EditorView, dom: HTMLElement, width: number): bo
  * constraint block decorations carry). Interaction (scroll) is left to the frame.
  */
 class PdfEmbedWidget extends WidgetType {
-  constructor(readonly src: string, readonly name: string) {
+  constructor(
+    readonly src: string,
+    readonly name: string,
+    /** Shown in its place when the file isn't a PDF (`lib/pdfFrame.ts`). */
+    readonly fallback: FileChipWidget,
+  ) {
     super();
   }
   eq(other: PdfEmbedWidget) {
@@ -337,11 +343,18 @@ class PdfEmbedWidget extends WidgetType {
   toDOM() {
     const wrap = document.createElement("div");
     wrap.className = "cm-md-pdf";
-    const frame = document.createElement("iframe");
-    frame.className = "cm-md-pdf-frame";
-    frame.src = this.src;
-    frame.title = this.name || "PDF";
-    wrap.appendChild(frame);
+    void canFramePdf(this.src).then((ok) => {
+      if (!ok) {
+        wrap.className = "cm-md-pdf-other";
+        wrap.appendChild(this.fallback.toDOM());
+        return;
+      }
+      const frame = document.createElement("iframe");
+      frame.className = "cm-md-pdf-frame";
+      frame.src = this.src;
+      frame.title = this.name || "PDF";
+      wrap.appendChild(frame);
+    });
     return wrap;
   }
   ignoreEvent() {
@@ -590,11 +603,16 @@ class CsvEmbedWidget extends WidgetType {
  * said a file was there and showed a torn-page icon.
  */
 class FileChipWidget extends WidgetType {
-  constructor(readonly rel: string | null, readonly name: string) {
+  constructor(
+    readonly rel: string | null,
+    readonly name: string,
+    /** A web address, opened in the browser. */
+    readonly web: string | null = null,
+  ) {
     super();
   }
   eq(other: FileChipWidget) {
-    return other.rel === this.rel && other.name === this.name;
+    return other.rel === this.rel && other.name === this.name && other.web === this.web;
   }
   toDOM() {
     const el = document.createElement("span");
@@ -619,7 +637,10 @@ class FileChipWidget extends WidgetType {
           size.textContent = "missing";
           el.classList.add("is-missing");
         });
-      const open = () => requestOpenFile(this.rel!);
+    }
+    const { rel, web } = this;
+    const open = rel ? () => requestOpenFile(rel) : web ? () => void ipc.openExternal(web) : null;
+    if (open) {
       el.addEventListener("click", open);
       el.addEventListener("keydown", (e) => {
         if (e.key === "Enter" || e.key === " ") {
@@ -652,11 +673,14 @@ function embedWidget(
   const format = formatFor(src);
   const rel = vaultRelFromSrc(src);
   const name = (src.split(/[\\/]/).pop() || alt || "file").split("?")[0];
+  const chip = new FileChipWidget(rel, name, /^https?:/i.test(src) ? src : null);
   switch (format?.viewer) {
     case "image":
       return new ImageWidget(resolved, alt, width, editable, rel);
     case "pdf":
-      return new PdfEmbedWidget(resolved, alt);
+      // On the web, a frame would hold any page its server sends: a chip that
+      // opens the browser instead.
+      return /^(https?|data|blob):/i.test(src) ? chip : new PdfEmbedWidget(resolved, alt, chip);
     case "video":
       return new MediaEmbedWidget("video", resolved, name, rel);
     case "audio":
@@ -666,11 +690,11 @@ function embedWidget(
       // least names the file, rather than a table we cannot fill.
       return rel
         ? new CsvEmbedWidget(rel, name.toLowerCase().endsWith(".tsv") ? "\t" : ",")
-        : new FileChipWidget(null, name);
+        : chip;
     default:
       // Unknown types included: a format the table has never heard of is a file
       // with a name, and that is exactly what the chip shows.
-      return new FileChipWidget(rel, name);
+      return chip;
   }
 }
 

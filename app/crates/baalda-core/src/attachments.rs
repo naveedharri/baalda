@@ -73,6 +73,22 @@ pub fn file_stat(vault: &Path, rel: &str) -> AppResult<FileStat> {
     Ok(FileStat { size: meta.len(), modified, created })
 }
 
+/// Whether a `.pdf` really holds a PDF, so it may be drawn in a frame. The
+/// asset protocol names a type from the bytes and falls back to a web page, so
+/// a web page called `x.pdf` would run as one. The `%PDF-` mark may come a
+/// little into the file (readers allow it), but never after any markup.
+pub fn is_real_pdf(vault: &Path, rel: &str) -> AppResult<bool> {
+    let abs = resolve_in_vault(vault, rel)?;
+    let named = abs.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    if !named || !std::fs::metadata(&abs)?.is_file() {
+        return Ok(false);
+    }
+    let mut head = Vec::with_capacity(1024);
+    std::io::Read::read_to_end(&mut std::io::Read::take(std::fs::File::open(&abs)?, 1024), &mut head)?;
+    let mark = head.windows(5).position(|w| w == b"%PDF-");
+    Ok(mark.is_some_and(|at| !head[..at].contains(&b'<')))
+}
+
 /// Is there a FILE at this vault-relative path?
 ///
 /// `Ok(false)` only for a definite answer — nothing there, or something that is
@@ -1152,6 +1168,28 @@ mod tests {
     fn rejects_absolute_paths() {
         let tmp = tempfile::tempdir().unwrap();
         assert!(read_binary_file(tmp.path(), "/etc/passwd").is_err());
+    }
+
+    #[test]
+    fn only_a_real_pdf_may_be_framed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let put = |name: &str, bytes: &[u8]| std::fs::write(tmp.path().join(name), bytes).unwrap();
+        put("a.pdf", b"%PDF-1.7\n...");
+        put("b.PDF", b"\xef\xbb\xbf\r\n%PDF-1.4");
+        put("c.pdf", b"<script>1</script>");
+        put("d.pdf", b"<script>1</script>%PDF-1.7");
+        put("e.html", b"%PDF-1.7");
+        put("f.pdf", b"");
+        let mut late = vec![b' '; 1024];
+        late.extend_from_slice(b"%PDF-1.7");
+        put("g.pdf", &late);
+        assert!(is_real_pdf(tmp.path(), "a.pdf").unwrap());
+        assert!(is_real_pdf(tmp.path(), "b.PDF").unwrap());
+        for no in ["c.pdf", "d.pdf", "e.html", "f.pdf", "g.pdf"] {
+            assert!(!is_real_pdf(tmp.path(), no).unwrap(), "{no}");
+        }
+        assert!(is_real_pdf(tmp.path(), "missing.pdf").is_err());
+        assert!(is_real_pdf(tmp.path(), "../a.pdf").is_err());
     }
 
     #[test]

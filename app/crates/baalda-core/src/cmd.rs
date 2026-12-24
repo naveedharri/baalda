@@ -974,6 +974,15 @@ pub fn excluded_hashes(
     Ok(crate::ops::excluded_hashes_impl(&vault, &paths))
 }
 
+/// `path` is the file on disk, inside the open vault (what an asset URL names).
+pub fn is_real_pdf(inner: &Mutex<Inner>, path: String) -> AppResult<bool> {
+    let (vault, _) = require_vault_at(inner, None)?;
+    let rel = Path::new(&path)
+        .strip_prefix(&vault)
+        .map_err(|_| AppError::new("not a file of the open vault"))?;
+    attachments::is_real_pdf(&vault, &rel.to_string_lossy())
+}
+
 pub fn file_stat(
     inner: &Mutex<Inner>,
     rel_path: String,
