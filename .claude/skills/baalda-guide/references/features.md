@@ -185,7 +185,8 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   link that opens Baalda on the invitation; otherwise People and access shows a **Copy link** for each
   pending invitation to paste into chat. An invitation also shows inside the app, but only once the
   person's email address is confirmed (Google and Microsoft sign-ins are; a password sign-up confirms
-  through the email Baalda sends, or by opening the invite link, which always works). Someone invited
+  through the email Baalda sends, or by opening the invite link, which always works). Someone already signed in who clicks an invite link
+  is asked “Join this vault?” first. Someone invited
   by email who confirmed their address and uses the join code instead ends up in exactly the same
   place, with the invited role; with an unconfirmed address the code gives what it gives anyone.
   Only owners and admins see the list of waiting invitations. After too many wrong join codes in a
