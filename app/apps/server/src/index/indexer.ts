@@ -223,7 +223,7 @@ export const WIKILINK_TITLE_MAX = 255;
  * keeps its first ones, or one note could fill the link table and the graph.
  * Same number as the app's own index (`parse.rs MAX_LINKS`).
  */
-export const WIKILINKS_MAX = 5000;
+export const WIKILINKS_MAX = 20_000;
 
 export function parseWikilinks(text: string): string[] {
   // `wikilinkTitles` (text/md-scan.ts) gives exactly the matches of

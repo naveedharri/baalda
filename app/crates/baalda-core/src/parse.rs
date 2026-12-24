@@ -342,7 +342,7 @@ impl<'de> serde::de::Visitor<'de> for Budgeted<'_> {
 
 /// Links and tags kept per note. Far more than a person writes; a generated
 /// note past it keeps its first ones and stays searchable.
-const MAX_LINKS: usize = 5_000;
+const MAX_LINKS: usize = 20_000;
 const MAX_TAGS: usize = 1_000;
 
 /// Convert parsed YAML frontmatter into a compact JSON string.
