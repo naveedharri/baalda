@@ -25,7 +25,7 @@ import { VersionedMap } from "../versionedMap";
 import { UnmaterializablePaths, isWindowsHost, strippedServerIndex, windowsStrip } from "./windowsPaths";
 import { NO_RULES, type SyncRuleSet } from "../syncRules/match";
 import { formatFor, setEnabledOptIns, type OptInGroup } from "../formats";
-import { hasHiddenSegment, setFolderSwitches } from "../syncRules/folders";
+import { hasHiddenSegment, NO_FOLDERS, setFolderSwitches } from "../syncRules/folders";
 
 /** The slice of a blob listing entry {@link VaultRegistry.filterBlobListing} reads. */
 interface ServerBlobLike {
@@ -101,7 +101,7 @@ export function conflictPath(relPath: string, taken: ReadonlySet<string>, now = 
     if (!taken.has(pathKey(candidate))) return candidate;
   }
 }
-import { planInbound, samePath, type InboundPlan, type InboundTrash } from "./inbound";
+import { isSafeNotePath, planInbound, samePath, type InboundPlan, type InboundTrash } from "./inbound";
 import type { BootstrapResume } from "./bootstrap";
 import type { FolderBatchItem, NoteBatchItem, NoteDeleteResult } from "./bulkTypes";
 import {
@@ -3622,6 +3622,10 @@ export class VaultRegistry {
     }
 
     for (const r of plan.rejected) {
+      // A name no note may have here: the file stays put, still mapped, or the
+      // passes after this one registered it as new over and over.
+      const at = r.kind === "rename" && r.docId && !isSafeNotePath(r.path) ? this.byDocId.get(r.docId) : null;
+      if (at) this.heldRenames.set(r.docId!, at);
       this.recordFailure({
         kind: "inbound-blocked",
         path: r.path,
@@ -7805,6 +7809,13 @@ export class VaultRegistry {
       if (!rp || !this.isExcludedPath(rp)) continue;
       const from = this.byDocId.get(id);
       if (!from || this.isExcludedPath(from) || !onDisk.has(pathKey(from))) continue;
+      // Never into a dot or build folder, or under a name that is no note:
+      // other programs read their settings there, and nobody here would see
+      // the file arrive. It stays where it is, like a move that can't be made.
+      if (hasHiddenSegment(rp, NO_FOLDERS) || !isNoteFile(rp) || rp.includes("\\")) {
+        this.rulesKeep.add(id);
+        continue;
+      }
       await this.host?.releaseDoc(id);
       if (this.stale()) return { serverFolders, serverNotes: [], changedDisk };
       this.noteOwnMove(from, rp);

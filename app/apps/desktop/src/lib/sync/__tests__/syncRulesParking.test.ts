@@ -480,6 +480,30 @@ describe("sync rules park, never delete (#401)", () => {
     expect(destructiveCalls(ctx.api)).toMatchObject({ createNote: 0, materialize: 0, deleteFile: 0, deletePath: 0 });
   });
 
+  it.each([".tool/settings.md", "projects/node_modules/x.md", `${CODE}/settings.json`])(
+    "a teammate's move to %s leaves the note where it is, still synced",
+    async (target) => {
+      const ctx = await syncedVault();
+      await applyRules(ctx, new SyncRuleSet("code/\n.*\nnode_modules/\n", undefined, { hidden: true, build: true }));
+      ctx.state.notes = [
+        { id: "d1", rel_path: target },
+        { id: "d2", rel_path: `${CODE}/README.md` },
+      ];
+      vi.mocked(ipc.renamePath).mockClear();
+      await ctx.reg.pull();
+      await ctx.reg.pull();
+      expect(ipc.renamePath).not.toHaveBeenCalled();
+      expect(ctx.disk.notes.get("projects/app/context.md")).toBe("d1");
+      expect(ctx.reg.getMapping("projects/app/context.md")?.docId).toBe("d1");
+      expect(vi.mocked(ctx.api.createNote).mock.calls).toEqual([]);
+      expect(destructiveCalls(ctx.api)).toMatchObject({ createNote: 0, createFolder: 0, materialize: 0, deleteFile: 0, deletePath: 0 });
+      // Moved back out: an ordinary move again.
+      ctx.state.notes[0].rel_path = "projects/app/back.md";
+      await ctx.reg.pull();
+      expect(ctx.disk.notes.get("projects/app/back.md")).toBe("d1");
+    },
+  );
+
   it("a device that never had the hidden notes never downloads them", async () => {
     const disk = new FakeDisk();
     disk.rules = RULE;
