@@ -320,9 +320,8 @@ desktop app signing in and syncing through it.
    [`deploy/coolify/README.md`](../deploy/coolify/README.md#gotchas-we-hit-testing-this)
    for the full detail if you're customizing it: `${VAR:?text}` means
    "prefilled default", not "error message", unlike bash; an unset `${VAR}`
-   reaches the container as an **empty string**, which this server's own env
-   fallback does not catch (the default has to live in the compose file's
-   `${VAR:-default}`, not in app code); and a since-fixed Coolify bug
+   reaches the container as an **empty string**, which this server reads as not
+   set; and a since-fixed Coolify bug
    ([#11664](https://github.com/coollabsio/coolify/issues/11664), fixed in
    **v4.3.19**) could corrupt a saved domain into a bare `https://`, aborting
    every deploy with `The string 'https://' is no valid url.` — if you hit
@@ -411,7 +410,7 @@ confirm `/health` and a real sync round-trip, then promote.
 | `FREE_PEOPLE` / `FREE_SYNCED_VAULTS` / `FREE_AGENTS` | no | `2` / `1` / `1` | Team model, Free plan: people, synced vaults and agent accounts per account. Accounts that already hold more keep what they have. |
 | `ABUSE_MAX_NOTES` / `ABUSE_MAX_STORAGE_MB` | no | `1000` / `500` | Team model: the Free plan's per-vault limits on live notes and attachment storage (402 `note_limit_reached` / `storage_limit_reached`). The app reads them from `GET /api/billing/config` and shows them in the Upgrade window, so changing them needs no new release. Team vaults have no limit. Never applied with billing off. |
 | `FREE_STORAGE_EXISTING_EXTRA_MB` | no | `500` | Team model, Free plan: a vault that already existed when the attachment limit came in keeps every file it had and may add this many MB more before the limit applies to it. Vaults made later get `ABUSE_MAX_STORAGE_MB`. Files already on the server are never refused, and a new version of a file the server already holds is never held back. |
-| `AI_SETUP_URL` | no | `https://baalda.com/skills/setup.md` | The guide the app's "Set up with your AI" prompt points an AI at. The app reads it from `GET /health`; only an http(s) address is used. |
+| `AI_SETUP_URL` | no | `https://baalda.com/skills/setup.md` | The guide the app's "Set up with your AI" prompt points an AI at. The app reads it from `GET /health` and uses only an https address on baalda.com or on this server's own host. |
 | `UPGRADE_REMINDER_HOURS` | no | `168` | Team model, Free plan: after someone chooses "Not now" on the full-vault card, how many hours pass before it shows again. Another note held back for the limit brings it back at once. The app reads it from `GET /api/billing/config`, so changing it needs no new release. |
 | `FREE_NOTES_EXISTING_EXTRA` | no | `1000` | Team model, Free plan: a vault that already existed when the note limit came in keeps every note it had and may add this many more before the limit applies to it. Vaults made later get `ABUSE_MAX_NOTES`. Notes already on the server are never refused, whatever the numbers. |
 | `POLAR_SERVER` | no | `sandbox` | `sandbox` or `production` Polar environment. |

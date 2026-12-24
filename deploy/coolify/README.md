@@ -78,18 +78,10 @@ behavior — Coolify's docs confirm this one isn't special-cased) for anything
 else that needs a safe placeholder.
 
 **2. An unset `${VAR}` becomes an empty string in the container, not an
-absent key — the app's own fallback doesn't catch that.**
-`app/apps/server/src/config.ts`'s `required(name, fallback)` applies
-`fallback` via `??`, which only triggers on `undefined`/`null` — not on `""`.
-Coolify interpolates a genuinely-unset `${BETTER_AUTH_URL}` to an empty
-string in the container's environment rather than omitting the key, so the
-app saw `v = ""`, skipped the fallback, and threw `Missing required env var:
-BETTER_AUTH_URL` — crashing **both** `migrate` and `server` on startup,
-before either reached any Postgres-related code (this is what an opaque
-`migrate` `exit 1` with no other log actually was). Fix: supply the default
-in the compose interpolation itself — `${BETTER_AUTH_URL:-http://localhost:3010}`
-— so the container never sees an empty value in the first place; don't rely
-on an app-level fallback for a var Coolify might pass through empty.
+absent key.** Coolify passes a setting nobody filled in as `""`. The server
+reads a blank setting as not set, so its own defaults apply; older servers
+stopped at startup instead (`Missing required env var`), which is why
+`BETTER_AUTH_URL` still has its default in the compose file.
 
 **3. A Coolify platform bug could corrupt a domain into `https://` with no
 host, and abort every deploy after that with `The string 'https://' is no
@@ -120,5 +112,14 @@ Then in the desktop app: **account menu → Server settings →** your
   loopback bind to configure.
 
 Everything else — the Postgres volume, the migrate-then-serve ordering, the
-optional env vars (Google sign-in, Redis, billing) — is identical. Full env
-var reference: [`docs/DEPLOY.md`](../../docs/DEPLOY.md).
+optional env vars — is the same, with one difference: a container here gets only
+the settings `x-server-env` in `docker-compose.yml` names. The usual ones are all
+there (billing and fine tuning are not); to use another one from
+[`docs/DEPLOY.md`](../../docs/DEPLOY.md), add it to that list too.
+
+## Who can make an account
+
+By default anyone who can reach your URL can register. Set
+`SIGNUP_EMAIL_DOMAINS` (`example.com`) to let in only your own people, or
+`DISABLE_PASSWORD_SIGNUP=true` to allow new accounts only through Google or
+Microsoft, then redeploy.

@@ -41,6 +41,17 @@ export class SecretFileError extends Error {
 type Env = Record<string, string | undefined>;
 
 /**
+ * An empty setting is not set. Compose and hosting panels pass every name they
+ * know, blank ones too, and a blank must never read as a number or stop the
+ * server.
+ */
+export function dropEmptySettings(env: Env = process.env): void {
+  for (const [name, value] of Object.entries(env)) {
+    if (value !== undefined && value.trim() === "") delete env[name];
+  }
+}
+
+/**
  * Fill each `X` from the file `X_FILE` names. Line endings at the end of the
  * file are dropped (`echo secret > file` adds one), nothing else. Safe to run
  * more than once.

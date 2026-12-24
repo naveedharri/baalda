@@ -42,6 +42,29 @@ def main():
         assert data["services"]["server"]["environment"].get("BLOB_STORAGE", "postgres") == "postgres"
         print("PASS: default PostgreSQL stack needs no MinIO credentials")
 
+        # Coolify gives a container only the names its file lists.
+        def coolify(values):
+            return subprocess.run(
+                ["docker", "compose", "--env-file", str(empty_env),
+                 "--project-directory", str(ROOT),
+                 "-f", str(ROOT / "deploy" / "coolify" / "docker-compose.yml"),
+                 "config", "--format", "json"],
+                env={**env, "SERVICE_PASSWORD_64_POSTGRES": "p",
+                     "SERVICE_REALBASE64_64_JWT": "j", **values},
+                cwd=temp, capture_output=True, text=True, timeout=30)
+
+        settings = {"SIGNUP_EMAIL_DOMAINS": "example.com",
+                    "DISABLE_PASSWORD_SIGNUP": "true",
+                    "BAALDA_VAULT_KEYS": "on", "VAULT_MASTER_KEY": "k",
+                    "SMTP_URL": "smtp://mail.example.com"}
+        stack = coolify(settings)
+        assert stack.returncode == 0, stack.stderr
+        services = json.loads(stack.stdout)["services"]
+        for service in ("migrate", "server"):
+            for name, value in settings.items():
+                assert services[service]["environment"].get(name) == value, name
+        print("PASS: the Coolify stack hands optional settings to the server")
+
         valid = {"MINIO_ROOT_USER": "compose-test-user",
                  "MINIO_ROOT_PASSWORD": "compose-test-password"}
         for key in valid:

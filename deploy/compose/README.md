@@ -94,6 +94,14 @@ docker compose exec -T postgres pg_dump -U baalda baalda | gzip > baalda-$(date 
 
 ⚠️ `docker compose down -v` deletes that volume. `down` without `-v` does not.
 
+## Who can make an account
+
+By default **anyone who can reach your URL can register** and use this server's
+storage. Before you share the address, set `SIGNUP_EMAIL_DOMAINS`
+(`example.com`) in `.env` so only your own people can, or
+`DISABLE_PASSWORD_SIGNUP=true` so new accounts come only through Google or
+Microsoft. People who already have an account keep signing in.
+
 ## Optional pieces
 
 - **Google sign-in** — set `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` with the
