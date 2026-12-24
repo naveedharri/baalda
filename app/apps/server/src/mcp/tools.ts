@@ -11,6 +11,7 @@ import {
   deleteFileTool,
   moveFileTool,
   editNote,
+  EDIT_NOTE_MAX_EDITS,
   getAccessDefaultTool,
   listAttachments,
   listFolders,
@@ -231,6 +232,9 @@ export function parseEdits(raw: unknown): NoteEdit[] {
   if (raw && typeof raw === "object" && !Array.isArray(raw)) raw = [raw];
   if (!Array.isArray(raw) || raw.length === 0) {
     throw new McpToolError("edit_note requires a non-empty `edits` array", "bad_edit");
+  }
+  if (raw.length > EDIT_NOTE_MAX_EDITS) {
+    throw new McpToolError(`edit_note takes at most ${EDIT_NOTE_MAX_EDITS} edits per call`, "bad_edit");
   }
   return raw.map((e, i): NoteEdit => {
     if (!e || typeof e !== "object") throw new McpToolError(`edits[${i}] must be an object`, "bad_edit");
@@ -619,6 +623,7 @@ export const TOOLS: McpTool[] = [
         edits: {
           type: "array",
           minItems: 1,
+          maxItems: EDIT_NOTE_MAX_EDITS,
           description:
             'Edits to apply in order, each matched against the text as left by the previous one. A JSON array of objects, e.g. [{"type":"replace","find":"old text","replace":"new text"},{"type":"insert_after","anchor":"## Notes","text":"\\n- new item"}].',
           items: {

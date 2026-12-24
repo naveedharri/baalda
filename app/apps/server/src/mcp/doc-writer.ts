@@ -105,6 +105,8 @@ export function replacementOp(current: string, next: string): TextOp[] {
 /** A mutation's precondition failed: the note is not the text the caller read. */
 /** A write would push the note past `MAX_NOTE_MB`; nothing was written. */
 export class NoteTooLargeError extends Error {}
+export const noteTooLargeMessage = (): string =>
+  `note would exceed the ${config.maxNoteMb} MB size ceiling. Split the content across smaller notes`;
 
 export class StaleRevisionError extends Error {
   constructor(
@@ -253,9 +255,7 @@ export function createDocWriter(
   const capChars = () => config.maxNoteMb * 1024 * 1024;
   const requireUnderCap = (resulting: number): void => {
     if (resulting > capChars()) {
-      throw new NoteTooLargeError(
-        `note would exceed the ${config.maxNoteMb} MB size ceiling. Split the content across smaller notes`,
-      );
+      throw new NoteTooLargeError(noteTooLargeMessage());
     }
   };
 

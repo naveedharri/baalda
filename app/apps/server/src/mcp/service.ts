@@ -1,5 +1,6 @@
 import { withNoteQuota, noteLimitMessage } from "../billing/note-quota.js";
 import { createHash, randomUUID } from "node:crypto";
+import { config } from "../config.js";
 import { pool } from "../db/pool.js";
 import { resolveResource } from "../permissions/lookup.js";
 import { createResolverCache, effectivePermission, type Permission } from "../permissions/resolver.js";
@@ -39,6 +40,7 @@ import { vaultKeyCache } from "../crypto/key-cache.js";
 import type { McpAuth } from "./tokens.js";
 import {
   NoteTooLargeError,
+  noteTooLargeMessage,
   StaleRevisionError,
   replacementOp,
   revisionOf,
@@ -1295,13 +1297,27 @@ export class EditError extends Error {
   }
 }
 
-function occurrences(haystack: string, needle: string): number[] {
-  const out: number[] = [];
+/** Most edits one call may carry, and most places they may change together. */
+export const EDIT_NOTE_MAX_EDITS = 500;
+export const EDIT_NOTE_MAX_PLACES = 10_000;
+/**
+ * Most text one call may read to find its anchors, in characters: every edit
+ * looks through the note as the edits before it left it, and one with no exact
+ * match reads it {@link FOLD_COST} times slower. A single edit is never refused.
+ */
+const EDIT_NOTE_MAX_READ = 400_000_000;
+const FOLD_COST = 20;
+
+/** Where `needle` is (the first `EDIT_NOTE_MAX_PLACES + 1`), and how often in all. */
+function occurrences(haystack: string, needle: string): { at: number[]; count: number } {
+  const at: number[] = [];
+  let count = 0;
   let from = 0;
   for (;;) {
     const i = haystack.indexOf(needle, from);
-    if (i === -1) return out;
-    out.push(i);
+    if (i === -1) return { at, count };
+    count++;
+    if (at.length <= EDIT_NOTE_MAX_PLACES) at.push(i);
     from = i + needle.length;
   }
 }
@@ -1409,21 +1425,23 @@ export function foldForMatch(s: string): Folded {
   return { folded: out.join(""), map };
 }
 
-/** `[start, end)` original spans of `anchor` in `text`, exact first, folded as a fallback. */
+/** `[start, end)` original spans of `anchor` in `text`, exact first, folded as a
+ *  fallback; `count` is how many there are, even past the most that are listed. */
 export function findAnchor(
   text: string,
   anchor: string,
-): { spans: Array<[number, number]>; folded: boolean } {
+): { spans: Array<[number, number]>; count: number; folded: boolean } {
   const exact = occurrences(text, anchor);
-  if (exact.length > 0) {
-    return { spans: exact.map((at) => [at, at + anchor.length]), folded: false };
+  if (exact.count > 0) {
+    return { spans: exact.at.map((at) => [at, at + anchor.length]), count: exact.count, folded: false };
   }
   const fa = foldForMatch(anchor).folded;
-  if (fa.length === 0) return { spans: [], folded: true };
+  if (fa.length === 0) return { spans: [], count: 0, folded: true };
   const ft = foldForMatch(text);
   const hits = occurrences(ft.folded, fa);
   return {
-    spans: hits.map((at) => [ft.map[at], ft.map[at + fa.length]]),
+    spans: hits.at.map((at) => [ft.map[at], ft.map[at + fa.length]]),
+    count: hits.count,
     folded: true,
   };
 }
@@ -1459,16 +1477,30 @@ function notFoundHint(text: string, anchor: string): string {
  * place — the failure mode this tool exists to remove. Exact matches win; when
  * there is none, the tolerant fold above gets one try under the same rule.
  */
-export function planEdits(current: string, edits: NoteEdit[]): TextOp[] {
+export function planEdits(
+  current: string,
+  edits: NoteEdit[],
+  maxChars = config.maxNoteMb * 1024 * 1024,
+): TextOp[] {
   if (edits.length === 0) throw new EditError("edit_note needs at least one edit");
+  if (edits.length > EDIT_NOTE_MAX_EDITS) {
+    throw new EditError(`edit_note takes at most ${EDIT_NOTE_MAX_EDITS} edits per call. Send the rest in another call`);
+  }
   const ops: TextOp[] = [];
   let text = current;
+  let read = 0;
   edits.forEach((edit, n) => {
     const anchor = anchorOf(edit);
     if (typeof anchor !== "string" || anchor.length === 0) {
       throw new EditError(`edit ${n + 1}: the anchor text must be a non-empty string`);
     }
-    const { spans } = findAnchor(text, anchor);
+    if (read > EDIT_NOTE_MAX_READ) {
+      throw new EditError(
+        `this note is too long for ${edits.length} edits in one call; nothing was written. Send fewer edits per call`,
+      );
+    }
+    const { spans, count, folded } = findAnchor(text, anchor);
+    read += text.length * (folded ? FOLD_COST : 1);
     const all = (edit.type === "replace" || edit.type === "delete") && edit.all === true;
     if (spans.length === 0) {
       throw new EditError(
@@ -1479,14 +1511,19 @@ export function planEdits(current: string, edits: NoteEdit[]): TextOp[] {
     }
     if (spans.length > 1 && !all) {
       throw new EditError(
-        `edit ${n + 1} (${edit.type}): anchor matches ${spans.length} times. Include more surrounding text to make it unique` +
+        `edit ${n + 1} (${edit.type}): anchor matches ${count} times. Include more surrounding text to make it unique` +
           (edit.type === "replace" || edit.type === "delete" ? ", or set all: true" : ""),
         "anchor_ambiguous",
       );
     }
-    const targets = all ? spans : [spans[0]];
-    // Apply right-to-left so earlier indices stay valid within this one edit.
-    for (const [at, end] of [...targets].reverse()) {
+    if (ops.length + spans.length > EDIT_NOTE_MAX_PLACES) {
+      throw new EditError(
+        `edit ${n + 1} (${edit.type}): the edits change more than ${EDIT_NOTE_MAX_PLACES} places in one call; nothing was written. Use a longer anchor, or update_note with the whole new text`,
+      );
+    }
+    const first = ops.length;
+    // Right-to-left, so earlier indices stay valid within this one edit.
+    for (const [at, end] of spans.reverse()) {
       let op: TextOp;
       switch (edit.type) {
         case "replace":
@@ -1503,8 +1540,20 @@ export function planEdits(current: string, edits: NoteEdit[]): TextOp[] {
           break;
       }
       ops.push(op);
-      text = text.slice(0, op.index) + op.insert + text.slice(op.index + op.deleteLength);
     }
+    // The text as this edit leaves it, in one go over its places (left to right).
+    const mine = ops.slice(first).reverse();
+    let length = text.length;
+    for (const op of mine) length += op.insert.length - op.deleteLength;
+    if (length > maxChars) throw new NoteTooLargeError(noteTooLargeMessage());
+    const parts: string[] = [];
+    let from = 0;
+    for (const op of mine) {
+      parts.push(text.slice(from, op.index), op.insert);
+      from = op.index + op.deleteLength;
+    }
+    parts.push(text.slice(from));
+    text = parts.join("");
   });
   return ops;
 }
