@@ -107,6 +107,15 @@ export function escapedInlineLinks(s: string, image: boolean): InlineLink[] {
     runTo = p;
     return p;
   };
+  let nextNl = -1;
+  /** First newline at or after k (or s.length); k only grows, so it is looked for once per line. */
+  const newlineAfter = (k: number): number => {
+    if (nextNl < k) {
+      nextNl = s.indexOf("\n", k);
+      if (nextNl < 0) nextNl = s.length;
+    }
+    return nextNl;
+  };
   let i = 0;
   while (i < s.length) {
     const st = s.indexOf(prefix, i);
@@ -126,8 +135,7 @@ export function escapedInlineLinks(s: string, image: boolean): InlineLink[] {
         }
       }
       const e = firstAtLeast(goodGt, k + LT.length);
-      const nl = s.indexOf("\n", k);
-      if (e >= 0 && (nl < 0 || e < nl)) {
+      if (e >= 0 && e < newlineAfter(k)) {
         dest = s.slice(k, e + GT.length);
         end = titleClose(s, e + GT.length, closes);
       }
