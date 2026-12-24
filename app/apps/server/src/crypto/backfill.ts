@@ -60,6 +60,7 @@ import { openDocBytes, sealDocBytes, type DocCrypto } from "./doc-crypto.js";
 import { vaultKeyCache, type VaultKeyCache } from "./key-cache.js";
 import { verifyVk } from "./vk-check.js";
 import { nullOutVault } from "./null-out.js";
+import { sealOldLinkTokens } from "./link-keys.js";
 
 type Queryable = Pick<pg.Pool, "query">;
 type ClientSource = Queryable & { connect: () => Promise<pg.PoolClient> };
@@ -1251,6 +1252,10 @@ export async function maintainVault(vaultId: string, opts: BackfillOptions = {})
   // The delayed, compared plaintext removal; gated on its own (retention,
   // fresh recount, key held). Cheap once the vault is sealed.
   const cleared = await nullOutVault(vaultId, { maxBatches: BACKFILL_BATCHES_PER_TICK, db: opts.db, cache: opts.cache });
+  const forLinks = await heldCrypto(vaultId, cache, db);
+  if (forLinks) {
+    await sealOldLinkTokens(forLinks, db).finally(() => forLinks.key.fill(0));
+  }
   // The search index: built or topped up here, from the held key.
   await refreshVaultSearchIndex(vaultId, cache, db);
   // Attachments deleted notes left behind wait for this vault's references to

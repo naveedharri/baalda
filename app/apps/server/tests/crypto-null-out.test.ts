@@ -8,7 +8,8 @@ import { appendUpdate, compact, countUpdates, loadDocDiff, loadDocState } from "
 import { makeVkCheck } from "../src/crypto/vk-check.js";
 import { vaultKeyCache } from "../src/crypto/key-cache.js";
 import { openDocBytes, sealDocBytes, type DocCrypto } from "../src/crypto/doc-crypto.js";
-import { backfillVault, encryptionStatus } from "../src/crypto/backfill.js";
+import { backfillVault, encryptionStatus, maintainVault } from "../src/crypto/backfill.js";
+import { linkTokenHash, openLinkToken } from "../src/crypto/link-keys.js";
 import { plaintextRetentionMs,
   encryptionProgress,
   nullOutHooks,
@@ -92,6 +93,31 @@ async function keyVault(vaultId: string, hold = true): Promise<DocCrypto> {
   if (hold) vaultKeyCache.acquire(vaultId, key, 1);
   return { vaultId, key, generation: 1 };
 }
+
+describe("a public link from before its vault had a key", () => {
+  beforeEach(async () => {
+    vi.stubEnv("BAALDA_VAULT_KEYS", "on");
+    await resetDb();
+    vaultKeyCache.clear();
+  });
+  afterEach(() => vi.unstubAllEnvs());
+  it("keeps only a sealed copy of its token, still opens, and can still be copied", async () => {
+    const orgId = await seedOrg("Links", `links-${Date.now()}-${Math.random()}`);
+    const vaultId = await seedVault(orgId);
+    const docId = await seedNote(vaultId, null, "a.md");
+    const token = randomBytes(24).toString("base64url");
+    await pool.query(
+      "INSERT INTO public_links (id, doc_id, vault_id, org_id, token, token_hash) VALUES ('l1', $1, $2, $3, $4, $5)",
+      [docId, vaultId, orgId, token, linkTokenHash(token)],
+    );
+    const c = await keyVault(vaultId);
+    await maintainVault(vaultId, FAST);
+    const { rows } = await pool.query("SELECT token, token_hash, token_enc FROM public_links WHERE id = 'l1'");
+    expect(rows[0].token).toBeNull();
+    expect(rows[0].token_hash).toBe(linkTokenHash(token));
+    expect(openLinkToken(c.key, vaultId, "l1", rows[0].token_enc)).toBe(token);
+  });
+});
 
 async function versionTexts(vaultId: string, c: DocCrypto): Promise<string[]> {
   const { rows } = await pool.query(

@@ -46,6 +46,32 @@ export function wrapLinkVk(token: string, vaultId: string, linkId: string, vk: B
   return wrapVk(token, "link", TABLE, vaultId, linkId, vk, generation);
 }
 
+/**
+ * Links made before their vault had a key kept the token readable, beside the
+ * key it opens. Each gets a sealed copy, checked by opening it, and only then
+ * is the readable one cleared; the hash still finds the link.
+ */
+export async function sealOldLinkTokens(crypto: DocCrypto, db: Queryable): Promise<number> {
+  const { rows } = await db.query<{ id: string; token: string; token_enc: Buffer | null }>(
+    `SELECT id, token, token_enc FROM public_links
+      WHERE vault_id = $1 AND token IS NOT NULL AND token_hash IS NOT NULL
+      ORDER BY id LIMIT 500`,
+    [crypto.vaultId],
+  );
+  let cleared = 0;
+  for (const r of rows) {
+    const kept = r.token_enc && openLinkToken(crypto.key, crypto.vaultId, r.id, r.token_enc) === r.token;
+    const enc = kept ? r.token_enc! : sealLinkToken(crypto.key, crypto.vaultId, r.id, r.token, crypto.generation);
+    if (openLinkToken(crypto.key, crypto.vaultId, r.id, enc) !== r.token) continue;
+    const done = await db.query(
+      "UPDATE public_links SET token_enc = $2, token = NULL WHERE id = $1 AND token = $3 AND token_hash = $4",
+      [r.id, enc, r.token, linkTokenHash(r.token)],
+    );
+    cleared += done.rowCount ?? 0;
+  }
+  return cleared;
+}
+
 export interface LinkKeyRow {
   id: string;
   vault_id: string;
