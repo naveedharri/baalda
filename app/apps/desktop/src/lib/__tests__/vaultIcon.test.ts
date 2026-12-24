@@ -20,7 +20,7 @@ describe("vault icons", () => {
   it("round-trips presets and images", () => {
     const preset = { kind: "preset", icon: "book", color: "violet" } as const;
     expect(parseVaultIcon(serializeVaultIcon(preset))).toEqual(preset);
-    const src = "data:image/png;base64,iVBORw0KGgo=";
+    const src = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAAA=";
     expect(parseVaultIcon(src)).toEqual({ kind: "image", src });
   });
 
@@ -34,6 +34,7 @@ describe("vault icons", () => {
       "preset:book:notAColor",
       "https://example.com/x.png",
       "data:image/svg+xml;base64,PHN2Zz4=",
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAdTAAAHUwCAYAAAA=",
       "data:image/png;base64," + "A".repeat(VAULT_ICON_MAX_CHARS),
     ]) {
       expect(parseVaultIcon(raw)).toBeNull();

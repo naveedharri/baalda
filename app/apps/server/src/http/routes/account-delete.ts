@@ -5,7 +5,6 @@
 import { Hono } from "hono";
 import { pool } from "../../db/pool.js";
 import { getSession } from "../session.js";
-import { auth } from "../../auth/auth.js";
 import { billingEnabled } from "../../config.js";
 import { isActiveStatus, applySubscriptionState } from "../../billing/store.js";
 import { onMembershipTrimmed } from "../../billing/lapse.js";
@@ -41,9 +40,7 @@ export function createAccountDeleteRoutes(deps: OrgDeps): Hono {
     if (!s) return c.json({ error: "Authentication required" }, 401);
     // A new sign-in nobody has confirmed can't sign out the older computers,
     // so it can't delete the account either (it signs out every computer).
-    const raw = await auth.api.getSession({ headers: c.req.raw.headers }).catch(() => null);
-    const sid = (raw?.session as { id?: string } | undefined)?.id;
-    if (sid && (await isUnconfirmedSignIn(sid))) return c.json(SIGN_IN_NOT_CONFIRMED, 403);
+    if (!s.sessionId || (await isUnconfirmedSignIn(s.sessionId))) return c.json(SIGN_IN_NOT_CONFIRMED, 403);
     const body = (await c.req.json().catch(() => null)) as { email?: unknown; password?: unknown } | null;
     const typed = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
     const preview = await deletionPreview(s.userId);
@@ -128,6 +125,8 @@ export function createAccountDeleteRoutes(deps: OrgDeps): Hono {
       }
       const accountId = await accountIdForOrg(pool, v.orgId).catch(() => null);
       const out = await deleteVaultEverywhere(deps, v.orgId, s.userId, "account");
+      // Given away meanwhile: not theirs any more, so it stays.
+      if (!out.ok && out.error === "owner_required") continue;
       if (!out.ok) return c.json({ error: out.error, message: out.message }, 502);
       await onMembershipTrimmed(pool, v.orgId, accountId);
     }

@@ -73,14 +73,14 @@ describe("invitation emails + landing page", () => {
         headers: authHeaders(owner),
         body: JSON.stringify({ emails: ["flood@inv10.io"] }),
       });
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 3; i++) {
       const res = await many();
       expect(((await res.json()) as { results: Array<{ emailed: boolean }> }).results[0]!.emailed).toBe(true);
     }
-    const sixth = (await (await many()).json()) as { results: Array<{ emailed: boolean; invitationId?: string }> };
-    expect(sixth.results[0]!.emailed).toBe(false);
-    expect(sixth.results[0]!.invitationId).toBeTruthy();
-    expect(memoryOutbox.filter((m) => m.to === "flood@inv10.io")).toHaveLength(5);
+    const fourth = (await (await many()).json()) as { results: Array<{ emailed: boolean; invitationId?: string }> };
+    expect(fourth.results[0]!.emailed).toBe(false);
+    expect(fourth.results[0]!.invitationId).toBeTruthy();
+    expect(memoryOutbox.filter((m) => m.to === "flood@inv10.io")).toHaveLength(3);
   });
 
   it("emails the invitee a link to /invite/:id that bounces into the app", async () => {
@@ -186,7 +186,7 @@ describe("invitation emails + landing page", () => {
   it("one address gets a few invitation emails a day, however many invitations are made", async () => {
     const owner = await signUp("owner@inv9.io");
     const org = await createOrg(owner, "Acme", "acme-inv9");
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 3; i++) {
       const inv = await invite(owner, org.id, "flood@inv9.io");
       expect((await send(owner, inv.id)).status).toBe(200);
     }
@@ -194,7 +194,7 @@ describe("invitation emails + landing page", () => {
     const res = await send(owner, inv.id);
     expect(res.status).toBe(429);
     expect(await res.json()).toMatchObject({ error: "rate_limited" });
-    expect(memoryOutbox.filter((m) => m.to === "flood@inv9.io")).toHaveLength(5);
+    expect(memoryOutbox.filter((m) => m.to === "flood@inv9.io")).toHaveLength(3);
     // Someone else is not held back by it.
     const other = await invite(owner, org.id, "other@inv9.io");
     expect((await send(owner, other.id)).status).toBe(200);
@@ -231,7 +231,9 @@ describe("invitation emails + landing page", () => {
     try {
       const res = await send(owner, inv.id);
       expect(res.status).toBe(502);
-      expect(await res.json()).toMatchObject({ error: "send_failed", message: expect.stringContaining("connection refused") });
+      const body = await res.json();
+      expect(body).toMatchObject({ error: "send_failed" });
+      expect(JSON.stringify(body)).not.toContain("connection refused");
     } finally {
       __setMailerForTests(null);
     }

@@ -20,8 +20,8 @@ import { forgetMemberKeys } from "../crypto/member-keys.js";
 import { announceMemberJoined, announceMemberRemoved, announceOrgChanged } from "../sync/member-events.js";
 import { dispatchMail, emailEnabled } from "../email/mailer.js";
 import { verifyEmailEmail } from "../email/templates.js";
-import { verificationMailThrottle } from "../email/send-throttle.js";
-import { clearThrottle } from "./signin-throttle.js";
+import { takeVerificationMail } from "../email/send-throttle.js";
+import { clearThrottle, noteResetFrom } from "./signin-throttle.js";
 import { isAgent } from "../agents/identity.js";
 import { isValidVaultIcon } from "./vault-icon.js";
 import { isValidProfileImage } from "./profile-image.js";
@@ -30,7 +30,7 @@ import { EMAIL_DOMAIN_NOT_ALLOWED, emailDomainAllowed } from "./signup-domains.j
 import { microsoftUserFields, type MicrosoftClaims } from "./microsoft-profile.js";
 import { hasExpiryNotice } from "../invitations/expiries.js";
 import { invitationActivityChanged } from "../invitations/sweep.js";
-import { applyAdminStart, applyInvitationAccess, applyNewMemberDefault, invitationHadChoice } from "../members/invitation-access.js";
+import { applyAdminStart, applyInvitationAccess, applyNewMemberDefault, invitationHadChoice, storeInvitationChoice } from "../members/invitation-access.js";
 import { applyInvitationGroups } from "../groups/service.js";
 import { applyInvitationKeys } from "../members/invitation-keys.js";
 import { announceInvitation, announceInvitationGone, announceToUser } from "../sync/user-events.js";
@@ -227,8 +227,9 @@ export const auth = betterAuth({
     revokeSessionsOnPasswordReset: true,
     // A completed reset proves ownership of the address: lift any sign-in
     // lockout on it (#237, auth/signin-throttle.ts).
-    onPasswordReset: async ({ user }: { user: { id: string; email: string } }) => {
+    onPasswordReset: async ({ user }: { user: { id: string; email: string } }, request?: Request) => {
       await clearThrottle(user.email);
+      noteResetFrom(user.email, request?.headers);
       // The account key's password wrap is under the old password: now dead.
       await clearPasswordWrap(user.id).catch((err: unknown) =>
         console.error(`[auth] clearing the password wrap after a reset failed: ${(err as Error).name}`),
@@ -263,7 +264,7 @@ export const auth = betterAuth({
               token,
             )}&callbackURL=${encodeURIComponent(callback)}`;
             // A few a day per address: the resend route needs no sign-in.
-            if (!verificationMailThrottle.take(user.email.trim().toLowerCase())) {
+            if (!takeVerificationMail(user.email)) {
               console.warn("[email] verification mail skipped: too many for one address today");
               return;
             }
@@ -540,6 +541,9 @@ export const auth = betterAuth({
         // for that address (#268): tell open feeds so it drops without a poll.
         // Best-effort; the invitation already exists, so never fail the call.
         afterCreateInvitation: async (data) => {
+          // What the inviter chose is written before anyone hears of the
+          // invitation: accepted quicker than that, it gave the vault's default.
+          await storeInvitationChoice(data.invitation.id);
           try {
             if (await hasExpiryNotice(data.organization.id, data.invitation.email)) {
               invitationActivityChanged(data.organization.id);

@@ -19,7 +19,9 @@ const events: string[] = [];
 };
 
 const { forgetRecentUpload, readRecentUploads, rememberRecentUpload } = await import("../vaultIcon");
-const img = (n: number) => `data:image/png;base64,QUFB${"Q".repeat(n)}`;
+/** The first bytes of an n by n PNG. */
+const img = (n: number) =>
+  `data:image/png;base64,${btoa("\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0" + String.fromCharCode(n) + "\0\0\0" + String.fromCharCode(n))}`;
 
 describe("forgetRecentUpload", () => {
   beforeEach(() => {

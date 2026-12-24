@@ -1,11 +1,7 @@
 import { pool } from "../../src/db/pool.js";
 import { runMigrations } from "../../src/db/migrate.js";
 import { flushIndexQueue } from "../../src/index/indexer.js";
-import {
-  invitationRecipientThrottle,
-  invitationSenderThrottle,
-  verificationMailThrottle,
-} from "../../src/email/send-throttle.js";
+import { __clearMailThrottles } from "../../src/email/send-throttle.js";
 
 let migrated = false;
 
@@ -142,9 +138,7 @@ export async function resetDb(): Promise<void> {
     client.release();
   }
   // Mail counters are per address; a fresh database reuses the same addresses.
-  verificationMailThrottle.clear();
-  invitationRecipientThrottle.clear();
-  invitationSenderThrottle.clear();
+  __clearMailThrottles();
 }
 
 export { pool };

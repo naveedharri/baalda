@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
+import { AsyncLocalStorage } from "node:async_hooks";
 import type pg from "pg";
 import { pool as defaultPool } from "../db/pool.js";
+import { rememberInvitationGroups } from "../groups/service.js";
 import { applyBulkAccess, type AccessChangeDeps, type AccessMode } from "../permissions/access-management.js";
 
 /**
@@ -79,6 +81,42 @@ export async function applyInvitationAccess(
   } catch (err) {
     console.error("[invitations] applying invitation access failed:", (err as Error).message);
     return null;
+  }
+}
+
+/** What an inviter picked for the invitation being made right now. */
+export interface InvitationChoice {
+  organizationId: string;
+  access: AccessMode | null;
+  groupIds: string[];
+  onlyShared: boolean;
+}
+const making = new AsyncLocalStorage<InvitationChoice>();
+
+/** Make an invitation carrying `choice` (stored by Better Auth's create hook). */
+export function withInvitationChoice<T>(choice: InvitationChoice, make: () => Promise<T>): Promise<T> {
+  return making.run(choice, make);
+}
+
+/** Called for every new invitation, before it is announced. One whose choice can't be stored is withdrawn. */
+export async function storeInvitationChoice(invitationId: string, db: pg.Pool = defaultPool): Promise<void> {
+  const choice = making.getStore();
+  if (!choice) return;
+  try {
+    if (choice.access !== null) {
+      await db.query(
+        `INSERT INTO invitation_access (invitation_id, mode) VALUES ($1, $2)
+         ON CONFLICT (invitation_id) DO UPDATE SET mode = EXCLUDED.mode`,
+        [invitationId, choice.access],
+      );
+    }
+    await rememberInvitationGroups(db, choice.organizationId, invitationId, choice.groupIds);
+    if (choice.onlyShared) {
+      await db.query("INSERT INTO invitation_no_level (invitation_id) VALUES ($1) ON CONFLICT DO NOTHING", [invitationId]);
+    }
+  } catch (err) {
+    await db.query("UPDATE invitation SET status = 'canceled' WHERE id = $1 AND status = 'pending'", [invitationId]).catch(() => {});
+    throw err;
   }
 }
 

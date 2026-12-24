@@ -135,8 +135,9 @@ interface Target {
 }
 
 /**
- * The caller is itself a new sign-in nobody has answered yet (within the
- * notice's days). It may not sign out sign-ins older than it: a stranger who
+ * The caller is itself a new sign-in nobody has answered yet: for the first
+ * {@link NOTICE_DAYS}, and after that for as long as an older computer is
+ * signed in and could answer (time alone never makes a sign-in the owner's). It may not sign out sign-ins older than it: a stranger who
  * got in must not be able to sign the owner out and bury the notice about
  * themselves. The owner's older computers can always sign it out.
  */
@@ -144,7 +145,10 @@ export async function isUnconfirmedSignIn(sessionId: string, db: Queryable = poo
   const { rows } = await db.query(
     `SELECT 1 FROM sign_ins
       WHERE session_id = $1 AND needs_answer AND answered_at IS NULL
-        AND created_at > now() - make_interval(days => $2)`,
+        AND (created_at > now() - make_interval(days => $2)
+             OR EXISTS (SELECT 1 FROM session me JOIN session o ON o."userId" = me."userId"
+                         WHERE me.id = $1 AND o.id <> me.id AND o."expiresAt" > now()
+                           AND o."createdAt" < me."createdAt"))`,
     [sessionId, NOTICE_DAYS],
   );
   return rows.length > 0;
@@ -236,12 +240,12 @@ export function createComputerRoutes(): Hono {
     }>(
       `SELECT x.id, si.name, si.platform, x."userAgent" AS user_agent, x."createdAt" AS created_at,
               x."updatedAt" AS updated_at,
-              COALESCE(si.needs_answer, false) AND x."createdAt" > now() - make_interval(days => $3) AS needs,
+              COALESCE(si.needs_answer, false) AS needs,
               x."createdAt" > (SELECT me."createdAt" FROM session me WHERE me.id = $2) AS newer
          FROM session x LEFT JOIN sign_ins si ON si.session_id = x.id
         WHERE x."userId" = $1 AND x."expiresAt" > now()
         ORDER BY x."updatedAt" DESC LIMIT 50`,
-      [s.userId, s.sessionId, NOTICE_DAYS],
+      [s.userId, s.sessionId],
     );
     // Only a confirmed sign-in is asked about others (the answer route's rule).
     const callerConfirmed = !(await isUnconfirmedSignIn(s.sessionId));

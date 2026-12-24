@@ -125,7 +125,9 @@ export function createAgentRoutes(deps: OrgDeps): Hono {
         await discardDraftAgent(g.orgId, g.agentId);
         return c.json({ removed: true });
       }
-      await revokeMembership(deps, g.orgId, g.agentId, "removed", g.session.userId);
+      if (!(await revokeMembership(deps, g.orgId, g.agentId, "removed", g.session.userId))) {
+        return c.json({ error: "role_changed", message: "Only the vault owner or an admin can remove an agent." }, 403);
+      }
       await retireAgent(g.orgId, g.agentId);
       await onMembershipTrimmed(pool, g.orgId);
       return c.json({ removed: true });

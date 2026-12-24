@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Context, MiddlewareHandler } from "hono";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
+import { config } from "../config.js";
 import { inc } from "../metrics/sync-metrics.js";
 import { callerAddress } from "../members/join-code-guard.js";
 
@@ -231,6 +232,22 @@ export class Admission {
 
 const SESSION_COOKIE = /(?:^|;\s*)(?:__Secure-)?better-auth\.session_token=([^;]*)/;
 
+function decoded(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/** Would the sign-in check read this bearer (one with no signature is always read)? */
+function signedByUs(bearer: string): boolean {
+  if (!bearer.includes(".")) return true;
+  const [token, signature] = decoded(bearer).split(".") as [string, string];
+  const plain = (s: string) => s.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return plain(createHmac("sha256", config.jwtSecret).update(token).digest("base64")) === plain(signature);
+}
+
 /**
  * Who is asking, before the route has checked it, for {@link HEAVY_PER_CALLER}:
  * the sign-in's token (from the bearer or the session cookie, never the whole
@@ -239,9 +256,12 @@ const SESSION_COOKIE = /(?:^|;\s*)(?:__Secure-)?better-auth\.session_token=([^;]
  * its slot only that long.
  */
 export function callerKey(headers: Headers): string {
-  const bearer = /^Bearer\s+(\S+)/i.exec(headers.get("authorization") ?? "")?.[1];
+  const sent = /^Bearer\s+(\S+)/i.exec(headers.get("authorization") ?? "")?.[1];
   const cookie = SESSION_COOKIE.exec(headers.get("cookie") ?? "")?.[1];
-  const who = bearer ? `t:${bearer}` : cookie ? `t:${decodeURIComponent(cookie).split(".")[0]}` : `a:${callerAddress(headers) ?? ""}`;
+  // Beside a cookie, a bearer that isn't one of ours is passed over by the
+  // sign-in check and the cookie decides: so it does here.
+  const bearer = sent && (!cookie || signedByUs(sent)) ? sent : undefined;
+  const who = bearer ? `t:${bearer}` : cookie ? `t:${decoded(cookie).split(".")[0]}` : `a:${callerAddress(headers) ?? ""}`;
   return createHash("sha256").update(who).digest("base64url").slice(0, 22);
 }
 

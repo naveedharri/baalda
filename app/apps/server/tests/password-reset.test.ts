@@ -166,10 +166,9 @@ describe("password reset", () => {
     try {
       const res = await post("/api/password-reset/request", { email: "carol@reset.io" });
       expect(res.status).toBe(502);
-      expect(await res.json()).toMatchObject({
-        error: "send_failed",
-        message: expect.stringContaining("550 mailbox unavailable"),
-      });
+      const body = await res.json();
+      expect(body).toMatchObject({ error: "send_failed" });
+      expect(JSON.stringify(body)).not.toContain("550 mailbox unavailable");
     } finally {
       __setMailerForTests(null);
     }
