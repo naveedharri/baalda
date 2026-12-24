@@ -16,6 +16,10 @@ export const MAX_SKILL_FILES = 1_000;
 export const MAX_SKILL_FILE_BYTES = 5 * 1024 * 1024;
 export const MAX_SKILL_BYTES = 25 * 1024 * 1024;
 export const MAX_SKILLS_PER_ORG = 500;
+/** What all of a vault's skills hold together: every draft and every version. */
+export const MAX_SKILL_BYTES_PER_ORG = 2 * 1024 * 1024 * 1024;
+/** Files in all of a vault's drafts together. */
+export const MAX_SKILL_FILES_PER_ORG = 50_000;
 export const MAX_NOTES_CHARS = 2_000;
 export const MAX_DESCRIPTION_CHARS = 1_024;
 /**
@@ -39,6 +43,11 @@ export const SKILL_TOO_LARGE = {
   error: "skill_too_large",
   limit: MAX_SKILL_BYTES,
   message: "A skill can be at most 25 MB in total.",
+} as const;
+
+export const SKILLS_FULL = {
+  error: "skill_storage_full",
+  message: "This vault's skills take up all the room they have. Delete skills you no longer use.",
 } as const;
 
 export const SKILL_MD = "SKILL.md";

@@ -8,7 +8,7 @@ import { pool } from "../db/pool.js";
 import { config } from "../config.js";
 import { indexDoc, scheduleIndex } from "../index/indexer.js";
 import { isShrinkHeld, reportShrink } from "../versions/shrink-guard.js";
-import { noteSizeRefusal } from "./hocuspocus.js";
+import { noteSizeRefusal, noteStateCapBytes, noteStateRefusal } from "./hocuspocus.js";
 
 /**
  * The server-side CRDT write path, shared by the MCP tools (`mcp/doc-writer.ts`)
@@ -156,7 +156,7 @@ export interface DetachedOptions {
    * Checked AFTER hydration and BEFORE `mutate`, under the caller's lock.
    * Returning false aborts with `conflict` and writes nothing.
    */
-  precondition?: (doc: Y.Doc) => boolean;
+  precondition?: (doc: Y.Doc, storedBytes: number) => boolean;
   /**
    * Hand the re-index to the debounced queue instead of awaiting it here.
    *
@@ -203,7 +203,7 @@ export async function applyDetached(
   const capture = (u: Uint8Array) => updates.push(u);
   try {
     if (state) Y.applyUpdate(doc, state);
-    if (opts.precondition && !opts.precondition(doc)) return "conflict";
+    if (opts.precondition && !opts.precondition(doc, state?.byteLength ?? 0)) return "conflict";
     const before = doc.getText(CONTENT_FIELD).toString();
     // Register AFTER hydration so we capture only our own edit.
     doc.on("update", capture);
@@ -406,9 +406,19 @@ export const NOTE_TOO_LARGE_CODE = "note_too_large";
 
 class OversizedDocError extends Error {}
 
-/** Throws when the doc is already over the note ceiling (bytes of its text). */
-function refuseOversized(doc: Y.Doc): void {
-  const refusal = noteSizeRefusal(0, doc.getText(CONTENT_FIELD));
+/**
+ * Throws when the doc is already over the note ceiling: the bytes of its text,
+ * or of its whole state (`storedBytes` is what a detached doc was read from;
+ * a live one keeps its own count).
+ */
+function refuseOversized(doc: Y.Doc, storedBytes?: number): void {
+  let refusal = noteSizeRefusal(0, doc.getText(CONTENT_FIELD));
+  if (!refusal && storedBytes === undefined) refusal = noteStateRefusal(doc);
+  if (!refusal && storedBytes !== undefined && storedBytes > noteStateCapBytes()) {
+    // The log still names deleted text the doc has dropped: measure the doc.
+    const bytes = Y.encodeStateAsUpdate(doc).byteLength;
+    if (bytes > noteStateCapBytes()) refusal = `Refusing writes to oversized doc state: ${bytes} bytes`;
+  }
   if (refusal) throw new OversizedDocError(refusal);
 }
 
@@ -489,8 +499,8 @@ export async function applyDocPush(
         { ...actor, source },
         {
           hooks: runtime?.hooks,
-          precondition: (doc) => {
-            refuseOversized(doc);
+          precondition: (doc, storedBytes) => {
+            refuseOversized(doc, storedBytes);
             return expectEmpty ? isEmpty(doc) : true;
           },
           // See `DetachedOptions.deferIndex`: a 100-doc batch must not do a

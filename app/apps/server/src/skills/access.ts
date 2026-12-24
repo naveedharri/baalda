@@ -111,6 +111,8 @@ export async function orgMembers(db: Db, orgId: string): Promise<OrgMember[]> {
     `SELECT u.id, u.name, u.email, u.image, m.role
        FROM member m JOIN "user" u ON u.id = m."userId"
       WHERE m."organizationId" = $1
+        -- An agent still being set up is in no list yet.
+        AND NOT EXISTS (SELECT 1 FROM agent_accounts a WHERE a.user_id = m."userId" AND a.draft_since IS NOT NULL)
       ORDER BY lower(coalesce(u.name, u.email)), u.id`,
     [orgId],
   );

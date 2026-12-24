@@ -52,7 +52,12 @@ const HEAVY: Array<[method: string, pattern: RegExp, waitMs: number, byRoute?: t
   ["GET", /^\/api\/vaults\/[^/]+\/(blobs|locks|access-board|access-tree|file-tombstones|shrink-events|trash|recovery)\/?$/, HEAVY_WAIT_MS],
   ["GET", /^\/api\/graph(\/|$)/, HEAVY_WAIT_MS],
   ["GET", /^\/api\/vaults\/[^/]+\/graph(\/|$)/, HEAVY_WAIT_MS],
+  ["GET", /^\/api\/skills\/manifest\/?$/, HEAVY_WAIT_MS],
+  ["GET", /^\/api\/orgs\/[^/]+\/skills\/?$/, HEAVY_WAIT_MS],
+  ["GET", /^\/api\/vaults\/[^/]+\/search\/?$/, HEAVY_SHORT_WAIT_MS],
+  ["POST", /^\/api\/vaults\/[^/]+\/bootstrap\/?$/, HEAVY_WAIT_MS, true],
   ["POST", /^\/api\/vaults\/[^/]+\/access-check\/?$/, HEAVY_SHORT_WAIT_MS, true],
+  ["POST", /^\/api\/vaults\/[^/]+\/notes\/confirm-empty\/?$/, HEAVY_SHORT_WAIT_MS, true],
   ["POST", /^\/api\/mcp\/?$/, HEAVY_SHORT_WAIT_MS, true],
   ["POST", /^\/api\/orgs\/[^/]+\/access\/summar(y|ies)\/?$/, HEAVY_SHORT_WAIT_MS, true],
 ];

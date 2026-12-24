@@ -274,4 +274,25 @@ describe("MCP doc writer (no client connected)", () => {
     await expect(writer.appendContent("vault-1", "doc-7", chunk)).rejects.toThrow(/size ceiling/);
     expect(await persistedText("doc-7")).toBe("start" + chunk);
   });
+
+  it("measures the ceiling in bytes, like the sync server, so a write never locks a note out of sync", async () => {
+    const writer = writerThatRecords();
+    const chunk = "漢".repeat(2 * 1024 * 1024); // 6 MB
+    await writer.setContent("vault-1", "doc-8", chunk);
+    await expect(writer.appendContent("vault-1", "doc-8", chunk)).rejects.toThrow(/size ceiling/);
+    await expect(writer.setContent("vault-1", "doc-8", chunk + chunk)).rejects.toThrow(/size ceiling/);
+    expect(await persistedText("doc-8")).toBe(chunk);
+  });
+
+  it("a list of changes that would end up too large changes nothing at all", async () => {
+    const writer = writerThatRecords();
+    await writer.setContent("vault-1", "doc-9", "start");
+    await expect(
+      writer.editContent("vault-1", "doc-9", () => [
+        { index: 0, deleteLength: 5, insert: "gone" },
+        { index: 0, deleteLength: 0, insert: "漢".repeat(4 * 1024 * 1024) },
+      ]),
+    ).rejects.toThrow(/size ceiling/);
+    expect(await persistedText("doc-9")).toBe("start");
+  });
 });

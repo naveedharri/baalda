@@ -184,6 +184,51 @@ export function noteSizeRefusal(
   return null;
 }
 
+/**
+ * The most a note's whole stored state may hold: its text, what was deleted
+ * from it, and anything else a client put beside the text. Several times the
+ * text limit, so a long-edited note is far under it.
+ */
+export function noteStateCapBytes(): number {
+  return 4 * config.maxNoteMb * 1024 * 1024;
+}
+
+/** Bytes that may arrive before a doc near the limit is measured again. */
+const STATE_REMEASURE_BYTES = 1024 * 1024;
+
+type StateSize = { measured: number; added: number };
+const stateSizes = new WeakMap<Y.Doc, StateSize>();
+
+/** Remember what an in-memory doc was loaded with. */
+export function trackStateSize(doc: Y.Doc, bytes: number): void {
+  stateSizes.set(doc, { measured: bytes, added: 0 });
+}
+
+/** Count an update that went into the doc. */
+export function addStateSize(doc: Y.Doc, bytes: number): void {
+  const size = stateSizes.get(doc);
+  if (size) size.added += bytes;
+  else stateSizes.set(doc, { measured: 0, added: bytes });
+}
+
+/**
+ * Why a doc takes no more writes because of its whole state, or null. Runs on
+ * every message, so it goes by the bytes counted so far and encodes the doc
+ * only when those say it may be over (updates counted one by one add up to more
+ * than the doc really holds).
+ */
+export function noteStateRefusal(doc: Y.Doc, capBytes: number = noteStateCapBytes()): string | null {
+  const size = stateSizes.get(doc);
+  if (!size || size.measured + size.added <= capBytes) return null;
+  const step = Math.min(STATE_REMEASURE_BYTES, capBytes / 8);
+  if (size.added >= step || (size.measured > capBytes && size.added > 0)) {
+    size.measured = Y.encodeStateAsUpdate(doc).byteLength;
+    size.added = 0;
+  }
+  if (size.measured <= capBytes) return null;
+  return `Refusing writes to oversized doc state: ${size.measured} bytes (cap ${capBytes}); needs /reset-crdt`;
+}
+
 /** W3: the key a keyed doc was loaded with, per in-memory Y.Doc. */
 const docCrypto = new WeakMap<Y.Doc, DocCrypto>();
 
@@ -228,7 +273,7 @@ export function createSyncServer(
       const refusal = noteSizeRefusal(
         data.update.byteLength,
         data.document.getText("content"),
-      );
+      ) ?? noteStateRefusal(data.document);
       if (refusal) {
         console.error(`${refusal} for ${data.documentName}`);
         throw new NoteTooLargeError();
@@ -407,6 +452,14 @@ export function createSyncServer(
         const state = await loadDocState(parsed.docId, pool, crypto);
         if (state) {
           Y.applyUpdate(data.document, state, LOAD_ORIGIN);
+          // The stored log still names deleted text the loaded doc dropped, so
+          // a state that looks too big is measured as it stands in memory.
+          trackStateSize(
+            data.document,
+            state.byteLength > noteStateCapBytes()
+              ? Y.encodeStateAsUpdate(data.document).byteLength
+              : state.byteLength,
+          );
         }
         lastSeenText.set(data.document, data.document.getText("content").toString());
       } catch (err) {
@@ -446,6 +499,7 @@ export function createSyncServer(
       lastSeenText.set(data.document, text);
       // Skip the echo from our own onLoadDocument hydration.
       if (data.transactionOrigin === LOAD_ORIGIN) return;
+      addStateSize(data.document, data.update.byteLength);
       const parsed = parseDocName(data.documentName);
       if (!parsed) return;
       // Captured synchronously above any await: the doc's remembered key, or

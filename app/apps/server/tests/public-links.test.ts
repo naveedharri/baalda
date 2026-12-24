@@ -469,7 +469,6 @@ describe("public note links", () => {
     expect(html).not.toContain("THE END");
     const at = performance.now();
     await Promise.all(Array.from({ length: 30 }, () => app.request(`/p/${token}/a/none.png`)));
-    console.log("30 again:", Math.round(performance.now() - at), "ms");
     // Its access is still checked every time.
     await pool.query("DELETE FROM public_links WHERE doc_id = $1", [docId]);
     expect((await app.request(`/p/${token}`)).status).toBe(404);

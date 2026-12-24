@@ -645,14 +645,25 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
     // Only someone who could have written the content may vouch that there is
     // none: the same per-doc resolver every write path uses, with its inputs
     // memoised and prefetched for this request only (#263).
-    const editable: string[] = [];
-    const resolverCache = createResolverCache();
-    await resolverCache.prefetch(pool, ids);
-    await runPool(ids, config.backfillConcurrency, async (id) => {
-      if ((await effectivePermission(session.userId, id, pool, resolverCache)) === "edit") editable.push(id);
-    });
-    const confirmed = await confirmEmptyNotes(vaultId, editable);
-    return c.json({ confirmed });
+    const { rows } = await pool.query<{ id: string }>(
+      "SELECT id FROM notes WHERE vault_id = $1 AND id = ANY($2::text[]) AND deleted_at IS NULL",
+      [vaultId, ids],
+    );
+    const inVault = rows.map((r) => r.id);
+    const turn = await takeHeavyTurn(c, session.userId);
+    if (turn instanceof Response) return turn;
+    try {
+      const editable: string[] = [];
+      const resolverCache = createResolverCache();
+      await resolverCache.prefetch(pool, inVault);
+      await runPool(inVault, config.backfillConcurrency, async (id) => {
+        if ((await effectivePermission(session.userId, id, pool, resolverCache)) === "edit") editable.push(id);
+      });
+      const confirmed = await confirmEmptyNotes(vaultId, editable);
+      return c.json({ confirmed });
+    } finally {
+      turn?.();
+    }
   });
 
   registryRoutes.get("/vaults/:vaultId/upload-health", async (c) => {

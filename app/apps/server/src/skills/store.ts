@@ -4,9 +4,12 @@ import type pg from "pg";
 import { pool } from "../db/pool.js";
 import {
   MAX_NOTES_CHARS,
+  MAX_SKILL_BYTES_PER_ORG,
+  MAX_SKILL_FILES_PER_ORG,
   MAX_SKILL_SOURCES_PER_ORG,
   MAX_SKILLS_PER_ORG,
   SKILL_MD,
+  SKILLS_FULL,
   SkillError,
   bundleSha256,
   checkSkillCaps,
@@ -74,6 +77,9 @@ type SkillRow = {
   latest_version: number | null;
   draft_revision: number;
   draft_description: string;
+  /** The draft's bundle hash, right only while `draft_bundle_rev` is its revision. */
+  draft_bundle: string | null;
+  draft_bundle_rev: number | null;
   created_at: Date;
   updated_at: Date;
   latest_description: string | null;
@@ -88,7 +94,7 @@ type SkillRow = {
 };
 
 const SKILL_COLUMNS = `s.id, s.organization_id, s.name, s.delivery, s.pinned_version, s.latest_version,
-  s.draft_revision, s.draft_description, s.created_at, s.updated_at, s.source, s.everyone_access,
+  s.draft_revision, s.draft_description, s.draft_bundle, s.draft_bundle_rev, s.created_at, s.updated_at, s.source, s.everyone_access,
   ${MY_LEVEL_SQL} AS my_level,
   lv.description AS latest_description, lv.bundle_sha256 AS latest_bundle,
   lv.published_at AS latest_published_at, lv.published_by AS latest_published_by,
@@ -123,8 +129,56 @@ async function draftMetas(db: pg.Pool | pg.PoolClient, skillIds: string[]): Prom
   return out;
 }
 
-function summary(row: SkillRow, draft: SkillFileMeta[], role: SkillRole, sharedWith: SkillAudience): SkillSummary {
-  const draftBundle = bundleSha256(draft);
+/** How many drafts' file lists are read at once to fill in missing hashes. */
+const DRAFT_BUNDLE_CHUNK = 20;
+
+/**
+ * Each draft's bundle hash: the stored one, else computed from its files and
+ * stored for next time.
+ */
+async function draftBundles(db: pg.Pool | pg.PoolClient, rows: SkillRow[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const missing: SkillRow[] = [];
+  for (const r of rows) {
+    if (r.draft_bundle !== null && r.draft_bundle_rev === r.draft_revision) out.set(r.id, r.draft_bundle);
+    else missing.push(r);
+  }
+  for (let i = 0; i < missing.length; i += DRAFT_BUNDLE_CHUNK) {
+    const part = missing.slice(i, i + DRAFT_BUNDLE_CHUNK);
+    const metas = await draftMetas(db, part.map((r) => r.id));
+    for (const r of part) out.set(r.id, bundleSha256(metas.get(r.id) ?? []));
+    await db.query(
+      `UPDATE skills s SET draft_bundle = u.bundle, draft_bundle_rev = u.rev
+         FROM unnest($1::text[], $2::text[], $3::int[]) AS u(id, bundle, rev)
+        WHERE s.id = u.id AND s.draft_revision = u.rev`,
+      [part.map((r) => r.id), part.map((r) => out.get(r.id)!), part.map((r) => r.draft_revision)],
+    );
+  }
+  return out;
+}
+
+/** Take the vault's turn for anything that adds skill files, so its totals can't be raced past. */
+async function lockOrgSkills(db: pg.PoolClient, orgId: string): Promise<void> {
+  await db.query("SELECT pg_advisory_xact_lock(hashtext('skills:' || $1))", [orgId]);
+}
+
+/** Refuse what would put the vault's skills, versions included, past what they may hold together. */
+async function checkOrgTotals(db: pg.PoolClient, orgId: string): Promise<void> {
+  const { rows } = await db.query<{ files: string; bytes: string }>(
+    `SELECT COALESCE(sum(d.n), 0) AS files,
+            COALESCE(sum(d.bytes), 0) + COALESCE(sum(v.bytes), 0) AS bytes
+       FROM skills s
+       LEFT JOIN LATERAL (SELECT count(*) AS n, sum(size) AS bytes FROM skill_draft_files WHERE skill_id = s.id) d ON TRUE
+       LEFT JOIN LATERAL (SELECT sum(total_bytes) AS bytes FROM skill_versions WHERE skill_id = s.id) v ON TRUE
+      WHERE s.organization_id = $1 AND s.deleted_at IS NULL`,
+    [orgId],
+  );
+  if (Number(rows[0].files) > MAX_SKILL_FILES_PER_ORG || Number(rows[0].bytes) > MAX_SKILL_BYTES_PER_ORG) {
+    throw new SkillError(409, SKILLS_FULL);
+  }
+}
+
+function summary(row: SkillRow, draftBundle: string, role: SkillRole, sharedWith: SkillAudience): SkillSummary {
   const admin = isSkillAdmin(role);
   return {
     id: row.id,
@@ -164,9 +218,9 @@ async function audiences(db: pg.Pool | pg.PoolClient, orgId: string, rows: Skill
 }
 
 async function summaries(db: pg.Pool | pg.PoolClient, orgId: string, rows: SkillRow[], role: SkillRole): Promise<SkillSummary[]> {
-  const metas = await draftMetas(db, rows.map((r) => r.id));
+  const bundles = await draftBundles(db, rows);
   const who = await audiences(db, orgId, rows);
-  return rows.map((r) => summary(r, metas.get(r.id) ?? [], role, who.get(r.id)!));
+  return rows.map((r) => summary(r, bundles.get(r.id)!, role, who.get(r.id)!));
 }
 
 /**
@@ -248,12 +302,13 @@ async function detail(db: pg.Pool | pg.PoolClient, row: SkillRow, role: SkillRol
       WHERE v.skill_id = $1 ORDER BY v.version DESC`,
     [row.id],
   );
-  const draft = (await draftMetas(db, [row.id])).get(row.id) ?? [];
+  const draft = isSkillAdmin(role) ? ((await draftMetas(db, [row.id])).get(row.id) ?? []) : null;
+  const bundle = draft ? bundleSha256(draft) : (await draftBundles(db, [row])).get(row.id)!;
   const who = await audiences(db, row.organization_id, [row]);
   return {
-    ...summary(row, draft, role, who.get(row.id)!),
+    ...summary(row, bundle, role, who.get(row.id)!),
     versions: versions.map(versionSummary),
-    draftFiles: isSkillAdmin(role) ? draft : null,
+    draftFiles: draft,
   };
 }
 
@@ -310,7 +365,7 @@ export async function createSkill(
   const skillMd = draft.find((f) => f.path === SKILL_MD)?.content;
   return tx(async (db) => {
     // Serialise creates per org so the 500-skill cap cannot be raced past.
-    await db.query("SELECT pg_advisory_xact_lock(hashtext('skills:' || $1))", [orgId]);
+    await lockOrgSkills(db, orgId);
     const { rows: count } = await db.query<{ n: number }>(
       "SELECT count(*)::int AS n FROM skills WHERE organization_id = $1 AND deleted_at IS NULL",
       [orgId],
@@ -329,6 +384,7 @@ export async function createSkill(
       throw new SkillError(409, { error: "skill_name_taken" });
     }
     await insertDraftFiles(db, id, draft);
+    await checkOrgTotals(db, orgId);
     // Only owners/admins create skills, so the creator sees it as one.
     return detail(db, await loadSkill(db, orgId, id, { userId, role: "owner" }), "owner");
   });
@@ -371,14 +427,25 @@ export async function patchSkill(
   });
 }
 
-/** #6: soft delete; versions and files stay, the name is free again. */
+/**
+ * #6: the skill leaves every listing and its name is free again. Its files go,
+ * drafts and versions both (nothing can bring a deleted skill back); the rows
+ * naming it and its versions stay as a record.
+ */
 export async function softDeleteSkill(orgId: string, skillId: string, userId: string): Promise<void> {
-  const { rowCount } = await pool.query(
-    `UPDATE skills SET deleted_at = now(), deleted_by = $3, updated_at = now()
-      WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL`,
-    [skillId, orgId, userId],
-  );
-  if (!rowCount) throw new SkillError(404, { error: "skill_not_found" });
+  await tx(async (db) => {
+    const { rowCount } = await db.query(
+      `UPDATE skills SET deleted_at = now(), deleted_by = $3, updated_at = now()
+        WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL`,
+      [skillId, orgId, userId],
+    );
+    if (!rowCount) throw new SkillError(404, { error: "skill_not_found" });
+    await db.query("DELETE FROM skill_draft_files WHERE skill_id = $1", [skillId]);
+    await db.query(
+      "DELETE FROM skill_version_files WHERE version_id IN (SELECT id FROM skill_versions WHERE skill_id = $1)",
+      [skillId],
+    );
+  });
 }
 
 type FileRow = { path: string; sha256: string; size: number; executable: boolean; content: Buffer };
@@ -450,8 +517,10 @@ export async function writeDraft(
   write: DraftWrite,
 ): Promise<SkillDraft> {
   return tx(async (db) => {
+    await lockOrgSkills(db, orgId);
     const row = await loadSkill(db, orgId, skillId, NO_VIEWER, true);
     checkRevision(row, baseRevision);
+    const before = await draftSize(db, skillId);
     if (write.kind === "replace") {
       checkSkillCaps(write.files);
       await db.query("DELETE FROM skill_draft_files WHERE skill_id = $1", [skillId]);
@@ -484,6 +553,9 @@ export async function writeDraft(
         [skillId, version[0].id],
       );
     }
+    // A change that makes the draft smaller always goes through.
+    const after = await draftSize(db, skillId);
+    if (after.files > before.files || after.bytes > before.bytes) await checkOrgTotals(db, orgId);
     const { rows: md } = await db.query<{ content: Buffer }>(
       "SELECT content FROM skill_draft_files WHERE skill_id = $1 AND path = $2",
       [skillId, SKILL_MD],
@@ -500,6 +572,14 @@ export async function writeDraft(
   });
 }
 
+async function draftSize(db: pg.PoolClient, skillId: string): Promise<{ files: number; bytes: number }> {
+  const { rows } = await db.query<{ files: number; bytes: string }>(
+    "SELECT count(*)::int AS files, COALESCE(sum(size), 0) AS bytes FROM skill_draft_files WHERE skill_id = $1",
+    [skillId],
+  );
+  return { files: rows[0].files, bytes: Number(rows[0].bytes) };
+}
+
 /** #11: freeze the draft into the next numbered version. */
 export async function publishSkill(
   orgId: string,
@@ -510,6 +590,7 @@ export async function publishSkill(
 ): Promise<SkillVersionSummary> {
   if (notes.length > MAX_NOTES_CHARS) throw new SkillError(400, { error: "invalid_notes" });
   return tx(async (db) => {
+    await lockOrgSkills(db, orgId);
     const row = await loadSkill(db, orgId, skillId, NO_VIEWER, true);
     checkRevision(row, baseRevision);
     const { rows: files } = await db.query<MetaRow>(
@@ -542,6 +623,7 @@ export async function publishSkill(
        SELECT $1, path, sha256, size, executable, content FROM skill_draft_files WHERE skill_id = $2`,
       [versionId, skillId],
     );
+    await checkOrgTotals(db, orgId);
     await db.query("UPDATE skills SET latest_version = $2, updated_at = now() WHERE id = $1", [skillId, version]);
     const { rows: v } = await db.query<VersionRow>(
       `SELECT ${VERSION_COLUMNS} FROM skill_versions v LEFT JOIN "user" u ON u.id = v.published_by

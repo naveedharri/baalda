@@ -43,6 +43,10 @@ type Queryable = Pick<pg.Pool, "query">;
  *  rounds, which was the whole reason that cap kept coming back. */
 export const EMPTY_DOCS_CAP = 5000;
 
+/** Download lists kept per person and vault: whole-vault ones, and short ones. */
+export const SESSIONS_KEPT = 8;
+export const SHORT_SESSIONS_KEPT = 200;
+
 /** The GET was refused because the session is gone or expired → 410. */
 export class SessionExpiredError extends Error {}
 /** Too many page builds in flight → 503 + Retry-After. */
@@ -173,6 +177,19 @@ export async function createBootstrapSession(input: CreateSessionInput): Promise
   await db.query(
     "UPDATE bootstrap_sessions SET doc_count = $2, byte_estimate = $3 WHERE id = $1",
     [sessionId, docs, bytes],
+  );
+
+  // A person's older lists for this vault go once they have many: a whole-vault
+  // one per computer downloading now, and the short ones apart so they never
+  // push those out. A dropped one answers 410 and the app starts a new list.
+  await db.query(
+    `DELETE FROM bootstrap_sessions WHERE id IN (
+       SELECT id FROM (
+         SELECT id, doc_count > $3 AS big,
+                row_number() OVER (PARTITION BY doc_count > $3 ORDER BY created_at DESC, id) AS n
+           FROM bootstrap_sessions WHERE user_id = $1 AND vault_id = $2
+       ) s WHERE n > CASE WHEN big THEN $4::int ELSE $5::int END)`,
+    [userId, vaultId, config.batchMaxDocs, SESSIONS_KEPT, SHORT_SESSIONS_KEPT],
   );
 
   const emptyTruncated = emptyRows.length > EMPTY_DOCS_CAP;

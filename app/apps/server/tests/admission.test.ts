@@ -113,6 +113,12 @@ describe("heavy-request admission", () => {
     expect(isHeavyRequest("GET", "/api/vaults/v1/locks")).toBe(true);
     expect(isHeavyRequest("POST", "/api/mcp")).toBe(true);
     expect(isHeavyRequest("POST", "/api/vaults/v1/access-check")).toBe(true);
+    expect(isHeavyRequest("GET", "/api/vaults/v1/search")).toBe(true);
+    expect(isHeavyRequest("GET", "/api/skills/manifest")).toBe(true);
+    expect(isHeavyRequest("GET", "/api/orgs/o1/skills")).toBe(true);
+    expect(isHeavyRequest("POST", "/api/vaults/v1/bootstrap")).toBe(true);
+    expect(isHeavyRequest("POST", "/api/vaults/v1/notes/confirm-empty")).toBe(true);
+    expect(isHeavyRequest("GET", "/api/vaults/v1/bootstrap/s1")).toBe(false);
     expect(isHeavyRequest("POST", "/api/notes")).toBe(false);
     expect(isHeavyRequest("GET", "/api/notes/abc/versions")).toBe(false);
     expect(isHeavyRequest("POST", "/api/sync-token")).toBe(false);

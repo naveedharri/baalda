@@ -3,7 +3,7 @@ import * as Y from "yjs";
 import { createApp } from "../src/http/app.js";
 import { config } from "../src/config.js";
 import { pool } from "../src/db/pool.js";
-import { CLOSE_NOTE_TOO_LARGE, noteSizeRefusal } from "../src/sync/hocuspocus.js";
+import { addStateSize, CLOSE_NOTE_TOO_LARGE, noteSizeRefusal, noteStateCapBytes, noteStateRefusal, trackStateSize } from "../src/sync/hocuspocus.js";
 import { appendUpdate, docStoredBytes, loadDocState, resetDocCrdt } from "../src/yjs/persistence.js";
 import { recordingAppDeps, type RecordingAppDeps } from "./helpers/app.js";
 import { signUp, type TestUser } from "./helpers/auth.js";
@@ -54,6 +54,35 @@ describe("oversized-doc repair", () => {
     // module — this literal is the only thing holding them in lockstep, and a
     // drift silently restores the infinite reconnect loop.
     expect(CLOSE_NOTE_TOO_LARGE).toBe(4413);
+  });
+
+  it("a doc's whole state has a limit too, whatever part of it the bytes went to", () => {
+    const CAP = 10_000;
+    const doc = new Y.Doc();
+    trackStateSize(doc, 0);
+    doc.on("update", (u: Uint8Array) => addStateSize(doc, u.byteLength));
+    let sent = 0;
+    while (noteStateRefusal(doc, CAP) === null && sent < 100) {
+      doc.getMap("other").set(`k${sent++}`, "x".repeat(1_000));
+    }
+    expect(sent).toBeLessThan(15);
+    expect(noteStateRefusal(doc, CAP)).toMatch(/oversized doc state/);
+    doc.destroy();
+  });
+
+  it("a note typed and deleted for a long time is measured by what it holds, not by all that was ever sent", () => {
+    const CAP = 10_000;
+    const doc = new Y.Doc();
+    trackStateSize(doc, 0);
+    doc.on("update", (u: Uint8Array) => addStateSize(doc, u.byteLength));
+    const text = doc.getText("content");
+    for (let i = 0; i < 100; i++) {
+      text.insert(0, "x".repeat(1_000));
+      text.delete(0, 1_000);
+      expect(noteStateRefusal(doc, CAP)).toBeNull();
+    }
+    expect(noteStateCapBytes()).toBeGreaterThanOrEqual(4 * config.maxNoteMb * 1024 * 1024);
+    doc.destroy();
   });
 
   describe("the size gate", () => {
