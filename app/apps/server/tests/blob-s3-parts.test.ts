@@ -31,4 +31,11 @@ describe("multipart part URLs", () => {
     await expect(store.presignParts("vault/key", "up-1", [4], size)).rejects.toBeInstanceOf(BlobStoreError);
     await expect(store.presignParts("vault/key", "up-1", [10_000], size)).rejects.toMatchObject({ code: "invalid_parts" });
   });
+
+  it("sign each part once, however often the request names it", async () => {
+    const { parts } = await store.presignParts("vault/key", "up-1", Array(300).fill(1).concat(2), 40 * MB);
+    expect(parts.map((p) => p.partNumber)).toEqual([1, 2]);
+    const unsized = Array.from({ length: 10_001 }, (_, i) => i + 1);
+    await expect(store.presignParts("vault/key", "up-1", unsized)).rejects.toMatchObject({ code: "invalid_parts" });
+  });
 });

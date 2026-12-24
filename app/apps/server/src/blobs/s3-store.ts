@@ -333,8 +333,13 @@ export class S3BlobStore implements BlobStore {
     partNumbers: number[],
     totalSize?: number,
   ): Promise<{ parts: PresignedPart[]; expiresAt: number }> {
-    if (totalSize === undefined) return this.signParts(key, uploadId, partNumbers, null, null);
-    return this.signParts(key, uploadId, partNumbers, totalSize, this.partSize(totalSize));
+    // Each part is signed once, however often the request names it.
+    const numbers = [...new Set(partNumbers)];
+    if (numbers.length > S3_MAX_PARTS) {
+      throw new BlobStoreError("invalid_parts", `an upload has at most ${S3_MAX_PARTS} parts`);
+    }
+    if (totalSize === undefined) return this.signParts(key, uploadId, numbers, null, null);
+    return this.signParts(key, uploadId, numbers, totalSize, this.partSize(totalSize));
   }
 
   /**
