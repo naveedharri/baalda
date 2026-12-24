@@ -1,6 +1,7 @@
 import { getSession } from "./session.js";
 import { bumpVaultSetGeneration } from "../permissions/set-builds.js";
 import { heavyAdmission } from "./admission.js";
+import { RegisterBusyError } from "../registry/register-turns.js";
 import { auditRequestActor, attributeMembershipEvent } from "../audit/access.js";
 import { accessAuditRoutes } from "./routes/access-audit.js";
 import { Hono } from "hono";
@@ -294,6 +295,10 @@ export function createApp(given: AppDeps): Hono {
     const code = (err as { code?: unknown }).code;
     if (typeof code === "string" && /^22[0-9A-Z]{3}$/.test(code)) {
       return c.json({ error: "Something in this request is not valid", code: "invalid_input" }, 400);
+    }
+    if (err instanceof RegisterBusyError) {
+      c.header("Retry-After", "5");
+      return c.json({ error: err.message, code: err.code }, err.status);
     }
     console.error(err);
     return c.text("Internal Server Error", 500);

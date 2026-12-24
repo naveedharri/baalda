@@ -1,4 +1,5 @@
 import { withNoteQuota, noteLimitMessage } from "../billing/note-quota.js";
+import { RegisterBusyError } from "../registry/register-turns.js";
 import { createHash, randomUUID } from "node:crypto";
 import { config } from "../config.js";
 import { pool } from "../db/pool.js";
@@ -1086,6 +1087,8 @@ export async function createNote(
      VALUES ($1, $2, $3, $4, $5, $1, $6)`,
       [docId, input.vaultId, folderId, input.title ?? null, storedRelPath, ctx.auth.userId],
     );
+  }).catch((e) => {
+    throw e instanceof RegisterBusyError ? new McpToolError(e.message, e.code) : e;
   });
   if (input.content) {
     const content = input.content;
