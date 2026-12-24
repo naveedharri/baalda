@@ -1014,3 +1014,13 @@ export function isNoteExt(path: string): boolean {
   const ext = extOf(path);
   return ext !== "" && NOTE_EXT_SET.has(ext);
 }
+
+/**
+ * May "Open externally" hand this file to the computer? Not a program or a
+ * script: on some computers opening one runs it. Those are shown in their
+ * folder instead.
+ */
+export function opensExternally(path: string): boolean {
+  const format = formatFor(path);
+  return !!format && format.optIn !== "code" && !["py", "sh"].some((ext) => format.exts.includes(ext));
+}

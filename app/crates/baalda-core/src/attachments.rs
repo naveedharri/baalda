@@ -1052,6 +1052,7 @@ async fn fetch_into(
         let _ = std::fs::remove_file(&tmp);
         return Err(AppError::new(CHANGED_MEANWHILE));
     }
+    mark_from_elsewhere(&tmp, file_name);
     // Refused (on Windows, the file held open by another program): the
     // download is not kept beside it as a hidden copy.
     if let Err(e) = std::fs::rename(&tmp, abs) {
@@ -1061,9 +1062,71 @@ async fn fetch_into(
     Ok(DownloadOutcome { status, bytes: written, sha256 })
 }
 
+/// Files that can run something when opened (scripts, archives, old Office
+/// files) carry the system's own "came from the internet" mark, as a browser's
+/// download does, so the system asks before it runs one. Best effort: a disk
+/// that keeps no such marks still gets the file.
+fn mark_from_elsewhere(tmp: &Path, name: &str) {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    let ext = ext.as_str();
+    let can_run = crate::vault::CODE_EXTS.contains(&ext)
+        || crate::vault::EXTRA_EXTS.contains(&ext)
+        || matches!(ext, "py" | "sh" | "xlsm" | "zip" | "tar" | "gz" | "tgz" | "7z");
+    if !can_run {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let value = format!("0083;{secs:x};Baalda;");
+        if let Ok(path) = std::ffi::CString::new(tmp.as_os_str().as_bytes()) {
+            // SAFETY: both strings end in NUL and outlive the call; the length is the value's own.
+            unsafe {
+                libc::setxattr(
+                    path.as_ptr(),
+                    c"com.apple.quarantine".as_ptr(),
+                    value.as_ptr().cast(),
+                    value.len(),
+                    0,
+                    0,
+                );
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        let mut mark = tmp.as_os_str().to_os_string();
+        mark.push(":Zone.Identifier");
+        let _ = std::fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = tmp;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_script_from_a_teammate_is_marked_and_a_picture_is_not() {
+        use std::os::unix::ffi::OsStrExt;
+        let tmp = tempfile::tempdir().unwrap();
+        for (name, marked) in [("a.sh", true), ("b.ZIP", true), ("c.png", false), ("d.pdf", false)] {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, b"x").unwrap();
+            mark_from_elsewhere(&path, name);
+            let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+            let len = unsafe {
+                libc::getxattr(c.as_ptr(), c"com.apple.quarantine".as_ptr(), std::ptr::null_mut(), 0, 0, 0)
+            };
+            assert_eq!(len > 0, marked, "{name}");
+        }
+    }
 
     #[test]
     fn a_failed_download_takes_back_the_empty_folders_it_made() {

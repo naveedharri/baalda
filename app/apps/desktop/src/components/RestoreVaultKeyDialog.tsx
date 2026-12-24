@@ -6,7 +6,6 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { AsyncButton } from "./AsyncButton";
 import { toast } from "../lib/toast";
 import * as ipc from "../lib/ipc";
@@ -57,8 +56,8 @@ export function RestoreVaultKeyDialog({
 
   const openKeyFile = async () => {
     try {
-      const picked = await openDialog({ multiple: false, directory: false, filters: [{ name: "Text", extensions: ["txt"] }] });
-      if (typeof picked !== "string") return;
+      const picked = await ipc.pickFile("Text", ["txt"]);
+      if (!picked) return;
       const bytes = await ipc.readExternalFile(picked, KEY_FILE_MAX_BYTES);
       change(new TextDecoder().decode(bytes));
     } catch {

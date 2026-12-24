@@ -64,6 +64,25 @@ export function dashboardTheme() {
   return { theme: document.documentElement.dataset.theme ?? "light", tokens: Object.fromEntries(Object.entries(names).map(([key, token]) => [key, css.getPropertyValue(token).trim()])) };
 }
 
+/** One click opens one link: two within this are the same click. */
+export const DASHBOARD_OPEN_GAP_MS = 700;
+/**
+ * Opens a page's links in the browser, but only for a click just made in the
+ * page: a page may not open websites by itself. A click inside a frame counts
+ * for the window around it, which is what is asked here (a system webview too
+ * old to say goes by the gap alone).
+ */
+export function outsideOpener(inPage: () => boolean = () => true): (url: string) => Promise<void> {
+  let last = -Infinity;
+  return async (url) => {
+    const clicked = (navigator as { userActivation?: { isActive: boolean } }).userActivation?.isActive ?? true;
+    const now = performance.now();
+    if (!clicked || !inPage() || now - last < DASHBOARD_OPEN_GAP_MS) throw new Error("Click a link to open it");
+    last = now;
+    await ipc.openExternal(url);
+  };
+}
+
 /** Local reads are epoch-pinned. Synced guests additionally require a fresh
  * server-readable listing; a local title/cache never supplies that authority. */
 /** Methods that read, list, search or open other notes: each waits for the
@@ -74,7 +93,7 @@ export const DASHBOARD_READ_METHODS = [
   "tags.list", "properties.keys", "properties.values", "vault.stats", "app.open",
 ] as const;
 
-export function dashboardHost(epoch: number, docId: string, focusHost: () => void, allowReads: () => Promise<void>): DashboardMethods {
+export function dashboardHost(epoch: number, docId: string, focusHost: () => void, allowReads: () => Promise<void>, openOutside: (url: string) => Promise<void> = outsideOpener()): DashboardMethods {
   const initial = useStore.getState();
   const synced = initial.syncEnabled;
   const userId = initial.session?.user.id;
@@ -292,7 +311,7 @@ export function dashboardHost(epoch: number, docId: string, focusHost: () => voi
     "state.get": (value) => uiState(value, false),
     "state.set": (value) => uiState(value, true),
     "app.open": async (value) => { const note = await resolve(value); current(); await useStore.getState().openNoteByPath(note.path); return null; },
-    "app.openExternal": (value) => { current(); return ipc.openExternal(dashboardExternalUrl(object(value).url)); },
+    "app.openExternal": (value) => { current(); return openOutside(dashboardExternalUrl(object(value).url)); },
     "app.keydown": (value) => {
       current(); const params = object(value), key = text(params.key, 20);
       if (key !== "Escape" && (!(params.metaKey === true || params.ctrlKey === true) || !["k", "p", "w", "f", "g", "h", "tab", "[", "]"].includes(key.toLowerCase()))) throw new Error("Unsupported shortcut");

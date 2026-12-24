@@ -29,6 +29,7 @@ const revealInFileManager = vi.fn(async () => {});
 vi.mock("../../lib/ipc", () => ({
   fileStat: (...a: unknown[]) => fileStat(...(a as [])),
   isRealPdf: (path: string) => isRealPdf(path),
+  officeFileViewable: async () => true,
   readBinaryFile: (...a: unknown[]) => readBinaryFile(...(a as [])),
   openInFileManager: (...a: unknown[]) => openInFileManager(...(a as [])),
   revealInFileManager: (...a: unknown[]) => revealInFileManager(...(a as [])),
@@ -209,6 +210,11 @@ describe("FileCard", () => {
       buttons[1].click();
     });
     expect(revealInFileManager).toHaveBeenCalledWith("/Vault/Decks/pitch.pptx");
+  });
+
+  it("a script is shown in its folder, never opened", async () => {
+    await mount(createElement(FileCard, { path: "Tools/run.py", abs: "/Vault/Tools/run.py" }));
+    expect([...host.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Reveal in Finder"]);
   });
 
   it("shows the content hash of an attachment named by one", async () => {

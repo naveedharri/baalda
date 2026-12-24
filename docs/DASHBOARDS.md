@@ -215,7 +215,7 @@ widget state, links and shortcuts never ask.
 | `baalda.vault.stats()` | Local vault health, or readable-note counts/activity for a synced vault |
 | `baalda.state.get(key)`, `baalda.state.set(key, value)` | JSON widget state, device-local per dashboard; 64 KB total |
 | `baalda.app.open(note)` | Open a readable note in Baalda |
-| `baalda.app.openExternal(url)` | Open an HTTPS or mailto link in the system handler |
+| `baalda.app.openExternal(url)` | Open an HTTPS or mailto link in the browser, when the person just clicked in the page (one link per click) |
 
 `note` accepts a path string, `{path: "Projects/Plan.md"}`, or `{docId: "…"}`.
 `notes.list` accepts `folder`, `tag`, `property: {key, value}`, `modifiedSince`

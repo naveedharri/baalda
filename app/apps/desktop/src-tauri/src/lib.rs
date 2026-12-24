@@ -16,6 +16,7 @@ mod start_video;
 mod agent_runner;
 pub use baalda_core::error;
 pub mod folder_safety;
+pub mod host_paths;
 pub use baalda_core::extract;
 pub use baalda_core::extract_worker;
 pub mod import_export;
@@ -175,6 +176,17 @@ pub fn run() {
 
     builder
         .manage(agent_runner::AgentRunnerState::default())
+        // What the person drops on the window is theirs to give (host_paths.rs).
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                window.state::<AppState>().host_paths.chosen(paths);
+            }
+        })
+        .on_webview_event(|webview, event| {
+            if let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                webview.state::<AppState>().host_paths.chosen(paths);
+            }
+        })
         .register_asynchronous_uri_scheme_protocol("baalda-view", dashboard::handle_request)
         .plugin(tauri_plugin_opener::init())
         // Keeps the main window on the app (no address bar: a web page there
@@ -279,6 +291,7 @@ pub fn run() {
             dashboard::dashboard_mount_view,
             dashboard::dashboard_unmount_view,
             dashboard::dashboard_view_served,
+            dashboard::dashboard_view_loads,
             dashboard_remote::mount_dashboard_link,
             dashboard_remote::update_dashboard_link,
             dashboard_remote::unmount_dashboard_link,
@@ -376,6 +389,7 @@ pub fn run() {
             commands::reset_vaults_root,
             commands::pick_folder,
             commands::pick_files,
+            commands::pick_file,
             commands::save_file,
             commands::import_paths,
             commands::export_path,

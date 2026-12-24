@@ -72,14 +72,14 @@ export const openInFileManager = async (path: string): Promise<void> => {
  * The reverse fallback order from {@link openInFileManager}: `revealItemInDir`
  * is the right verb here and carries no path scope, so it works for a vault on
  * an external volume too. `openPath` is the backstop for a platform where
- * revealing isn't wired up — opening a folder still beats a dead menu item, and
- * for a file the OS opens it in its default app.
+ * revealing isn't wired up: it opens the folder the item is in, never the item
+ * itself, which for a script would run it.
  */
 export const revealInFileManager = async (path: string): Promise<void> => {
   try {
     await revealItemInDir(path);
   } catch {
-    await openPath(path);
+    await openPath(path.replace(/[\\/][^\\/]*[\\/]?$/, "") || "/");
   }
 };
 
@@ -403,6 +403,8 @@ export const resetVaultsRoot = () => invoke<string>("reset_vaults_root");
 export const pickFolder = () => invoke<string | null>("pick_folder");
 /** Native multi-file picker; returns chosen absolute paths (null if cancelled). */
 export const pickFiles = () => invoke<string[] | null>("pick_files");
+/** Native picker for one file of a kind, by extension (null if cancelled). */
+export const pickFile = (label: string, exts: string[]) => invoke<string | null>("pick_file", { label, exts });
 /** Native save-file dialog; returns the chosen absolute path (null if cancelled). */
 export const saveFile = (defaultName: string) =>
   invoke<string | null>("save_file", { defaultName });

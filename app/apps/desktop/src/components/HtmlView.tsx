@@ -6,8 +6,8 @@ import { useStore } from "../store";
 import { effectiveHomeNote } from "../lib/pins";
 import { lockBlocksCaller, lockScopesByPath } from "../lib/locks";
 import { createDashboardBridge, dashboardUrl, DASHBOARD_PROTOCOL } from "../lib/dashboard/bridge";
-import { dashboardHost, pushDashboardTheme } from "../lib/dashboard/host";
-import { allowVersions, dashboardReadGate, pageVersion } from "../lib/dashboard/consent";
+import { dashboardHost, outsideOpener, pushDashboardTheme } from "../lib/dashboard/host";
+import { allowedVersions, allowVersions, codeFromTheWeb, dashboardReadGate, pageVersion } from "../lib/dashboard/consent";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DashboardHeaderActionsContext } from "./DashboardHeaderActions";
 import { invoke } from "@tauri-apps/api/core";
@@ -53,6 +53,8 @@ export function HtmlView({ path }: { path: string }) {
   const [question, setQuestion] = useState<{ answer: (ok: boolean) => void } | null>(null);
   const owner = userId ?? "local";
   const frame = useRef<HTMLIFrameElement>(null);
+  /** How often this view's page was handed out when its frame last finished loading. */
+  const handedOut = useRef({ lease: "", loads: 0, strayedAt: 0 });
   const host = useRef<HTMLDivElement>(null);
   const dirtyRef = useRef(false);
   dirtyRef.current = dirty;
@@ -125,7 +127,7 @@ export function HtmlView({ path }: { path: string }) {
     const bridge = createDashboardBridge({
       source: () => frame.current?.contentWindow,
       current: () => useStore.getState().vault?.epoch === epoch && useStore.getState().openNote?.path === path,
-      methods: dashboardHost(epoch, docId, () => host.current?.focus(), allowReads),
+      methods: dashboardHost(epoch, docId, () => host.current?.focus(), allowReads, outsideOpener(() => document.activeElement === frame.current)),
       reply: (message) => frame.current?.contentWindow?.postMessage(message, "*"),
     });
     const message = (event: MessageEvent) => { void bridge.handle(event); };
@@ -139,13 +141,37 @@ export function HtmlView({ path }: { path: string }) {
       bridge.dispose(); observer.disconnect(); window.removeEventListener("message", message);
     };
   }, [docId, epoch, mode, path, revision, syncEnabled, userId, lease, owner]);
+  // The frame holds the page Baalda handed out and nothing else. One that went
+  // on to a website is brought back to the page, once; a page that keeps
+  // leaving is closed. (Its bridge would otherwise answer whatever is there.)
+  const frameLoaded = async () => {
+    if (frame.current) pushDashboardTheme(frame.current);
+    if (import.meta.env.MODE === "simulator" || !lease || epoch == null) return;
+    const loads = await invoke<number>("dashboard_view_loads", { lease, epoch }).catch(() => null);
+    const last = handedOut.current;
+    if (loads === null) return;
+    if (last.lease !== lease) { handedOut.current = { lease, loads, strayedAt: 0 }; if (loads > 0) return; }
+    else if (loads > last.loads) { last.loads = loads; return; }
+    const now = Date.now();
+    if (now - handedOut.current.strayedAt < 10_000) {
+      setLease(null);
+      setError("This page tried to open a website in its place, so it was closed. Open it again to see it.");
+      return;
+    }
+    handedOut.current.strayedAt = now;
+    setRevision((old) => old + 1);
+  };
   const save = async () => {
     if (readOnly || epoch == null) return;
     try {
+      // A change to a page they had allowed, or one they wrote from nothing:
+      // this version may read their notes. Somebody else's page they only
+      // corrected asks like any other.
+      const before = content ?? "";
+      const theirs = !before.trim() || (docId ? allowedVersions(owner, docId).includes(await pageVersion(before)) : false);
       await ipc.writeNote(path, draft, epoch);
       if (useStore.getState().vault?.epoch !== epoch) return;
-      // Written here by this person: this version may read their notes.
-      if (docId) allowVersions(owner, docId, [await pageVersion(draft)]);
+      if (docId && theirs) allowVersions(owner, docId, [await pageVersion(draft)]);
       setContent(draft); setDirty(false); setError(null); setRevision((old) => old + 1);
     } catch (e) { setError(String(e)); }
   };
@@ -172,7 +198,7 @@ export function HtmlView({ path }: { path: string }) {
           sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
           src={import.meta.env.MODE === "simulator" ? undefined : `${url}?lease=${encodeURIComponent(lease)}&revision=${revision}`}
           srcDoc={import.meta.env.MODE === "simulator" ? content : undefined}
-          onLoad={() => { if (frame.current) pushDashboardTheme(frame.current); }} />
+          onLoad={() => void frameLoaded()} />
       ) : <textarea className="html-source" value={draft} readOnly={readOnly} spellCheck={false}
         onChange={(event) => { setDraft(event.target.value); setDirty(event.target.value !== content); }}
         onKeyDown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") { event.preventDefault(); void save(); } }} />}
@@ -190,6 +216,11 @@ export function HtmlView({ path }: { path: string }) {
             allow it only if you trust the person who made it or last changed it. If the page changes, Baalda
             will ask you again.
           </p>
+          {codeFromTheWeb(content ?? "") && (
+            <p>
+              Part of this page comes from the web each time it opens. Baalda can't see when that part changes.
+            </p>
+          )}
         </ConfirmDialog>
       )}
     </div>
