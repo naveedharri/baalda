@@ -180,7 +180,7 @@ describe("MCP file tools", () => {
       relPath: "Team/q3.xlsx",
     });
     expect(denied.isError).toBe(true);
-    expect(denied.text).toContain("access");
+    expect(denied.text).toContain("No such file"); // like one that isn't there
 
     const share = await seedShare(org, "folder", teamFolder, member, "view");
     expect(

@@ -42,18 +42,21 @@ DELETE FROM folder_case_dupes WHERE loser = keeper;
 UPDATE notes   n  SET folder_id = d.keeper FROM folder_case_dupes d WHERE n.folder_id  = d.loser;
 UPDATE files   fi SET folder_id = d.keeper FROM folder_case_dupes d WHERE fi.folder_id = d.loser;
 UPDATE folders c  SET parent_id = d.keeper FROM folder_case_dupes d WHERE c.parent_id  = d.loser;
--- Shares pointed at a loser have to follow it, or revoking/attaching access on
--- the surviving folder would silently ignore a grant that still governs it.
--- ON CONFLICT: the keeper may already carry the identical grant.
-UPDATE shares s SET resource_id = d.keeper
-  FROM folder_case_dupes d
- WHERE s.resource_type = 'folder' AND s.resource_id = d.loser
-   AND NOT EXISTS (
-     SELECT 1 FROM shares k
-      WHERE k.resource_type = 'folder' AND k.resource_id = d.keeper
-        AND k.principal_type = s.principal_type AND k.principal_id = s.principal_id);
+-- What was set on a loser follows it. Where both carry a row for the same person
+-- the stricter one stays: a No access or a lock set on either still holds.
+CREATE TEMP TABLE share_merge AS
+SELECT DISTINCT ON (m.keeper, s.principal_type, s.principal_id) s.id, m.keeper
+  FROM shares s
+  JOIN (SELECT loser AS id, keeper FROM folder_case_dupes
+        UNION SELECT keeper, keeper FROM folder_case_dupes) m ON m.id = s.resource_id
+ WHERE s.resource_type = 'folder'
+ ORDER BY m.keeper, s.principal_type, s.principal_id,
+          CASE s.permission WHEN 'denied' THEN 0 WHEN 'locked' THEN 1 WHEN 'view' THEN 2 ELSE 3 END, s.id;
 DELETE FROM shares s USING folder_case_dupes d
- WHERE s.resource_type = 'folder' AND s.resource_id = d.loser;
+ WHERE s.resource_type = 'folder' AND s.resource_id IN (d.loser, d.keeper)
+   AND NOT EXISTS (SELECT 1 FROM share_merge k WHERE k.id = s.id);
+UPDATE shares s SET resource_id = k.keeper FROM share_merge k WHERE k.id = s.id AND s.resource_id <> k.keeper;
+DROP TABLE share_merge;
 
 -- Children were re-pointed above, so ON DELETE CASCADE has nothing to cascade.
 DELETE FROM folders f USING folder_case_dupes d WHERE f.id = d.loser;
@@ -126,18 +129,21 @@ SELECT f.id AS loser,
   FROM files f;
 DELETE FROM file_case_dupes WHERE loser = keeper;
 
--- Per-file shares must follow, or the delete below would drop a grant that
--- still governs the surviving file (`shares.resource_id` has no FK to `files`,
--- so nothing would flag the orphan).
-UPDATE shares s SET resource_id = d.keeper
-  FROM file_case_dupes d
- WHERE s.resource_type = 'file' AND s.resource_id = d.loser
-   AND NOT EXISTS (
-     SELECT 1 FROM shares k
-      WHERE k.resource_type = 'file' AND k.resource_id = d.keeper
-        AND k.principal_type = s.principal_type AND k.principal_id = s.principal_id);
+-- What was set on a loser follows it. Where both carry a row for the same person
+-- the stricter one stays: a No access or a lock set on either still holds.
+CREATE TEMP TABLE share_merge AS
+SELECT DISTINCT ON (m.keeper, s.principal_type, s.principal_id) s.id, m.keeper
+  FROM shares s
+  JOIN (SELECT loser AS id, keeper FROM file_case_dupes
+        UNION SELECT keeper, keeper FROM file_case_dupes) m ON m.id = s.resource_id
+ WHERE s.resource_type = 'file'
+ ORDER BY m.keeper, s.principal_type, s.principal_id,
+          CASE s.permission WHEN 'denied' THEN 0 WHEN 'locked' THEN 1 WHEN 'view' THEN 2 ELSE 3 END, s.id;
 DELETE FROM shares s USING file_case_dupes d
- WHERE s.resource_type = 'file' AND s.resource_id = d.loser;
+ WHERE s.resource_type = 'file' AND s.resource_id IN (d.loser, d.keeper)
+   AND NOT EXISTS (SELECT 1 FROM share_merge k WHERE k.id = s.id);
+UPDATE shares s SET resource_id = k.keeper FROM share_merge k WHERE k.id = s.id AND s.resource_id <> k.keeper;
+DROP TABLE share_merge;
 
 DELETE FROM files f USING file_case_dupes d WHERE f.id = d.loser;
 DROP TABLE file_case_dupes;

@@ -180,6 +180,13 @@ async function main() {
   // …and drop this instance's display-only readable sets too.
   await connectSetGenerations(pubsub, invalidateReadableCache);
   const kicks = await createKickFanout(pubsub, {
+    vault: (vaultId) => {
+      const prefix = formatDocName(vaultId, "");
+      for (const [name, doc] of sync.hocuspocus.documents) {
+        if (!name.startsWith(prefix)) continue;
+        for (const conn of doc.getConnections()) conn.close();
+      }
+    },
     doc: (vaultId, docId) => disconnectDoc(sync, vaultId, docId),
     evict: (vaultId, docId) => evictDoc(sync, vaultId, docId),
     user: (vaultId, userId) => void disconnectUserInVault(sync, vaultId, userId),
@@ -523,11 +530,7 @@ async function main() {
   setLapseNotifier((vaultId) => {
     invalidateReadableCache(vaultId);
     void vaultChannel.publishAclChanged(vaultId).catch(broadcastFailed("acl-changed"));
-    const prefix = formatDocName(vaultId, "");
-    for (const [name, doc] of sync.hocuspocus.documents) {
-      if (!name.startsWith(prefix)) continue;
-      for (const conn of doc.getConnections()) conn.close();
-    }
+    kicks.vault(vaultId);
   });
   startLapseScheduler();
   // Invitation reminders (one email a day before expiry, only when email is

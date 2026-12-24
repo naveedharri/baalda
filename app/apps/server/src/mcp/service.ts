@@ -3,6 +3,7 @@ import { RegisterBusyError } from "../registry/register-turns.js";
 import { createHash, randomUUID } from "node:crypto";
 import { config } from "../config.js";
 import { pool } from "../db/pool.js";
+import { mcpBuckets, NOTES_PER_UNIT, rateLimitKey } from "./rate-limit.js";
 import { deleteFolderAs } from "../registry/delete-folder.js";
 import { resolveResource } from "../permissions/lookup.js";
 import { createResolverCache, effectivePermission, type Permission } from "../permissions/resolver.js";
@@ -534,6 +535,23 @@ async function folderVisibleTo(auth: McpAuth, vaultId: string, folderId: string)
   return rows.some((f) => f.id === folderId);
 }
 
+/**
+ * The refusal for a place to create in. A folder the caller can't see is
+ * answered like one that isn't there, whether it was named by its id or path.
+ */
+async function hiddenParent(
+  auth: McpAuth,
+  vaultId: string,
+  path: string,
+  named: string | null | undefined,
+  found: string | null,
+): Promise<McpToolError | null> {
+  const id = named ?? found;
+  if (!id || (await folderVisibleTo(auth, vaultId, id))) return null;
+  const dir = path.split("/").slice(0, -1).join("/");
+  return new McpToolError(named ? "Unknown folder" : `No folder at "${dir}". Create it first`, "invalid_target");
+}
+
 export async function createFolder(
   ctx: McpContext,
   input: { vaultId: string; name: string; path: string; parentId?: string | null },
@@ -549,10 +567,14 @@ export async function createFolder(
     parentId = loc.folderId;
     storedPath = loc.relPath;
   } catch (err) {
-    if (err instanceof TreeOpError) throw new McpToolError(err.message, "invalid_target");
+    if (err instanceof TreeOpError) {
+      throw (await hiddenParent(ctx.auth, input.vaultId, input.path, input.parentId, null)) ?? new McpToolError(err.message, "invalid_target");
+    }
     throw err;
   }
   if ((await folderWritePermission(ctx.auth, parentId)) !== "edit") {
+    const hidden = await hiddenParent(ctx.auth, input.vaultId, input.path, input.parentId, parentId);
+    if (hidden) throw hidden;
     throw await writeRefusal(ctx.auth.organizationId, "You do not have edit access to create a folder here", "no_access");
   }
   // Adopt an existing row at this path instead of inserting a duplicate, exactly
@@ -948,7 +970,9 @@ export async function listNotes(
       });
     }
     if (rows.length < want) return paged ? { results: out, nextCursor: null } : out;
-    // The chunk was full but hidden notes kept the page short: read on.
+    // The chunk was full but hidden notes kept the page short: read on, and
+    // count what is read beyond the page that was paid for.
+    if (paged) mcpBuckets.charge(rateLimitKey(ctx.auth), LIST_NOTES_SCAN_CHUNK / NOTES_PER_UNIT);
     const tail = rows[rows.length - 1]!;
     after = [tail.rel_path, tail.id];
   }
@@ -1021,10 +1045,14 @@ export async function createNote(
     folderId = loc.folderId;
     storedRelPath = loc.relPath;
   } catch (err) {
-    if (err instanceof TreeOpError) throw new McpToolError(err.message, "invalid_target");
+    if (err instanceof TreeOpError) {
+      throw (await hiddenParent(ctx.auth, input.vaultId, input.relPath, input.folderId, null)) ?? new McpToolError(err.message, "invalid_target");
+    }
     throw err;
   }
   if ((await folderWritePermission(ctx.auth, folderId)) !== "edit") {
+    const hidden = await hiddenParent(ctx.auth, input.vaultId, input.relPath, input.folderId, folderId);
+    if (hidden) throw hidden;
     throw await writeRefusal(ctx.auth.organizationId, "You do not have edit access to create a note here", "no_access");
   }
   // Adopt the live note already at this path instead of inserting a second row,
@@ -1857,8 +1885,9 @@ export async function readAttachmentText(
   const row = rows[0];
   if (!row) throw new McpToolError("No such file in this vault", "not_found");
   const crypto = await vaultCrypto(ctx.auth, vaultId);
+  // The same answer as for no file at all: a guess must not confirm a name.
   if (!(await writeOrToolError(() => canReadAttachment(ctx.auth.userId, vaultId, row.rel_path, row.doc_id, pool, crypto)))) {
-    throw new McpToolError("You do not have access to this file", "no_access");
+    throw new McpToolError("No such file in this vault", "not_found");
   }
 
   // W3: sealed text is opened with this call's own key (the token's wrap);

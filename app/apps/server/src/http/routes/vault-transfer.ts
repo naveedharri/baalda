@@ -5,6 +5,7 @@
 //  DELETE /api/orgs/:orgId/transfer          owner cancels / the member declines
 //  POST   /api/orgs/:orgId/transfer/accept   the member accepts
 //  GET    /api/me/vault-transfers            offers waiting for me
+import { inboxOf, offerPairThrottle, offerSenderThrottle } from "../../email/send-throttle.js";
 import { Hono } from "hono";
 import { pool } from "../../db/pool.js";
 import { getSession } from "../session.js";
@@ -81,7 +82,14 @@ export function createVaultTransferRoutes(deps: VaultTransferDeps): Hono {
       }
       announceToUser(offer.toUserId, { t: "vault-transfer", orgId, orgName: offer.orgName, fromName: offer.fromName });
       // Sending the same offer again changes nothing for them: no second email.
-      if (emailEnabled() && previous?.toUserId !== offer.toUserId) {
+      // Past the limits the offer itself still shows in their app.
+      if (
+        emailEnabled() &&
+        previous?.toUserId !== offer.toUserId &&
+        offerSenderThrottle.room(s.userId) &&
+        offerPairThrottle.take(`${s.userId}\u0000${inboxOf(offer.toEmail)}`) &&
+        offerSenderThrottle.take(s.userId)
+      ) {
         dispatchMail(
           "vault offered",
           vaultOfferedEmail({ to: offer.toEmail, organizationName: offer.orgName, fromName: offer.fromName, days: TRANSFER_DAYS }),

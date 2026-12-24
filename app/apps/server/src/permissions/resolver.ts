@@ -1024,6 +1024,8 @@ async function locateDoc(
          SELECT vault_id, folder_id, created_by, created_at, NULL FROM files  WHERE id = $1
        ) loc
        JOIN vaults v ON v.id = loc.vault_id
+      -- One id is one thing now; of two from before that rule, the first had it.
+      ORDER BY loc.created_at
       LIMIT 1`,
     [docId, includeDeleted],
   );

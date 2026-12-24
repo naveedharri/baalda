@@ -63,6 +63,10 @@ export const invitationSenderThrottle = new MailThrottle(60 * 60_000, 50);
 export const invitationPairThrottle = new MailThrottle(24 * 60 * 60_000, 3);
 /** Someone who hasn't confirmed their own address yet: enough for a new team. */
 export const unconfirmedSenderThrottle = new MailThrottle(24 * 60 * 60_000, 10);
+/** "This vault is offered to you" from one person to one address, and from one
+ *  person in all: an offer can be withdrawn and made again without end. */
+export const offerPairThrottle = new MailThrottle(24 * 60 * 60_000, 3);
+export const offerSenderThrottle = new MailThrottle(24 * 60 * 60_000, 10);
 /** The whole server's invitation mail per hour, so no number of accounts uses
  *  up what password resets need too. */
 export const allInvitationMail = new MailThrottle(60 * 60_000, 500);
@@ -105,6 +109,6 @@ export function takeVerificationMail(to: string): boolean {
 export function __clearMailThrottles(): void {
   for (const t of [
     verificationMailThrottle, invitationRecipientThrottle, invitationSenderThrottle,
-    invitationPairThrottle, unconfirmedSenderThrottle, allInvitationMail, allVerificationMail,
+    invitationPairThrottle, offerPairThrottle, offerSenderThrottle, unconfirmedSenderThrottle, allInvitationMail, allVerificationMail,
   ]) t.clear();
 }

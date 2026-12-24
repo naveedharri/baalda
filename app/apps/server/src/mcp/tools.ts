@@ -72,6 +72,8 @@ const READ: Hints = { readOnlyHint: true, destructiveHint: false, idempotentHint
 /** Adds content without removing any; a repeat adds again (append_note's
  *  idempotencyKey is optional, so the tool as a whole is not idempotent). */
 const CREATE: Hints = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
+/** Can replace or remove text; the same edits twice are not a no-op. */
+const EDIT: Hints = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
 /** Replaces the whole body (can drop existing text); the same body twice is a no-op. */
 const REPLACE: Hints = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
 /** Changes a location only; the same move twice lands in the same place. */
@@ -612,7 +614,7 @@ export const TOOLS: McpTool[] = [
   },
   {
     name: "edit_note",
-    annotations: { title: "Edit note", ...CREATE },
+    annotations: { title: "Edit note", ...EDIT },
     description:
       "Make targeted edits to a note without resending the whole body: replace exact text, insert before/after an anchor, or delete exact text. Each anchor must match exactly once (or set all: true for replace/delete); a missing or ambiguous anchor refuses the whole call with nothing written. Edits apply in order. Pass expectedRevision from read_note to also refuse the call if the note changed since you read it.",
     inputSchema: {

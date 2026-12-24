@@ -99,8 +99,9 @@ function versionSummary(r: VersionRow) {
  */
 export function csvCell(value: string | number): string {
   let s = String(value);
-  if (typeof value === "string" && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-  return /[",\n\r\t]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  // Also after a `;`: some countries' spreadsheets start a new cell there.
+  if (typeof value === "string") s = s.replace(/(^|[;\t\r\n])(\s*)(?=[=+\-@\t\r])/g, "$1$2'");
+  return /[",;\n\r\t]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
 /** One row per candidate; `apply` is prefilled yes only for a lossless restore. */
