@@ -390,6 +390,14 @@ interface AppStore {
   invitePrompt: InvitationPreview | null;
   clearInvitePrompt: () => void;
   /**
+   * The invitation a link brought to someone already signed in, waiting for
+   * their Join click (`InviteConfirmHost`). A link is untrusted input: anyone
+   * can invite an address and send the link dressed up as something else.
+   */
+  inviteConfirm: InvitationPreview | null;
+  /** "Join": accepts it. "Not now": the invitation stays in their list. */
+  answerInviteConfirm: (join: boolean) => Promise<void>;
+  /**
    * A server URL an invite link is offering, awaiting the user's explicit yes.
    *
    * Parked here rather than applied on arrival because a deep link is untrusted
@@ -1741,7 +1749,8 @@ async function consumeQueuedNoteLink(get: () => AppStore): Promise<void> {
 
 /**
  * Accept the team invitation that was parked while sign-in (or a server switch)
- * happened. A no-op when nothing is queued.
+ * happened. A no-op when nothing is queued. Signing in on the card that named
+ * the invitation is the yes; one that was never shown is asked about instead.
  *
  * The invitation's vault is where the user LANDS — `acceptInvitation` switches
  * into it, binds its folder and turns sync on — so every caller skips the plain
@@ -1756,6 +1765,10 @@ async function consumeQueuedInvite(
 ): Promise<boolean> {
   const invite = takePendingInvite();
   if (!invite) return false;
+  if (get().invitePrompt?.id !== invite.invitationId) {
+    await askToJoin(invite.invitationId, set);
+    return false;
+  }
   // The preview may already be in the store (the signed-out prompt fetched it);
   // re-reading it is only for the failure message's "sent to" address, so a
   // failed fetch degrades the copy rather than the flow.
@@ -1782,6 +1795,18 @@ async function consumeQueuedInvite(
       "error",
     );
     return false;
+  }
+}
+
+/** Show the invitation and wait for Join. One that can't be read or was already
+ *  answered says so instead. */
+async function askToJoin(invitationId: string, set: (partial: Partial<AppStore>) => void): Promise<void> {
+  try {
+    const preview = await authManager.api.previewInvitation(invitationId);
+    if (preview.status !== "pending") throw new Error(INVITE_GONE_MESSAGE);
+    set({ inviteConfirm: preview });
+  } catch {
+    toast(INVITE_GONE_MESSAGE, "error");
   }
 }
 
@@ -2120,6 +2145,7 @@ function signedOutLanding(closeVault: boolean) {
     authStatus: "signed-out" as const,
     authPrompt: null,
     invitePrompt: null,
+    inviteConfirm: null,
     // Ditto an unanswered connect offer: it belongs to the flow that raised
     // it, not to whoever signs in next.
     pendingServerLink: null,
@@ -2455,6 +2481,24 @@ export const useStore = create<AppStore>((set, get) => ({
   clearInvitePrompt: () => {
     clearPendingInvite();
     set({ invitePrompt: null });
+  },
+  inviteConfirm: null,
+  answerInviteConfirm: async (join) => {
+    const invite = get().inviteConfirm;
+    if (!invite) return;
+    if (join) {
+      try {
+        await get().acceptInvitation(invite.id);
+      } catch (e) {
+        throw new Error(
+          acceptInviteFailureMessage(e, {
+            inviteEmail: invite.email,
+            sessionEmail: get().session?.user.email ?? null,
+          }),
+        );
+      }
+    }
+    if (get().inviteConfirm?.id === invite.id) set({ inviteConfirm: null });
   },
   landingVault: false,
   newVaultPrompt: false,
@@ -3237,19 +3281,9 @@ export const useStore = create<AppStore>((set, get) => ({
 
     const authStatus = get().authStatus;
     if (authStatus === "signed-in") {
-      // 4. Accept now. `acceptInvitation` switches into the vault, binds its
-      // folder and celebrates — accepting an invitation IS asking to work there.
-      try {
-        await get().acceptInvitation(link.invitationId);
-      } catch (e) {
-        toast(
-          acceptInviteFailureMessage(e, {
-            inviteEmail: preview.email,
-            sessionEmail: get().session?.user.email ?? null,
-          }),
-          "error",
-        );
-      }
+      // 4. Ask. Joining puts another vault's files on this computer and shows
+      // this person to its members, so a link alone never does it.
+      set({ inviteConfirm: preview });
       return;
     }
 
@@ -3261,8 +3295,8 @@ export const useStore = create<AppStore>((set, get) => ({
       return;
     }
     // 6. "unknown" — the click LAUNCHED the app and `initAuth` is still
-    // restoring the session. Stay silent: initAuth consumes the queue on the
-    // signed-in path and raises the prompt on the signed-out one, and guessing
+    // restoring the session. Stay silent: initAuth asks about the queued one on
+    // the signed-in path and raises the prompt on the signed-out one, and guessing
     // here would either flash a sign-in card at someone who has a session or
     // accept against a session that doesn't exist yet.
   },
