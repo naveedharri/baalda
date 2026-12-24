@@ -96,6 +96,12 @@ describe("team skills", () => {
     }
     expect(parseSkillFrontmatter("---\nname: a\ndescription: b\n---\n", "a")).toEqual({ ok: true, name: "a", description: "b" });
     expect(parseSkillFrontmatter("# no fm", "a")).toEqual({ ok: false, reason: "no_frontmatter" });
+    expect(parseSkillFrontmatter(`---\nname: a\ndescription: b\n---\n${"body\n".repeat(20_000)}`, "a")).toEqual({ ok: true, name: "a", description: "b" });
+    const keys = Array.from({ length: 60_000 }, (_, i) => `k${i}: 1`).join("\n");
+    const t = Date.now();
+    expect(parseSkillFrontmatter(`---\n${keys}\nname: a\ndescription: b\n---\n`, "a").ok).toBe(false);
+    parseSkillFrontmatter(`---\n${keys.slice(0, 16_000)}\n---\n`, "a");
+    expect(Date.now() - t).toBeLessThan(1_000);
     expect(parseSkillFrontmatter("---\n: : [\n---\n", "a")).toEqual({ ok: false, reason: "bad_yaml" });
     expect(parseSkillFrontmatter("---\n- a\n---\n", "a")).toEqual({ ok: false, reason: "bad_yaml" });
     expect(parseSkillFrontmatter("---\nname: a\ndescription: \"\"\n---\n", "a")).toEqual({ ok: false, reason: "description" });
