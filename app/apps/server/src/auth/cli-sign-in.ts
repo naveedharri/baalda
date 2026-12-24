@@ -50,6 +50,15 @@ function take(key: string, max: number, now: number): number {
   return 0;
 }
 
+/**
+ * Codes this person looked at or allowed that no command line has collected
+ * yet: they end with the sign-ins they were allowed from. Run after those are
+ * gone, so none can allow another one.
+ */
+export async function dropUserCliCodes(db: Pick<pg.Pool, "query">, userId: string): Promise<void> {
+  await db.query(`DELETE FROM "deviceCode" WHERE "userId" = $1`, [userId]);
+}
+
 export function __resetCliSignIn(): void {
   seen.clear();
 }

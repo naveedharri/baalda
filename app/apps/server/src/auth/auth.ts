@@ -2,7 +2,7 @@ import { attributeMembershipEvent, auditRequestActor } from "../audit/access.js"
 import { betterAuth } from "better-auth";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { bearer, deviceAuthorization, mcp, organization } from "better-auth/plugins";
-import { CLI_CLIENT_ID, CODE_MINUTES, POLL_SECONDS, cliSignInBefore } from "./cli-sign-in.js";
+import { CLI_CLIENT_ID, CODE_MINUTES, POLL_SECONDS, cliSignInBefore, dropUserCliCodes } from "./cli-sign-in.js";
 import { oauthStateBoundBefore } from "./oauth-state-binding.js";
 import { clearPasswordWrap, hashPassword, verifyPassword } from "./login-pepper.js";
 import pg from "pg";
@@ -232,6 +232,12 @@ export const auth = betterAuth({
       await clearPasswordWrap(user.id).catch((err: unknown) =>
         console.error(`[auth] clearing the password wrap after a reset failed: ${(err as Error).name}`),
       );
+      // Every computer is signed out (Better Auth does it again after this),
+      // and a command line code one of them allowed can't be collected.
+      await appPool
+        .query(`DELETE FROM session WHERE "userId" = $1`, [user.id])
+        .then(() => dropUserCliCodes(appPool, user.id))
+        .catch((err: unknown) => console.error(`[auth] ending sign-ins after a reset failed: ${(err as Error).name}`));
       // AI connectors and MCP tokens made with the old password stop too.
       await revokeUserOAuthGrants(appPool, user.id).catch((err: unknown) =>
         console.error(`[auth] disconnecting AI connectors after a reset failed: ${(err as Error).name}`),

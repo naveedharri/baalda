@@ -8,6 +8,7 @@
 // earlier ways in must not come along, or whoever made the account keeps
 // signing in to what the owner now believes is theirs.
 import type pg from "pg";
+import { dropUserCliCodes } from "./cli-sign-in.js";
 import { clearPasswordWrap } from "./login-pepper.js";
 import { revokeUserOAuthGrants } from "../mcp/oauth-token-endpoint.js";
 import { revokeUserMcpTokens } from "../mcp/tokens.js";
@@ -30,6 +31,7 @@ export async function dropUnprovenWaysIn(db: Queryable, userId: string, provider
   const gone = await db.query(`DELETE FROM account WHERE "userId" = $1`, [userId]);
   if ((gone.rowCount ?? 0) === 0) return false;
   await db.query(`DELETE FROM session WHERE "userId" = $1`, [userId]);
+  await dropUserCliCodes(db, userId);
   await revokeUserOAuthGrants(db, userId);
   await revokeUserMcpTokens(db, userId);
   await clearPasswordWrap(userId, db);

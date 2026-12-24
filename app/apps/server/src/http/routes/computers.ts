@@ -20,6 +20,7 @@
 import { Hono, type Context } from "hono";
 import type pg from "pg";
 import { auth } from "../../auth/auth.js";
+import { dropUserCliCodes } from "../../auth/cli-sign-in.js";
 import { pool } from "../../db/pool.js";
 import { dispatchMail } from "../../email/mailer.js";
 import { MailThrottle } from "../../email/send-throttle.js";
@@ -159,6 +160,7 @@ async function targetOf(userId: string, callerSession: string, id: string): Prom
 
 async function signOut(userId: string, id: string): Promise<boolean> {
   const { rowCount } = await pool.query(`DELETE FROM session WHERE id = $1 AND "userId" = $2`, [id, userId]);
+  await dropUserCliCodes(pool, userId);
   await pool.query(
     "UPDATE sign_ins SET needs_answer = false, answered_at = now() WHERE session_id = $1 AND user_id = $2",
     [id, userId],

@@ -26,7 +26,7 @@ import {
 } from "./client-version.js";
 import { oauthConnectRoutes } from "./routes/oauth-connect.js";
 import { CLI_SIGN_IN_FEATURE, cliSignInRoutes } from "./routes/cli-sign-in.js";
-import { cliSignInOn } from "../auth/cli-sign-in.js";
+import { cliSignInOn, dropUserCliCodes } from "../auth/cli-sign-in.js";
 import { accountPageRoutes } from "./routes/account-pages.js";
 import { invitationRoutes } from "./routes/invitations.js";
 import { createMemberShareRoutes, memberRoutes } from "./routes/members.js";
@@ -623,7 +623,9 @@ export function createApp(given: AppDeps): Hono {
       const r = await auth.api.getSession({ headers: c.req.raw.headers }).catch(() => null);
       const sid = (r?.session as { id?: string } | undefined)?.id;
       if (sid && (await isUnconfirmedSignIn(sid))) return c.json(SIGN_IN_NOT_CONFIRMED, 403);
-      return auth.handler(c.req.raw);
+      const res = await auth.handler(c.req.raw);
+      if (res.ok && r?.user) await dropUserCliCodes(pool, r.user.id);
+      return res;
     });
   }
   app.post("/api/auth/change-password", async (c) => {
@@ -637,6 +639,9 @@ export function createApp(given: AppDeps): Hono {
     }
     const res = await auth.handler(c.req.raw);
     if (res.ok && session) {
+      await dropUserCliCodes(pool, session.userId).catch((err: unknown) =>
+        console.error(`[auth] dropping command line codes after a change failed: ${(err as Error).name}`),
+      );
       await clearPasswordWrap(session.userId).catch((err: unknown) =>
         console.error(`[auth] clearing the password wrap after a change failed: ${(err as Error).name}`),
       );

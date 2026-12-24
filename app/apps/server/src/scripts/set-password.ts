@@ -19,6 +19,7 @@
 //  Prints the password when it generated one. Nothing is emailed.
 // ============================================================================
 
+import { dropUserCliCodes } from "../auth/cli-sign-in.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { clearPasswordWrap, hashPassword } from "../auth/login-pepper.js";
 import { resolvePepperAtBoot } from "../auth/pepper-boot.js";
@@ -96,6 +97,8 @@ async function main(): Promise<void> {
     // The account key's password wrap was made under the old password: dead now.
     await clearPasswordWrap(userId, client);
     const sessions = await client.query(`DELETE FROM session WHERE "userId" = $1`, [userId]);
+    // A command line code allowed from one of them can't be collected either.
+    await dropUserCliCodes(client, userId);
     await client.query("COMMIT");
 
     console.log(`Password ${created ? "set" : "replaced"} for ${storedEmail}.`);
