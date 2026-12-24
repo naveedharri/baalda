@@ -45,6 +45,7 @@ import {
   WidgetType,
 } from "@codemirror/view";
 import type { SyntaxNodeRef } from "@lezer/common";
+import { MAX_CSV_BYTES } from "../csv";
 import { formatFor } from "../formats";
 import {
   acquireMediaBlob,
@@ -81,6 +82,7 @@ import {
 } from "./reveal";
 import { type ResolveAsset, renderEmbeddedHtml } from "./sanitizeHtml";
 import { INLINE_ONLY_BLOCKS } from "./table/atomic";
+import { drawnCells } from "./table/parse";
 import { TableWidget } from "./table/TableWidget";
 import { TASK_RE } from "./tasks";
 import { wikilinkRe } from "./wikilinks";
@@ -471,6 +473,10 @@ const mediaWidgetState = new WeakMap<
   { lease: MediaLease | null; gone: boolean }
 >();
 
+/** Cells one table, and all of a note's tables, are drawn with. */
+const MAX_TABLE_CELLS = 20_000;
+const MAX_NOTE_TABLE_CELLS = 100_000;
+
 /** Rows × columns a CSV shows INSIDE a note. The pane viewer is where a big
  *  table belongs; here it is a glance, and a 40k-row table in the middle of a
  *  document would cost more layout than the note it is in. */
@@ -534,6 +540,8 @@ function splitDelimited(text: string, delimiter: string, maxRows: number): strin
  * widget uses: `toDOM` must return synchronously, and CodeMirror measures what
  * it returns.
  */
+const CSV_CELL_CHARS = 1_000;
+
 class CsvEmbedWidget extends WidgetType {
   constructor(readonly rel: string, readonly delimiter: string) {
     super();
@@ -554,6 +562,10 @@ class CsvEmbedWidget extends WidgetType {
   private async fill(wrap: HTMLElement, note: HTMLElement): Promise<void> {
     let rows: string[][];
     try {
+      if ((await ipc.fileStat(this.rel)).size > MAX_CSV_BYTES) {
+        note.textContent = `${this.rel.split("/").pop() ?? this.rel} is too big to show here`;
+        return;
+      }
       const bytes = await ipc.readBinaryFile(this.rel);
       rows = splitDelimited(
         new TextDecoder().decode(bytes),
@@ -578,7 +590,7 @@ class CsvEmbedWidget extends WidgetType {
       for (const cell of cells.slice(0, CSV_EMBED_COLS)) {
         // textContent only — a CSV is untrusted content from a teammate's disk.
         const td = document.createElement(r === 0 ? "th" : "td");
-        td.textContent = cell;
+        td.textContent = cell.length > CSV_CELL_CHARS ? `${cell.slice(0, CSV_CELL_CHARS)}…` : cell;
         tr.appendChild(td);
       }
       table.appendChild(tr);
@@ -848,6 +860,7 @@ function buildBlockDecorations(
   const doc = state.doc;
   const decos: ReturnType<Decoration["range"]>[] = [];
   const blocks: Array<[number, number]> = [];
+  let tableCells = 0;
   const isActive = activeLineChecker(state);
   const inFrontmatter = frontmatterChecker(state);
   const duplicateTitle = redundantInlineTitleRange(state, inlineTitle);
@@ -926,6 +939,10 @@ function buildBlockDecorations(
       // are the editing surface and the source is never shown in its place.
       if (node.name === "Table") {
         const src = doc.sliceString(node.from, node.to);
+        // Too many cells to draw: the table stays as its text.
+        const cells = drawnCells(src);
+        if (cells > MAX_TABLE_CELLS || tableCells + cells > MAX_NOTE_TABLE_CELLS) return false;
+        tableCells += cells;
         decos.push(
           Decoration.replace({
             widget: new TableWidget(src, { onNavigate, readOnly: state.readOnly }),

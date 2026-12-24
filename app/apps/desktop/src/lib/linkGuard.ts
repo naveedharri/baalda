@@ -16,6 +16,8 @@
 export type OpenOutside = (url: string) => void;
 
 const OUTSIDE = new Set(["http:", "https:", "mailto:"]);
+// In a formula any element can be a link.
+const MATHML = "http://www.w3.org/1998/Math/MathML";
 const XLINK = "http://www.w3.org/1999/xlink";
 
 interface Pending {
@@ -28,7 +30,7 @@ function linkOf(event: Event): Element | null {
     const el = node as Element;
     if (el?.nodeType !== 1) continue;
     const name = el.localName;
-    if ((name === "a" || name === "area") && (el.hasAttribute("href") || el.hasAttributeNS(XLINK, "href"))) return el;
+    if ((name === "a" || name === "area" || el.namespaceURI === MATHML) && (el.hasAttribute("href") || el.hasAttributeNS(XLINK, "href"))) return el;
   }
   return null;
 }

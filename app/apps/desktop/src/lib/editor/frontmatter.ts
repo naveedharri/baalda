@@ -32,7 +32,7 @@ import {
   type Text,
 } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView } from "@codemirror/view";
-import { parseFrontmatter } from "../frontmatter/parse";
+import { parseFrontmatter, type PropEntry } from "../frontmatter/parse";
 
 export interface FrontmatterRange {
   /** Start of the opening fence line (always 0). */
@@ -77,13 +77,26 @@ export const propertiesMode = Facet.define<PropertiesMode, PropertiesMode>({
  */
 export type FrontmatterView = "source" | "panel" | "collapsed" | "invalid";
 
+/** Properties, and values in lists, the panel draws; more shows as its text. */
+const MAX_PANEL_ROWS = 200;
+const MAX_PANEL_VALUES = 2_000;
+
+function fitsPanel(entries: readonly PropEntry[]): boolean {
+  if (entries.length > MAX_PANEL_ROWS) return false;
+  let values = 0;
+  for (const e of entries) values += e.value.kind === "list" ? e.value.value.length : 1;
+  return values <= MAX_PANEL_VALUES;
+}
+
 export function frontmatterView(state: EditorState): FrontmatterView {
   const fm = state.field(frontmatterField, false) ?? null;
   if (!fm) return "source";
   const mode = state.facet(propertiesMode);
   if (mode === "source") return "source";
   if (selectionInside(state.selection.ranges, fm)) return "source";
-  if (!parseFrontmatter(state.doc, fm).ok) return "invalid";
+  const parsed = parseFrontmatter(state.doc, fm);
+  if (!parsed.ok) return "invalid";
+  if (mode !== "hidden" && !fitsPanel(parsed.entries)) return "source";
   return mode === "hidden" ? "collapsed" : "panel";
 }
 

@@ -181,11 +181,8 @@ export function parseTable(doc: Text, from: number, to: number): TableModel {
     rows = lines.slice(1);
   }
 
-  const columns = Math.max(
-    header.cells.length,
-    delimiter?.cells.length ?? 0,
-    ...rows.map((r) => r.cells.length),
-  );
+  let columns = Math.max(header.cells.length, delimiter?.cells.length ?? 0);
+  for (const r of rows) columns = Math.max(columns, r.cells.length);
 
   return {
     from: header.from,
@@ -205,6 +202,27 @@ export function parseTable(doc: Text, from: number, to: number): TableModel {
 export function rowOf(model: TableModel, displayRow: number): TableRow | null {
   if (displayRow === 0) return model.header;
   return model.rows[displayRow - 1] ?? null;
+}
+
+/**
+ * Cells the widget would draw for this source: every row is drawn as wide as
+ * the widest one, so a short text can ask for very many. At least that number,
+ * counted without parsing.
+ */
+export function drawnCells(source: string): number {
+  let rows = 1;
+  let widest = 0;
+  let pipes = 0;
+  for (let i = 0; i < source.length; i++) {
+    const c = source.charCodeAt(i);
+    if (c === 124) pipes++;
+    else if (c === 10) {
+      rows++;
+      widest = Math.max(widest, pipes);
+      pipes = 0;
+    }
+  }
+  return rows * (Math.max(widest, pipes) + 1);
 }
 
 /** How many rows the widget draws (header + body). */

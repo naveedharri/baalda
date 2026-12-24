@@ -175,8 +175,10 @@ export const editorThemeSpec: Record<string, Record<string, string>> = {
   // (The inline inset comes from the shared `.cm-block-inset` class below —
   // `paddingBlock` only, so the two do not fight.)
   // Block widget: vertical spacing as PADDING (see `.cm-note-title`).
+  // `contain: paint` as for diagrams below: nothing in it draws outside its box.
   ".cm-md-html": {
     paddingBlock: "var(--sp-3)",
+    contain: "paint",
   },
   ".cm-md-html img": {
     maxWidth: "100%",

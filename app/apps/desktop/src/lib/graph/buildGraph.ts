@@ -78,6 +78,12 @@ export async function buildGraph(): Promise<Graph> {
   return assembleGraph(titles, edges);
 }
 
+/** The same graph, or null when the vault has more than `maxEdges` links. */
+export async function buildGraphUpTo(maxEdges: number): Promise<Graph | null> {
+  const [titles, edges] = await Promise.all([listNoteTitles(), getGraphEdges(maxEdges + 1)]);
+  return edges.length > maxEdges ? null : assembleGraph(titles, edges);
+}
+
 /** What changed for a handful of notes: their current title rows and EVERY
  *  edge touching them (as source or target), fresh from the index. */
 export interface GraphDelta {

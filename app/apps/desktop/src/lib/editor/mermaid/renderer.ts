@@ -14,6 +14,7 @@
 //     in `environment: "node"` by default. `setMermaidRenderer` lets every test
 //     drive the widget/cache with a fake, so no test ever loads mermaid.
 
+import { ganttDays, MAX_GANTT_DAYS } from "./ganttSpan";
 import { sanitizeMermaidSvg } from "./sanitize";
 
 /** Above this, we refuse rather than pay the render. Mermaid's own ceiling
@@ -113,6 +114,9 @@ const lazyRenderer: MermaidRenderer = {
   async render(source, theme) {
     if (source.length > MAX_MERMAID_CHARS) {
       throw new MermaidError("Diagram too large to render");
+    }
+    if (ganttDays(source) > MAX_GANTT_DAYS) {
+      throw new MermaidError("This chart covers too long a time to draw");
     }
     let m: MermaidApi;
     try {

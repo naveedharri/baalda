@@ -143,22 +143,28 @@ function renderList(list: Element, depth: number): string {
   return items.join("\n");
 }
 
+const MAX_FILLED_CELLS = 50_000;
+
 /** Render a `<table>` as a GFM pipe table (best-effort; falls back to rows). */
 function renderTable(table: Element): string {
-  const rows = Array.from(table.querySelectorAll("tr"));
+  // Its own rows and cells: a table inside a cell is that cell's text.
+  const rows = Array.from((table as HTMLTableElement).rows ?? []);
   if (!rows.length) return "";
-  const cellsOf = (tr: Element) =>
-    Array.from(tr.querySelectorAll("th,td")).map((c) =>
+  const cellsOf = (tr: HTMLTableRowElement) =>
+    Array.from(tr.cells).map((c) =>
       childrenInline(c).replace(/\|/g, "\\|").replace(/\n/g, " ").trim()
     );
 
   const grid = rows.map(cellsOf).filter((r) => r.length);
   if (!grid.length) return "";
-  const width = Math.max(...grid.map((r) => r.length));
-  const pad = (r: string[]) => r.concat(Array(width - r.length).fill(""));
+  const width = grid.reduce((w, r) => Math.max(w, r.length), 0);
+  // Markdown fills short rows by itself; past this, writing the empty cells out
+  // could make a huge text of a small table.
+  const fill = width * grid.length <= MAX_FILLED_CELLS;
+  const pad = (r: string[], always = fill) => (always ? r.concat(Array(width - r.length).fill("")) : r);
 
-  const header = pad(grid[0]);
-  const bodyRows = grid.slice(1).map(pad);
+  const header = pad(grid[0], true);
+  const bodyRows = grid.slice(1).map((r) => pad(r));
   const lines = [
     `| ${header.join(" | ")} |`,
     `| ${header.map(() => "---").join(" | ")} |`,

@@ -46,6 +46,7 @@ import {
   planSetAlignment,
   planSetCell,
   type SpanChange,
+  asSpreadsheetText,
 } from "./edit";
 import {
   type CellAlign,
@@ -433,10 +434,11 @@ function EditableTable({
     selectRange({ anchor: from, head: { row: r, col: c } });
   };
 
-  /** The selected cells' text, tab-separated rows, as a spreadsheet pastes it. */
+  /** The selected cells' text, tab-separated rows, as a spreadsheet pastes it:
+   *  a cell someone wrote as a formula arrives there as text, never as one. */
   const rangeText = (b: Box) =>
     Array.from({ length: b.r1 - b.r0 + 1 }, (_, i) =>
-      Array.from({ length: b.c1 - b.c0 + 1 }, (_, j) => cellRaw(b.r0 + i, b.c0 + j)).join("\t"),
+      Array.from({ length: b.c1 - b.c0 + 1 }, (_, j) => asSpreadsheetText(cellRaw(b.r0 + i, b.c0 + j))).join("\t"),
     ).join("\n");
 
   const clearRange = (b: Box) => {

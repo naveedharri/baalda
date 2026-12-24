@@ -63,6 +63,19 @@ export function embedAttachmentRefs(text: string): string[] {
   return [...out];
 }
 
+/** Paths fetched for one open note at a time, and disk questions at once. */
+const MAX_ACTIVE = 300;
+const DISK_ASKS = 16;
+
+async function inPool(items: readonly string[], each: (item: string) => Promise<void>): Promise<void> {
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(DISK_ASKS, items.length) }, async () => {
+      while (next < items.length) await each(items[next++]);
+    }),
+  );
+}
+
 export interface EmbedArrivalDeps {
   /** Is the file on this disk? A throw counts as "unknown": skip this time. */
   exists(relPath: string): Promise<boolean>;
@@ -122,13 +135,15 @@ export class EmbedArrivalFetcher {
    */
   async request(paths: readonly string[]): Promise<void> {
     if (this.stopped) return;
-    const fresh = [...new Set(paths)].filter((p) => !this.active.has(p));
+    // What is left out comes with the mirror's ordinary pass.
+    const fresh = [...new Set(paths)]
+      .filter((p) => !this.active.has(p))
+      .slice(0, Math.max(0, MAX_ACTIVE - this.active.size));
     if (!fresh.length) return;
     // Claimed before the disk is asked, so a second scan cannot queue it twice.
     for (const p of fresh) this.active.set(p, { tries: 0, timer: null });
     const missing: string[] = [];
-    await Promise.all(
-      fresh.map(async (p) => {
+    await inPool(fresh, async (p) => {
         let here: boolean | null = null;
         try {
           here = await this.deps.exists(p);
@@ -137,8 +152,7 @@ export class EmbedArrivalFetcher {
         }
         if (here === false) missing.push(p);
         else this.active.delete(p);
-      }),
-    );
+    });
     if (this.stopped || !missing.length) return;
     for (const p of missing) this.due.add(p);
     await this.flush();
@@ -190,8 +204,7 @@ export class EmbedArrivalFetcher {
         // Not uploaded yet, a pass already running, a network blip: retry.
       }
       if (this.stopped) return;
-      await Promise.all(
-        paths.map(async (p) => {
+      await inPool(paths, async (p) => {
           let here = ok;
           if (!ok) {
             try {
@@ -202,8 +215,7 @@ export class EmbedArrivalFetcher {
           }
           if (here) this.active.delete(p);
           else this.retryLater(p);
-        }),
-      );
+      });
     } finally {
       this.inFlight = false;
     }
