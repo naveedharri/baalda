@@ -302,6 +302,75 @@ fn open_archive(bytes: &[u8]) -> Result<Archive<'_>, TextStatus> {
     Ok(zip)
 }
 
+/// The most cells a workbook may lay out in the app's viewer, over all sheets.
+/// The viewer builds every sheet out to its furthest cell, empty ones too.
+pub const MAX_VIEW_CELLS: u64 = 5_000_000;
+
+/// May the app's own viewer open this Word or Excel file? The viewers unpack it
+/// whole, so what it really unpacks to is measured first, never what it says.
+pub fn viewable(bytes: &[u8]) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(mut zip) = open_archive(bytes) else { return false };
+        let (mut total, mut cells) = (0u64, 0u64);
+        for i in 0..zip.len() {
+            let Ok(entry) = zip.by_index(i) else { return false };
+            let left = MAX_ZIP_ENTRY_BYTES.min(MAX_ZIP_TOTAL_BYTES - total) + 1;
+            // A workbook names its sheets' parts itself, so every part is looked at.
+            let mut body = Vec::new();
+            match entry.take(left).read_to_end(&mut body) {
+                Ok(n) if (n as u64) < left => total += n as u64,
+                _ => return false,
+            }
+            cells = cells.saturating_add(sheet_cells(&body));
+            if cells > MAX_VIEW_CELLS {
+                return false;
+            }
+        }
+        true
+    }))
+    .unwrap_or(false)
+}
+
+/// Rows times columns of one sheet, out to its furthest cell (0 for any other part).
+fn sheet_cells(xml: &[u8]) -> u64 {
+    use quick_xml::events::Event;
+    let (mut rows, mut cols, mut row, mut col) = (0u64, 0u64, 0u64, 0u64);
+    let mut reader = quick_xml::Reader::from_reader(xml);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let e = match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => e,
+            Ok(Event::Eof) => break,
+            Ok(_) => continue,
+            // A sheet that can't be read to its end can't be measured either.
+            Err(_) if xml.windows(9).any(|w| w == b"sheetData") => return u64::MAX,
+            Err(_) => break,
+        };
+        let name = e.local_name();
+        let is_row = name.as_ref() == b"row";
+        if !is_row && name.as_ref() != b"c" {
+            continue;
+        }
+        let at = e.try_get_attribute("r").ok().flatten().map(|a| a.value.into_owned()).unwrap_or_default();
+        let digits = at.iter().filter(|b| b.is_ascii_digit()).fold(0u64, |n, b| n.saturating_mul(10).saturating_add((b - b'0') as u64));
+        if is_row {
+            row = if digits > 0 { digits } else { row.saturating_add(1) };
+            col = 0;
+        } else {
+            let letters = at
+                .iter()
+                .filter(|b| b.is_ascii_alphabetic())
+                .fold(0u64, |n, b| n.saturating_mul(26).saturating_add((b.to_ascii_uppercase() - b'A' + 1) as u64));
+            col = if letters > 0 { letters } else { col.saturating_add(1) };
+            row = if digits > 0 { digits } else { row.max(1) };
+        }
+        rows = rows.max(row);
+        cols = cols.max(col);
+    }
+    rows.saturating_mul(cols)
+}
+
 /// One entry as a string, or `None` when the part is absent (a `.xlsx` with no
 /// `sharedStrings.xml` is perfectly legal — every cell is inline or numeric).
 fn read_entry(zip: &mut Archive<'_>, name: &str) -> Option<String> {
@@ -623,6 +692,19 @@ mod tests {
         let out = extract("docx", &bytes);
         assert_eq!(out.text, "beforeafterend.\n");
         assert!(!out.text.contains('\u{1}') && !out.text.contains('\u{2}'));
+    }
+
+    #[test]
+    fn a_viewer_opens_only_what_fits_in_memory() {
+        let sheet = |cell: &str| format!(r#"<worksheet><sheetData><row r="1"><c r="{cell}"><v>1</v></c></row></sheetData></worksheet>"#);
+        assert!(viewable(&zip_of(&[("xl/worksheets/sheet1.xml", &sheet("T9000")), ("xl/media/a.png", "\u{1}<<\u{2}")])));
+        assert!(viewable(&docx("<w:p><w:r><w:t>Hello</w:t></w:r></w:p>")));
+        assert!(!viewable(&zip_of(&[("xl/any name", &sheet("XFD1048576"))])));
+        assert!(!viewable(&zip_of(&[("a.xml", "<worksheet><sheetData><row></c></sheetData>")])));
+        let big = "a".repeat(30 * 1024 * 1024);
+        let many: Vec<(String, &str)> = (0..8).map(|i| (format!("p{i}"), big.as_str())).collect();
+        assert!(!viewable(&zip_of(&many.iter().map(|(n, b)| (n.as_str(), *b)).collect::<Vec<_>>())));
+        assert!(!viewable(b"not a zip"));
     }
 
     #[test]

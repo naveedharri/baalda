@@ -41,6 +41,7 @@ import {
   removeFromOrder,
   renameInOrder,
 } from "../lib/ordering";
+import { ownValue } from "../lib/ownKey";
 import { pinModified, sortTree, TREE_SORTS } from "../lib/tree/sort";
 import { isHomeNavigation, pinKey } from "../lib/pins";
 import { requestNewDashboard } from "../lib/homeEvents";
@@ -1350,7 +1351,7 @@ export function FileTree() {
         computeReorder(siblings, from, to, index),
         isDir,
         to,
-        store.itemOrder[destDir],
+        ownValue(store.itemOrder, destDir),
       ),
     };
     store.setItemOrder(order);
@@ -2333,7 +2334,7 @@ export function FileTree() {
           {/* Only offered where there IS an arrangement to drop — this clears
               the hand-made order for one folder so its contents fall back to
               the sort above, and leaves every other folder's alone. */}
-          {(itemOrder[menuDir]?.length ?? 0) > 0 && (
+          {(ownValue(itemOrder, menuDir)?.length ?? 0) > 0 && (
             <li
               className="menu-sep-item"
               title={

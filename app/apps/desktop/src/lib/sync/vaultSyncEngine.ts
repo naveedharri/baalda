@@ -459,6 +459,8 @@ export class VaultSyncEngine {
   /** True while the socket is closed *because* the queue overflowed: the drain
    *  loop reconnects once it has caught up. */
   private backpressured = false;
+  /** Pauses since the last `ready`. */
+  private pausesInARow = 0;
 
   constructor(opts: VaultSyncEngineOptions) {
     this.api = opts.api;
@@ -868,6 +870,7 @@ export class VaultSyncEngine {
       if (control.t === "ready") {
         this.attempt = 0; // a clean sync resets backoff
         this.ready = true;
+        this.pausesInARow = 0;
         this.backfilling = false;
         // FIRST, and ahead of `setStatus("synced")` below: this is the frame
         // that authorises removing files, and the status flip is what arms the
@@ -1016,7 +1019,14 @@ export class VaultSyncEngine {
     this.inbound.push({ docId: frame.docId, update, counted });
     this.inboundBytes += update.byteLength;
     if (counted) this.inboundTotal++;
-    if (!this.backpressured && this.inboundBytes > this.inboundMaxBytes) {
+    // One frame is never too many: a note bigger than the limit arrives whole
+    // however often it is asked for. And a pause that did not get this device
+    // to `ready` allows more next time, or the same frames could go round forever.
+    if (
+      !this.backpressured &&
+      this.inbound.length > 1 &&
+      this.inboundBytes > this.inboundMaxBytes * 2 ** Math.min(this.pausesInARow, 3)
+    ) {
       this.applyBackpressure();
     }
     this.kickDrain();
@@ -1034,6 +1044,7 @@ export class VaultSyncEngine {
    */
   private applyBackpressure(): void {
     this.backpressured = true;
+    this.pausesInARow++;
     console.warn(
       `[vault-sync] inbound queue at ${this.inboundBytes} bytes — pausing the feed to catch up`,
     );

@@ -942,6 +942,7 @@ pub async fn download_attachment(
     tree: Option<bool>,
     expected_epoch: Option<u64>,
     server_url: Option<String>,
+    only_over: Option<String>,
 ) -> AppResult<attachments::DownloadOutcome> {
     let (vault, _) = require_vault_at(inner, expected_epoch)?;
     attachments::download_file(
@@ -954,6 +955,7 @@ pub async fn download_attachment(
         // before tree binaries existed.
         tree.unwrap_or(false),
         server_url.as_deref(),
+        only_over.as_deref(),
     )
     .await
 }
@@ -992,6 +994,18 @@ pub fn file_stat(
 ) -> AppResult<FileStat> {
     let (vault, _) = require_vault_at(inner, expected_epoch)?;
     attachments::file_stat(&vault, &rel_path)
+}
+
+/// Can this Word or Excel file be opened in the app's own viewer without
+/// filling the memory? See `extract::viewable`.
+pub fn office_file_viewable(
+    inner: &Mutex<Inner>,
+    rel_path: String,
+    expected_epoch: Option<u64>,
+) -> AppResult<bool> {
+    let (vault, _) = require_vault_at(inner, expected_epoch)?;
+    let bytes = attachments::read_binary_file(&vault, &rel_path)?;
+    Ok(crate::extract::viewable(&bytes))
 }
 
 pub fn flush_deferred_links(

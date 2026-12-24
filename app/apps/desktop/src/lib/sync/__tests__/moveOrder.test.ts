@@ -42,6 +42,35 @@ describe("orderMoves", () => {
       "A/readme.md": "rb", "A/x/deep.md": "d", "B/only-a.md": "oa", "B/readme.md": "ra",
     });
   });
+  it("any mix of moves lands whole, however it is listed", () => {
+    let seed = 5;
+    const pick = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+    for (let run = 0; run < 300; run++) {
+      const names = Array.from({ length: 12 }, (_, i) => `n${i}.md`);
+      const targets = [...names].sort(() => pick(3) - 1);
+      const start = Object.fromEntries(names.slice(0, 9).map((n) => [n, `was ${n}`]));
+      const staying = names.slice(0, 9).filter(() => pick(4) === 0);
+      const free = targets.filter((x) => !staying.includes(x));
+      const moves = names.slice(0, 9).filter((n) => !staying.includes(n)).map((from, i) => ({ id: from, from, to: free[i] })).filter((m) => {
+        if (m.from !== m.to) return true;
+        staying.push(m.from);
+        return false;
+      });
+      const want = new Map(staying.map((n) => [n, `was ${n}`]));
+      for (const m of moves) want.set(m.to, `was ${m.from}`);
+      const shuffled = [...moves].sort(() => pick(3) - 1);
+      expect(apply(start, orderMoves(shuffled, (m) => `tmp-${m.id}`))).toEqual(Object.fromEntries([...want].sort()));
+    }
+  });
+  it("two very large folders trading names are ordered at once", () => {
+    const n = 20_000;
+    const moves = Array.from({ length: 2 * n }, (_, i) =>
+      i < n ? { id: `a${i}`, from: `A/${i}.md`, to: `B/${i}.md` } : { id: `b${i}`, from: `B/${i - n}.md`, to: `A/${i - n}.md` },
+    );
+    const began = performance.now();
+    expect(orderMoves(moves, t)).toHaveLength(3 * n);
+    expect(performance.now() - began).toBeLessThan(2_000);
+  });
   it("the temporary name keeps the extension and stays in the same folder", () => {
     expect(swapTempPath("A/read.me.md", "1a-2b-3c-4d")).toBe("A/read.me (moving 1a2b3c).md");
     expect(swapTempPath("pic", "zz")).toBe("pic (moving zz)");

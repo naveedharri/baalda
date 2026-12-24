@@ -898,6 +898,10 @@ pub async fn upload_file(
 /// written; the rename only happens once the digest matches `expected_sha256`.
 /// A mismatch (or any non-2xx) deletes the temp file and fails — half a file
 /// under the real name would look like a valid attachment to the next diff.
+///
+/// `only_over` says what may be there when the bytes land: `""` nothing, a
+/// sha256 only that version. Anything else (someone saved the file meanwhile)
+/// is kept and the download refused with [`CHANGED_MEANWHILE`].
 pub async fn download_file(
     vault: &Path,
     rel: &str,
@@ -906,6 +910,7 @@ pub async fn download_file(
     expected_sha256: Option<&str>,
     tree: bool,
     server_url: Option<&str>,
+    only_over: Option<&str>,
 ) -> AppResult<DownloadOutcome> {
     refuse_local_target(url, server_url).await?;
     if tree {
@@ -929,7 +934,7 @@ pub async fn download_file(
     // 2026-12-04: a picture's download hung for a minute while its folder was
     // deleted).
     let created = create_dirs_tracked(parent)?;
-    let out = fetch_into(&abs, parent, url, headers, expected_sha256).await;
+    let out = fetch_into(&abs, parent, url, headers, expected_sha256, only_over).await;
     if out.is_err() {
         remove_created_dirs(&created);
     }
@@ -963,6 +968,18 @@ fn remove_created_dirs(dirs: &[PathBuf]) {
     }
 }
 
+/// A download's refusal when the file changed while the bytes were on their way.
+pub const CHANGED_MEANWHILE: &str = "the file changed on this computer during the download";
+
+fn still_replaceable(abs: &Path, only_over: Option<&str>) -> bool {
+    let Some(want) = only_over else { return true };
+    if std::fs::symlink_metadata(abs).is_err() {
+        return true;
+    }
+    !want.is_empty()
+        && crate::notefile::sha256_file(abs).is_ok_and(|have| have.eq_ignore_ascii_case(want))
+}
+
 /// The fetch half of `download_file`: temp file, hash, rename.
 async fn fetch_into(
     abs: &Path,
@@ -970,6 +987,7 @@ async fn fetch_into(
     url: &str,
     headers: &HashMap<String, String>,
     expected_sha256: Option<&str>,
+    only_over: Option<&str>,
 ) -> AppResult<DownloadOutcome> {
     let file_name = abs
         .file_name()
@@ -1030,6 +1048,10 @@ async fn fetch_into(
             )));
         }
     }
+    if !still_replaceable(abs, only_over) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(AppError::new(CHANGED_MEANWHILE));
+    }
     // Refused (on Windows, the file held open by another program): the
     // download is not kept beside it as a hidden copy.
     if let Err(e) = std::fs::rename(&tmp, abs) {
@@ -1051,14 +1073,42 @@ mod tests {
         std::fs::write(vault.join("Kept/other.png"), b"x").unwrap();
         // Nothing listens on port 1: the request fails before any byte.
         let url = "http://127.0.0.1:1/blob";
-        let out = block_on(download_file(vault, "Gone/Deeper/pic.png", url, &HashMap::new(), None, true, None));
+        let out = block_on(download_file(vault, "Gone/Deeper/pic.png", url, &HashMap::new(), None, true, None, None));
         assert!(out.is_err());
         assert!(!vault.join("Gone").exists(), "the folders it made are taken back");
         // A folder that was already there stays, with what is in it.
-        let out = block_on(download_file(vault, "Kept/New/pic.png", url, &HashMap::new(), None, true, None));
+        let out = block_on(download_file(vault, "Kept/New/pic.png", url, &HashMap::new(), None, true, None, None));
         assert!(out.is_err());
         assert!(!vault.join("Kept/New").exists());
         assert!(vault.join("Kept/other.png").exists());
+    }
+
+    #[test]
+    fn a_download_lands_only_on_what_it_was_asked_to_replace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/blob", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            while let Ok((mut sock, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf);
+                let _ = sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\nnew");
+            }
+        });
+        let get = |over: Option<&str>| block_on(download_file(vault, "pic.png", &url, &HashMap::new(), None, true, None, over));
+        std::fs::write(vault.join("pic.png"), b"mine").unwrap();
+        let old = sha256_bytes(b"old");
+        for over in [Some(""), Some(old.as_str())] {
+            assert!(get(over).unwrap_err().to_string().contains(CHANGED_MEANWHILE));
+            assert_eq!(std::fs::read(vault.join("pic.png")).unwrap(), b"mine");
+        }
+        get(Some(&sha256_bytes(b"mine"))).unwrap();
+        assert_eq!(std::fs::read(vault.join("pic.png")).unwrap(), b"new");
+        std::fs::remove_file(vault.join("pic.png")).unwrap();
+        get(Some("")).unwrap();
+        assert_eq!(std::fs::read_dir(vault).unwrap().count(), 1);
     }
 
     /// A linked folder in the vault (`Projects -> ~/code`): a teammate's file
@@ -1079,7 +1129,7 @@ mod tests {
         assert!(err.0.contains("linked folder"), "{err}");
         // The download is refused before any request.
         let url = "http://127.0.0.1:1/blob";
-        let err = block_on(download_file(vault, "Projects/app/setup.png", url, &HashMap::new(), None, true, None)).unwrap_err();
+        let err = block_on(download_file(vault, "Projects/app/setup.png", url, &HashMap::new(), None, true, None, None)).unwrap_err();
         assert!(err.0.contains("linked folder"), "{err}");
         assert_eq!(std::fs::read(outside.path().join("app/setup.png")).unwrap(), b"mine");
         assert!(!outside.path().join("new").exists());
@@ -1171,6 +1221,7 @@ mod tests {
             &HashMap::new(),
             None,
             true,
+            None,
             None,
         ));
         assert!(written.is_err());
@@ -1361,6 +1412,7 @@ mod tests {
                 None,
                 false,
                 None,
+                None,
             ));
             assert!(err.is_err(), "{rel} must be refused");
         }
@@ -1390,6 +1442,7 @@ mod tests {
                 &headers,
                 None,
                 true,
+                None,
                 None,
             ));
             assert!(err.is_err(), "{rel} must be refused");

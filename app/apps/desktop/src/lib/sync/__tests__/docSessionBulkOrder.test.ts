@@ -376,7 +376,7 @@ vi.mock("../syncManager", () => ({
     readonly status = "connecting";
     readonly docId: string;
     /** Enough of a y-protocols Awareness for `openDoc`'s presence stamp. */
-    readonly awareness = { setLocalStateField() {}, destroy() {} };
+    readonly awareness = { getLocalState: () => ({}), setLocalState() {}, setLocalStateField() {}, destroy() {} };
     constructor(input: { docId: string }) {
       this.docId = input.docId;
       connects.order.push(input.docId);

@@ -18,6 +18,7 @@ import {
   acquireMediaBlob,
   BLOB_MEDIA_LINGER_MS,
   BLOB_MEDIA_MAX_BYTES,
+  BLOB_MEDIA_TOTAL_BYTES,
   MediaTooLarge,
   mediaNeedsBlob,
   tooLargeReason,
@@ -54,6 +55,19 @@ describe("mediaNeedsBlob", () => {
 });
 
 describe("acquireMediaBlob", () => {
+  it("holds a limited amount at once, and lets go first of what no player shows", async () => {
+    ipcMock.fileStat.mockResolvedValue({ size: BLOB_MEDIA_MAX_BYTES, modified: 1 });
+    const fits = BLOB_MEDIA_TOTAL_BYTES / BLOB_MEDIA_MAX_BYTES;
+    const leases = [];
+    for (let i = 0; i < fits; i++) leases.push(await acquireMediaBlob(`a/${i}.mp4`));
+    await expect(acquireMediaBlob("a/more.mp4")).rejects.toBeInstanceOf(MediaTooLarge);
+    expect(tooLargeReason(BLOB_MEDIA_MAX_BYTES)).toContain("open at once");
+    leases[0].release();
+    await acquireMediaBlob("a/more.mp4");
+    await Promise.resolve();
+    expect(revoked).toEqual([leases[0].url]);
+  });
+
   it("reads the file through the vault and hands back a blob URL", async () => {
     const lease = await acquireMediaBlob("attachments/test/sample.mp3");
     expect(lease.url).toBe("blob:test/1");

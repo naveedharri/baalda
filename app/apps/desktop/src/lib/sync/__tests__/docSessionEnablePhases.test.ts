@@ -188,7 +188,7 @@ vi.mock("../syncManager", () => ({
     isSynced = false;
     readonly status = "connecting";
     readonly docId: string;
-    readonly awareness = { setLocalStateField() {}, destroy() {} };
+    readonly awareness = { getLocalState: () => ({}), setLocalState() {}, setLocalStateField() {}, destroy() {} };
     constructor(input: { docId: string }) {
       this.docId = input.docId;
     }

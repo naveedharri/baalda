@@ -25,6 +25,14 @@ describe("sync rules matcher", () => {
     expect(performance.now() - t).toBeLessThan(200);
   });
 
+  it("a very long line costs no more than a short one, and a folder is judged once", () => {
+    const rules = new SyncRuleSet(`a*${"b".repeat(60_000)}?\n${"*b".repeat(1_000)}?z`);
+    const deep = Array.from({ length: 40 }, () => "bbbb").join("/");
+    const began = performance.now();
+    for (let i = 0; i < 2_000; i++) expect(rules.excludes(`${deep}/note ${i}.md`, false)).toBe(false);
+    expect(performance.now() - began).toBeLessThan(5_000);
+  });
+
   it("gives the regular expression's answer on random lines and paths", () => {
     let seed = 11;
     const pick = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;

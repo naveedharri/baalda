@@ -14,23 +14,59 @@ export function orderMoves<T extends { from: string; to: string }>(
   temp: (move: T) => string,
 ): T[] {
   const out: T[] = [];
-  const waiting = moves.filter((m) => pathKey(m.from) !== pathKey(m.to));
-  out.push(...moves.filter((m) => pathKey(m.from) === pathKey(m.to)));
-  let broken = 0;
-  while (waiting.length > 0) {
-    const i = waiting.findIndex((r) => !waiting.some((q) => q !== r && pathKey(q.from) === pathKey(r.to)));
-    if (i >= 0) {
-      out.push(waiting.splice(i, 1)[0]);
+  interface Step { move: T; from: string; to: string; done: boolean }
+  const steps: Step[] = [];
+  for (const move of moves) {
+    const from = pathKey(move.from);
+    const to = pathKey(move.to);
+    if (from === to) out.push(move);
+    else steps.push({ move, from, to, done: false });
+  }
+  /** How many moves still have to leave a path, and who waits for it. */
+  const leaving = new Map<string, number>();
+  const waiting = new Map<string, Step[]>();
+  const ready: Step[] = [];
+  for (const s of steps) leaving.set(s.from, (leaving.get(s.from) ?? 0) + 1);
+  const place = (s: Step): void => {
+    if (!leaving.get(s.to)) {
+      ready.push(s);
+      return;
+    }
+    const line = waiting.get(s.to);
+    if (line) line.push(s);
+    else waiting.set(s.to, [s]);
+  };
+  const vacate = (from: string): void => {
+    const left = (leaving.get(from) ?? 1) - 1;
+    leaving.set(from, left);
+    if (left > 0) return;
+    ready.push(...(waiting.get(from) ?? []));
+    waiting.delete(from);
+  };
+  for (const s of steps) place(s);
+  let next = 0;
+  for (let r = 0; ; ) {
+    if (r < ready.length) {
+      const s = ready[r++];
+      s.done = true;
+      out.push(s.move);
+      vacate(s.from);
       continue;
     }
     // Everything left waits on another: a cycle. One move steps aside.
-    if (broken++ > moves.length) break; // cannot happen; never loop forever
-    const r = waiting.shift()!;
-    const t = temp(r);
-    out.push({ ...r, to: t });
-    waiting.push({ ...r, from: t });
+    while (next < steps.length && steps[next].done) next++;
+    if (next === steps.length) return out;
+    const s = steps[next++];
+    const aside = temp(s.move);
+    s.done = true;
+    out.push({ ...s.move, to: aside });
+    const rest: Step = { move: { ...s.move, from: aside }, from: pathKey(aside), to: s.to, done: false };
+    // It waits in its old place in line, now from its temporary name.
+    const line = waiting.get(s.to)!;
+    line[line.indexOf(s)] = rest;
+    leaving.set(rest.from, (leaving.get(rest.from) ?? 0) + 1);
+    vacate(s.from);
   }
-  return out;
 }
 
 /** A sibling name for a note or file stepping aside in a swap:

@@ -2048,10 +2048,13 @@ pub async fn get_backlinks(
 /// Every resolved edge of the note graph in one call — backs the Graph view so
 /// it no longer fires one `get_backlinks` per note.
 #[tauri::command]
-pub async fn graph_edges(state: State<'_, AppState>) -> AppResult<Vec<GraphEdge>> {
+pub async fn graph_edges(
+    state: State<'_, AppState>,
+    limit: Option<u32>,
+) -> AppResult<Vec<GraphEdge>> {
     let (_, index) = require_vault(&state)?;
     let guard = index.lock().unwrap();
-    guard.graph_edges()
+    guard.graph_edges_up_to(limit)
 }
 
 /// The edges touching the given notes only — the Graph view's per-change delta
@@ -2386,8 +2389,19 @@ pub async fn download_attachment(
     tree: Option<bool>,
     expected_epoch: Option<u64>,
     server_url: Option<String>,
+    only_over: Option<String>,
 ) -> AppResult<attachments::DownloadOutcome> {
-    baalda_core::cmd::download_attachment(&state.inner, url, rel_path, headers, expected_sha256, tree, expected_epoch, server_url).await
+    baalda_core::cmd::download_attachment(&state.inner, url, rel_path, headers, expected_sha256, tree, expected_epoch, server_url, only_over).await
+}
+
+/// Asked before the Word and Excel viewers read a file (`cmd::office_file_viewable`).
+#[tauri::command]
+pub async fn office_file_viewable(
+    state: State<'_, AppState>,
+    rel_path: String,
+    expected_epoch: Option<u64>,
+) -> AppResult<bool> {
+    baalda_core::cmd::office_file_viewable(&state.inner, rel_path, expected_epoch)
 }
 
 /// A one-shot census of the open vault for Vault Settings → Health: what is in

@@ -35,7 +35,7 @@ const captured = vi.hoisted(() => ({
 
 vi.mock("@hocuspocus/provider", () => {
   class FakeHocuspocusProvider {
-    readonly awareness = { setLocalStateField() {}, destroy() {}, on() {}, off() {} };
+    readonly awareness = { getLocalState: () => ({}), setLocalState() {}, setLocalStateField() {}, destroy() {}, on() {}, off() {} };
     isSynced = false;
     readonly configuration: { websocketProvider: unknown };
     constructor(config: Handlers) {

@@ -690,8 +690,8 @@ export const getBacklinks = (noteId: string) =>
   invoke<Backlink[]>("get_backlinks", { noteId });
 /** Every resolved graph edge (source id -> target id) in one call — backs the
  *  Graph view instead of one getBacklinks per note. */
-export const getGraphEdges = () =>
-  invoke<{ source: string; target: string }[]>("graph_edges");
+export const getGraphEdges = (limit?: number) =>
+  invoke<{ source: string; target: string }[]>("graph_edges", { limit });
 /** Only the edges touching `noteIds` — the Graph view's per-change delta (#83). */
 export const getGraphEdgesFor = (noteIds: string[]) =>
   invoke<{ source: string; target: string }[]>("graph_edges_for", { noteIds });
@@ -1007,6 +1007,10 @@ export const readBinaryFile = (relPath: string, expectedEpoch?: VaultEpoch) =>
 export const fileStat = (relPath: string, expectedEpoch?: VaultEpoch) =>
   invoke<FileStat>("file_stat", { relPath, expectedEpoch: expectedEpoch ?? null });
 
+/** May the app's own Word/Excel viewer open this file without filling memory? */
+export const officeFileViewable = (relPath: string, expectedEpoch?: VaultEpoch) =>
+  invoke<boolean>("office_file_viewable", { relPath, expectedEpoch: expectedEpoch ?? null });
+
 /** Whether the `.pdf` at this absolute path (inside the open vault) really is
  *  one: a web page under that name must never be put in a frame. */
 export const isRealPdf = (path: string) => invoke<boolean>("is_real_pdf", { path });
@@ -1119,6 +1123,9 @@ export const downloadAttachment = (
     tree?: boolean;
     /** As in {@link uploadAttachment}. */
     serverUrl?: string;
+    /** What may be at `relPath` when the bytes land: "" nothing, a sha256 only
+     *  that version. Otherwise the file is kept and the download refused. */
+    onlyOver?: string;
   },
   expectedEpoch?: VaultEpoch,
 ) =>
@@ -1129,6 +1136,7 @@ export const downloadAttachment = (
     expectedSha256: input.expectedSha256 ?? null,
     tree: input.tree ?? false,
     serverUrl: input.serverUrl ?? null,
+    onlyOver: input.onlyOver ?? null,
     expectedEpoch: expectedEpoch ?? null,
   });
 

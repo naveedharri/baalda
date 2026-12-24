@@ -613,4 +613,21 @@ describe("sync rules park, never delete (#401)", () => {
     expect(reg.getFileId("docs/a.pdf")).toBe("file-1");
     expect(reg.frozenFilePaths()).toEqual([]);
   });
+
+  it("No access removes a frozen file too, once the server confirms it", async () => {
+    const ctx = await syncedVault();
+    ctx.reg.setFileId("docs/a.pdf", "file-1");
+    ctx.reg.confirmFileBytes("docs/a.pdf");
+    ctx.reg.setSyncRules(RULE);
+    ctx.reg.filterBlobListing([{ id: "b1", sha256: "s", relPath: `${CODE}/a.pdf`, docId: "file-1" }]);
+    ctx.reg.setInboundHost({ ...host(), revocationAuthority: () => true } as InboundHost);
+    const api = ctx.api as unknown as { accessCheck: (v: string, ids: string[]) => Promise<string[]> };
+    api.accessCheck = vi.fn(async () => []);
+    await ctx.reg.pull();
+    expect(ctx.reg.frozenFilePaths()).toEqual(["docs/a.pdf"]);
+    api.accessCheck = vi.fn(async (_v: string, ids: string[]) => ids.filter((id) => id === "file-1"));
+    await ctx.reg.pull();
+    expect(ipc.deleteFilesBatch).toHaveBeenCalledWith([{ path: "docs/a.pdf", docId: null }], null, { allowExcluded: true });
+    expect(ctx.reg.frozenFilePaths()).toEqual([]);
+  });
 });

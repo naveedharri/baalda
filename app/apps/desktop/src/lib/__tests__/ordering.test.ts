@@ -188,4 +188,11 @@ describe("narrowPins", () => {
       "n1.md",
     ]);
   });
+
+  it("a folder may carry the name of something every object has", () => {
+    for (const name of ["constructor", "hasOwnProperty", "toString", "__proto__"]) {
+      const tree = [dir(name, [file(`${name}/a.md`)])];
+      expect(applyOrder(tree, "", {})[0].children).toHaveLength(1);
+    }
+  });
 });

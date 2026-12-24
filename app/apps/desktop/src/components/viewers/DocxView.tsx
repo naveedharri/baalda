@@ -91,6 +91,11 @@ export function DocxView({ path, abs }: ViewerProps) {
           setAskSize(stat.size);
           return;
         }
+        // What it unpacks to is measured first: a small file can hold far more.
+        if (!(await ipc.officeFileViewable(path, epoch))) {
+          if (!cancelled) setError("This document is too big to show here.");
+          return;
+        }
         const [bytes, mammoth] = await Promise.all([
           ipc.readBinaryFile(path, epoch),
           loadMammoth(),

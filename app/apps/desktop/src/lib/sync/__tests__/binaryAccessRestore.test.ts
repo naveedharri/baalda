@@ -265,6 +265,7 @@ vi.mock("../../ipc", () => ({
 
 vi.mock("../../auth/authManager", () => ({
   api: {
+    getBaseUrl: () => "http://test",
     listVaultBlobs: vi.fn(async () => []),
     downloadBlob: vi.fn(async () => new Uint8Array()),
     blobDownloadUrl: vi.fn(async () => ({ url: "https://blob", direct: true })),

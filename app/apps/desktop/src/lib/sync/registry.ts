@@ -7874,12 +7874,14 @@ export class VaultRegistry {
   }
 
   private async revokeParked(vaultId: string, listed: RegisteredNote[]): Promise<boolean> {
-    if (this.parkedDocs.size + this.parkedFiles.size === 0) return false;
+    if (this.parkedDocs.size + this.parkedFiles.size + this.frozenFiles.size === 0) return false;
     if (this.host?.revocationAuthority?.() !== true) return false;
     const listedIds = new Set(listed.map((n) => noteDocId(n)));
     const ids = [
       ...[...this.parkedDocs.keys()].filter((id) => !listedIds.has(id)),
       ...this.parkedFiles.keys(),
+      // Kept at its old place while its new one is hidden: a team file all the same.
+      ...this.frozenFiles.keys(),
     ];
     if (ids.length === 0) return false;
     const none = new Set<string>();
@@ -7904,9 +7906,10 @@ export class VaultRegistry {
       first.map((docId) => ({ docId }) as InboundTrash),
     );
     if (this.stopRun()) return false;
+    const pathOf = (id: string) => this.parkedDocs.get(id) ?? this.parkedFiles.get(id) ?? this.frozenFiles.get(id);
     const gone = first
-      .filter((id) => !kept.has(id) && (this.parkedDocs.has(id) || this.parkedFiles.has(id)))
-      .map((id) => ({ id, doc: this.parkedDocs.has(id), path: this.parkedDocs.get(id) ?? this.parkedFiles.get(id)! }));
+      .filter((id) => !kept.has(id) && pathOf(id) !== undefined)
+      .map((id) => ({ id, doc: this.parkedDocs.has(id), path: pathOf(id)! }));
     if (gone.length === 0) return false;
     let removedCount = 0;
     const removed: typeof gone = [];
@@ -7946,6 +7949,7 @@ export class VaultRegistry {
           this.host?.noteRemoved(g.id, g.path, null, "revoked", true);
         } else {
           this.parkedFiles.delete(g.id);
+          this.frozenFiles.delete(g.id);
           this.host?.fileRemoved?.(g.id, g.path, null);
         }
       }

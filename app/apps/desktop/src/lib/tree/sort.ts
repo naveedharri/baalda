@@ -18,6 +18,7 @@
 // plain Node environment.
 
 import type { TreeNode } from "../ipc";
+import { ownValue } from "../ownKey";
 
 /** How the sidebar arranges anything the user hasn't arranged themselves. */
 export type TreeSort = "recent" | "name" | "name-desc";
@@ -89,7 +90,7 @@ export function sortTree(
 
   return [...dirs, ...files].map((n) =>
     n.children
-      ? { ...n, children: sortTree(n.children, folderSorts[n.path] ?? mode, folderSorts) }
+      ? { ...n, children: sortTree(n.children, ownValue(folderSorts, n.path) ?? mode, folderSorts) }
       : n,
   );
 }

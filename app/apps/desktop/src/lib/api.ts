@@ -5177,7 +5177,9 @@ export class ApiClient {
       // vault answers `426` without the client version (`withClientVersion`).
       return data.direct ? data : { ...data, url: withClientVersion(data.url) };
     } catch (e) {
-      if (e instanceof ApiError && e.status === 404) this.blobUrlSupported = false;
+      // "Blob not found" is about this one file, not about the route.
+      const missing = (e as { body?: { error?: unknown } | null })?.body?.error === "Blob not found";
+      if (e instanceof ApiError && e.status === 404 && !missing) this.blobUrlSupported = false;
       throw asBlobError(e);
     }
   }

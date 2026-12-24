@@ -2455,12 +2455,19 @@ impl Index {
     /// fans out one IPC call per note (which didn't scale past a few hundred).
     /// `DISTINCT` collapses repeated `[[wikilinks]]` between the same pair.
     pub fn graph_edges(&self) -> AppResult<Vec<GraphEdge>> {
+        self.graph_edges_up_to(None)
+    }
+
+    /// The same, at most `limit` of them, so a caller can tell a vault with more
+    /// links than it wants to load without loading them.
+    pub fn graph_edges_up_to(&self, limit: Option<u32>) -> AppResult<Vec<GraphEdge>> {
         let mut stmt = self.conn.prepare(
             "SELECT DISTINCT src_note_id, dst_note_id
              FROM links
-             WHERE dst_note_id IS NOT NULL",
+             WHERE dst_note_id IS NOT NULL
+             LIMIT ?1",
         )?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map(params![limit.map_or(-1, i64::from)], |r| {
             Ok(GraphEdge {
                 source: r.get(0)?,
                 target: r.get(1)?,
@@ -6204,6 +6211,7 @@ mod tests {
         idx.conn.execute_batch("DELETE FROM links; PRAGMA user_version = 0;").unwrap();
         idx.rebuild(&v).unwrap();
         assert_eq!(idx.graph_edges().unwrap().len(), 1);
+        assert_eq!(idx.graph_edges_up_to(Some(0)).unwrap().len(), 0);
         let version: i64 = idx.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version, LINK_RULES_VERSION);
     }
