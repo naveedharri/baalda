@@ -137,6 +137,9 @@ jobs:
 
   release:
     needs: gate
+    # A release waits here for the approval set on this environment in the
+    # repository's settings (docs/RELEASE.md, "Who can release").
+    environment: release
     if: ${{ needs.gate.outputs.release == 'true' && !inputs.only_cli }}
     permissions:
       contents: write
@@ -414,8 +417,17 @@ jobs:
   # The same step by itself (Run workflow → only_cli), for when a desktop build
   # is held up. A version npm already has is skipped, so the release's own cli
   # job finds nothing left to publish.
-  cli-only:
+  approve-cli-only:
     needs: gate
+    if: ${{ needs.gate.outputs.release == 'true' && inputs.only_cli }}
+    runs-on: ubuntu-latest
+    environment: release
+    permissions: {}
+    steps:
+      - run: echo approved
+
+  cli-only:
+    needs: [gate, approve-cli-only]
     if: ${{ needs.gate.outputs.release == 'true' && inputs.only_cli }}
     permissions:
       contents: read

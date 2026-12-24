@@ -140,6 +140,13 @@ build Linux in a container — and update the `if:` on the Linux deps step to ma
 > a `v*` tag ships to all users. Flip `releaseDraft` back to `true` in
 > `release.yml` if you want to inspect bundles before they go out.
 
+## Who can release
+
+The `release` job runs in the GitHub environment named `release`. Give that environment a required reviewer
+(Settings → Environments → release), and every release waits until that person presses **Review deployments →
+Approve** on the run. Leave "Prevent self-review" off if you approve your own releases, and limit the
+environment to the `main` branch and `v*` tags. Without a reviewer set, the job runs at once.
+
 ## Staging
 
 There is no review gate on a production release, so the review happens *before*
