@@ -252,10 +252,17 @@ async function loadPageLocked(input: LoadPageInput): Promise<BootstrapPageResult
     // existence of someone else's session id.
     if (!session[0] || session[0].expired) throw new SessionExpiredError("session_expired");
 
+    // Sized as they are NOW: a note may have grown a lot since the session was
+    // made, and a page packed by the old sizes would hold far more than one.
     const planned = await q<{ seq: number; doc_id: string; bytes: number }>(
-      `SELECT seq, doc_id, bytes FROM bootstrap_session_docs
-        WHERE session_id = $1 AND seq > $2
-        ORDER BY seq
+      `SELECT p.seq, p.doc_id,
+              (COALESCE((SELECT octet_length(COALESCE(s.snapshot_enc, s.snapshot))
+                           FROM doc_snapshots s WHERE s.doc_id = p.doc_id), 0)
+               + COALESCE((SELECT sum(octet_length(COALESCE(u.update_enc, u.update)))
+                             FROM doc_updates u WHERE u.doc_id = p.doc_id), 0))::float8 AS bytes
+         FROM bootstrap_session_docs p
+        WHERE p.session_id = $1 AND p.seq > $2
+        ORDER BY p.seq
         LIMIT $3`,
       [input.sessionId, input.cursor, config.bootstrapMaxPageDocs],
     );

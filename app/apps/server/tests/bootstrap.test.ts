@@ -248,6 +248,24 @@ describe("bootstrap download", () => {
     expect(ownerSession.docs).toBe(2);
   });
 
+  it("a page is packed by what the notes hold now, not when the download began", async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const id = await seedNote(vault, null, `g${i}.md`, owner.userId);
+      await writeDoc(id, "small");
+      ids.push(id);
+    }
+    const session = await startSession(owner);
+    for (const id of ids) {
+      await pool.query("DELETE FROM doc_updates WHERE doc_id = $1", [id]);
+      await writeDoc(id, "x".repeat(5000));
+    }
+    const { seen, pages } = await drain(owner, vault, session.sessionId, 11_000);
+    expect(seen.size).toBe(6);
+    for (const id of ids) expect(seen.get(id)!.text.length).toBe(5000);
+    expect(pages).toBeGreaterThanOrEqual(3);
+  });
+
   it("a doc larger than the byte budget ships ALONE rather than never", async () => {
     const small = await seedNote(vault, null, "a-small.md", owner.userId);
     const big = await seedNote(vault, null, "b-big.md", owner.userId);
