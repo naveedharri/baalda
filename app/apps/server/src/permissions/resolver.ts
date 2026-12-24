@@ -1021,7 +1021,9 @@ async function locateDoc(
                 CASE WHEN deleted_at IS NOT NULL AND folder_id IS NULL AND position('/' IN rel_path) > 0 THEN rel_path END AS lost_path
            FROM notes  WHERE id = $1 AND (deleted_at IS NULL OR $2::boolean)
          UNION ALL
-         SELECT vault_id, folder_id, created_by, created_at, NULL FROM files  WHERE id = $1
+         SELECT vault_id, folder_id, created_by, created_at, NULL FROM files f WHERE id = $1
+            -- in one vault the live note has the id, as in every listing
+            AND NOT EXISTS (SELECT 1 FROM notes n WHERE n.id = f.id AND n.vault_id = f.vault_id AND n.deleted_at IS NULL)
        ) loc
        JOIN vaults v ON v.id = loc.vault_id
       -- One id is one thing now; of two from before that rule, the first had it.

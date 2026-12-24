@@ -17,7 +17,8 @@ describe("folder move transaction (no database)", () => {
     await moveFolder(db.pool as never, "folder", { name: "Work" });
     const queries = db.query.mock.calls.map(([sql]) => sql);
     expect(queries[0]).toBe("BEGIN");
-    expect(queries[1]).toContain("FOR UPDATE");
+    expect(queries[1]).toContain("pg_advisory_xact_lock");
+    expect(queries[2]).toContain("FOR UPDATE");
     expect(queries.findIndex((sql) => sql.includes("UPDATE vault_appearance"))).toBeGreaterThan(queries.findIndex((sql) => sql.includes("UPDATE files")));
     expect(queries[queries.length - 1]).toBe("COMMIT");
     expect(db.release).toHaveBeenCalledOnce();
