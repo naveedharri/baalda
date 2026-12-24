@@ -28,6 +28,8 @@ import type { FormatCategory } from "./formats.js";
 export type BlobStoreErrorCode =
   /** No object at this key. Routes answer 404. */
   | "not_found"
+  /** The bytes do not hash to the declared sha256. Routes answer 400. */
+  | "sha_mismatch"
   /** Part numbers beyond what the upload's declared size needs. Routes answer 400. */
   | "invalid_parts"
   /** The provider exists but cannot do this (e.g. postgres presign). Routes answer 501/503. */
@@ -194,6 +196,17 @@ export interface BlobStore {
 
   /** Object size, or null when the object does not exist. */
   head(key: string): Promise<HeadResult | null>;
+
+  /** Copy an object to a new key nobody was given a write URL for. False when
+   *  there is no such object. Absent where an upload URL ends with the upload. */
+  copy?(from: string, to: string): Promise<boolean>;
+
+  /** How long a direct upload URL keeps writing, in seconds. */
+  readonly uploadTtlSeconds?: number;
+
+  /** SHA-256 (hex) of the stored bytes, read through this server. Null when there
+   *  is no object. Absent on a provider that hashes every write itself. */
+  contentSha?(key: string): Promise<string | null>;
 
   /** Remove an object. Deleting one that is not there is a no-op, never an error. */
   delete(key: string): Promise<void>;

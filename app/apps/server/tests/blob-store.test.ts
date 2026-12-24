@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { pool } from "../src/db/pool.js";
@@ -78,7 +78,7 @@ describe.each(PROVIDERS)("BlobStore conformance — $name", (provider) => {
       body: Readable.from(BYTES),
       size: BYTES.byteLength,
       mime: "application/octet-stream",
-      sha256: "0".repeat(64),
+      sha256: createHash("sha256").update(BYTES).digest("hex"),
       filename: "x.bin",
     });
     expect(put.size).toBe(BYTES.byteLength);
@@ -105,7 +105,7 @@ describe.each(PROVIDERS)("BlobStore conformance — $name", (provider) => {
     const key = await provider.prepare(randomUUID());
     const big = Buffer.alloc(5 * 1024 * 1024 + 7);
     for (let i = 0; i < big.length; i += 1) big[i] = (i * 31 + (i >> 11)) & 0xff;
-    await store.put({ key, blobId: key, vaultId, body: Readable.from(big), size: big.length, mime: "application/octet-stream", sha256: "x", filename: "x.bin" });
+    await store.put({ key, blobId: key, vaultId, body: Readable.from(big), size: big.length, mime: "application/octet-stream", sha256: createHash("sha256").update(big).digest("hex"), filename: "x.bin" });
     const read = async (between?: () => Promise<void>) => {
       const got = await store.get(key);
       if (got.kind !== "stream") throw new Error("expected a stream");

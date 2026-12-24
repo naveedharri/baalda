@@ -1102,11 +1102,25 @@ export async function canWriteBlob(
       // the file set Private) is a refusal too: the folder gate below never
       // looks at the file, so create rights in its folder let someone kept out
       // of the file replace its bytes.
+      // Only an owner or admin may write a file they resolve to nothing on,
+      // and only when no row of any kind keeps it from them.
       if (perm === "none") {
         const org = await vaultOrg(vaultId, db);
+        if (!org || !isManagerRole(await orgRole(org, userId, db))) return false;
         const chain = await ancestorFolderIds(db, file.folder_id);
         if (await isDenied(db, "user", userId, blob.doc_id, chain)) return false;
-        if (org && (await isDenied(db, "org", org, blob.doc_id, []))) return false;
+        if (await isDenied(db, "org", org, blob.doc_id, [])) return false;
+        const { rowCount } = await db.query(
+          `SELECT 1 FROM shares s
+             JOIN access_group_members m ON m.group_id = s.principal_id
+            WHERE s.principal_type = 'group' AND s.permission = 'denied'
+              AND m.organization_id = $1 AND m.user_id = $2
+              AND ((s.resource_type = 'file' AND s.resource_id = $3)
+                   OR (s.resource_type = 'folder' AND s.resource_id = ANY($4::text[])))
+            LIMIT 1`,
+          [org, userId, blob.doc_id, chain],
+        );
+        if (rowCount) return false;
       }
       return canCreateIn(userId, vaultId, file.folder_id, db);
     }

@@ -200,13 +200,12 @@ describe("two tree files with identical bytes", () => {
     expect(await blobRows(first)).toBe(0);
   });
 
-  it("still refuses a second UNCLAIMED blob with the same content", async () => {
+  it("still refuses a second UNCLAIMED blob with the same content at the same path", async () => {
     const sha = "b".repeat(64);
     await seedBlob(vaultId, orgId, "attachments/x.png", { sha256: sha });
-    // `blobs_vault_sha_attachment_idx`: the zero-bytes-moved dedupe that makes a
-    // fresh device settle a vault full of attachments cheaply depends on this.
+    // `blobs_vault_sha_path_idx`.
     await expect(
-      seedBlob(vaultId, orgId, "attachments/y.png", { sha256: sha }),
+      seedBlob(vaultId, orgId, "attachments/x.png", { sha256: sha }),
     ).rejects.toMatchObject({ code: "23505" });
   });
 });

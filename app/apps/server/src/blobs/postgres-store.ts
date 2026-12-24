@@ -16,6 +16,7 @@
  * {@link MAX_BLOB_BYTES} and the `ByteBudget` are what bound it. `get` reads a
  * piece at a time, as the reader takes them, so a slow reader holds one piece.
  */
+import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import { pool } from "../db/pool.js";
 import { config } from "../config.js";
@@ -72,6 +73,10 @@ export class PostgresBlobStore implements BlobStore {
 
   async put(input: PutInput, db: Queryable = pool): Promise<PutResult> {
     const buf = await collect(input.body);
+    // Before a byte is stored: a teammate may be finishing the same upload.
+    if (createHash("sha256").update(buf).digest("hex") !== input.sha256) {
+      throw new BlobStoreError("sha_mismatch", "The bytes do not hash to the declared sha256");
+    }
     // base64 + server-side `decode`, not a raw Buffer parameter. Handed a
     // Buffer, node-postgres renders it as a `\x…` HEX string — 2 bytes of JS
     // string per payload byte — and then serializes that into the outgoing
@@ -83,7 +88,7 @@ export class PostgresBlobStore implements BlobStore {
           SET data = decode($2::text, 'base64'),
               size = $3,
               updated_at = now()
-        WHERE id = $1`,
+        WHERE id = $1 AND status = 'pending'`,
       [input.key, buf.toString("base64"), buf.byteLength],
     );
     if (!rowCount) {

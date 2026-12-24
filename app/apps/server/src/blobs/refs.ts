@@ -99,11 +99,12 @@ export function assetRefsFromMarkdown(markdown: string): string[] {
     const segments = rel.split("/");
     if (segments.length < 2 || segments[0].toLowerCase() !== ATTACHMENT_DIR) return;
     // Decoding never makes a path longer, so this bounds both forms.
-    if (Buffer.byteLength(rel, "utf8") > MAX_REF_BYTES) return;
+    if (Buffer.byteLength(rel, "utf8") > MAX_REF_BYTES || rel.includes("\0")) return;
     out.add(rel.toLowerCase());
     try {
       const decoded = decodeURIComponent(rel);
-      if (decoded !== rel) out.add(decoded.toLowerCase());
+      // The database holds no NUL, and no blob path has one.
+      if (decoded !== rel && !decoded.includes("\0")) out.add(decoded.toLowerCase());
     } catch {
       /* a stray `%` is not an encoding — keep the literal form only */
     }

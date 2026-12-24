@@ -1135,8 +1135,8 @@ export async function registerFile(
 
   // This id exists but not at this path: the file was renamed or moved on disk.
   // It is a MOVE, never a second row — `doc_id` is identity.
-  const { rows: byId } = await ctx.db.query<{ path: string }>(
-    "SELECT path FROM files WHERE id = $1 AND vault_id = $2",
+  const { rows: byId } = await ctx.db.query<{ path: string; folder_id: string | null }>(
+    "SELECT path, folder_id FROM files WHERE id = $1 AND vault_id = $2",
     [id, ctx.vaultId],
   );
 
@@ -1175,6 +1175,15 @@ export async function registerFile(
           message: gate.code === "account_read_only" ? "Sync is read-only for this vault." : RENAME_NOT_CREATOR_MESSAGE,
         };
       }
+    }
+    // Frozen root: nothing new arrives there, a file moved out of a folder
+    // included, exactly as for a note.
+    if (resolvedFolder === null && byId[0].folder_id !== null && (await ctx.rootFrozen())) {
+      return {
+        status: "error",
+        code: "root_frozen",
+        message: "This vault's root is frozen. Keep this inside a folder instead.",
+      };
     }
     try {
       await ctx.db.query("UPDATE files SET folder_id = $2, path = $3 WHERE id = $1", [
