@@ -500,14 +500,20 @@ async function emailInvitation(id: string, senderId: string, secret?: string): P
 }
 
 /** The invited address's existing account and its published account key. */
-async function inviteeKey(email: string): Promise<{ userId: string; publicKey: string | null } | null> {
-  const { rows } = await pool.query<{ id: string; public_key: Buffer | null }>(
-    `SELECT u.id, k.public_key FROM "user" u LEFT JOIN user_keys k ON k.user_id = u.id
+async function inviteeKey(
+  email: string,
+): Promise<{ userId: string; publicKey: string | null; keyChangedAt: string | null } | null> {
+  const { rows } = await pool.query<{ id: string; public_key: Buffer | null; key_changed_at: Date | null }>(
+    `SELECT u.id, k.public_key, k.key_changed_at FROM "user" u LEFT JOIN user_keys k ON k.user_id = u.id
       WHERE lower(u.email) = lower($1) LIMIT 1`,
     [email],
   );
   if (!rows[0]) return null;
-  return { userId: rows[0].id, publicKey: rows[0].public_key?.toString("base64") ?? null };
+  return {
+    userId: rows[0].id,
+    publicKey: rows[0].public_key?.toString("base64") ?? null,
+    keyChangedAt: rows[0].key_changed_at?.toISOString() ?? null,
+  };
 }
 
 memberRoutes.post("/orgs/:orgId/invitations", async (c) => {
@@ -620,7 +626,7 @@ memberRoutes.post("/orgs/:orgId/invitations", async (c) => {
         email,
         invitationId: inv.id,
         emailed,
-        ...(keysOn ? { publicKey: invitee?.publicKey ?? null, inviteeUserId: invitee?.userId ?? null } : {}),
+        ...(keysOn ? { publicKey: invitee?.publicKey ?? null, inviteeUserId: invitee?.userId ?? null, keyChangedAt: invitee?.keyChangedAt ?? null } : {}),
       });
     } catch (err) {
       const { code } = inviteErrorCode(err);

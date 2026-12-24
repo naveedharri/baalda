@@ -220,12 +220,12 @@ describe("red team 3: device approval phishing", () => {
     const [d] = await h.session.pendingDevices();
     expect(d.deviceId).toBe("d-evil");
     // Clicking Approve with nothing typed, or a guess, hands over nothing.
-    for (const typed of ["", "        ", "0000 0000", "abcd", undefined as unknown as string]) {
+    for (const typed of ["", "        ", "0000 0000", deviceCode(attacker).slice(0, 9), "abcd", undefined as unknown as string]) {
       expect(await h.session.approveDevice(d, typed)).toBe(false);
     }
     expect(h.api.putDeviceKey).not.toHaveBeenCalled();
     // Only the code the new computer itself shows works (case/space-insensitive).
-    expect(await h.session.approveDevice(d, deviceCode(attacker).replace(" ", "").toUpperCase())).toBe(true);
+    expect(await h.session.approveDevice(d, deviceCode(attacker).replace(/ /g, "").toUpperCase())).toBe(true);
     expect(h.api.putDeviceKey).toHaveBeenCalledTimes(1);
   });
 

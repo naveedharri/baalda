@@ -173,3 +173,22 @@ export function forgetServerFeatures(serverUrl?: string | null): void {
   if (serverUrl === undefined) featureCache.clear();
   else featureCache.delete(urlKey(serverUrl));
 }
+
+/**
+ * The guide an AI on this computer is told to follow. A server may name its own
+ * copy, but only Baalda's website or the server's own address is accepted, and
+ * only over https (a server on this computer may use http).
+ */
+export function trustedGuideUrl(serverUrl: string, guide: string | undefined, fallback: string): string {
+  try {
+    const g = new URL(guide ?? "");
+    const host = g.hostname.toLowerCase();
+    const own = new URL(serverUrl).hostname.toLowerCase();
+    const local = ["localhost", "127.0.0.1", "[::1]"].includes(host);
+    if (g.username || g.password) return fallback;
+    if (g.protocol !== "https:" && !local) return fallback;
+    return host === "baalda.com" || host.endsWith(".baalda.com") || host === own ? g.href : fallback;
+  } catch {
+    return fallback;
+  }
+}

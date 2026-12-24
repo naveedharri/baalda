@@ -642,6 +642,9 @@ export interface InviteManyInput {
   };
 }
 
+/** Said when a sign-in's answer came after the server was changed. */
+export const SERVER_CHANGED_MESSAGE = "The server was changed while signing in. Sign in again.";
+
 export interface InviteManyResult {
   email: string;
   invitationId?: string;
@@ -650,6 +653,8 @@ export interface InviteManyResult {
   /** B1: the invited address's existing account key, when it has one. */
   publicKey?: string | null;
   inviteeUserId?: string | null;
+  /** When that key last replaced an older one; null/absent: never. */
+  keyChangedAt?: string | null;
 }
 
 /** B4: a secret-wrapped vault key of an invitation to the caller. */
@@ -1867,9 +1872,13 @@ export class ApiClient {
   getBaseUrl(): string {
     return this.baseUrl;
   }
+  /** Counts changes of server: an answer that began on another one is not used. */
+  private serverGen = 0;
+
   setBaseUrl(url: string): void {
     const next = stripTrailingSlash(url);
     if (next !== this.baseUrl) {
+      this.serverGen++;
       // Capabilities are per server (see `blobIntentSupported`).
       this.blobIntentSupported = null;
       this.blobUrlSupported = null;
@@ -2424,6 +2433,7 @@ export class ApiClient {
       vaultScope?: string | null;
     } = {},
   ): Promise<{ data: T; authToken: string | null; status: number; knownSignin?: string | null }> {
+    const gen = this.serverGen;
     const url = new URL(this.baseUrl + path);
     if (opts.query) {
       for (const [k, v] of Object.entries(opts.query)) {
@@ -2482,6 +2492,10 @@ export class ApiClient {
       if (timer) clearTimeout(timer);
     }
 
+    // A sign-in answered after the person moved to another server belongs to
+    // the old one: its token must never be used with the new address.
+    if (opts.captureAuthToken && gen !== this.serverGen) throw new Error(SERVER_CHANGED_MESSAGE);
+
     // Better Auth returns the opaque session token in this header on sign-in/up.
     const authToken = opts.captureAuthToken ? res.headers.get("set-auth-token") : null;
     const knownSignin = opts.captureAuthToken ? res.headers.get(KNOWN_SIGNIN_HEADER) : null;
@@ -2511,6 +2525,7 @@ export class ApiClient {
       if (
         res.status === 409 &&
         !opts.keyRetry &&
+        gen === this.serverGen &&
         (parsed as { code?: unknown } | undefined)?.code === KEY_REQUIRED_CODE
       ) {
         // A path that does not name its vault (`/api/notes/:id/versions`, Trash
@@ -2519,7 +2534,7 @@ export class ApiClient {
         const named = (parsed as { vaultId?: unknown } | undefined)?.vaultId;
         const id = opts.vaultScope ?? vaultIdFromPath(path) ?? (typeof named === "string" && named ? named : null);
         const handler = this.keyRequiredHandler;
-        if (id && handler && (await handler(id).catch(() => false))) {
+        if (id && handler && (await handler(id).catch(() => false)) && gen === this.serverGen) {
           return this.request<T>(method, path, { ...opts, vaultScope: id, keyRetry: true });
         }
       }
@@ -2638,13 +2653,14 @@ export class ApiClient {
     user: AuthUser;
     token: string | null;
   }> {
-    const known = knownSignIn(this.baseUrl, input.email);
+    const server = this.baseUrl;
+    const known = knownSignIn(server, input.email);
     const { data, authToken, knownSignin } = await this.request<{ user: AuthUser; token?: string }>(
       "POST",
       "/api/auth/sign-in/email",
       { body: input, captureAuthToken: true, ...(known ? { headers: { [KNOWN_SIGNIN_HEADER]: known } } : {}) },
     );
-    rememberKnownSignIn(this.baseUrl, input.email, knownSignin ?? null);
+    rememberKnownSignIn(server, input.email, knownSignin ?? null);
     const token = authToken ?? data.token ?? null;
     if (token) this.token = token;
     return { user: data.user, token };
@@ -2782,7 +2798,7 @@ export class ApiClient {
     const { data } = await this.request<{ token: string; user: AuthUser }>(
       "POST",
       "/api/desktop-auth/exchange",
-      { body: { code } },
+      { body: { code }, captureAuthToken: true },
     );
     if (data.token) this.token = data.token;
     return { user: data.user, token: data.token };

@@ -326,10 +326,13 @@ export interface ImportSummary {
 export const clipboardWrite = (text: string, html?: string) =>
   invoke<void>("clipboard_write", { text, html: html ?? null });
 
-/** Clears the clipboard only while it still holds the text with this sha256
- *  (hex); true when it cleared. The contents never come back to the webview. */
-export const clipboardClearIf = (expectedSha256: string) =>
-  invoke<boolean>("clipboard_clear_if", { expectedSha256 });
+/** The same for a secret: marked so clipboard histories and other computers
+ *  skip it, and remembered (as a hash, in Rust) for {@link clipboardClearSecret}. */
+export const clipboardWriteSecret = (text: string) => invoke<void>("clipboard_write_secret", { text });
+
+/** Clears the last secret written, only while the clipboard still holds it. The
+ *  page never learns what is there. */
+export const clipboardClearSecret = () => invoke<boolean>("clipboard_clear_secret");
 
 // ---- Vault ----------------------------------------------------------------
 

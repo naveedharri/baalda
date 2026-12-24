@@ -37,6 +37,7 @@ import { loadedFolderPaths, mergeChildren, nodeAt, setChildrenAt } from "./lib/t
 import { applyTitlePatch } from "./lib/tree/titles";
 import {
   ApiError,
+  SERVER_CHANGED_MESSAGE,
   type BillingConfig,
   type Invitation,
   type InvitationPreview,
@@ -58,6 +59,7 @@ import {
   vaultRootFrozen,
 } from "./lib/api";
 import { authManager } from "./lib/auth/authManager";
+import { forgetServerRequirement } from "./lib/updater";
 import {
   effectiveAppearance,
   APPEARANCE_KEYS,
@@ -1763,7 +1765,7 @@ async function consumeQueuedInvite(
   get: () => AppStore,
   set: (partial: Partial<AppStore>) => void,
 ): Promise<boolean> {
-  const invite = takePendingInvite();
+  const invite = takePendingInvite(authManager.getServerUrl());
   if (!invite) return false;
   if (get().invitePrompt?.id !== invite.invitationId) {
     await askToJoin(invite.invitationId, set);
@@ -1832,7 +1834,7 @@ function promptSignInForQueuedLink(
 async function promptSignInForQueuedInvite(
   set: (partial: Partial<AppStore>) => void,
 ): Promise<void> {
-  const invite = peekPendingInvite();
+  const invite = peekPendingInvite(authManager.getServerUrl());
   if (!invite) return;
   try {
     const preview = await authManager.api.previewInvitation(invite.invitationId);
@@ -3779,7 +3781,7 @@ export const useStore = create<AppStore>((set, get) => ({
         // skipped while one is queued (landing elsewhere first would bind a
         // folder and reconcile a vault nobody asked for, then do it again).
         // A FAILED accept falls back to it rather than stranding the user.
-        const joined = peekPendingInvite() != null && (await consumeQueuedInvite(get, set));
+        const joined = peekPendingInvite(authManager.getServerUrl()) != null && (await consumeQueuedInvite(get, set));
         // `acceptInvitation` claims the generation itself (it re-reads the
         // session and switches the active vault). That claim is OURS — this
         // restore is what delegated to it — so adopt it instead of reading our
@@ -3802,7 +3804,7 @@ export const useStore = create<AppStore>((set, get) => ({
         // Signed out: no note will ever get a provider, so nothing is waiting
         // for (see the open gate in `openNoteByPath`).
         resolveSyncGate();
-        if (peekPendingInvite()) await promptSignInForQueuedInvite(set);
+        if (peekPendingInvite(authManager.getServerUrl())) await promptSignInForQueuedInvite(set);
         else if (hasPendingNoteLink()) promptSignInForQueuedLink(set);
       }
     } catch (e) {
@@ -3811,7 +3813,7 @@ export const useStore = create<AppStore>((set, get) => ({
       set({ authStatus: "signed-out", authError: errMsg(e), authOffline: offline });
       if (offline) scheduleAuthRetry(get);
       resolveSyncGate();
-      if (peekPendingInvite()) await promptSignInForQueuedInvite(set);
+      if (peekPendingInvite(authManager.getServerUrl())) await promptSignInForQueuedInvite(set);
       else if (hasPendingNoteLink()) promptSignInForQueuedLink(set);
     }
   },
@@ -3821,16 +3823,19 @@ export const useStore = create<AppStore>((set, get) => ({
     // This flow owns the session from here: a detached `initAuth` still
     // restoring the previous one must not land its state on top of ours.
     ++authInitGen;
+    const server = authManager.getServerUrl();
     try {
       await authManager.signIn({ email, password });
       const session = await authManager.currentSession();
+      if (authManager.getServerUrl() !== server) throw new Error(SERVER_CHANGED_MESSAGE);
       // Seamless keys F: the password unlocks this account's key before any
       // vault opens (so a new computer needs no approval). Bounded; any
       // failure falls back to one-click approval and never blocks sign-in.
       if (session) {
         // A good manual password: launch-time unlock may run again.
-        allowLaunchUnlock(authManager.getServerUrl(), session.user.id);
-        await passwordUnlockBounded(session.user.id, password);
+        allowLaunchUnlock(server, session.user.id);
+        await passwordUnlockBounded(server, session.user.id, password);
+        if (authManager.getServerUrl() !== server) throw new Error(SERVER_CHANGED_MESSAGE);
       }
       set({ session, authStatus: session ? "signed-in" : "signed-out" });
       if (session) {
@@ -3840,7 +3845,7 @@ export const useStore = create<AppStore>((set, get) => ({
         // the one the user is joining. Only a failed accept falls through to
         // the ordinary landing (below), so an email mismatch still leaves them
         // somewhere usable with the reason on screen.
-        const joined = peekPendingInvite() != null && (await consumeQueuedInvite(get, set));
+        const joined = peekPendingInvite(authManager.getServerUrl()) != null && (await consumeQueuedInvite(get, set));
         if (!joined) {
           // Open the vault they last used, rather than making them pick one — and
           // if the account has none yet, make one. Signing in never dead-ends back
@@ -3876,7 +3881,7 @@ export const useStore = create<AppStore>((set, get) => ({
       await get().refreshBillingConfig();
       // Same as email sign-in: a queued invitation owns the landing, otherwise
       // land in a vault, creating the first one if the account has none.
-      const joined = peekPendingInvite() != null && (await consumeQueuedInvite(get, set));
+      const joined = peekPendingInvite(authManager.getServerUrl()) != null && (await consumeQueuedInvite(get, set));
       if (!joined) await landInLastVault(get);
       await get().refreshOrgBilling();
       if (!joined) await get().openWelcomeIfPresent();
@@ -3894,16 +3899,19 @@ export const useStore = create<AppStore>((set, get) => ({
     // This flow owns the session from here: a detached `initAuth` still
     // restoring the previous one must not land its state on top of ours.
     ++authInitGen;
+    const server = authManager.getServerUrl();
     try {
       await authManager.signUp({ name, email, password });
       const session = await authManager.currentSession();
+      if (authManager.getServerUrl() !== server) throw new Error(SERVER_CHANGED_MESSAGE);
       // As on sign-in: a brand-new account has no account key yet, so this
       // holds the unlock key and the first key run writes the password wrap.
       // Without it a new solo owner's first vault waited unencrypted (the
       // conversion safety rule saw no way back) until a later sign-in.
       if (session) {
-        allowLaunchUnlock(authManager.getServerUrl(), session.user.id);
-        await passwordUnlockBounded(session.user.id, password);
+        allowLaunchUnlock(server, session.user.id);
+        await passwordUnlockBounded(server, session.user.id, password);
+        if (authManager.getServerUrl() !== server) throw new Error(SERVER_CHANGED_MESSAGE);
       }
       set({ session, authStatus: session ? "signed-in" : "signed-out" });
       if (session) {
@@ -3913,7 +3921,7 @@ export const useStore = create<AppStore>((set, get) => ({
         // sign UP from the invite card. Accepting is the landing — and it also
         // stops `landInLastVault` from inventing a private "My Vault" first,
         // which is what made joining a team look like starting alone.
-        const joined = peekPendingInvite() != null && (await consumeQueuedInvite(get, set));
+        const joined = peekPendingInvite(authManager.getServerUrl()) != null && (await consumeQueuedInvite(get, set));
         if (!joined) {
           // A brand-new account has nothing to restore, so this is what actually
           // creates their first vault and opens it. Sign-up used to skip landing
@@ -4085,6 +4093,7 @@ export const useStore = create<AppStore>((set, get) => ({
         throw e;
       }
       if (switching) {
+        forgetServerRequirement();
         // The client now talks to the new server: the old folder and its
         // vault/billing state belong to the previous one, even if another flow
         // has taken over the session meanwhile.
@@ -4111,7 +4120,7 @@ export const useStore = create<AppStore>((set, get) => ({
         // for the user's Connect click (`openInviteLink` step 2). The click has
         // landed, so pick it back up — otherwise confirming the server silently
         // drops the invitation that asked for it.
-        if (peekPendingInvite()) await consumeQueuedInvite(get, set);
+        if (peekPendingInvite(authManager.getServerUrl())) await consumeQueuedInvite(get, set);
       } else {
         cancelSyncEnableRetry();
         syncManager.disable();
@@ -4119,7 +4128,7 @@ export const useStore = create<AppStore>((set, get) => ({
         // Same invitation, no session on the new server: raise the sign-in card
         // for it rather than leaving the queue to be discovered by the next
         // unrelated sign-in.
-        if (peekPendingInvite()) await promptSignInForQueuedInvite(set);
+        if (peekPendingInvite(authManager.getServerUrl())) await promptSignInForQueuedInvite(set);
       }
       landed = true;
       return true;
@@ -4897,8 +4906,10 @@ export const useStore = create<AppStore>((set, get) => ({
     // "signin": a password reset in the browser revoked every session for that
     // account, this device's included. Re-check rather than assume — the reset
     // may have been for a different account than the one signed in here.
-    const session = await authManager.currentSession().catch(() => null);
-    if (session) {
+    // Only the server's own "no such session" signs this computer out: with no
+    // answer (offline, a busy server) nobody knows, and it stays as it is.
+    const verdict = await authManager.revalidateSession();
+    if (verdict === "valid" || (verdict === "unreachable" && get().authStatus === "signed-in")) {
       toast("Password updated.", "success");
       return;
     }
@@ -6169,10 +6180,10 @@ function requireSyncedVaultId(get: () => AppStore): string {
 
 /** Password unlock of the account key, capped so sign-in never waits long. */
 const PASSWORD_UNLOCK_WAIT_MS = 8_000;
-async function passwordUnlockBounded(userId: string, password: string): Promise<void> {
+async function passwordUnlockBounded(server: string, userId: string, password: string): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | null = null;
   await Promise.race([
-    vaultKeysPasswordUnlock(userId, password),
+    vaultKeysPasswordUnlock(server, userId, password),
     new Promise<void>((resolve) => {
       timer = setTimeout(resolve, PASSWORD_UNLOCK_WAIT_MS);
     }),
@@ -6188,7 +6199,7 @@ async function launchPasswordUnlock(serverUrl: string, userId: string, email: st
     server: serverUrl,
     userId,
     loadPassword: () => loadRememberedPassword(serverUrl, email),
-    unlock: (password) => vaultKeysPasswordUnlock(userId, password),
+    unlock: (password) => vaultKeysPasswordUnlock(serverUrl, userId, password),
   });
 }
 

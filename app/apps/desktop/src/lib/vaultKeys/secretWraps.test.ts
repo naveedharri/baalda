@@ -180,6 +180,16 @@ describe("invite-time keys (B1/B2/B4)", () => {
     expect(openSealedVk(a.privateKey, fromBase64(body.sealedVk))).toEqual(v.vk);
     expect(p.m.has("u9")).toBe(true);
 
+    // Someone new to this computer whose key replaced an older one: a person
+    // confirms it later, never this call.
+    const renewed = generateAccountKeypair();
+    expect(
+      await owner.sealInviteResults("v1", [
+        { email: "c@x.com", invitationId: "i4", emailed: true, publicKey: toBase64(renewed.publicKey), inviteeUserId: "u10", keyChangedAt: "2026-12-01T00:00:00Z" },
+      ]),
+    ).toEqual([]);
+    expect(p.m.has("u10")).toBe(false);
+
     const swapped = generateAccountKeypair();
     expect(
       await owner.sealInviteResults("v1", [

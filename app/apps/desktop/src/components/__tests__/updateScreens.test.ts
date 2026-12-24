@@ -101,6 +101,17 @@ describe("update card when the install stops", () => {
     expect(toggle.textContent).toBe("Hide details");
   });
 
+  it("lets someone keep working when the server wants a version nobody can get", async () => {
+    const onContinue = vi.fn();
+    const props = { update: { phase: "failed", version: "", message: "x" } as const, version: null, launching: false, working: false, onRetry: async () => {}, onDownloadManually: () => {}, onReload: () => {}, onContinue };
+    const host = await mount(createElement(UpdateGateView, { ...props, required: "" }));
+    const go = [...host.querySelectorAll("button")].find((b) => b.textContent === "Keep working without sync")!;
+    await act(async () => go.click());
+    expect(onContinue).toHaveBeenCalledTimes(1);
+    const known = await mount(createElement(UpdateGateView, { ...props, required: "0.1.115" }));
+    expect(known.textContent).not.toContain("Keep working without sync");
+  });
+
   it("says the update is still being published while a retry waits for it", async () => {
     const host = await mount(failedCard({ phase: "pending", version: "0.1.115" }));
     expect(host.querySelector(".update-gate-card p")!.textContent).toContain("still being published");

@@ -851,6 +851,7 @@ function UpdateGate({ launchVersion = null }: { launchVersion?: string | null })
       onRetry={retry}
       onDownloadManually={() => void ipc.openExternal(RELEASES_PAGE_URL).catch(() => {})}
       onReload={() => void reload()}
+      onContinue={() => setRequired(null)}
     />
   );
 }

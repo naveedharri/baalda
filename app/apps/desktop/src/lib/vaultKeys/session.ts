@@ -289,11 +289,16 @@ export function createVaultKeySession(deps: VaultKeySessionDeps) {
    * its public key is the one `/me/keys` names, then the device is ready with
    * no approval. Anything else falls back to one-click approval (E).
    */
-  async function unlockWithPassword(password: string): Promise<PasswordUnlockResult> {
+  async function unlockWithPassword(
+    password: string,
+    /** Asked right before the password is sent: still the server it is for? */
+    stillWanted: () => boolean = () => true,
+  ): Promise<PasswordUnlockResult> {
     if (!(await enabled()) || accountMismatch) return "disabled";
     if (!api.unlockAccountKey || !api.putPasswordWrap) return "unavailable";
     const self = deps.selfUserId();
     if (!self) return "fallback";
+    if (!stillWanted()) return "fallback";
     const answer = await api.unlockAccountKey(password);
     if (answer === "wrong-password" || answer === "unavailable") return answer;
     let unlockKey: Uint8Array;
@@ -876,6 +881,9 @@ export function createVaultKeySession(deps: VaultKeySessionDeps) {
         const fp = keyFingerprint(pub);
         const pinned = await deps.pins.get(r.inviteeUserId);
         if (pinned && pinned !== fp) continue;
+        // A key that replaced an older one, for someone this computer never
+        // met: a person confirms it later, as for a key request.
+        if (!pinned && r.keyChangedAt) continue;
         await api.putInviteWrap(
           vaultId,
           r.invitationId,
@@ -1134,7 +1142,7 @@ function byNovelty<T>(items: T[], idOf: (item: T) => unknown, handled: ReadonlyS
 function sameDeviceCode(typed: unknown, code: string): boolean {
   const norm = (s: string) => s.toLowerCase().replace(/[\s-]/g, "");
   const t = norm(typeof typed === "string" ? typed : "");
-  return t.length === 8 && t === norm(code);
+  return t.length === 16 && t === norm(code);
 }
 
 function sameKey(a: Uint8Array, b64: string): boolean {

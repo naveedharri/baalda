@@ -121,7 +121,14 @@ export function forgetCachedAccessMap(server: string, vaultId: string, userId: s
   mapCache.delete(mapKey(server, vaultId, userId));
 }
 
+let mapGeneration = 0;
+/** Counts resets: a load keeps its answer only when none came since it began. */
+export function accessMapCacheGeneration(): number {
+  return mapGeneration;
+}
+
 /** Forget every cached access map (sign-out, account or server change, tests). */
 export function resetAccessMapCache(): void {
+  mapGeneration++;
   mapCache.clear();
 }

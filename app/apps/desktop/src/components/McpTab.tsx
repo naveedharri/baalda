@@ -312,6 +312,12 @@ const CLIENTS: { id: Client; label: string }[] = [
  * second step replaces the first in place, so nothing on the page behind it
  * moves; the token list updates underneath.
  */
+/** One value of a pasted terminal command: quoted when it holds anything a
+ *  terminal could read as more than text. */
+export function shellArg(value: string): string {
+  return /^[A-Za-z0-9._:/@%+=,-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
 export function NewMcpTokenDialog({
   mcpUrl,
   onCreated,
@@ -365,6 +371,8 @@ export function NewMcpTokenDialog({
         ? await mint(name.trim() || words.fallbackName)
         : await authManager.api.createMcpToken(name.trim() || words.fallbackName, syncManager.registry.vaultId);
       const { token, ...row } = minted;
+      // It goes into commands people paste into a terminal.
+      if (!/^[A-Za-z0-9_-]+$/.test(token)) throw new Error("the server sent a token this app can't use");
       setCreated({ name: minted.name, token, copyable: minted.copyable });
       onCreated(row);
       // Getting started ticks "Connect your AI": a token is what an AI app uses.
@@ -379,11 +387,12 @@ export function NewMcpTokenDialog({
   };
 
   const token = created?.token ?? "";
-  const claudeSnippet = `claude mcp add --transport http context ${mcpUrl} \\\n  --header "Authorization: Bearer ${token}"`;
+  const mcpArg = shellArg(mcpUrl);
+  const claudeSnippet = `claude mcp add --transport http context ${mcpArg} \\\n  --header "Authorization: Bearer ${token}"`;
   // Codex's own `mcp add` (like Claude's), which writes ~/.codex/config.toml.
   // It reads a bearer token only from an environment variable, so the second
   // line saves the token for new terminals (zsh, the macOS default shell).
-  const codexSnippet = `codex mcp add context --url ${mcpUrl} --bearer-token-env-var CONTEXT_MCP_TOKEN\necho 'export CONTEXT_MCP_TOKEN="${token}"' >> ~/.zshrc`;
+  const codexSnippet = `codex mcp add context --url ${mcpArg} --bearer-token-env-var CONTEXT_MCP_TOKEN\necho 'export CONTEXT_MCP_TOKEN="${token}"' >> ~/.zshrc`;
 
   return createPortal(
     <div
@@ -478,7 +487,7 @@ export function NewMcpTokenDialog({
                   <div className="mcp-setup-label">Server address</div>
                   <CopyField value={mcpUrl} label="server address" />
                   <div className="mcp-setup-label">Header</div>
-                  <CopyField value={`Authorization: Bearer ${created.token}`} label="header" wrap />
+                  <CopyField value={`Authorization: Bearer ${created.token}`} label="header" wrap sensitive />
                 </>
               )}
             </div>
@@ -612,7 +621,8 @@ function CopyBlock({ value, label }: { value: string; label: string }) {
     <div className="mcp-field mcp-block">
       <div className="mcp-block-head">
         <span className="mcp-block-label">Terminal</span>
-        <CopyButton value={value} label={label} />
+        {/* The commands carry the token. */}
+        <CopyButton value={value} label={label} sensitive />
       </div>
       <code className="mcp-block-value">
         {lines.map((line, i) => (

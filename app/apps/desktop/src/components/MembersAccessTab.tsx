@@ -15,7 +15,7 @@ import type {
 import { authManager } from "../lib/auth/authManager";
 import { inviteWithVaultKeys } from "../lib/vaultKeys/runtime";
 import { freeLimitOf } from "../lib/billing";
-import { rosterCache, type RosterSnapshot } from "../lib/membersAccessCaches";
+import { membersAccessCacheGeneration, rosterCache, type RosterSnapshot } from "../lib/membersAccessCaches";
 import { buildInviteLink, isInvitationExpired } from "../lib/inviteLink";
 import {
   countLine,
@@ -117,13 +117,14 @@ export function prefetchRoster(orgId: string | null, canManage: boolean): void {
   const key = rosterKey(orgId, canManage);
   if (rosterCache.has(key) || prefetching.has(key)) return;
   prefetching.add(key);
+  const generation = membersAccessCacheGeneration();
   void Promise.all([
     authManager.api.getMembersOverview(orgId).catch(() => null),
     canManage ? authManager.api.getTeamAccess(orgId).catch(() => null) : Promise.resolve(null),
     canManage ? authManager.api.getAccessDefault(orgId).catch(() => null) : Promise.resolve(null),
   ]).then(([overview, teamAccess, accessDefault]) => {
     prefetching.delete(key);
-    if (!overview || rosterCache.has(key)) return;
+    if (!overview || generation !== membersAccessCacheGeneration() || rosterCache.has(key)) return;
     rosterCache.set(key, { overview, teamAccess, accessDefault });
   });
 }
@@ -225,6 +226,7 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
 
   const reload = useCallback(async () => {
     const mine = ++loadGen.current;
+    const generation = membersAccessCacheGeneration();
     if (!orgId) return;
     const [ov, team, joining] = await Promise.all([
       authManager.api.getMembersOverview(orgId).catch(() => null),
@@ -232,7 +234,8 @@ export function MembersAccessTab({ canManage, onOpenTab, onCloseSettings, resetT
       canManage ? authManager.api.getAccessDefault(orgId).catch(() => null) : Promise.resolve(null),
     ]);
     // A slower, older response must never overwrite a newer one.
-    if (mine !== loadGen.current) return;
+    // Nor may one that began before a sign-out or another account be kept.
+    if (mine !== loadGen.current || generation !== membersAccessCacheGeneration()) return;
     if (ov) setOverview(ov);
     if (team) {
       setTeamAccess(team);

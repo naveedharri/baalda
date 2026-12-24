@@ -15,7 +15,7 @@ vi.mock("../../ipc", () => ({
   setServerUrl: vi.fn(async () => {}),
 }));
 
-import type { ApiClient } from "../../api";
+import { ApiClient } from "../../api";
 import * as ipc from "../../ipc";
 import { AuthManager } from "../authManager";
 
@@ -212,6 +212,46 @@ describe("AuthManager server switching", () => {
     expect(api.setBaseUrl).not.toHaveBeenCalled();
     expect(api.setToken).not.toHaveBeenCalled();
     expect(mgr.getServerUrl()).toBe("http://localhost:3010");
+  });
+});
+
+describe("AuthManager and a server changed mid sign-in", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("a cancelled browser sign-in never uses its late code", async () => {
+    let arrive!: (code: string) => void;
+    vi.mocked(ipc.googleOauthAwait).mockReturnValueOnce(new Promise((r) => (arrive = r)));
+    const api = fakeApi();
+    const mgr = new AuthManager(api);
+    const done = expect(mgr.signInWithProvider("google")).rejects.toThrow("cancelled");
+    await vi.waitFor(() => expect(ipc.googleOauthAwait).toHaveBeenCalled());
+    mgr.cancelProviderSignIn();
+    arrive("late-code");
+    await done;
+    expect(api.exchangeDesktopCode).not.toHaveBeenCalled();
+    expect(ipc.keychainSet).not.toHaveBeenCalled();
+  });
+
+  it("a password sign-in answered after the server changed gives no token to the new one", async () => {
+    let answer!: (r: Response) => void;
+    const calls: string[] = [];
+    const api = new ApiClient({
+      baseUrl: "https://one.example",
+      fetchImpl: ((url: string) => {
+        calls.push(url);
+        return new Promise<Response>((r) => (answer = r));
+      }) as never,
+    });
+    const mgr = new AuthManager(api);
+    const done = expect(mgr.signIn({ email: "a@b.co", password: "pw" })).rejects.toThrow("server was changed");
+    api.setBaseUrl("https://two.example");
+    answer(new Response(JSON.stringify({ user: { id: "u1" }, token: "one-token" }), { status: 200, headers: { "set-auth-token": "one-token" } }));
+    await done;
+    expect(api.getToken()).toBeNull();
+    expect(ipc.keychainSet).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(1);
   });
 });
 

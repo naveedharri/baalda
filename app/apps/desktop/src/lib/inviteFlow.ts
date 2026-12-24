@@ -7,6 +7,7 @@
  */
 
 import type { InviteDeepLink } from "./inviteLink";
+import { normalizeServerUrl } from "./auth/serverChoice";
 import { classifyLimitError, freePeopleIncluded, limitFromError, peoplePlanFromError, seatLimitFromError, seatsFullCopy } from "./billing";
 
 // ---- Pending invite queue --------------------------------------------------
@@ -23,16 +24,28 @@ export function queueInvite(invite: InviteDeepLink): void {
   pendingInvite = invite;
 }
 
-export function takePendingInvite(): InviteDeepLink | null {
-  const invite = pendingInvite;
+/** An invitation that names another server than the one in use waits for the
+ *  person to connect to it: it is never answered on the wrong server. */
+function isFor(invite: InviteDeepLink, serverUrl: string): boolean {
+  return invite.server == null || normalizeServerUrl(invite.server) === normalizeServerUrl(serverUrl);
+}
+
+export function takePendingInvite(serverUrl: string): InviteDeepLink | null {
+  const invite = peekPendingInvite(serverUrl);
+  if (!invite) return null;
   pendingInvite = null;
   return invite;
 }
 
 /** Read without consuming — for guards that must not eat the invite they check
  *  for (the landing skip in signIn/signUp reads it, acceptance consumes it). */
-export function peekPendingInvite(): InviteDeepLink | null {
-  return pendingInvite;
+export function peekPendingInvite(serverUrl: string): InviteDeepLink | null {
+  return pendingInvite && isFor(pendingInvite, serverUrl) ? pendingInvite : null;
+}
+
+/** "Not now" to a link's server: the invitation that named it goes with it. */
+export function dropInviteForOtherServer(serverUrl: string): void {
+  if (pendingInvite && !isFor(pendingInvite, serverUrl)) pendingInvite = null;
 }
 
 export function clearPendingInvite(): void {

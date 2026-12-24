@@ -3,7 +3,7 @@ import { ApiError } from "../lib/api";
 import type { AccessGroup, MemberActivityEvent, MemberOverview, TeamAccess } from "../lib/api";
 import { GroupChip } from "./GroupsPanel";
 import { authManager } from "../lib/auth/authManager";
-import { activityCache } from "../lib/membersAccessCaches";
+import { activityCache, membersAccessCacheGeneration } from "../lib/membersAccessCaches";
 import { LEVEL_TO_MODE, dateWithAgo, GRANT_LABEL, ROLE_LABEL, splitNotePath,
   accessSources, everyoneLabel } from "../lib/membersAccess";
 import { groupAccessSummary } from "../lib/groups";
@@ -337,11 +337,12 @@ function PersonActivity({ orgId, member, vaultName, isSelf, onOpenNote }: {
   });
   useEffect(() => {
     let live = true;
+    const generation = membersAccessCacheGeneration();
     const seen = activityCache.get(cacheKey);
     setState(seen ? { status: "ready", events: seen } : { status: "loading" });
     authManager.api.getMemberActivity(orgId, member.userId, ACTIVITY_LIMIT)
       .then((events) => {
-        activityCache.set(cacheKey, events);
+        if (generation === membersAccessCacheGeneration()) activityCache.set(cacheKey, events);
         if (live) setState({ status: "ready", events });
       })
       .catch((e) => {

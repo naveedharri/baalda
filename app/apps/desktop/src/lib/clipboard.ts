@@ -1,4 +1,4 @@
-import { clipboardClearIf, clipboardWrite } from "./ipc";
+import { clipboardClearSecret, clipboardWrite, clipboardWriteSecret } from "./ipc";
 
 /**
  * Clipboard write that survives an `await` before it.
@@ -12,8 +12,12 @@ import { clipboardClearIf, clipboardWrite } from "./ipc";
  * succeeded; callers decide what to show when all fail.
  */
 export async function copyText(text: string): Promise<boolean> {
+  return copyWith(text, (t) => clipboardWrite(t));
+}
+
+async function copyWith(text: string, native: (text: string) => Promise<void>): Promise<boolean> {
   try {
-    await clipboardWrite(text);
+    await native(text);
     return true;
   } catch {
     /* not running under Tauri (tests, plain browser) — fall through */
@@ -47,66 +51,55 @@ export const SENSITIVE_CLIPBOARD_CLEAR_MS = 60_000;
 export const SENSITIVE_COPIED_MESSAGE = "Copied. Cleared from the clipboard in 60 seconds.";
 
 export interface ClipboardClearDeps {
-  /** Lowercase hex sha256 of the UTF-8 text. */
-  sha256Hex(text: string): Promise<string>;
-  /** Clear only if the clipboard still holds text with this hash; true = cleared. */
-  clearIf(sha256Hex: string): Promise<boolean>;
+  /** Clear the secret the app wrote last, if the clipboard still holds it. */
+  clear(): Promise<boolean>;
   setTimer(fn: () => void, ms: number): unknown;
   cancelTimer(handle: unknown): void;
 }
 
 /**
- * Read-compare-clear, once, `delayMs` after a sensitive copy. Only the text's
- * HASH is kept while waiting (the words themselves are not held), and the
- * clipboard is cleared only if it still holds exactly that text: if the person
- * copied anything else meanwhile, it is left alone. A newer sensitive copy
- * replaces the pending clear. Module-level on purpose: closing the dialog or
- * pressing Hide must not cancel the wipe.
+ * Clear once, `delayMs` after a sensitive copy. What was copied is remembered
+ * (as a hash) by the native side alone, which clears the clipboard only while
+ * it still holds exactly that text: if the person copied anything else
+ * meanwhile, it is left alone. A newer sensitive copy replaces the pending
+ * clear. Module-level on purpose: closing the dialog or pressing Hide must not
+ * cancel the wipe.
  */
 export function createClipboardClearer(deps: ClipboardClearDeps) {
   let pending: unknown = null;
-  let generation = 0;
+  const cancel = () => {
+    if (pending !== null) deps.cancelTimer(pending);
+    pending = null;
+  };
   return {
-    async schedule(text: string, delayMs = SENSITIVE_CLIPBOARD_CLEAR_MS): Promise<void> {
-      const mine = ++generation;
-      const hash = await deps.sha256Hex(text);
-      if (mine !== generation) return; // a newer copy already took over
-      if (pending !== null) deps.cancelTimer(pending);
+    schedule(delayMs = SENSITIVE_CLIPBOARD_CLEAR_MS): void {
+      cancel();
       pending = deps.setTimer(() => {
         pending = null;
-        void deps.clearIf(hash).catch(() => false);
+        void deps.clear().catch(() => false);
       }, delayMs);
     },
-    cancel(): void {
-      generation++;
-      if (pending !== null) deps.cancelTimer(pending);
-      pending = null;
-    },
+    cancel,
   };
-}
-
-export async function sha256HexOfText(text: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 // The native (Rust, main thread) compare-and-clear. There is deliberately no
 // `navigator.clipboard.readText` fallback: WebKit shows a "Paste" prompt for
 // it and refuses it without a fresh click, which a 60 s timer never has.
 const sensitiveClearer = createClipboardClearer({
-  sha256Hex: sha256HexOfText,
-  clearIf: (hash) => clipboardClearIf(hash),
+  clear: () => clipboardClearSecret(),
   setTimer: (fn, ms) => setTimeout(fn, ms),
   cancelTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
 });
 
 /**
- * Copy a secret (the vault key words): written like `copyText`, then wiped
+ * Copy a secret (the vault key words, a token): kept out of clipboard
+ * histories where the system can, then wiped
  * from the clipboard after {@link SENSITIVE_CLIPBOARD_CLEAR_MS} if it still
  * holds exactly this text. Returns whether the copy succeeded.
  */
 export async function copySensitiveText(text: string): Promise<boolean> {
-  const ok = await copyText(text);
-  if (ok) await sensitiveClearer.schedule(text).catch(() => {});
+  const ok = await copyWith(text, (t) => clipboardWriteSecret(t));
+  if (ok) sensitiveClearer.schedule();
   return ok;
 }

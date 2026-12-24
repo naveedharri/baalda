@@ -23,6 +23,12 @@ describe("message body", () => {
     expect(out).toContain("&lt;img");
   });
 
+  it("a name that looks like a link or bold stays plain words", () => {
+    const runs = parseMessageBody("Hi {name}, **{vaultName}** is ready", { name: "https://evil.example/x", vaultName: "**Pay** https://evil.example" }).flat();
+    expect(runs.some((r) => r.t === "link")).toBe(false);
+    expect(runs.map((r) => ("v" in r ? r.v : "")).join("")).toBe("Hi https://evil.example/x, **Pay** https://evil.example is ready");
+  });
+
   it("links only https", () => {
     const runs = parseMessageBody("http://a.com javascript:alert(1) https://ok.com").flat();
     expect(runs.filter((r) => r.t === "link").map((r) => (r as { v: string }).v)).toEqual(["https://ok.com"]);
