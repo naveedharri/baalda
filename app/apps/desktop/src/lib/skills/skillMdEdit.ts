@@ -4,7 +4,7 @@
 // panel's rule for notes, `lib/frontmatter/edit.ts`). Pure, pinned by
 // `__tests__/skillMdEdit.test.ts`.
 
-import { readFrontmatterFields } from "./validate";
+import { readFrontmatterFields, splitYamlKey } from "./validate";
 
 export interface SkillMdParts {
   /** Both `---` lines and everything between, with the closing line's newline. */
@@ -75,7 +75,7 @@ export function setFrontmatterDescription(frontmatter: string, value: string): s
   const close = lines.findIndex((l, i) => i > 0 && l.replace(/\r$/, "").trimEnd() === "---");
   if (close < 0) return null;
   const isKey = (i: number) => i > 0 && i < close && /^[^\s#]/.test(lines[i]);
-  const keyOf = (i: number) => /^("[^"]*"|'[^']*'|[^\s#:][^:]*?)\s*:/.exec(lines[i])?.[1].replace(/^["']|["']$/g, "");
+  const keyOf = (i: number) => splitYamlKey(lines[i])?.key;
   const entry = (key: string) => {
     for (let i = 1; i < close; i++) if (isKey(i) && keyOf(i) === key) return i;
     return -1;

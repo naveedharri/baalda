@@ -11,6 +11,16 @@ import type { SkillsCatalog } from "./types";
 const cache = new Map<string, SkillsCatalog>();
 const asked = new Set<string>();
 const listeners = new Set<() => void>();
+/** Moves on when the account or the server changes: an answer asked for before says nothing now. */
+let session = 0;
+
+/** Another person signed in, or another server: what was read so far was not theirs. */
+export function forgetCatalogs(): void {
+  session++;
+  cache.clear();
+  asked.clear();
+  for (const l of listeners) l();
+}
 
 export function primeCatalog(orgId: string, catalog: SkillsCatalog): void {
   cache.set(orgId, catalog);
@@ -30,15 +40,21 @@ export function useCatalog(api: ApiClient, orgId: string | null, enabled: boolea
   useEffect(() => {
     if (!orgId || !enabled || cache.has(orgId) || asked.has(orgId)) return;
     asked.add(orgId);
+    const mine = session;
     api.listSkills(orgId).then(
-      (c) => primeCatalog(orgId, c),
+      (c) => {
+        if (mine === session) primeCatalog(orgId, c);
+      },
       () => asked.delete(orgId),
     );
   }, [api, orgId, enabled]);
   useSkillsChanged(enabled ? orgId : null, () => {
     if (!orgId) return;
+    const mine = session;
     api.listSkills(orgId).then(
-      (c) => primeCatalog(orgId, c),
+      (c) => {
+        if (mine === session) primeCatalog(orgId, c);
+      },
       () => {},
     );
   });

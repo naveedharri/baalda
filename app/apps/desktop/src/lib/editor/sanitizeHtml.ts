@@ -46,6 +46,7 @@ export const BLOCKED_HTML_TAGS = new Set([
 ]);
 
 const MATHML_NS = "http://www.w3.org/1998/Math/MathML";
+const SVG_NS = "http://www.w3.org/2000/svg";
 
 /** Remove every comment under `root`: nothing in one is ever shown. */
 export function dropComments(root: Document): void {
@@ -100,9 +101,10 @@ export function renderEmbeddedHtml(
       } else if (name.startsWith("on")) {
         // Inline event handlers.
         el.removeAttribute(attr.name);
-      } else if (name === "style" || name === "class" || name === "id") {
+      } else if (name === "style" || name === "class" || (name === "id" && el.namespaceURI !== SVG_NS)) {
         // Inline styles enable full-screen fixed overlays / UI spoofing, and so
-        // would the app's own class names.
+        // would the app's own class names. A drawing keeps its ids: its fills
+        // and shapes name each other by them.
         el.removeAttribute(attr.name);
       } else if (isUrlAttr && isDangerousUrl(attr.value)) {
         el.removeAttribute(attr.name);

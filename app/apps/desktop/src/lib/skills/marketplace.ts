@@ -13,6 +13,7 @@
 
 import type { SkillFileInput, SkillOrigin, SkillSummary } from "./types";
 import {
+  SKILL_MAX_FILE_BYTES,
   bytesToBase64,
   CAP_FACT_TEXT,
   checkSkillCaps,
@@ -408,6 +409,8 @@ export class MarketplaceError extends Error {
 
 export interface GitHubReader {
   hasToken: boolean;
+  /** Is this repository private? Only asked with a token, of a repo somebody else's listing names. */
+  isPrivate?(repo: string): Promise<boolean>;
   resolveCommit(repo: string, ref: string | null): Promise<{ commitSha: string; treeSha: string }>;
   tree(repo: string, treeSha: string): Promise<TreeEntry[]>;
   /** One file's bytes at a commit. */
@@ -468,6 +471,10 @@ export function createGitHubReader({ fetchImpl, token }: { fetchImpl: typeof fet
   };
   return {
     hasToken: !!token,
+    async isPrivate(repo) {
+      const res = await get(`${API}/repos/${repo}`, repo);
+      return ((await res.json()) as { private?: unknown }).private !== false;
+    },
     async resolveCommit(repo, ref) {
       const res = await get(`${API}/repos/${repo}/commits/${encodeURIComponent(ref ?? "HEAD")}`, repo);
       const body = (await res.json()) as { sha?: unknown; commit?: { tree?: { sha?: unknown } } };
@@ -515,7 +522,8 @@ const CONCURRENCY = 6;
 
 async function readText(reader: GitHubReader, repo: string, commitSha: string, tree: readonly TreeEntry[], path: string): Promise<string | null> {
   const e = tree.find((t) => t.type === "blob" && t.path === path);
-  if (!e) return null;
+  // Nothing a listing reads as text is ever this large.
+  if (!e || (e.size ?? 0) > SKILL_MAX_FILE_BYTES) return null;
   try {
     return new TextDecoder().decode(await reader.readBytes(repo, commitSha, path, e.sha));
   } catch (err) {
@@ -583,6 +591,19 @@ function structuralRows(snap: RepoSnapshot, folders: readonly string[], pluginNa
 
 const DESCRIBE_CONCURRENCY = 16;
 
+/** One listing reads at most this much, whatever its repository names. */
+export const MARKET_MAX_SKILLS = 2_000;
+export const MARKET_MAX_OTHER_REPOS = 200;
+/** Folders looked for across the repositories, all plugins together. */
+const MARKET_MAX_LOOKUPS = 5_000;
+
+const ownerOf = (repo: string) => repo.split("/")[0].toLowerCase();
+
+/** Files that run rather than read: marked as programs, or scripts by name. */
+export function runsCode(skill: Pick<MarketplaceSkill, "files">): boolean {
+  return skill.files.some((f) => f.executable || /\.(sh|bash|zsh|command|bat|cmd|ps1|py|js|mjs|cjs|ts|rb|pl|php|exe)$/i.test(f.path));
+}
+
 /**
  * Browse one repo: detect its format and list its skills. Only each SKILL.md is
  * read (name + description), never the other files. `onPartial` gets the
@@ -605,6 +626,26 @@ export async function browseMarketplace(
     const market = readMarketplace(await readJson(reader, snap.repo, snap.commitSha, snap.tree, file.path));
     // A folder two plugins both list is shown once, under the first.
     const seen = new Set<string>();
+    const others = new Map<string, Promise<RepoSnapshot>>();
+    let lookups = 0;
+    /**
+     * A repository this one names. The saved token reads what its owner chose
+     * to open: another owner's private repository is added on its own first.
+     */
+    const other = (repo: string, ref: string | null): Promise<RepoSnapshot> => {
+      const key = `${repo.toLowerCase()}@${ref ?? ""}`;
+      const known = others.get(key);
+      if (known) return known;
+      const read = (async () => {
+        if (others.size > MARKET_MAX_OTHER_REPOS) throw new MarketplaceError("other", "This marketplace names too many other repositories.");
+        if (reader.hasToken && ownerOf(repo) !== ownerOf(snap.repo) && (await reader.isPrivate?.(repo))) {
+          throw new MarketplaceError("forbidden", `${repo} is private. Add it as its own marketplace to use its skills.`);
+        }
+        return snapshot(reader, repo, ref);
+      })();
+      others.set(key, read);
+      return read;
+    };
     for (const plugin of market.plugins) {
       const group: MarketplaceGroup = { pluginName: plugin.name, description: plugin.description, unsupported: null, skills: [] };
       const entry = { group, rows: [] as PendingRow[] };
@@ -614,11 +655,16 @@ export async function browseMarketplace(
         continue;
       }
       try {
-        const where = plugin.kind === "local" ? snap : await snapshot(reader, plugin.repo, plugin.ref);
+        const where = plugin.kind === "local" ? snap : await other(plugin.repo, plugin.ref);
         const root = plugin.kind === "local" ? plugin.root : plugin.path;
         const manifest = await readJson(reader, where.repo, where.commitSha, where.tree, pluginManifestPath(file.format, root));
-        const folders = pluginSkillFolders(where.tree, root, [...plugin.skills, ...manifestSkillPaths(manifest)]);
-        const fresh = folders.filter((f) => !seen.has(`${where.repo}:${f}`));
+        const listed = [...plugin.skills, ...manifestSkillPaths(manifest)];
+        lookups += 1 + listed.length;
+        if (lookups > MARKET_MAX_LOOKUPS || seen.size >= MARKET_MAX_SKILLS) {
+          throw new MarketplaceError("other", "This marketplace is too large to list whole.");
+        }
+        const folders = pluginSkillFolders(where.tree, root, listed);
+        const fresh = folders.filter((f) => !seen.has(`${where.repo}:${f}`)).slice(0, MARKET_MAX_SKILLS - seen.size);
         for (const f of fresh) seen.add(`${where.repo}:${f}`);
         entry.rows = structuralRows(where, fresh, plugin.name);
       } catch (e) {
@@ -636,7 +682,7 @@ export async function browseMarketplace(
   if (shape.length === 0) {
     shape = [{
       group: { pluginName: null, description: null, unsupported: null, skills: [] },
-      rows: structuralRows(snap, scanSkillFolders(snap.tree), null),
+      rows: structuralRows(snap, scanSkillFolders(snap.tree).slice(0, MARKET_MAX_SKILLS), null),
     }];
   }
 
@@ -650,8 +696,9 @@ export async function browseMarketplace(
 
   const all = shape.flatMap((g) => g.rows);
   await mapLimit(all, DESCRIBE_CONCURRENCY, async (p) => {
-    const md = await readText(reader, p.snap.repo, p.snap.commitSha, p.snap.tree, skillMdOf(p.row.path));
     const cap = checkSkillCaps(p.row.files);
+    // One that can't be imported anyway isn't read.
+    const md = cap ? null : await readText(reader, p.snap.repo, p.snap.commitSha, p.snap.tree, skillMdOf(p.row.path));
     p.row = { ...p.row, ...describeSkill(md, p.row.path, p.snap.repo, cap), pending: false };
   });
   return listing();

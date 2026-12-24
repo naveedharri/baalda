@@ -110,6 +110,7 @@ import { viewerFor } from "./lib/formats";
 import { effectiveHomeNote, homeSidebarVisitKey } from "./lib/pins";
 import { lockBlocksCaller, lockScopesByPath } from "./lib/locks";
 import { onOpenFileRequest } from "./lib/openFileRequest";
+import { forgetCatalogs } from "./lib/skills/catalogCache";
 import { notifySkillsChanged, startSkillsSync } from "./lib/skills/syncHost";
 import { startAgentInfoWatch } from "./lib/agentInfo";
 import { setCommentAuthorSource } from "./lib/editor/comments";
@@ -1228,6 +1229,7 @@ export default function App() {
     });
     return () => {
       stop();
+      forgetCatalogs();
       syncManager.setOnSkillsChanged(undefined);
     };
   }, [skillsUser, memberPicturesServer]);

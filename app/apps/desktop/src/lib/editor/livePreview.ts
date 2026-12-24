@@ -856,6 +856,7 @@ function buildBlockDecorations(
   resolveAsset: ResolveAsset,
   onNavigate?: (target: string, orWeb?: string) => void,
   inlineTitle?: string,
+  textOnly = false,
 ): BlockDecorations {
   const doc = state.doc;
   const decos: ReturnType<Decoration["range"]>[] = [];
@@ -891,7 +892,7 @@ function buildBlockDecorations(
         blocks.push([node.from, node.to]);
       }
       if (node.name === "HTMLBlock") {
-        if (!isActive(node.from, node.to)) {
+        if (!textOnly && !isActive(node.from, node.to)) {
           const html = doc.sliceString(node.from, node.to);
           decos.push(
             Decoration.replace({
@@ -915,7 +916,7 @@ function buildBlockDecorations(
       if (node.name === "FencedCode") {
         const info = node.node.getChild("CodeInfo");
         const kind = fenceRenderKind(info ? doc.sliceString(info.from, info.to) : "");
-        if (kind && !isActive(node.from, node.to)) {
+        if (kind && !textOnly && !isActive(node.from, node.to)) {
           const codeNode = node.node.getChild("CodeText");
           const body = codeNode ? doc.sliceString(codeNode.from, codeNode.to) : "";
           if (body.trim()) {
@@ -969,6 +970,7 @@ function buildDecorations(
   view: EditorView,
   resolveAsset: ResolveAsset,
   inlineTitle?: string,
+  textOnly = false,
 ): DecorationSet {
   const { state } = view;
   const doc = state.doc;
@@ -1056,7 +1058,7 @@ function buildDecorations(
         if (node.name === "FencedCode") {
           const info = node.node.getChild("CodeInfo");
           const kind = fenceRenderKind(info ? doc.sliceString(info.from, info.to) : "");
-          if (kind && !isActive(node.from, node.to)) {
+          if (kind && !textOnly && !isActive(node.from, node.to)) {
             return false;
           }
           return;
@@ -1116,6 +1118,7 @@ function buildDecorations(
           case "HighlightMark":
           case "OfmCommentMark":
           case "LinkMark":
+            if (textOnly && node.name === "LinkMark") break;
             if (!isActiveToken(node)) hide(node.from, node.to);
             break;
           case "CodeMark":
@@ -1128,6 +1131,7 @@ function buildDecorations(
           case "LinkTitle": {
             // Hide the (url "title") of a real link; leave autolinks as-is.
             const parent = node.node.parent?.name;
+            if (textOnly) break;
             if (parent === "Link" && !isActiveToken(node)) {
               hide(node.from, node.to);
             } else if (node.name === "URL" && !BARE_URL_SKIP.has(parent ?? "") && !isActiveToken(node)) {
@@ -1160,7 +1164,7 @@ function buildDecorations(
             // The embed scope, not the TOKEN one: a caret just before or after
             // the embed (where a freshly opened note puts it) keeps the file
             // showing; only a caret inside its source reveals the markdown.
-            if (inside(node.from, node.to)) break;
+            if (textOnly || inside(node.from, node.to)) break;
             // Render `![alt](src)` in place; skip its child marks. WHICH
             // rendering is the format registry's call (see `embedWidget`): an
             // image inline, a PDF/video/audio/CSV as a preview block, anything
@@ -1218,18 +1222,20 @@ export function livePreview(
     resolveAsset?: ResolveAsset;
     onNavigate?: (target: string, orWeb?: string) => void;
     inlineTitle?: string;
+    textOnly?: boolean;
   } = {}
 ) {
   const resolveAsset = opts.resolveAsset ?? identityAsset;
   const onNavigate = opts.onNavigate;
   const inlineTitle = opts.inlineTitle;
+  const textOnly = opts.textOnly ?? false;
 
   const blockWidgets = StateField.define<BlockDecorations>({
     create: (state) =>
-      buildBlockDecorations(state, resolveAsset, onNavigate, inlineTitle),
+      buildBlockDecorations(state, resolveAsset, onNavigate, inlineTitle, textOnly),
     update(value, tr) {
       if (tr.docChanged || tr.startState.readOnly !== tr.state.readOnly) {
-        return buildBlockDecorations(tr.state, resolveAsset, onNavigate, inlineTitle);
+        return buildBlockDecorations(tr.state, resolveAsset, onNavigate, inlineTitle, textOnly);
       }
       const selectionMoved = !tr.startState.selection.eq(tr.state.selection);
       const focusMovedHere = tr.effects.some((e) => e.is(setFocused));
@@ -1243,7 +1249,7 @@ export function livePreview(
       ) {
         return value;
       }
-      return buildBlockDecorations(tr.state, resolveAsset, onNavigate, inlineTitle);
+      return buildBlockDecorations(tr.state, resolveAsset, onNavigate, inlineTitle, textOnly);
     },
     provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
   });
@@ -1252,7 +1258,7 @@ export function livePreview(
     class {
       decorations: DecorationSet;
       constructor(view: EditorView) {
-        this.decorations = buildDecorations(view, resolveAsset, inlineTitle);
+        this.decorations = buildDecorations(view, resolveAsset, inlineTitle, textOnly);
       }
       update(u: ViewUpdate) {
         // `focusMoved`: blurring hides every marker, so the set goes stale the
@@ -1265,7 +1271,7 @@ export function livePreview(
           focusMoved(u) ||
           u.startState.readOnly !== u.state.readOnly
         ) {
-          this.decorations = buildDecorations(u.view, resolveAsset, inlineTitle);
+          this.decorations = buildDecorations(u.view, resolveAsset, inlineTitle, textOnly);
         }
       }
     },

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   findRepoLogo,
   MarketplaceError,
@@ -7,6 +7,7 @@ import {
   loadOriginSkill,
   type MarketplaceListing,
   createGitHubReader,
+  runsCode,
   describeSkill,
   fetchSkillFolder,
   folderTreeSha,
@@ -466,6 +467,42 @@ describe("fetchSkillFolder", () => {
     expect(byPath["run.sh"].sha256).toBe(sh(enc("echo hi")));
     expect(byPath["run.sh"].executable).toBe(true);
     expect(byPath["SKILL.md"].executable).toBe(false);
+  });
+});
+
+describe("a marketplace that names other repositories", () => {
+  const md = "---\nname: tool\ndescription: Does it.\n---\n";
+  const market = (repo: string) => repoOf({
+    ".claude-plugin/marketplace.json": JSON.stringify({ name: "m", plugins: [{ name: "p", source: { source: "github", repo } }, { name: "own", source: "./own" }] }),
+    "own/skills/mine/SKILL.md": md.replace("tool", "mine"),
+  });
+  const read = async (repo: string, priv: boolean, hasToken = true) => {
+    const reader = { ...fakeReader({ "o/market": market(repo), [repo]: repoOf({ "skills/tool/SKILL.md": md }) }), hasToken, isPrivate: async () => priv };
+    return browseMarketplace(reader, { repo: "o/market", ref: null });
+  };
+  it("another owner's private repository isn't read with the saved token", async () => {
+    const listing = await read("else/secret", true);
+    expect(listing.groups[0].skills).toEqual([]);
+    expect(listing.groups[0].unsupported).toContain("private");
+  });
+  it("a public one, and the owner's own, are listed", async () => {
+    expect((await read("else/open", false)).groups[0].skills.map((s) => s.repo)).toEqual(["else/open"]);
+    expect((await read("o/own", true)).groups[0].skills.map((s) => s.repo)).toEqual(["o/own"]);
+  });
+  it("a file far too large for a skill's text is never downloaded", async () => {
+    const repo = repoOf({ "skills/tool/SKILL.md": md });
+    repo.tree.find((e) => e.path === "skills/tool/SKILL.md")!.size = 500 * 1024 * 1024;
+    const reader = fakeReader({ "o/r": repo });
+    const readBytes = vi.spyOn(reader, "readBytes");
+    const listing = await browseMarketplace(reader, { repo: "o/r", ref: null });
+    expect(readBytes).not.toHaveBeenCalled();
+    expect(listing.groups[0].skills[0].problem).toBeTruthy();
+  });
+  it("says which skills run code", () => {
+    const f = (path: string, executable = false) => ({ path, repoPath: path, blobSha: "s", size: 1, executable });
+    expect(runsCode({ files: [f("SKILL.md"), f("a/notes.md")] })).toBe(false);
+    expect(runsCode({ files: [f("SKILL.md"), f("scripts/run.py")] })).toBe(true);
+    expect(runsCode({ files: [f("SKILL.md"), f("run", true)] })).toBe(true);
   });
 });
 

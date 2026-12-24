@@ -63,6 +63,12 @@ export interface CreateEditorOptions {
    */
   resolveAsset?: (src: string) => string;
   /**
+   * HTML, pictures, diagrams and link addresses stay as their text: for a file
+   * someone reviews before others get it (a team skill), where everything an
+   * AI tool will read has to be on screen and nothing may load from the web.
+   */
+  textOnly?: boolean;
+  /**
    * Persist pasted/dropped image bytes into the vault and return the markdown
    * `src` to embed. Omitted → image paste/drop falls back to default handling.
    */
@@ -201,6 +207,7 @@ export function baseExtensions(opts: CreateEditorOptions): Extension[] {
     // bullets/links/images/tables, and preview embedded HTML blocks (never run).
     livePreview({
       resolveAsset: opts.resolveAsset,
+      textOnly: opts.textOnly,
       onNavigate: opts.onNavigate,
       // Older notes can carry a first `# Heading` that repeats the filename
       // title introduced later. Live preview collapses only that exact legacy

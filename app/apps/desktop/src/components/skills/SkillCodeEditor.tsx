@@ -137,14 +137,15 @@ export function SkillCodeEditor({
   const create = (p: string, doc: string): EditorState => {
     // Markdown (SKILL.md, references) gets the note editor itself in live
     // preview: rendered tables, markers hidden off the caret's line, code
-    // fences with copy, and the note editor's formatting keys. Code files keep
-    // the plain code editor below.
+    // fences with copy, and the note editor's formatting keys. HTML, pictures
+    // and addresses stay as text: this is where a skill is read before the team
+    // gets it. Code files keep the plain code editor below.
     if (isProse(p)) {
       return EditorState.create({
         doc,
         extensions: [
           Prec.highest(keymap.of([{ key: "Mod-s", preventDefault: true, run: () => (onSaveRef.current(), true) }])),
-          baseExtensions({ doc, getTitles: () => [], onNavigate: () => {} }),
+          baseExtensions({ doc, getTitles: () => [], onNavigate: () => {}, textOnly: true }),
           EditorState.readOnly.of(readOnly),
           EditorView.editable.of(!readOnly),
           skillProseTheme,
