@@ -35,6 +35,7 @@ import { applyInvitationGroups } from "../groups/service.js";
 import { applyInvitationKeys } from "../members/invitation-keys.js";
 import { announceInvitation, announceInvitationGone, announceToUser } from "../sync/user-events.js";
 import { noteSessionCreated } from "../http/routes/computers.js";
+import { hashedSessions } from "./session-store.js";
 
 /**
  * Better Auth (spec 04 §1/§2).
@@ -404,6 +405,8 @@ export const auth = betterAuth({
     },
   },
   plugins: [
+    // First, so everything after it meets the same adapter.
+    hashedSessions(),
     bearer(),
     organization({
       creatorRole: "owner",

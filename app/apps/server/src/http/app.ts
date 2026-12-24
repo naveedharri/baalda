@@ -628,8 +628,22 @@ export function createApp(given: AppDeps): Hono {
       const r = await auth.api.getSession({ headers: c.req.raw.headers }).catch(() => null);
       const sid = (r?.session as { id?: string } | undefined)?.id;
       if (sid && (await isUnconfirmedSignIn(sid))) return c.json(SIGN_IN_NOT_CONFIRMED, 403);
+      if (!r?.user || !sid) return auth.handler(c.req.raw);
+      // The list names other sign-ins by their stored form, not their token, so
+      // the one asking is told apart by its id, and one is ended by that form.
+      if (path.endsWith("other-sessions")) {
+        await pool.query(`DELETE FROM session WHERE "userId" = $1 AND id <> $2`, [r.user.id, sid]);
+        await dropUserCliCodes(pool, r.user.id);
+        return c.json({ status: true });
+      }
+      if (path.endsWith("revoke-session")) {
+        const body = (await c.req.raw.clone().json().catch(() => null)) as { token?: unknown } | null;
+        if (typeof body?.token === "string") {
+          await pool.query(`DELETE FROM session WHERE "userId" = $1 AND token = $2`, [r.user.id, body.token]);
+        }
+      }
       const res = await auth.handler(c.req.raw);
-      if (res.ok && r?.user) await dropUserCliCodes(pool, r.user.id);
+      if (res.ok) await dropUserCliCodes(pool, r.user.id);
       return res;
     });
   }

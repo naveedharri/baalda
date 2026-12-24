@@ -1,4 +1,5 @@
 import { noteLastSeenForVault } from "./members/last-seen.js";
+import { HASH_OLD_SESSIONS_AFTER_MS, hashOldSessions } from "./auth/session-store.js";
 import { serve } from "@hono/node-server";
 import type { Server as HttpServer } from "node:http";
 import { config } from "./config.js";
@@ -284,6 +285,9 @@ async function main() {
       .catch((err) => console.error("[indexer] restart re-index failed:", err));
   }, ORPHAN_MARKS_DELAY_MS);
   orphanMarksTimer.unref?.();
+  setTimeout(() => {
+    hashOldSessions().catch((err) => console.error("[auth] converting old sign-ins failed:", (err as Error).message));
+  }, HASH_OLD_SESSIONS_AFTER_MS).unref?.();
   // And hourly after that: a mark an overlapping old process wrote and never
   // got to (it was killed) would otherwise wait for the next restart. Marks
   // younger than ten minutes may still belong to a live timer here.

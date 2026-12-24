@@ -1,4 +1,5 @@
 // Delete my account (#453).
+import { storedSessionToken } from "../src/auth/session-store.js";
 import { randomBytes } from "node:crypto";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/http/app.js";
@@ -167,7 +168,7 @@ describe("deleting", () => {
     });
     const token = res0.headers.get("set-auth-token") ?? ((await res0.clone().json()) as { token?: string }).token ?? "";
     const second = { ...me, token } as TestUser;
-    await pool.query(`UPDATE sign_ins SET needs_answer = true, answered_at = NULL WHERE session_id = (SELECT id FROM session WHERE token = $1)`, [token]);
+    await pool.query(`UPDATE sign_ins SET needs_answer = true, answered_at = NULL WHERE session_id = (SELECT id FROM session WHERE token = $1)`, [storedSessionToken(token)]);
     const res = await call(second, "POST", "/me/delete-account", { email: me.email, password: PASSWORD });
     expect(res.status).toBe(403);
     expect(res.body.code).toBe("sign_in_not_confirmed");
