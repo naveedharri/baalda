@@ -34,6 +34,7 @@ import { resolvePepperAtBoot } from "./auth/pepper-boot.js";
 import { resolveMasterKeyAtBoot } from "./crypto/master-key.js";
 import { startServerKeys, stopServerKeys } from "./crypto/server-keys.js";
 import { startCryptoBackfill, stopCryptoBackfill } from "./crypto/backfill.js";
+import { startTokenExpiry, stopTokenExpiry } from "./mcp/token-expiry.js";
 import { setLapseNotifier, startLapseScheduler, stopLapseScheduler } from "./billing/lapse.js";
 import { formatDocName } from "./sync/doc-name.js";
 import { setTrashActivityPublisher } from "./trash/activity.js";
@@ -533,6 +534,7 @@ async function main() {
     kicks.vault(vaultId);
   });
   startLapseScheduler();
+  startTokenExpiry();
   // Invitation reminders (one email a day before expiry, only when email is
   // configured) and one Activity notice per invitation that expired (#268).
   startInvitationSweep();
@@ -562,6 +564,7 @@ async function main() {
             stopServerKeys();
             stopCryptoBackfill();
             stopLapseScheduler();
+            stopTokenExpiry();
             stopInvitationSweep();
             clearTimeout(orphanMarksTimer);
             clearInterval(orphanMarksEvery);

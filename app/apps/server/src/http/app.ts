@@ -66,6 +66,7 @@ import { createAccountDeleteRoutes, DELETE_ACCOUNT_FEATURE } from "./routes/acco
 import { createSignupAnswerRoutes } from "./routes/signup-answers.js";
 import { AGENT_ACCOUNTS_FEATURE, createAgentRoutes } from "./routes/agents.js";
 import { TOKEN_COPY_FEATURE } from "../mcp/token-secret.js";
+import { TOKEN_END_DATE_FEATURE } from "../mcp/tokens.js";
 import { createVaultKeyRoutes } from "./routes/vault-keys.js";
 import { createKeyRecoveryRoutes } from "./routes/key-recovery.js";
 import { createComputerRoutes, isUnconfirmedSignIn, SIGN_IN_NOT_CONFIRMED } from "./routes/computers.js";
@@ -486,6 +487,7 @@ export function createApp(given: AppDeps): Hono {
         AGENT_ACCOUNTS_FEATURE,
         // A token can be copied again (mcp/token-secret.ts).
         TOKEN_COPY_FEATURE,
+        TOKEN_END_DATE_FEATURE,
         DESKTOP_AUTH_BEGIN_FEATURE,
         SKILLS_FEATURE,
         SKILL_ACCESS_FEATURE,

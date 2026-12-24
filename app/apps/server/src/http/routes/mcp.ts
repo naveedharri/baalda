@@ -15,6 +15,7 @@ import {
   createMcpToken,
   listMcpConnectors,
   listMcpTokens,
+  readExpiryDays,
   revokeMcpToken,
   verifyMcpToken,
   TooManyTokensError,
@@ -344,7 +345,9 @@ export function createMcpRoutes(deps: McpDeps): Hono {
     if (!(await orgRole(org, session.userId))) {
       return c.json({ error: "Not a member of this vault" }, 403);
     }
-    const body = (await c.req.json().catch(() => ({}))) as { name?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as { name?: unknown; expiresInDays?: unknown };
+    const expiresInDays = readExpiryDays(body.expiresInDays);
+    if (expiresInDays === undefined) return c.json({ error: "Choose an end date between 1 day and 10 years", code: "invalid_expiry" }, 400);
     const name =
       typeof body.name === "string" && body.name.trim() ? body.name.trim() : "MCP token";
     // A key the app presents (X-Baalda-VK) is still wrapped under the new
@@ -364,6 +367,7 @@ export function createMcpRoutes(deps: McpDeps): Hono {
       name,
       pool,
       vaultKeys,
+      expiresInDays,
     );
     await noteTokenSeen(row.id, session);
     // The plaintext token is returned exactly once.

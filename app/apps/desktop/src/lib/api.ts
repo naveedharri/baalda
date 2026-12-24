@@ -752,6 +752,8 @@ export interface McpTokenRow {
   useCount: number;
   /** The client on the other end (its User-Agent), if it has ever connected. */
   lastClient: string | null;
+  /** When it stops working; null or absent = no end date. */
+  expiresAt?: string | null;
   /** It can be copied again (absent: a server that keeps no tokens). */
   copyable?: boolean;
 }
@@ -3201,11 +3203,11 @@ export class ApiClient {
 
   /** Mint a new MCP token. The `token` field is the plaintext — shown once. */
   /** `vaultId`: the open keyed vault, so the token is wrapped from birth. */
-  async createMcpToken(name: string, vaultId?: string | null): Promise<McpTokenRow & { token: string }> {
+  async createMcpToken(name: string, vaultId?: string | null, expiresInDays?: number): Promise<McpTokenRow & { token: string }> {
     const { data } = await this.request<McpTokenRow & { token: string }>(
       "POST",
       "/api/mcp/tokens",
-      { body: { name }, vaultScope: vaultId },
+      { body: { name, expiresInDays }, vaultScope: vaultId },
     );
     return data;
   }
@@ -3285,11 +3287,11 @@ export class ApiClient {
 
   /** The plaintext `token` is shown once. `vaultId`: the open keyed vault, so
    *  the key carries the vault key from birth (sent as `X-Baalda-VK`). */
-  async createAgentKey(orgId: string, agentId: string, name: string, vaultId?: string | null): Promise<McpTokenRow & { token: string }> {
+  async createAgentKey(orgId: string, agentId: string, name: string, vaultId?: string | null, expiresInDays?: number): Promise<McpTokenRow & { token: string }> {
     const { data } = await this.request<McpTokenRow & { token: string }>(
       "POST",
       `/api/orgs/${encodeURIComponent(orgId)}/agents/${encodeURIComponent(agentId)}/keys`,
-      { body: { name }, vaultScope: vaultId },
+      { body: { name, expiresInDays }, vaultScope: vaultId },
     );
     return data;
   }

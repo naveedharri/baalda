@@ -86,6 +86,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - **An invitation link asks first** when you are already signed in: “Join this vault?”
 - **A folder remembers which server it belongs to**, and asks once before it syncs with another address.
 - **A new version of a picture that other notes show** needs Can edit on those notes too.
+- **An AI token can have an end date:** 30 days, 90 days or a year. Without one it works until you remove it.
 - **Taking someone out of a vault makes a new join code.**
 - **Self-hosting:** a blank setting counts as not set, and the Coolify stack passes the usual optional settings on. Both
   setup guides say how to choose who can make an account.

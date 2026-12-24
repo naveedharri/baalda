@@ -269,6 +269,7 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   ask Claude or ChatGPT to share a folder with someone, make it view only for a group, or add
   someone to a group.
   Deleting a token cuts the AI off immediately. Each person can have up to 50 tokens in a vault.
+  A new token can be given an end date (30 days, 90 days or 1 year); without one it works until deleted.
 - **Locks**: new locks can no longer be created from the app; read-only access is now given per
   person on the People and access page. A note or folder locked before this change still shows a
   padlock and stays read-only for everyone, admins included, until an owner or admin right-clicks

@@ -15,7 +15,7 @@ import {
 } from "../../agents/service.js";
 import { GroupError } from "../../groups/service.js";
 import { AccessManagementError } from "../../permissions/access-management.js";
-import { createMcpToken, TooManyTokensError, listMcpTokens, revokeMcpToken } from "../../mcp/tokens.js";
+import { createMcpToken, TooManyTokensError, listMcpTokens, readExpiryDays, revokeMcpToken } from "../../mcp/tokens.js";
 import { closeUserConnections } from "./computers.js";
 import { keysForMint } from "../../mcp/token-keys.js";
 import { vaultKeysEnabled } from "../../crypto/config.js";
@@ -156,7 +156,9 @@ export function createAgentRoutes(deps: OrgDeps): Hono {
       if ((await requireAgent(g.orgId, g.agentId)).draft) {
         return c.json({ error: "agent_not_finished", code: "agent_not_finished", message: "Finish adding the agent first" }, 409);
       }
-      const body = (await c.req.json().catch(() => ({}))) as { name?: unknown };
+      const body = (await c.req.json().catch(() => ({}))) as { name?: unknown; expiresInDays?: unknown };
+      const expiresInDays = readExpiryDays(body.expiresInDays);
+      if (expiresInDays === undefined) return c.json({ error: "invalid_expiry", code: "invalid_expiry", message: "Choose an end date between 1 day and 10 years" }, 400);
       const raw = typeof body.name === "string" ? body.name.trim() : "";
       const name = (raw || "Agent key").slice(0, KEY_NAME_MAX);
       // A key the admin's app presents is wrapped under the new key's own
@@ -171,6 +173,7 @@ export function createAgentRoutes(deps: OrgDeps): Hono {
         name,
         pool,
         vaultKeys,
+        expiresInDays,
       );
       await noteTokenSeen(row.id, g.session);
       return c.json({ token, ...row }, 201);

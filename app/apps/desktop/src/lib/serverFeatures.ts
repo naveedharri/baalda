@@ -128,6 +128,9 @@ export const FOLDER_CYCLE = "folder-cycle";
 /** The server starts a social sign-in from the browser (ties the handoff to it). */
 export const DESKTOP_AUTH_BEGIN = "desktop-auth-begin";
 
+/** A new AI token can be given an end date. */
+export const TOKEN_END_DATE = "token-end-date";
+
 const featureCache = new Map<string, Promise<ServerHealth | null>>();
 
 function urlKey(serverUrl: string | null | undefined): string {
