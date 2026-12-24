@@ -50,6 +50,7 @@ const HEAVY: Array<[method: string, pattern: RegExp, waitMs: number, byRoute?: t
   ["GET", /^\/api\/vaults\/[^/]+\/graph(\/|$)/, HEAVY_WAIT_MS],
   ["POST", /^\/api\/vaults\/[^/]+\/access-check\/?$/, HEAVY_SHORT_WAIT_MS, true],
   ["POST", /^\/api\/mcp\/?$/, HEAVY_SHORT_WAIT_MS, true],
+  ["POST", /^\/api\/orgs\/[^/]+\/access\/summar(y|ies)\/?$/, HEAVY_SHORT_WAIT_MS, true],
 ];
 
 function heavyEntry(method: string, path: string) {
