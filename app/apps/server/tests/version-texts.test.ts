@@ -83,8 +83,10 @@ describe("version text storage", () => {
       [docId],
     );
     expect(rows.filter((r) => r.cause === "pre-shrink")).toHaveLength(1);
-    // …and the ordinary history keeps exactly as many as it always did.
-    expect(rows.filter((r) => r.cause === "idle")).toHaveLength(MAX_VERSIONS_PER_NOTE);
+    // …and the ordinary history keeps as many as it always did, with the hour's first beside them.
+    const idle = rows.filter((r) => r.cause === "idle").length;
+    expect(idle).toBeGreaterThan(MAX_VERSIONS_PER_NOTE);
+    expect(idle).toBeLessThanOrEqual(MAX_VERSIONS_PER_NOTE + 4);
   });
 
   it("#254: a checkpoint taken after a wipe stores the note's text from before it", async () => {

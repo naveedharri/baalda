@@ -13,7 +13,7 @@ import { revokeUserMcpTokens } from "../mcp/tokens.js";
 import { dropMicrosoftAfterReset, dropUnprovenWaysIn } from "./address-proof.js";
 import { BRAND_NAME } from "../brand.js";
 import { canAddMember, canCreateOrganization } from "../billing/entitlements.js";
-import { checkInviteSeat, checkJoinSeat, seatRefusalBody, teamModel, undoJoinOverSeatCap, type SeatRefusal } from "../billing/plan.js";
+import { checkInviteSeat, checkJoinSeat, seatRefusalBody, teamModel, undoJoinOverSeatCap, undoVaultOverCap, type SeatRefusal } from "../billing/plan.js";
 import { ensureAccountForOrg } from "../billing/accounts.js";
 import { onMembershipTrimmed } from "../billing/lapse.js";
 import { forgetMemberKeys } from "../crypto/member-keys.js";
@@ -484,8 +484,6 @@ export const auth = betterAuth({
         // attaches lazily, so a failure here only logs.
         afterCreateOrganization: async ({ organization, user }) => {
           if (!organization) return;
-          // The maker's other open apps list it now, not after a restart.
-          announceToUser(user.id, { t: "vaults-changed" });
           try {
             await ensureAccountForOrg(authPool, organization.id);
           } catch (err) {
@@ -494,6 +492,12 @@ export const auth = betterAuth({
               (err as Error).message,
             );
           }
+          const limit = await undoVaultOverCap(authPool, organization.id, user.id);
+          if (limit !== null) {
+            throw new APIError("PAYMENT_REQUIRED", { message: "vault_limit_reached", error: "vault_limit_reached", limit });
+          }
+          // The maker's other open apps list it now, not after a restart.
+          announceToUser(user.id, { t: "vaults-changed" });
         },
         beforeCreateInvitation: async (data) => {
           // Only plain roles. Better Auth accepts a comma list ("admin, owner")

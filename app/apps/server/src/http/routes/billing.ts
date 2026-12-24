@@ -26,7 +26,7 @@ import {
   ensureAccountForUser,
   orgIdsForAccount,
 } from "../../billing/accounts.js";
-import { resolveAccountPlan, type AccountPlan } from "../../billing/plan.js";
+import { planEnforced, resolveAccountPlan, teamModel, type AccountPlan } from "../../billing/plan.js";
 import { accountUsage } from "../../billing/usage.js";
 import { orgRole } from "../../permissions/lookup.js";
 import { getSession } from "../session.js";
@@ -64,7 +64,7 @@ import {
 } from "../../billing/store.js";
 import { successPageHtml } from "./billing-success.js";
 import { recheckAccount } from "../../billing/lapse.js";
-import { checkAccountTotals, TransferError } from "../../members/vault-transfer.js";
+import { checkAccountTakes, TransferError } from "../../members/vault-transfer.js";
 
 /** What the success page learns from confirming a checkout. */
 interface ConfirmedCheckout {
@@ -889,8 +889,8 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
           : null,
         cancelAtPeriodEnd: row?.cancel_at_period_end ?? false,
         interval: normalizeIntervalForApi(row?.interval ?? null),
-        amount: row?.amount === undefined || row.amount === null ? null : Number(row.amount),
-        currency: row?.currency ?? null,
+        amount: role === "member" || row?.amount === undefined || row.amount === null ? null : Number(row.amount),
+        currency: role === "member" ? null : (row?.currency ?? null),
         seats: {
           members: memberCounts.get(m.org_id) ?? 0,
           pendingInvitations: inviteCounts.get(m.org_id) ?? 0,
@@ -958,7 +958,9 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       return c.json({ error: "Not a member of this vault" }, 403);
     }
 
-    return c.json(await readOrgBilling(orgId));
+    const body = await readOrgBilling(orgId);
+    // What the vault costs is for those who manage it.
+    return c.json(role === "member" ? { ...body, amount: null, currency: null } : body);
   });
 
   // ── create checkout (owner/admin) ──────────────────────────────────────────
@@ -1358,7 +1360,18 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
         }
       }
     }
-    return c.json(await readAccountBody(who.accountId, who.canManage));
+    const account = await readAccountBody(who.accountId, who.canManage);
+    if (!who.canManage) {
+      // The owner's other vaults are not theirs to know about.
+      const { rows: mine } = await pool.query<{ id: string }>(
+        `SELECT "organizationId" AS id FROM member WHERE "userId" = $1`,
+        [session.userId],
+      );
+      const theirs = new Set(mine.map((r) => r.id));
+      account.vaults = account.vaults.filter((v) => theirs.has(v.orgId));
+      account.invitedByVault = account.invitedByVault.filter((v) => theirs.has(v.orgId));
+    }
+    return c.json(account);
   });
 
   billing.get("/billing/account/usage", async (c) => {
@@ -1367,7 +1380,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
     if (!session) return c.json({ error: "Authentication required" }, 401);
     const who = await accountForRead(c, session.userId);
     if (who instanceof Response) return who;
-    return c.json(await accountUsage(pool, who.accountId));
+    return c.json(await accountUsage(pool, who.accountId, who.canManage ? null : session.userId));
   });
 
   billing.get("/billing/account/seats/preview", async (c) => {
@@ -1677,31 +1690,13 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
     const fromAccountId = await ensureAccountForOrg(pool, orgId);
     if (fromAccountId === toAccountId) return c.json({ error: "same_account" }, 400);
 
-    const dest = await resolveAccountPlan(pool, { accountId: toAccountId });
-    if (dest.limits.vaults !== null && dest.vaultsAttached + 1 > dest.limits.vaults) {
-      return c.json(
-        {
-          error: "vault_limit_reached",
-          code: "vault_limit_reached",
-          limit: dest.limits.vaults,
-          message: dest.plan === "plus"
-            ? "That account's Plus plan has all its synced vaults in use. Upgrade it to Team first."
-            : "That account is on Free and already has its synced vault. Upgrade it to Team first.",
-        },
-        409,
-      );
-    }
-    try {
-      await checkAccountTotals(pool, dest, toAccountId, orgId, "move");
-    } catch (err) {
-      if (err instanceof TransferError) return c.json({ error: err.code, code: err.code, message: err.message, ...err.extra }, 409);
-      throw err;
-    }
-
     const client = await pool.connect();
     let movedSub: SubscriptionRow | null = null;
     try {
       await client.query("BEGIN");
+      // Asked under the account's own lock, with this vault counted in: two
+      // moves (or a join) at the same moment can't both take the last place.
+      if (planEnforced() && teamModel()) await checkAccountTakes(client, toAccountId, orgId, "move");
       await client.query(
         `INSERT INTO billing_account_orgs (organization_id, billing_account_id, attached_by)
          VALUES ($1, $2, $3)
@@ -1728,6 +1723,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       await client.query("COMMIT");
     } catch (err) {
       await client.query("ROLLBACK");
+      if (err instanceof TransferError) return c.json({ error: err.code, code: err.code, message: err.message, ...err.extra }, 409);
       throw err;
     } finally {
       client.release();

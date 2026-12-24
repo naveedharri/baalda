@@ -140,21 +140,38 @@ export interface SubscriptionState {
  * subscription, else the vault's row, else a new id. Resolving first keeps a
  * snapshot and a webhook converging on ONE row whatever its `id` says.
  */
-async function resolveRowId(client: Queryable, state: SubscriptionState): Promise<string> {
+async function resolveRowId(
+  client: Queryable,
+  state: SubscriptionState,
+  accountId: string | null,
+): Promise<{ id: string; own: boolean }> {
   if (state.providerSubscriptionId) {
     const { rows } = await client.query<{ id: string }>(
       `SELECT id FROM subscriptions WHERE provider_subscription_id = $1
         ORDER BY updated_at DESC LIMIT 1`,
       [state.providerSubscriptionId],
     );
-    if (rows[0]) return rows[0].id;
+    if (rows[0]) return { id: rows[0].id, own: false };
   }
-  const { rows } = await client.query<{ id: string }>(
-    `SELECT id FROM subscriptions WHERE organization_id = $1`,
+  const { rows } = await client.query<{
+    id: string;
+    provider_subscription_id: string | null;
+    status: string;
+    billing_account_id: string | null;
+  }>(
+    `SELECT id, provider_subscription_id, status, billing_account_id FROM subscriptions WHERE organization_id = $1`,
     [state.organizationId],
   );
-  if (rows[0]) return rows[0].id;
-  return state.providerSubscriptionId || `legacy:${state.organizationId}`;
+  const row = rows[0];
+  if (row) {
+    const another = !!state.providerSubscriptionId && !!row.provider_subscription_id;
+    const othersAccount = !!row.billing_account_id && !!accountId && row.billing_account_id !== accountId;
+    // The vault's row holds a different subscription that still runs, or
+    // somebody else's: that one stays, and this one gets a row of its own.
+    if (another && (isActiveStatus(row.status) || othersAccount)) return { id: state.providerSubscriptionId!, own: true };
+    return { id: row.id, own: false };
+  }
+  return { id: state.providerSubscriptionId || `legacy:${state.organizationId}`, own: false };
 }
 
 /** The account a subscription belongs to: given, else the vault's, else the owner's. */
@@ -184,15 +201,16 @@ export async function applySubscriptionState(
   // An account-level checkout from an account with NO attached vault names no
   // org: the row belongs to the account alone (organization_id NULL), never a
   // tombstone of a vault that never existed.
-  const accountOnly =
-    !state.organizationId &&
-    !!state.accountId &&
-    (
-      await client.query("SELECT 1 FROM billing_accounts WHERE id = $1", [state.accountId])
-    ).rows.length > 0;
-  const orgId: string | null = accountOnly ? null : state.organizationId;
-  const id = await resolveRowId(client, state);
   const accountId = await resolveAccountId(client, state);
+  const { id, own } = await resolveRowId(client, state, accountId);
+  const accountOnly =
+    own ||
+    (!state.organizationId &&
+      !!state.accountId &&
+      (
+        await client.query("SELECT 1 FROM billing_accounts WHERE id = $1", [state.accountId])
+      ).rows.length > 0);
+  const orgId: string | null = accountOnly ? null : state.organizationId;
 
   await client.query(
     `INSERT INTO subscriptions (

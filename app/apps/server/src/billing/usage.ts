@@ -34,7 +34,12 @@ export interface AccountUsage {
   limits: PlanLimits;
 }
 
-export async function accountUsage(db: Queryable, accountId: string): Promise<AccountUsage> {
+export async function accountUsage(
+  db: Queryable,
+  accountId: string,
+  /** A reader who doesn't own the account sees only the vaults they are in. */
+  onlyVaultsOf: string | null = null,
+): Promise<AccountUsage> {
   const { rows } = await db.query<{
     org_id: string;
     name: string;
@@ -73,7 +78,7 @@ export async function accountUsage(db: Queryable, accountId: string): Promise<Ac
     [accountId],
   );
   const plan = await resolveAccountPlan(db, { accountId });
-  const vaults = rows.map((r) => ({
+  const all = rows.map((r) => ({
     orgId: r.org_id,
     name: r.name,
     people: Number(r.people),
@@ -86,6 +91,31 @@ export async function accountUsage(db: Queryable, accountId: string): Promise<Ac
       r.storage_baseline == null ? null : Number(r.storage_baseline),
     ),
   }));
+  if (onlyVaultsOf !== null) {
+    const { rows: mine } = await db.query<{ id: string }>(
+      `SELECT "organizationId" AS id FROM member WHERE "userId" = $1 AND "organizationId" = ANY($2::text[])`,
+      [onlyVaultsOf, all.map((v) => v.orgId)],
+    );
+    const seen = new Set(mine.map((r) => r.id));
+    const vaults = all.filter((v) => seen.has(v.orgId));
+    // Under a limit that counts the whole account, how full it is says whether
+    // there is room; otherwise the sums are of their own vaults alone.
+    const notes = plan.limits.accountNotes !== null ? all : vaults;
+    const bytes = plan.limits.accountStorageBytes !== null ? all : vaults;
+    return {
+      vaults,
+      totals: {
+        people: Math.max(0, ...vaults.map((v) => v.people)),
+        agents: 0,
+        notes: notes.reduce((s, v) => s + v.notes, 0),
+        storageBytes: bytes.reduce((s, v) => s + v.storageBytes, 0),
+        files: vaults.reduce((s, v) => s + v.files, 0),
+        vaults: vaults.length,
+      },
+      limits: plan.limits,
+    };
+  }
+  const vaults = all;
   return {
     vaults,
     totals: {
