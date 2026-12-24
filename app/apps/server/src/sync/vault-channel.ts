@@ -14,6 +14,8 @@ import { Admission, type Release } from "../http/admission.js";
 import { HELLO_PEEK_BYTES, HelloPeek, tokenInHead } from "./hello-peek.js";
 import { freshStateVectors, listEmptyDocs, loadDocDiff, rankEmptyIds, relationToCached } from "../yjs/persistence.js";
 import { deletedNotesAmong } from "../trash/access.js";
+import { appearanceFor } from "../appearance/visible.js";
+import { orgRole } from "../permissions/lookup.js";
 import { pool } from "../db/pool.js";
 import { vaultKeysEnabled } from "../crypto/config.js";
 import { kickVaultBackfill } from "../crypto/backfill.js";
@@ -768,6 +770,7 @@ const SETTLE_CHUNK = 1000;
 
 class VaultConnection {
   private userId: string | null = null;
+  private appearanceSends: Promise<void> = Promise.resolve();
   private vaultId: string | null = null;
   /** This client's self-declared instance id (hello `origin`), used to skip
    *  telling it to re-pull structural changes it made itself. Null ⇒ no
@@ -1864,7 +1867,16 @@ class VaultConnection {
     }
     if (msg.type === "appearance-changed") {
       // Org-wide like `org`: every member applies the vault's appearance.
-      this.send({ t: "appearance-changed", ...msg.change });
+      // Without the pinned folders this person can't see; one after the other,
+      // so the newest is the last to arrive.
+      const { change } = msg;
+      const userId = this.userId;
+      this.appearanceSends = this.appearanceSends.then(async () => {
+        if (this.closed || !userId) return;
+        const role = await orgRole(change.orgId, userId);
+        const settings = await appearanceFor(userId, change.orgId, role, change.settings);
+        if (role && !this.closed) this.send({ t: "appearance-changed", ...change, settings });
+      }).catch((err: unknown) => console.warn("[vault-channel] appearance not sent:", (err as Error).message));
       return;
     }
     if (msg.type === "skills-changed") {

@@ -281,6 +281,9 @@ export async function revokeMembership(
         WHERE org_id = $1 AND principal_type = 'user' AND principal_id = $2`,
       [orgId, userId],
     );
+    // Their own tokens for this vault: coming back later must not bring them
+    // back to life.
+    await client.query("DELETE FROM mcp_tokens WHERE organization_id = $1 AND user_id = $2", [orgId, userId]);
     // Client-held vault keys (W3): the departed member's sealed keys and
     // pending requests go with the membership (no-op when none exist).
     await forgetMemberKeys(orgId, userId, client);

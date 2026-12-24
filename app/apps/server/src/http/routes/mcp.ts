@@ -17,6 +17,7 @@ import {
   listMcpTokens,
   revokeMcpToken,
   verifyMcpToken,
+  TooManyTokensError,
 } from "../../mcp/tokens.js";
 import { TOOLS, MANAGER_ONLY_TOOLS, TOOLS_BY_NAME } from "../../mcp/tools.js";
 import { mcpBuckets, rateLimitKey, toolCallCost } from "../../mcp/rate-limit.js";
@@ -286,8 +287,9 @@ export function createMcpRoutes(deps: McpDeps): Hono {
     }
 
     // A turn among the heavy requests, taken only now: the token is verified,
-    // the body read and the rate limit paid (http/admission.ts).
-    const turn = await takeHeavyTurn(c, rateLimitKey(auth));
+    // the body read and the rate limit paid (http/admission.ts). Counted per
+    // person, so more tokens don't mean more turns.
+    const turn = await takeHeavyTurn(c, auth.userId);
     if (turn instanceof Response) return turn;
     const responses = [];
     let toolCalls = 0;
@@ -366,6 +368,9 @@ export function createMcpRoutes(deps: McpDeps): Hono {
     await noteTokenSeen(row.id, session);
     // The plaintext token is returned exactly once.
     return c.json({ token, ...row }, 201);
+    } catch (err) {
+      if (err instanceof TooManyTokensError) return c.json({ error: err.message, code: err.code, message: err.message }, 409);
+      throw err;
     } finally {
       for (const k of vaultKeys) k.key.fill(0);
     }

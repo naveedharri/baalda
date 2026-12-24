@@ -17,6 +17,7 @@ import {
   resolveParentFolder,
   pathKey as treePathKey,
   samePath,
+  itemName,
   type FolderByPath,
 } from "./tree-ops.js";
 import { isTransientPath } from "./transient.js";
@@ -165,6 +166,10 @@ const DOC_ID_TAKEN = {
   code: "doc_id_conflict",
   message: "doc_id already belongs to another note or file",
 } as const;
+
+/** An id no item can have: `|` parts the pieces an item's text is sealed under. */
+const unusableId = (id: string) => id.includes("|") || id.length > 200;
+const ID_UNUSABLE = { ...DOC_ID_TAKEN, message: "doc_id can't be used" } as const;
 
 /** The trigger of migration 107 (`refuse_shared_doc_id`) refusing an id the other table holds. */
 export function isDocIdConflict(err: unknown): boolean {
@@ -487,7 +492,7 @@ export async function registerFolder(
       `INSERT INTO folders (id, vault_id, parent_id, name, path, sort, created_by, color)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        RETURNING created_by, created_at`,
-      [id, ctx.vaultId, resolvedParent, input.name, storedPath, input.sort ?? 0, ctx.userId, color],
+      [id, ctx.vaultId, resolvedParent, itemName(input.name), storedPath, input.sort ?? 0, ctx.userId, color],
     );
     // The stored row, as `canEditFolder` would SELECT it, for a child of this
     // folder later in the same batch (a no-op unless the batch preloaded).
@@ -679,6 +684,10 @@ async function registerNotesWithinQuota(ctx: RegisterCtx, inputs: NoteInput[], r
     const input = inputs[index];
     // Client may supply a stable doc_id (generated locally); else we mint one.
     const id = typeof input.docId === "string" && input.docId ? input.docId : randomUUID();
+    if (unusableId(id)) {
+      results[index] = { status: "conflict", code: "doc_id_conflict", message: ID_UNUSABLE.message, id };
+      continue;
+    }
 
     // A live note already at this path IS this note — return it so the caller
     // adopts its doc_id. Registering the same path under a DIFFERENT id used to
@@ -766,7 +775,7 @@ async function registerNotesWithinQuota(ctx: RegisterCtx, inputs: NoteInput[], r
       index,
       id,
       folderId: resolvedFolder,
-      title: typeof input.title === "string" ? pgText(input.title) : null,
+      title: typeof input.title === "string" ? itemName(pgText(input.title)) : null,
       storedRelPath,
       color: normalizeColor(input.color) ?? null,
     });
@@ -776,7 +785,7 @@ async function registerNotesWithinQuota(ctx: RegisterCtx, inputs: NoteInput[], r
     const row: NoteRow = {
       id,
       folderId: resolvedFolder,
-      title: typeof input.title === "string" ? pgText(input.title) : null,
+      title: typeof input.title === "string" ? itemName(pgText(input.title)) : null,
       relPath: storedRelPath,
     };
     ctx.cache.notes.set(pathKey(storedRelPath), row);
@@ -1092,6 +1101,7 @@ export async function registerFile(
   input: FileInput,
 ): Promise<FileResult> {
   const id = typeof input.docId === "string" && input.docId ? input.docId : randomUUID();
+  if (unusableId(id)) return ID_UNUSABLE;
 
   // A file already at this path IS this file. First, before anything else:
   // re-registration is the NORMAL case (every device registers every binary it

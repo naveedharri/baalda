@@ -63,6 +63,18 @@ function generateToken(): string {
   return PREFIX + randomBytes(24).toString("base64url");
 }
 
+/** Tokens one person (or agent) can have in one vault, and a name's length. */
+export const MAX_TOKENS = 50;
+export const TOKEN_NAME_MAX = 80;
+
+/** A mint past {@link MAX_TOKENS}. */
+export class TooManyTokensError extends Error {
+  readonly code = "too_many_tokens";
+  constructor() {
+    super("There are already 50 tokens here. Remove one you don't use, then make a new one.");
+  }
+}
+
 /**
  * Mint a token for (userId, organizationId). Returns the PLAINTEXT token (shown
  * once) plus the stored row. Caller must have verified the user's role in the org.
@@ -73,15 +85,18 @@ export async function createMcpToken(
   db: Queryable = defaultPool,
   vaultKeys: Array<{ vaultId: string; key: Buffer; generation: number }> = [],
 ): Promise<{ token: string; row: McpTokenRow }> {
+  name = name.slice(0, TOKEN_NAME_MAX);
   const token = generateToken();
   const id = randomUUID();
   const tokenPrefix = token.slice(0, DISPLAY_LEN) + "…";
   const { rows } = await db.query<{ created_at: string }>(
     `INSERT INTO mcp_tokens (id, user_id, organization_id, name, token_hash, token_prefix)
-     VALUES ($1, $2, $3, $4, $5, $6)
+     SELECT $1, $2, $3, $4, $5, $6
+      WHERE (SELECT count(*) FROM mcp_tokens WHERE user_id = $2 AND organization_id = $3) < $7
      RETURNING created_at`,
-    [id, auth.userId, auth.organizationId, name, hashToken(token), tokenPrefix],
+    [id, auth.userId, auth.organizationId, name, hashToken(token), tokenPrefix, MAX_TOKENS],
   );
+  if (!rows[0]) throw new TooManyTokensError();
   if (vaultKeys.length > 0) await storeTokenWraps(token, id, vaultKeys, db);
   const copyable = await keepTokenSecret(id, auth.organizationId, token, db, vaultKeys);
   return {

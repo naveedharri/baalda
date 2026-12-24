@@ -259,7 +259,9 @@ export async function rewriteDescendantPaths(
   // Postgres substring is 1-indexed; keep everything AFTER the old prefix. The
   // $4::int cast is load-bearing: a bare text param would select substring's
   // REGEX overload (substring(text FROM text)) and silently return NULL.
-  const from = oldPath.length + 1;
+  // Counted in characters, as Postgres does: `.length` counts an emoji twice,
+  // which cut one letter off everything inside a folder named with one.
+  const from = [...oldPath].length + 1;
   // $3 is the LIKE prefix with %/_ escaped so a folder path containing SQL
   // wildcards cannot match (and rewrite) unrelated notes/folders. The substring
   // offset ($4) is the true prefix length, unaffected by escaping.
@@ -702,7 +704,7 @@ export async function moveNote(
 
   await db.query(
     "UPDATE notes SET rel_path = $1, title = $2, folder_id = $3, updated_at = now() WHERE id = $4",
-    [relPath, title, folderId, docId],
+    [relPath, itemName(title), folderId, docId],
   );
   // Search holds the title beside the text.
   if (title !== note.title) scheduleIndex(docId);
@@ -734,6 +736,12 @@ export async function folderIsEmpty(db: Queryable, folderId: string): Promise<bo
     [folderId],
   );
   return rows[0]?.n === "0";
+}
+
+/** The longest title or folder name kept with an item (a path holds far less). */
+export const MAX_ITEM_NAME = 1024;
+export function itemName<T extends string | null | undefined>(name: T): T {
+  return (typeof name === "string" && name.length > MAX_ITEM_NAME ? name.slice(0, MAX_ITEM_NAME).replace(/[\uD800-\uDBFF]$/, "") : name) as T;
 }
 
 /**

@@ -3,6 +3,7 @@ import { RegisterBusyError } from "../registry/register-turns.js";
 import { createHash, randomUUID } from "node:crypto";
 import { config } from "../config.js";
 import { pool } from "../db/pool.js";
+import { deleteFolderAs } from "../registry/delete-folder.js";
 import { resolveResource } from "../permissions/lookup.js";
 import { createResolverCache, effectivePermission, type Permission } from "../permissions/resolver.js";
 import { listReadableDocsInVault, listVisibleFolders, readsWholeVault } from "../permissions/vault-docs.js";
@@ -18,20 +19,18 @@ import {
   billingReadOnly,
   ACCOUNT_READ_ONLY,
   ACCOUNT_READ_ONLY_MESSAGE,
-  subtreeAllEditable,
 } from "../permissions/http-gates.js";
 import {
   TreeOpError,
-  deleteFolderCascade,
   findFolder,
   findNote,
-  folderIsEmpty,
   moveFolder,
   moveNote,
   planFolderMove,
   planNoteMove,
   resolveFolderParent,
   resolveParentFolder,
+  itemName,
 } from "../registry/tree-ops.js";
 import { indexDoc, newSearchStats, onlyMatches, purgeNoteIndex, searchNoteIndex } from "../index/indexer.js";
 
@@ -588,7 +587,7 @@ export async function createFolder(
       // assistant couldn't see it in their own sidebar or rename it in the app.
       `INSERT INTO folders (id, vault_id, parent_id, name, path, sort, created_by)
        VALUES ($1, $2, $3, $4, $5, 0, $6)`,
-      [id, input.vaultId, parentId, input.name, storedPath, ctx.auth.userId],
+      [id, input.vaultId, parentId, itemName(input.name), storedPath, ctx.auth.userId],
     );
   } catch (err) {
     // Lost the race against a concurrent create at this path (unique index
@@ -639,23 +638,28 @@ export async function deleteFolder(
   if ((await folderWritePermission(ctx.auth, folderId)) !== "edit") {
     throw await writeRefusal(ctx.auth.organizationId, "You do not have edit access to delete this folder", "no_access");
   }
+  // The code first (what is refused, before why); judged again with the delete.
   await requireDeletable(ctx, "folder", folderId);
-  if (!opts.recursive) {
-    const { rows: files } = await pool.query<{ n: number }>(
-      "SELECT count(*)::int AS n FROM files WHERE folder_id = $1",
-      [folderId],
-    );
-    if (!(await folderIsEmpty(pool, folderId)) || (files[0]?.n ?? 0) > 0) {
+  const out = await deleteFolderAs({
+    orgId: ctx.auth.organizationId,
+    userId: ctx.auth.userId,
+    folderId,
+    onlyIfEmpty: !opts.recursive,
+  });
+  if (!out.ok) {
+    if (out.code === "folder_not_empty") {
       throw new McpToolError(
         "Folder is not empty. Move its contents first, or pass recursive: true to delete them with it",
         "folder_not_empty",
       );
     }
+    if (out.code === "no_edit_permission") {
+      throw new McpToolError("Something in this folder is view-only for you, so it can't be deleted", "no_access");
+    }
+    await requireDeletable(ctx, "folder", folderId);
+    throw new McpToolError("This folder just changed. Look again, then try once more", "no_access");
   }
-  if (ctx.auth.userId && !(await subtreeAllEditable(pool, ctx.auth.userId, folderId))) {
-    throw new McpToolError("Something in this folder is view-only for you, so it can't be deleted", "no_access");
-  }
-  const { deletedNoteIds } = await deleteFolderCascade(pool, folderId, ctx.auth.userId ?? null);
+  const { deletedNoteIds } = out;
   // Same trailing work as `delete_note`: drop derived index rows and kick anyone
   // whose editor is still attached to a doc that no longer exists.
   await purgeNoteIndex(deletedNoteIds);
@@ -1085,7 +1089,7 @@ export async function createNote(
     await db.query(
     `INSERT INTO notes (id, vault_id, folder_id, title, rel_path, doc_id, created_by)
      VALUES ($1, $2, $3, $4, $5, $1, $6)`,
-      [docId, input.vaultId, folderId, input.title ?? null, storedRelPath, ctx.auth.userId],
+      [docId, input.vaultId, folderId, itemName(input.title) ?? null, storedRelPath, ctx.auth.userId],
     );
   }).catch((e) => {
     throw e instanceof RegisterBusyError ? new McpToolError(e.message, e.code) : e;

@@ -1,4 +1,5 @@
 import { FREE_NOTE_LIMIT } from "../../billing/note-quota.js";
+import { MailThrottle } from "../../email/send-throttle.js";
 import { Hono, type Context } from "hono";
 import { pool } from "../../db/pool.js";
 import {
@@ -1615,12 +1616,16 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
     const body = (await c.req.json().catch(() => ({}))) as { checkoutId?: unknown };
     const checkoutId = typeof body.checkoutId === "string" ? body.checkoutId : "";
     if (!CHECKOUT_ID_RE.test(checkoutId)) return c.json({ error: "invalid_checkout_id" }, 400);
+    // Ids that aren't theirs still cost the provider a lookup: after a few,
+    // no more are looked up for a while (the same answer as for a wrong id).
+    if (!strangeCheckouts.room(ctx.accountId)) return c.json({ error: "checkout_not_found" }, 404);
     let checkout: CheckoutSnapshot | null;
     try {
       checkout = await deps.provider.getCheckout(checkoutId);
     } catch (err) {
       return providerFailed(c, "provider unavailable", err);
     }
+    if (checkout?.accountId !== ctx.accountId) strangeCheckouts.take(ctx.accountId);
     // Only the account the checkout was started for may reconcile it; anyone
     // else learns nothing about whether the id exists.
     if (!checkout || checkout.accountId !== ctx.accountId) {
@@ -1783,6 +1788,8 @@ async function ownsAccount(accountId: string, userId: string): Promise<boolean> 
 /** The account's subscription row: a live one first, else the latest. */
 /** Minimum gap between provider reads for one account's `?refresh=1`. */
 const ACCOUNT_REFRESH_MS = 30_000;
+/** Checkout ids looked up for an account that turned out not to be its own. */
+const strangeCheckouts = new MailThrottle(10 * 60_000, 10);
 const lastAccountRefresh = new Map<string, number>();
 
 /** True (and records the attempt) when this account may refresh now. */

@@ -15,7 +15,7 @@ import {
 } from "../../agents/service.js";
 import { GroupError } from "../../groups/service.js";
 import { AccessManagementError } from "../../permissions/access-management.js";
-import { createMcpToken, listMcpTokens, revokeMcpToken } from "../../mcp/tokens.js";
+import { createMcpToken, TooManyTokensError, listMcpTokens, revokeMcpToken } from "../../mcp/tokens.js";
 import { closeUserConnections } from "./computers.js";
 import { keysForMint } from "../../mcp/token-keys.js";
 import { vaultKeysEnabled } from "../../crypto/config.js";
@@ -44,6 +44,7 @@ export function createAgentRoutes(deps: OrgDeps): Hono {
     if (err instanceof AgentError) {
       return c.json(err.body ?? { error: err.code, code: err.code, message: err.message }, err.status);
     }
+    if (err instanceof TooManyTokensError) return c.json({ error: err.code, code: err.code, message: err.message }, 409);
     if (err instanceof GroupError || err instanceof AccessManagementError) {
       return c.json({ error: err.code, code: err.code, message: err.message }, err.status);
     }
