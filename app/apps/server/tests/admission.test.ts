@@ -38,6 +38,26 @@ describe("one caller can't take every slot", () => {
     expect(gate.inFlight).toBe(0);
   });
 
+  it("a caller with too many waiting is refused; everyone else still gets in line", async () => {
+    const gate = new Admission(1, 100, 5_000, 1, 2);
+    const hold = await gate.acquire({ key: "a" });
+    const waiting = [gate.acquire({ key: "a" }), gate.acquire({ key: "a" })];
+    expect(await gate.acquire({ key: "a" })).toBeNull();
+    const b = gate.acquire({ key: "b" });
+    hold!();
+    for (const w of [...waiting, b]) (await w)!();
+    // Its places are free again.
+    const again = await gate.acquire({ key: "a" });
+    const next = gate.acquire({ key: "a" });
+    again!();
+    expect(await next).not.toBeNull();
+  });
+
+  it("HEAD takes a turn like GET: the router runs the same handler", () => {
+    expect(isHeavyRequest("HEAD", "/api/notes")).toBe(true);
+    expect(isHeavyRequest("HEAD", "/api/vaults/v/access-check")).toBe(false);
+  });
+
   it("a request still sending its body holds no slot: the route takes its turn after reading it", async () => {
     const app = new Hono();
     app.use("/api/*", heavyAdmission(new Admission(1, 10, 5_000, 1)));

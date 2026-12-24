@@ -38,6 +38,10 @@ const RETRY_AFTER_S = 5;
  */
 export const HEAVY_PER_CALLER = 8;
 
+/** Most requests one caller has waiting: past it, its own are refused, not
+ *  everyone else's once the shared line is full. */
+export const HEAVY_WAITING_PER_CALLER = 200;
+
 /**
  * `byRoute`: the route takes its own turn ({@link takeHeavyTurn}) once it knows
  * who is asking and has read the body, so a body sent slowly holds no slot and
@@ -54,7 +58,9 @@ const HEAVY: Array<[method: string, pattern: RegExp, waitMs: number, byRoute?: t
 ];
 
 function heavyEntry(method: string, path: string) {
-  for (const e of HEAVY) if (e[0] === method && e[1].test(path)) return e;
+  // The router answers HEAD with the GET handler, so it costs the same.
+  const asked = method === "HEAD" ? "GET" : method;
+  for (const e of HEAVY) if (e[0] === asked && e[1].test(path)) return e;
   return null;
 }
 
@@ -100,27 +106,26 @@ export class Admission {
   private shortRun = 0;
   /** Slots held per caller key ({@link HEAVY_PER_CALLER}). */
   private readonly byKey = new Map<string, number>();
+  /** Requests waiting per caller key ({@link HEAVY_WAITING_PER_CALLER}). */
+  private readonly waitingByKey = new Map<string, number>();
 
   constructor(
     private readonly slots = HEAVY_SLOTS,
     private readonly queueMax = HEAVY_QUEUE_MAX,
     private readonly waitMs = HEAVY_WAIT_MS,
     private readonly perKey = Number.POSITIVE_INFINITY,
+    private readonly waitingPerKey = Number.POSITIVE_INFINITY,
   ) {}
 
   private underCap(key: string | undefined): boolean {
     return key === undefined || (this.byKey.get(key) ?? 0) < this.perKey;
   }
 
-  private hold(key: string | undefined): void {
-    if (key !== undefined) this.byKey.set(key, (this.byKey.get(key) ?? 0) + 1);
-  }
-
-  private unhold(key: string | undefined): void {
+  private count(counts: Map<string, number>, key: string | undefined, by: 1 | -1): void {
     if (key === undefined) return;
-    const n = (this.byKey.get(key) ?? 1) - 1;
-    if (n <= 0) this.byKey.delete(key);
-    else this.byKey.set(key, n);
+    const n = (counts.get(key) ?? 0) + by;
+    if (n <= 0) counts.delete(key);
+    else counts.set(key, n);
   }
 
   /**
@@ -133,10 +138,11 @@ export class Admission {
     if (signal?.aborted) return Promise.resolve(null);
     if (this.running < this.slots && this.underCap(key)) {
       this.running++;
-      this.hold(key);
+      this.count(this.byKey, key, 1);
       return Promise.resolve(this.releaser(key));
     }
     if (this.queued >= this.queueMax) return Promise.resolve(null);
+    if (key !== undefined && (this.waitingByKey.get(key) ?? 0) >= this.waitingPerKey) return Promise.resolve(null);
     const wait = Math.min(opts.waitMs ?? this.waitMs, this.waitMs);
     const line = wait < this.waitMs ? this.waitingShort : this.waiting;
     return new Promise((resolve) => {
@@ -145,13 +151,15 @@ export class Admission {
         signal?.removeEventListener("abort", leave);
         const i = line.indexOf(entry);
         if (i >= 0) line.splice(i, 1);
+        this.count(this.waitingByKey, key, -1);
         resolve(null);
       };
       const entry: Waiter = {
         go: () => {
           clearTimeout(entry.timer);
           signal?.removeEventListener("abort", leave);
-          this.hold(key);
+          this.count(this.waitingByKey, key, -1);
+          this.count(this.byKey, key, 1);
           resolve(this.releaser(key));
         },
         timer: setTimeout(leave, wait),
@@ -160,10 +168,10 @@ export class Admission {
       entry.timer.unref?.();
       signal?.addEventListener("abort", leave, { once: true });
       line.push(entry);
+      this.count(this.waitingByKey, key, 1);
     });
   }
 
-  /** Who goes next: short-wait requests first, a listing after every few. */
   /** Who goes next: short-wait requests first, a listing after every few;
    *  a caller already at its cap is passed over, keeping its place. */
   private nextWaiter(): Waiter | undefined {
@@ -191,7 +199,7 @@ export class Admission {
     const release = () => {
       if (done) return;
       done = true;
-      this.unhold(key);
+      this.count(this.byKey, key, -1);
       if (hasSlot) passOn();
       else this.fill(); // one of this caller's own may have been waiting for this
     };
@@ -254,7 +262,7 @@ export async function takeHeavyTurn(c: Context, key: string): Promise<(() => voi
   return release ?? busy(c);
 }
 
-export function heavyAdmission(gate = new Admission(HEAVY_SLOTS, HEAVY_QUEUE_MAX, HEAVY_WAIT_MS, HEAVY_PER_CALLER)): MiddlewareHandler {
+export function heavyAdmission(gate = new Admission(HEAVY_SLOTS, HEAVY_QUEUE_MAX, HEAVY_WAIT_MS, HEAVY_PER_CALLER, HEAVY_WAITING_PER_CALLER)): MiddlewareHandler {
   return async (c, next) => {
     const entry = heavyEntry(c.req.method, c.req.path);
     if (!entry) return next();
