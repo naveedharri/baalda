@@ -1,5 +1,6 @@
 import type { DocCrypto } from "../crypto/doc-crypto.js";
 import { blobsDeleted } from "../blobs/gc.js";
+import { KeyRequiredError } from "../crypto/transport.js";
 import { resolveText } from "./texts.js";
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
@@ -128,6 +129,10 @@ export interface VaultRevertDeps {
   /** W3: the request's vault key for a keyed vault (sealed texts + log). */
   crypto?: DocCrypto;
   onRegistryChanged?: (vaultId: string, originId: string | null) => void;
+  /** Close a moved note's sockets: each asks for its access again. */
+  disconnectDoc?: (vaultId: string, docId: string) => void;
+  /** Close a deleted note's sockets and drop the in-memory copy. */
+  evictDoc?: (vaultId: string, docId: string) => Promise<void> | void;
   pool?: pg.Pool;
 }
 
@@ -135,6 +140,180 @@ export interface VaultRevertDeps {
 function byDepth(a: { path: string }, b: { path: string }): number {
   const depth = (p: string) => p.split("/").length;
   return depth(a.path) - depth(b.path) || a.path.localeCompare(b.path);
+}
+
+/** Where a note or folder waits while the others of a revert move past it. */
+const LIFTED = ".restoring/";
+const EMPTY_SHA = sha256Hex("");
+
+/** `path`, or the first of "name (2)", "name (3)" … nothing in `table` holds. */
+async function freePath(
+  db: pg.PoolClient,
+  vaultId: string,
+  table: "notes" | "folders" | "files",
+  path: string,
+): Promise<string> {
+  const column = table === "notes" ? "rel_path" : "path";
+  const live = table === "notes" ? "AND deleted_at IS NULL" : "";
+  const slash = path.lastIndexOf("/");
+  const dot = table === "folders" ? -1 : path.lastIndexOf(".");
+  const stem = dot > slash + 1 ? path.slice(0, dot) : path;
+  const ext = path.slice(stem.length);
+  for (let n = 1; ; n++) {
+    const candidate = n === 1 ? path : `${stem} (${n})${ext}`;
+    const { rows } = await db.query(
+      `SELECT 1 FROM ${table} WHERE vault_id = $1 AND vault_path_key(${column}) = vault_path_key($2) ${live} LIMIT 1`,
+      [vaultId, candidate],
+    );
+    if (rows.length === 0) return candidate;
+  }
+}
+
+/**
+ * Put the checkpoint's folders back, each under its ORIGINAL id where it can
+ * be, so what the folder shares and withholds is what it did. A folder made
+ * since at a deleted one's place stands in for it (old id → its id in
+ * `folderIdMap`) only when neither has sharing of its own; otherwise it steps
+ * aside under a free name with what it holds, because the two folders' readers
+ * are not the same people.
+ */
+async function restoreFolders(
+  db: pg.PoolClient,
+  vaultId: string,
+  folders: CheckpointStructure["folders"],
+): Promise<{ folderIdMap: Map<string, string>; foldersCreated: number; touched: Set<string> }> {
+  const folderIdMap = new Map<string, string>();
+  /** Folders whose path or parent this revert changed. */
+  const touched = new Set<string>();
+  const inCheckpoint = new Set(folders.map((f) => f.id));
+  let foldersCreated = 0;
+
+  const { rows: now } = await db.query<{ id: string; path: string; parent_id: string | null }>(
+    "SELECT id, path, parent_id FROM folders WHERE vault_id = $1 AND id = ANY($2::text[])",
+    [vaultId, [...inCheckpoint]],
+  );
+  const before = new Map(now.map((f) => [f.id, f]));
+  // Out of each other's way first: two folders may have traded names since.
+  const lift = folders.filter((f) => before.has(f.id) && before.get(f.id)!.path !== f.path).map((f) => f.id);
+  if (lift.length > 0) {
+    await db.query(`UPDATE folders SET path = '${LIFTED}' || id WHERE vault_id = $1 AND id = ANY($2::text[])`, [
+      vaultId,
+      lift,
+    ]);
+  }
+
+  for (const folder of [...folders].sort(byDepth)) {
+    const parentId = folder.parent_id ? (folderIdMap.get(folder.parent_id) ?? folder.parent_id) : null;
+    const exists = before.get(folder.id);
+    let path = folder.path;
+
+    const { rows: at } = await db.query<{ id: string; name: string; path: string }>(
+      `SELECT id, name, path FROM folders
+        WHERE vault_id = $1 AND vault_path_key(path) = vault_path_key($2) AND id <> $3 LIMIT 1`,
+      [vaultId, folder.path, folder.id],
+    );
+    if (at[0]) {
+      const { rows: shared } = await db.query(
+        "SELECT 1 FROM shares WHERE resource_type = 'folder' AND resource_id = ANY($1::text[]) LIMIT 1",
+        [[folder.id, at[0].id]],
+      );
+      if (!exists && shared.length === 0) {
+        folderIdMap.set(folder.id, at[0].id);
+        await db.query("UPDATE folders SET parent_id = $2, name = $3, sort = $4 WHERE id = $1", [
+          at[0].id,
+          parentId,
+          folder.name,
+          folder.sort,
+        ]);
+        continue;
+      }
+      if (inCheckpoint.has(at[0].id)) {
+        // Two folders of the checkpoint on one path (capitals only).
+        path = await freePath(db, vaultId, "folders", folder.path);
+      } else {
+        const aside = await freePath(db, vaultId, "folders", at[0].path);
+        await db.query("UPDATE folders SET path = $2, name = $3 WHERE id = $1", [
+          at[0].id,
+          aside,
+          aside.split("/").pop(),
+        ]);
+        touched.add(at[0].id);
+      }
+    }
+
+    if (exists) {
+      await db.query("UPDATE folders SET parent_id = $2, name = $3, path = $4, sort = $5 WHERE id = $1", [
+        folder.id,
+        parentId,
+        path === folder.path ? folder.name : path.split("/").pop(),
+        path,
+        folder.sort,
+      ]);
+      if (exists.path !== path || exists.parent_id !== parentId) touched.add(folder.id);
+      continue;
+    }
+    await db.query(
+      `INSERT INTO folders (id, vault_id, parent_id, name, path, sort)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [folder.id, vaultId, parentId, path === folder.path ? folder.name : path.split("/").pop(), path, folder.sort],
+    );
+    await db.query("DELETE FROM folder_tombstones WHERE id = $1", [folder.id]);
+    foldersCreated++;
+  }
+
+  const { rows: tree } = await db.query<{ id: string; parent_id: string | null }>(
+    "SELECT id, parent_id FROM folders WHERE vault_id = $1",
+    [vaultId],
+  );
+  if (findFolderLoop(tree)) {
+    throw new RevertFolderLoopError(
+      "This version can't be restored over today's folders: a folder would end up inside itself.",
+    );
+  }
+  await settlePaths(db, vaultId, touched, inCheckpoint);
+  return { folderIdMap, foldersCreated, touched };
+}
+
+/**
+ * Folders made since the checkpoint, and files, under a folder that moved: give
+ * them the path their place now has. (The checkpoint's own folders already have
+ * theirs, and notes get theirs one by one.)
+ */
+async function settlePaths(
+  db: pg.PoolClient,
+  vaultId: string,
+  touched: ReadonlySet<string>,
+  inCheckpoint: ReadonlySet<string>,
+): Promise<void> {
+  let level = [...touched];
+  const done = new Set(level);
+  while (level.length > 0) {
+    const { rows: files } = await db.query<{ id: string; path: string; parent: string }>(
+      `SELECT x.id, x.path, f.path AS parent FROM files x JOIN folders f ON f.id = x.folder_id
+        WHERE x.vault_id = $1 AND x.folder_id = ANY($2::text[]) ORDER BY x.path`,
+      [vaultId, level],
+    );
+    for (const x of files) {
+      const path = `${x.parent}/${x.path.split("/").pop()}`;
+      if (path === x.path) continue;
+      await db.query("UPDATE files SET path = $2 WHERE id = $1", [x.id, await freePath(db, vaultId, "files", path)]);
+    }
+    const { rows: children } = await db.query<{ id: string; name: string; path: string; parent: string }>(
+      `SELECT c.id, c.name, c.path, f.path AS parent FROM folders c JOIN folders f ON f.id = c.parent_id
+        WHERE c.vault_id = $1 AND c.parent_id = ANY($2::text[]) ORDER BY c.path`,
+      [vaultId, level],
+    );
+    level = [];
+    for (const c of children) {
+      if (inCheckpoint.has(c.id) || done.has(c.id)) continue;
+      const wanted = `${c.parent}/${c.name}`;
+      if (wanted === c.path) continue;
+      const path = await freePath(db, vaultId, "folders", wanted);
+      await db.query("UPDATE folders SET path = $2, name = $3 WHERE id = $1", [c.id, path, path.split("/").pop()]);
+      done.add(c.id);
+      level.push(c.id);
+    }
+  }
 }
 
 export async function revertVaultToCheckpoint(
@@ -153,7 +332,13 @@ export async function revertVaultToCheckpoint(
   // re-insert can still raise — rolled the STRUCTURE back while leaving every
   // already-rewritten note body reverted, with no record of which. They are
   // collected here and run after COMMIT, where a failure costs exactly itself.
-  const pendingWrites: Array<{ docId: string; content: string }> = [];
+  //
+  // Only WHICH text goes where is kept: the texts themselves are read back one
+  // at a time as they are written, never a whole vault's worth at once.
+  const pendingWrites: Array<{ docId: string; fromDocId: string; sha: string }> = [];
+  /** Notes this revert deleted, and notes whose place (so access) it changed. */
+  const deleted: string[] = [];
+  const moved = new Set<string>();
 
   const outcome = await withVaultCheckpointLock(
     vaultId,
@@ -183,27 +368,17 @@ export async function revertVaultToCheckpoint(
       // content-addressed in `note_texts` after it (#264). A row whose text
       // cannot be resolved is left out, i.e. treated like a structure-only
       // note: the revert leaves that note's current content alone.
-      const { rows: rawDocRows } = await db.query<{
-        doc_id: string;
-        sha256: string;
-        content: string;
-        content_enc: Buffer | null;
-      }>(
-        `SELECT d.doc_id, d.sha256, COALESCE(d.content, t.content) AS content,
-                CASE WHEN d.content IS NULL THEN t.content_enc END AS content_enc
+      const { rows: docRows } = await db.query<{ doc_id: string; sha256: string; sealed: boolean }>(
+        `SELECT d.doc_id, d.sha256, (d.content IS NULL AND t.content_enc IS NOT NULL) AS sealed
            FROM vault_checkpoint_docs d
            LEFT JOIN note_texts t ON t.doc_id = d.doc_id AND t.sha256 = d.sha256
           WHERE d.checkpoint_id = $1 AND COALESCE(d.content, t.content) IS NOT NULL`,
         [checkpointId],
       );
-      // W3: a sealed text opens with the request's key (key_required without
-      // it, before anything has moved); never read as the '' stored beside it.
-      const docRows = rawDocRows.map((r) => ({
-        doc_id: r.doc_id,
-        sha256: r.sha256,
-        content: resolveText(r, { vaultId, docId: r.doc_id, sha: r.sha256 }, crypto) as string,
-      }));
-      const contentByDoc = new Map(docRows.map((r) => [r.doc_id, r]));
+      // W3: a sealed text opens with the request's key. Asked for here, before
+      // anything has moved.
+      if (!crypto && docRows.some((r) => r.sealed)) throw new KeyRequiredError();
+      const shaByDoc = new Map(docRows.map((r) => [r.doc_id, r.sha256]));
 
       // The undo for this whole operation, taken BEFORE anything moves. Excluded
       // from its own prune along with the checkpoint we are restoring.
@@ -219,72 +394,72 @@ export async function revertVaultToCheckpoint(
         gcTexts: false,
       });
 
-      // ── folders ────────────────────────────────────────────────────────────
-      // Ids are preserved where possible; a folder that was deleted comes back
-      // with its ORIGINAL id so the notes' folder_id references still resolve.
-      // When the id is gone but a folder already sits at that path, the two are
-      // the same folder for our purposes and we map old id → existing id.
-      const folderIdMap = new Map<string, string>();
-      let foldersCreated = 0;
-      for (const folder of [...structure.folders].sort(byDepth)) {
-        const parentId = folder.parent_id
-          ? (folderIdMap.get(folder.parent_id) ?? folder.parent_id)
-          : null;
-
-        const { rows: byId } = await db.query<{ id: string }>(
-          "SELECT id FROM folders WHERE id = $1 AND vault_id = $2",
-          [folder.id, vaultId],
-        );
-        if (byId[0]) {
-          await db.query(
-            "UPDATE folders SET parent_id = $2, name = $3, path = $4, sort = $5 WHERE id = $1",
-            [folder.id, parentId, folder.name, folder.path, folder.sort],
-          );
-          continue;
-        }
-
-        const { rows: byPath } = await db.query<{ id: string }>(
-          "SELECT id FROM folders WHERE vault_id = $1 AND path = $2 LIMIT 1",
-          [vaultId, folder.path],
-        );
-        if (byPath[0]) {
-          folderIdMap.set(folder.id, byPath[0].id);
-          await db.query("UPDATE folders SET parent_id = $2, name = $3, sort = $4 WHERE id = $1", [
-            byPath[0].id,
-            parentId,
-            folder.name,
-            folder.sort,
-          ]);
-          continue;
-        }
-
-        await db.query(
-          `INSERT INTO folders (id, vault_id, parent_id, name, path, sort)
-           VALUES ($1, $2, $3, $4, $5, $6)`,
-          [folder.id, vaultId, parentId, folder.name, folder.path, folder.sort],
-        );
-        foldersCreated++;
-      }
-      const { rows: tree } = await db.query<{ id: string; parent_id: string | null }>(
-        "SELECT id, parent_id FROM folders WHERE vault_id = $1",
-        [vaultId],
+      // ── notes created after the checkpoint ─────────────────────────────────
+      // Soft-deleted first, exactly as a user delete would, so none of them
+      // stands in the way of what comes back to its path.
+      const structureNoteIds = structure.notes.map((n) => n.id);
+      /** Purged note id → the live note an earlier restore brought it back as. */
+      const revived = new Map<string, string>();
+      const { rows: revivedRows } = await db.query<{ id: string; restored_from: string }>(
+        `SELECT n.id, n.restored_from FROM notes n
+          WHERE n.vault_id = $1 AND n.deleted_at IS NULL AND n.restored_from = ANY($2::text[])
+          ORDER BY n.created_at, n.id`,
+        [vaultId, structureNoteIds],
       );
-      if (findFolderLoop(tree)) {
-        throw new RevertFolderLoopError(
-          "This version can't be restored over today's folders: a folder would end up inside itself.",
+      for (const r of revivedRows) revived.set(r.restored_from, r.id);
+      const keepIds = [...structureNoteIds, ...revived.values()];
+      // COUNT FIRST, refuse over the cap. An empty or truncated
+      // `structure.notes` makes every live note in the vault a candidate, and
+      // "delete everything" is indistinguishable here from a legitimate revert
+      // of a vault that has since been filled — so the big one is refused.
+      // Throwing rolls the whole transaction back, which is the point. A note
+      // made since at the path of one that comes back is replaced, not lost,
+      // and does not count.
+      const { rows: counts } = await db.query<{ doomed: number }>(
+        `SELECT count(*)::int AS doomed FROM notes n
+          WHERE n.vault_id = $1 AND n.deleted_at IS NULL AND NOT (n.id = ANY($2::text[]))
+            AND NOT (vault_path_key(n.rel_path) = ANY (SELECT vault_path_key(p) FROM unnest($3::text[]) p))`,
+        [vaultId, keepIds, structure.notes.map((n) => n.rel_path)],
+      );
+      const doomed = counts[0]?.doomed ?? 0;
+      const cap = revertDeleteCap(structure.notes.length + doomed);
+      if (doomed > cap) {
+        console.error(
+          `[revert] refusing checkpoint ${checkpointId} for vault ${vaultId}: ${doomed} note(s) would be deleted (cap ${cap}, checkpoint names ${keepIds.length})`,
         );
+        throw new RevertTooDestructiveError(doomed, cap);
       }
+      const { rows: removed } = await db.query<{ id: string }>(
+        `UPDATE notes SET ${softDeleteSet("$3")}
+          WHERE vault_id = $1 AND deleted_at IS NULL AND NOT (id = ANY($2::text[]))
+        RETURNING id`,
+        [vaultId, keepIds, userId],
+      );
+      for (const r of removed) deleted.push(r.id);
+      if (deleted.length > 0) await purgeNoteIndex(deleted, db);
+
+      // ── folders ────────────────────────────────────────────────────────────
+      const { folderIdMap, foldersCreated, touched } = await restoreFolders(db, vaultId, structure.folders);
 
       // ── notes ──────────────────────────────────────────────────────────────
       let docsRestored = 0;
       let docsKeptOverEmpty = 0;
-      /** Live ids that purged notes came back under (kept by the step below). */
-      const reissued: string[] = [];
+      // Every note that goes back to another path steps out of the way first:
+      // two that traded names would each find the other still there.
+      await db.query(
+        `UPDATE notes n SET rel_path = '${LIFTED}' || n.id
+           FROM unnest($2::text[], $3::text[]) AS u(id, path)
+          WHERE n.id = u.id AND n.vault_id = $1 AND n.deleted_at IS NULL AND n.rel_path <> u.path`,
+        [vaultId, structure.notes.map((n) => revived.get(n.id) ?? n.id), structure.notes.map((n) => n.rel_path)],
+      );
       for (const note of structure.notes) {
         const folderId = note.folder_id
           ? (folderIdMap.get(note.folder_id) ?? note.folder_id)
           : null;
 
+        // The doc the checkpoint's text is written into: the note's own id,
+        // except for a PURGED note, which comes back under a NEW id (below).
+        let targetId = revived.get(note.id) ?? note.id;
         const { rows: existing } = await db.query<{
           rel_path: string;
           title: string | null;
@@ -293,12 +468,9 @@ export async function revertVaultToCheckpoint(
           purged_at: Date | null;
         }>(
           "SELECT rel_path, title, folder_id, deleted_at, purged_at FROM notes WHERE id = $1 AND vault_id = $2",
-          [note.id, vaultId],
+          [targetId, vaultId],
         );
         const row = existing[0];
-        // The doc the checkpoint's text is written into: the note's own id,
-        // except for a PURGED note, which comes back under a NEW id (below).
-        let targetId = note.id;
         if (!row) {
           // Hard-gone (or never existed on this server): re-create with the
           // original doc_id so its CRDT history and backlinks reattach.
@@ -343,128 +515,109 @@ export async function revertVaultToCheckpoint(
           // SAME id would let those merge into the restored text and double it.
           // So it comes back as a new note (new id, same path, author and
           // per-note access); the old id stays a tombstone, which tells that
-          // device to drop its copy. A live note already at the path (an earlier
-          // run of this revert, or one made since) takes the text instead.
-          const { rows: atPath } = await db.query<{ id: string }>(
-            "SELECT id FROM notes WHERE vault_id = $1 AND deleted_at IS NULL AND lower(rel_path) = lower($2) LIMIT 1",
-            [vaultId, note.rel_path],
-          );
-          if (atPath[0]) {
-            targetId = atPath[0].id;
-          } else {
-            targetId = randomUUID();
-            await db.query("SAVEPOINT revert_note");
-            try {
-              await db.query(
-                `INSERT INTO notes (id, vault_id, folder_id, title, rel_path, doc_id, created_by)
-                 SELECT $1, $2, $3, $4, $5, $1, created_by FROM notes WHERE id = $6`,
-                [targetId, vaultId, folderId, note.title, note.rel_path, note.id],
-              );
-              await db.query(
-                `INSERT INTO shares (id, org_id, resource_type, resource_id, principal_type,
-                                     principal_id, permission, created_by, access_revision)
-                 SELECT gen_random_uuid()::text, org_id, resource_type, $1, principal_type,
-                        principal_id, permission, created_by, access_revision
-                   FROM shares WHERE resource_type = 'file' AND resource_id = $2`,
-                [targetId, note.id],
-              );
-              await db.query("RELEASE SAVEPOINT revert_note");
-            } catch (err) {
-              await db.query("ROLLBACK TO SAVEPOINT revert_note");
-              await db.query("RELEASE SAVEPOINT revert_note");
-              if ((err as { code?: string })?.code !== "23505") throw err;
-              console.warn(`[revert] skipping ${note.id}: another live note already occupies its path`);
-              continue;
-            }
-            docsRestored++;
+          // device to drop its copy. `restored_from` lets a second run of this
+          // revert find it again. Never another live note's place or text: its
+          // readers may be people this note was kept from.
+          targetId = randomUUID();
+          await db.query("SAVEPOINT revert_note");
+          try {
+            await db.query(
+              `INSERT INTO notes (id, vault_id, folder_id, title, rel_path, doc_id, created_by, restored_from)
+               SELECT $1, $2, $3, $4, $5, $1, created_by, id FROM notes WHERE id = $6`,
+              [targetId, vaultId, folderId, note.title, note.rel_path, note.id],
+            );
+            await db.query(
+              `INSERT INTO shares (id, org_id, resource_type, resource_id, principal_type,
+                                   principal_id, permission, created_by, access_revision)
+               SELECT gen_random_uuid()::text, org_id, resource_type, $1, principal_type,
+                      principal_id, permission, created_by, access_revision
+                 FROM shares WHERE resource_type = 'file' AND resource_id = $2`,
+              [targetId, note.id],
+            );
+            await db.query("RELEASE SAVEPOINT revert_note");
+          } catch (err) {
+            await db.query("ROLLBACK TO SAVEPOINT revert_note");
+            await db.query("RELEASE SAVEPOINT revert_note");
+            if ((err as { code?: string })?.code !== "23505") throw err;
+            console.warn(`[revert] skipping ${note.id}: another live note already occupies its path`);
+            continue;
           }
-          reissued.push(targetId);
+          docsRestored++;
         } else {
-          const moved =
+          const changed =
             row.rel_path !== note.rel_path ||
             row.title !== note.title ||
             row.folder_id !== folderId;
           if (row.deleted_at) docsRestored++;
-          if (moved || row.deleted_at) {
+          if (changed || row.deleted_at) {
             // The first `deleted_at = NULL` in the codebase: a soft-deleted note
             // comes back rather than being re-created, keeping its doc_id, its
             // Yjs history and every share row pointing at it.
-            await db.query(
-              `UPDATE notes
-                  SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL, purged_at = NULL,
-                      rel_path = $2, title = $3, folder_id = $4,
-                      updated_at = now()
-                WHERE id = $1`,
-              [note.id, note.rel_path, note.title, folderId],
-            );
+            const place = (path: string) =>
+              db.query(
+                `UPDATE notes
+                    SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL, purged_at = NULL,
+                        rel_path = $2, title = $3, folder_id = $4,
+                        updated_at = now()
+                  WHERE id = $1`,
+                [targetId, path, note.title, folderId],
+              );
+            await db.query("SAVEPOINT revert_note");
+            try {
+              await place(note.rel_path);
+            } catch (err) {
+              if ((err as { code?: string })?.code !== "23505") throw err;
+              // Two notes of the checkpoint on one path (capitals only): the
+              // second keeps its content under a name of its own.
+              await db.query("ROLLBACK TO SAVEPOINT revert_note");
+              await place(await freePath(db, vaultId, "notes", note.rel_path));
+            }
+            await db.query("RELEASE SAVEPOINT revert_note");
+            moved.add(targetId);
           }
         }
 
-        const snapshot = contentByDoc.get(note.id);
-        if (!snapshot) continue; // structure-only (doc skipped at capture time)
+        const sha = shaByDoc.get(note.id);
+        if (!sha) continue; // structure-only (doc skipped at capture time)
         const current = (await docWriter.peekContent(vaultId, targetId, crypto)) ?? "";
-        if (sha256Hex(current) === snapshot.sha256) continue;
+        if (sha256Hex(current) === sha) continue;
         // The data-loss firewall (same philosophy as the bridge's everHadContent
         // guard): a revert may rewrite text, but it must never bulldoze a note
         // that HAS text with emptiness. An empty snapshot row against a
         // non-empty live doc is far more likely a capture that ran before the
         // note's content reached the server than a note someone truly blanked —
         // and the cost of being wrong here is the user's words, unrecoverably.
-        if (snapshot.content.length === 0 && current.length > 0) {
+        if (sha === EMPTY_SHA && current.length > 0) {
           console.warn(
             `[revert] keeping ${note.id}: checkpoint says empty, live doc has content`,
           );
           docsKeptOverEmpty++;
           continue;
         }
-        pendingWrites.push({ docId: targetId, content: snapshot.content });
+        pendingWrites.push({ docId: targetId, fromDocId: note.id, sha });
       }
 
       // ── files and attachments the checkpoint pinned (migration 047) ────────
       const files = await restorePinnedBlobs(db, vaultId, checkpointId, folderIdMap);
 
-      // ── notes created after the checkpoint ─────────────────────────────────
-      // Soft-deleted, exactly as a user delete would: the row and the CRDT doc
-      // survive, so a later revert to a newer checkpoint brings them back.
-      const keepIds = [...structure.notes.map((n) => n.id), ...reissued];
-      // COUNT FIRST, refuse over the cap. An empty or truncated
-      // `structure.notes` makes every live note in the vault a candidate, and
-      // "delete everything" is indistinguishable here from a legitimate revert
-      // of a vault that has since been filled — so the big one is refused.
-      // Throwing rolls the whole transaction back, which is the point.
-      const { rows: counts } = await db.query<{ live: number; doomed: number }>(
-        `SELECT (SELECT count(*) FROM notes WHERE vault_id = $1 AND deleted_at IS NULL)::int AS live,
-                (SELECT count(*) FROM notes
-                  WHERE vault_id = $1 AND deleted_at IS NULL
-                    AND NOT (id = ANY($2::text[])))::int AS doomed`,
-        [vaultId, keepIds],
-      );
-      const doomed = counts[0]?.doomed ?? 0;
-      const cap = revertDeleteCap(counts[0]?.live ?? 0);
-      if (doomed > cap) {
-        console.error(
-          `[revert] refusing checkpoint ${checkpointId} for vault ${vaultId}: ${doomed} note(s) would be deleted (cap ${cap}, checkpoint names ${keepIds.length})`,
+      // Everything under a folder that moved has new surroundings, so perhaps
+      // other readers: those notes' sockets ask again too.
+      if (touched.size > 0) {
+        const { rows: under } = await db.query<{ id: string }>(
+          `WITH RECURSIVE sub AS (
+             SELECT id FROM folders WHERE vault_id = $1 AND id = ANY($2::text[])
+             UNION
+             SELECT f.id FROM folders f JOIN sub ON f.parent_id = sub.id
+           )
+           SELECT n.id FROM notes n JOIN sub ON sub.id = n.folder_id WHERE n.deleted_at IS NULL`,
+          [vaultId, [...touched]],
         );
-        throw new RevertTooDestructiveError(doomed, cap);
-      }
-      const { rows: removed } = await db.query<{ id: string }>(
-        `UPDATE notes SET ${softDeleteSet("$3")}
-          WHERE vault_id = $1 AND deleted_at IS NULL AND NOT (id = ANY($2::text[]))
-        RETURNING id`,
-        [vaultId, keepIds, userId],
-      );
-      if (removed.length > 0) {
-        await purgeNoteIndex(
-          removed.map((r) => r.id),
-          db,
-        );
-        // The revert's own undo checkpoint already holds their text.
-        purgeDeletedSoon(removed.map((r) => r.id));
+        for (const r of under) moved.add(r.id);
       }
 
       return {
         docsRestored,
-        docsDeleted: removed.length,
+        docsDeleted: deleted.length,
         foldersCreated,
         filesRestored: files.restored,
         fileBytesRestored: files.bytesRestored,
@@ -480,10 +633,35 @@ export async function revertVaultToCheckpoint(
   // AFTER COMMIT. Each write is independent and idempotent (`setContent` is a
   // forward CRDT transaction), so one that fails costs one note and is fixed by
   // re-running the revert — rather than taking the committed structure with it.
+  // Sockets first: whoever had one of these open must not see, or add to, what
+  // comes next without being asked for their access again.
+  for (const id of deleted) {
+    try {
+      await (opts.evictDoc ?? opts.disconnectDoc)?.(vaultId, id);
+    } catch (err) {
+      console.error(`[revert] could not close ${id}:`, err);
+    }
+  }
+  for (const id of moved) opts.disconnectDoc?.(vaultId, id);
+  // The revert's own undo checkpoint already holds the deleted notes' text.
+  if (deleted.length > 0) purgeDeletedSoon(deleted);
+
   let docsChanged = 0;
   for (const write of pendingWrites) {
     try {
-      await docWriter.setContent(vaultId, write.docId, write.content, { userId, crypto });
+      const { rows } = await pool.query<{ content: string; content_enc: Buffer | null }>(
+        `SELECT COALESCE(d.content, t.content) AS content,
+                CASE WHEN d.content IS NULL THEN t.content_enc END AS content_enc
+           FROM vault_checkpoint_docs d
+           LEFT JOIN note_texts t ON t.doc_id = d.doc_id AND t.sha256 = d.sha256
+          WHERE d.checkpoint_id = $1 AND d.doc_id = $2 AND d.sha256 = $3`,
+        [checkpointId, write.fromDocId, write.sha],
+      );
+      const content = rows[0]
+        ? resolveText(rows[0], { vaultId, docId: write.fromDocId, sha: write.sha }, crypto)
+        : null;
+      if (content === null) throw new Error("its text is no longer stored");
+      await docWriter.setContent(vaultId, write.docId, content, { userId, crypto });
       await stampLastEdited(write.docId, userId, pool);
       docsChanged++;
     } catch (err) {

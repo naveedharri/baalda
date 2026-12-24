@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/http/app.js";
 import { pool } from "../src/db/pool.js";
 import {
@@ -9,6 +9,7 @@ import {
   withVaultCheckpointLock,
 } from "../src/versions/checkpoints.js";
 import { sha256Hex } from "../src/versions/capture.js";
+import { effectivePermission } from "../src/permissions/resolver.js";
 import { purgeExpiredTrash } from "../src/trash/service.js";
 import { recordingAppDeps, type RecordingAppDeps } from "./helpers/app.js";
 import { signUp, type TestUser } from "./helpers/auth.js";
@@ -513,6 +514,160 @@ describe("vault checkpoints", () => {
       [vault],
     );
     expect(liveAgain.map((r) => r.id)).toEqual([live[0].id]);
+  });
+
+  /** A shared vault with its owner, one member, and a way to checkpoint and restore it. */
+  async function revertSetup(slug: string) {
+    const owner = await signUp(`${slug}-owner@t.com`);
+    const member = await signUp(`${slug}-member@t.com`);
+    const org = await seedOrg("Acme", slug);
+    await seedMember(org, owner.userId, "owner");
+    await seedMember(org, member.userId, "member");
+    const vault = await seedVault(org);
+    await seedVaultGrant(org, "edit");
+    const share = (type: string, id: string, permission: string) =>
+      pool.query(
+        `INSERT INTO shares (id, org_id, resource_type, resource_id, principal_type, principal_id, permission)
+         VALUES (gen_random_uuid()::text, $1, $2, $3, 'user', $4, $5)`,
+        [org, type, id, member.userId, permission],
+      );
+    const checkpoint = async () => {
+      const res = await api(owner, `/api/vaults/${vault}/checkpoints`, { method: "POST", body: "{}" });
+      expect(res.status).toBe(201);
+      return ((await res.json()) as { id: string }).id;
+    };
+    const revert = (id: string) => api(owner, `/api/vaults/${vault}/checkpoints/${id}/revert`, { method: "POST" });
+    const folders = async () =>
+      (await pool.query<{ id: string; path: string }>("SELECT id, path FROM folders WHERE vault_id = $1 ORDER BY path", [vault])).rows;
+    const notes = async () =>
+      (
+        await pool.query<{ id: string; rel_path: string; folder_id: string | null }>(
+          "SELECT id, rel_path, folder_id FROM notes WHERE vault_id = $1 AND deleted_at IS NULL ORDER BY rel_path",
+          [vault],
+        )
+      ).rows;
+    return { owner, member, org, vault, share, checkpoint, revert, folders, notes };
+  }
+
+  it("a restored note never takes the place of a note someone else made at its path since", async () => {
+    const s = await revertSetup("rv-place");
+    const doc = await seedNote(s.vault, null, "plan.md", s.owner.userId);
+    rec.docWriter.store.set(doc, "for the owner only");
+    await s.share("file", doc, "denied");
+    const cp = await s.checkpoint();
+    expect((await api(s.owner, `/api/notes/${doc}`, { method: "DELETE" })).status).toBe(200);
+    await purgeExpiredTrash(undefined, pool, [doc]);
+    rec.docWriter.store.delete(doc);
+    const theirs = await seedNote(s.vault, null, "Plan.md", s.member.userId);
+    rec.docWriter.store.set(theirs, "the member's own");
+
+    rec.disconnected.length = 0;
+    expect((await s.revert(cp)).status).toBe(200);
+    expect(rec.docWriter.store.get(theirs)).toBe("the member's own");
+    const live = await s.notes();
+    expect(live).toHaveLength(1);
+    expect(live[0].id).not.toBe(theirs);
+    expect(rec.docWriter.store.get(live[0].id)).toBe("for the owner only");
+    expect(await effectivePermission(s.member.userId, live[0].id)).toBe("none");
+  });
+
+  it("a private folder deleted and made again comes back private, beside the new one", async () => {
+    const s = await revertSetup("rv-folder");
+    const old = await seedFolder(s.vault, null, "Pay", "Pay");
+    const doc = await seedNote(s.vault, old, "Pay/salaries.md", s.owner.userId);
+    rec.docWriter.store.set(doc, "numbers");
+    await s.share("folder", old, "denied");
+    const cp = await s.checkpoint();
+    await pool.query("DELETE FROM folders WHERE id = $1", [old]);
+    const made = await seedFolder(s.vault, null, "pay", "pay");
+    const inside = await seedFolder(s.vault, made, "Sub", "pay/Sub");
+    await pool.query("INSERT INTO files (id, vault_id, folder_id, path) VALUES ('f-new', $1, $2, 'pay/Sub/new.pdf')", [s.vault, inside]);
+    expect(await effectivePermission(s.member.userId, doc)).toBe("edit");
+
+    expect((await s.revert(cp)).status).toBe(200);
+    expect(await s.folders()).toEqual([
+      { id: old, path: "Pay" },
+      { id: made, path: "pay (2)" },
+      { id: inside, path: "pay (2)/Sub" },
+    ].sort((a, b) => (a.path < b.path ? -1 : 1)));
+    expect((await pool.query("SELECT path FROM files WHERE id = 'f-new'")).rows[0].path).toBe("pay (2)/Sub/new.pdf");
+    expect((await s.notes())[0]).toMatchObject({ id: doc, folder_id: old });
+    expect(await effectivePermission(s.member.userId, doc)).toBe("none");
+  });
+
+  it("with no sharing on either, a folder made again stands in for the deleted one", async () => {
+    const s = await revertSetup("rv-standin");
+    const old = await seedFolder(s.vault, null, "Docs", "Docs");
+    const doc = await seedNote(s.vault, old, "Docs/a.md", s.owner.userId);
+    rec.docWriter.store.set(doc, "a");
+    const cp = await s.checkpoint();
+    await pool.query("DELETE FROM folders WHERE id = $1", [old]);
+    const made = await seedFolder(s.vault, null, "docs", "docs");
+    expect((await s.revert(cp)).status).toBe(200);
+    expect((await s.folders()).map((f) => f.id)).toEqual([made]);
+    expect((await s.notes())[0]).toMatchObject({ id: doc, folder_id: made });
+  });
+
+  it("notes and folders that traded names, or whose names were taken since, all go back", async () => {
+    const s = await revertSetup("rv-trade");
+    const a = await seedFolder(s.vault, null, "A", "A");
+    const b = await seedFolder(s.vault, null, "B", "B");
+    const one = await seedNote(s.vault, a, "A/one.md", s.owner.userId);
+    const two = await seedNote(s.vault, b, "B/two.md", s.owner.userId);
+    const third = await seedNote(s.vault, null, "third.md", s.owner.userId);
+    for (const id of [one, two, third]) rec.docWriter.store.set(id, id);
+    const cp = await s.checkpoint();
+
+    await pool.query("UPDATE folders SET path = 'tmp', name = 'tmp' WHERE id = $1", [a]);
+    await pool.query("UPDATE folders SET path = 'A', name = 'A' WHERE id = $1", [b]);
+    await pool.query("UPDATE folders SET path = 'B', name = 'B' WHERE id = $1", [a]);
+    await pool.query("UPDATE notes SET rel_path = 'x' WHERE id = $1", [one]);
+    await pool.query("UPDATE notes SET rel_path = 'A/one.md', folder_id = $2 WHERE id = $1", [two, b]);
+    await pool.query("UPDATE notes SET rel_path = 'B/two.md', folder_id = $2 WHERE id = $1", [one, a]);
+    await pool.query("UPDATE notes SET rel_path = 'moved.md' WHERE id = $1", [third]);
+    const taker = await seedNote(s.vault, null, "Third.md", s.member.userId);
+    await pool.query("INSERT INTO files (id, vault_id, folder_id, path) VALUES ('f-a', $1, $2, 'B/pic.png')", [s.vault, a]);
+
+    rec.disconnected.length = 0;
+    rec.evicted.length = 0;
+    const res = await s.revert(cp);
+    expect(res.status).toBe(200);
+    expect(await s.folders()).toEqual([{ id: a, path: "A" }, { id: b, path: "B" }]);
+    expect(await s.notes()).toEqual([
+      { id: one, rel_path: "A/one.md", folder_id: a },
+      { id: two, rel_path: "B/two.md", folder_id: b },
+      { id: third, rel_path: "third.md", folder_id: null },
+    ]);
+    expect((await pool.query("SELECT path FROM files WHERE id = 'f-a'")).rows[0].path).toBe("A/pic.png");
+    // Open sockets: the deleted note's are ended, the moved notes' ask again.
+    expect(rec.evicted.map((e) => e.docId)).toEqual([taker]);
+    expect(new Set(rec.disconnected.map((k) => k.docId))).toEqual(new Set([one, two, third]));
+  });
+
+  it("reads the checkpoint's texts one at a time", async () => {
+    const s = await revertSetup("rv-batch");
+    const docs: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const id = await seedNote(s.vault, null, `n${i}.md`, s.owner.userId);
+      rec.docWriter.store.set(id, `text ${i}`);
+      docs.push(id);
+    }
+    const cp = await s.checkpoint();
+    for (const id of docs) rec.docWriter.store.set(id, "changed");
+    const most: number[] = [];
+    const real = pool.query.bind(pool);
+    const spy = vi.spyOn(pool, "query").mockImplementation((async (...args: unknown[]) => {
+      const out = await (real as (...a: unknown[]) => Promise<{ rows?: Array<Record<string, unknown>> }>)(...args);
+      if (out?.rows?.[0] && "content" in out.rows[0]) most.push(out.rows.length);
+      return out;
+    }) as never);
+    try {
+      expect((await s.revert(cp)).status).toBe(200);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(docs.map((id) => rec.docWriter.store.get(id))).toEqual(docs.map((_, i) => `text ${i}`));
+    expect(most).toEqual([1, 1, 1, 1, 1, 1]);
   });
 
   it("captures structure-only for notes whose content never reached the server", async () => {

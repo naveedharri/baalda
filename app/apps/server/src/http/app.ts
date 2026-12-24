@@ -841,6 +841,8 @@ export function createApp(given: AppDeps): Hono {
     createVersionRoutes({
       docWriter: deps.docWriter,
       onRegistryChanged: deps.onRegistryChanged,
+      disconnectDoc: deps.disconnectDoc,
+      evictDoc: deps.evictDoc,
     }),
   );
   app.route("/api", createTrashRoutes({ onRegistryChanged: deps.onRegistryChanged }));

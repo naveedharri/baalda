@@ -63,6 +63,10 @@ export interface VersionRouteDeps {
   docWriter: DocWriter;
   /** Broadcast so open clients re-pull after a revert. */
   onRegistryChanged: (vaultId: string, originId: string | null) => void;
+  /** Close a doc's open sockets, so each asks for its access again. */
+  disconnectDoc?: (vaultId: string, docId: string) => void;
+  /** Close them and drop the server's in-memory copy too (a deleted note). */
+  evictDoc?: (vaultId: string, docId: string) => Promise<void> | void;
 }
 
 interface VersionRow {
@@ -494,7 +498,7 @@ export function createVersionRoutes(deps: VersionRouteDeps): Hono {
       // Judged under the lock, so two clicks cannot both pass the window.
       const nextAt = await nextManualCheckpointAt(db, vaultId, schedule);
       if (nextAt) return { limited: nextAt } as const;
-      return captureCheckpoint({
+      const made = await captureCheckpoint({
         db,
         docWriter: deps.docWriter,
         crypto: docCryptoOf(vaultId, vkr),
@@ -503,6 +507,9 @@ export function createVersionRoutes(deps: VersionRouteDeps): Hono {
         label,
         createdBy: session.userId,
       });
+      // Kept apart from the checkpoint, which this person can delete.
+      await db.query("UPDATE vaults SET last_manual_checkpoint_at = now() WHERE id = $1", [vaultId]);
+      return made;
     });
     // Busy: another checkpoint or a revert is running on this vault right now.
     if (!outcome.acquired) return c.json({ error: "Vault is busy, try again" }, 409);
@@ -592,6 +599,8 @@ export function createVersionRoutes(deps: VersionRouteDeps): Hono {
         docWriter: deps.docWriter,
         crypto: docCryptoOf(vaultId, vkr),
         onRegistryChanged: deps.onRegistryChanged,
+        disconnectDoc: deps.disconnectDoc,
+        evictDoc: deps.evictDoc,
       });
       if (!outcome.acquired) return c.json({ error: "Vault is busy, try again" }, 409);
       return c.json({ ok: true, ...outcome.result });
