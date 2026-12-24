@@ -1082,6 +1082,9 @@ export const uploadAttachment = (
      *  to this (whole-file PUTs only) and the file is `expectedSize` bytes. */
     expectedSha256?: string;
     expectedSize?: number;
+    /** The sync server: an address back to this computer is refused for a
+     *  server that is somewhere else. */
+    serverUrl?: string;
   },
   expectedEpoch?: VaultEpoch,
 ) =>
@@ -1093,6 +1096,7 @@ export const uploadAttachment = (
     range: input.range ?? null,
     expectedSha256: input.expectedSha256 ?? null,
     expectedSize: input.expectedSize ?? null,
+    serverUrl: input.serverUrl ?? null,
     expectedEpoch: expectedEpoch ?? null,
   });
 
@@ -1113,6 +1117,8 @@ export const downloadAttachment = (
     /** True when `relPath` is a TREE binary, so Rust applies the tree guard
      *  ({@link writeTreeBinary}) instead of the `attachments/` one. */
     tree?: boolean;
+    /** As in {@link uploadAttachment}. */
+    serverUrl?: string;
   },
   expectedEpoch?: VaultEpoch,
 ) =>
@@ -1122,6 +1128,7 @@ export const downloadAttachment = (
     headers: input.headers ?? {},
     expectedSha256: input.expectedSha256 ?? null,
     tree: input.tree ?? false,
+    serverUrl: input.serverUrl ?? null,
     expectedEpoch: expectedEpoch ?? null,
   });
 

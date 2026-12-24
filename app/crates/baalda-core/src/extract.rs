@@ -49,6 +49,10 @@ pub const MAX_CONTAINER_BYTES: u64 = 20 * 1024 * 1024;
 /// when a vault gains a few hundred documents.
 pub const MAX_STORED_CHARS: usize = 500_000;
 
+/// Where a container's parts stop being collected: enough for
+/// [`MAX_STORED_CHARS`] of any script, with room for what [`clean`] drops.
+const MAX_COLLECTED_BYTES: usize = 8 * MAX_STORED_CHARS;
+
 /// Unzip guards. A zip bomb is a 40 KB file that decompresses to petabytes, and
 /// an OOXML part is just a zip entry, so the guard applies to every container —
 /// `.docx` included. All three are checked from the central directory, before a
@@ -355,6 +359,9 @@ fn pptx_text(bytes: &[u8]) -> Result<String, TextStatus> {
     let slides = parts_in_order(&zip, "ppt/slides/slide", ".xml");
     let mut out = String::new();
     for name in slides {
+        if out.len() >= MAX_COLLECTED_BYTES {
+            break;
+        }
         let Some(xml) = read_entry(&mut zip, &name) else {
             continue;
         };
@@ -442,7 +449,13 @@ fn xlsx_text(bytes: &[u8]) -> Result<String, TextStatus> {
     };
 
     let mut out = String::new();
+    // A cell names a shared string by number, so a small file can ask for one
+    // long string any number of times: stop once there is more than is kept.
+    let full = |out: &String, row: &String| out.len() + row.len() >= MAX_COLLECTED_BYTES;
     for name in parts_in_order(&zip, "xl/worksheets/sheet", ".xml") {
+        if full(&out, &String::new()) {
+            break;
+        }
         let Some(xml) = read_entry(&mut zip, &name) else {
             continue;
         };
@@ -472,21 +485,23 @@ fn xlsx_text(bytes: &[u8]) -> Result<String, TextStatus> {
                 },
                 Ok(Event::Text(e)) if in_value => {
                     let raw = e.unescape().unwrap_or_default();
-                    let value = if shared_cell {
+                    let value: &str = if shared_cell {
                         raw.trim()
                             .parse::<usize>()
                             .ok()
                             .and_then(|i| shared.get(i))
-                            .cloned()
-                            .unwrap_or_default()
+                            .map_or("", String::as_str)
                     } else {
-                        raw.to_string()
+                        &raw
                     };
                     if !value.is_empty() {
                         if !row.is_empty() {
                             row.push(' ');
                         }
-                        row.push_str(&value);
+                        row.push_str(value);
+                        if full(&out, &row) {
+                            break;
+                        }
                     }
                 }
                 Ok(Event::Eof) => break,
@@ -729,5 +744,18 @@ mod tests {
             assert_eq!(max_input_bytes(extractor_for(ext)), 0, "{ext} is never read");
         }
         assert_eq!(kind_for("py"), "data");
+    }
+
+    #[test]
+    fn a_string_named_by_many_cells_stops_at_what_is_kept() {
+        let long = "x".repeat(200_000);
+        let cells = "<c t=\"s\"><v>0</v></c>".repeat(20_000);
+        let bytes = zip_of(&[
+            ("xl/sharedStrings.xml", &format!("<sst><si><t>{long}</t></si></sst>")),
+            ("xl/worksheets/sheet1.xml", &format!("<worksheet><sheetData><row>{cells}</row></sheetData></worksheet>")),
+        ]);
+        let text = xlsx_text(&bytes).ok().unwrap();
+        assert!(text.len() <= MAX_COLLECTED_BYTES + long.len() + 2, "{}", text.len());
+        assert!(text.len() >= MAX_STORED_CHARS);
     }
 }

@@ -45,7 +45,13 @@ const OS_JUNK = [
  * preference. (Office `~$` lock files are judged by `isTransientPath`.)
  */
 export function isFloorName(name: string): boolean {
-  if (name === ".context" || name === ".git") return true;
+  // In any spelling a disk may answer to: other capitals, the trailing dots and
+  // spaces Windows drops, the invisible characters an older Mac disk ignores.
+  const bare = name
+    .replace(/[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g, "")
+    .toLowerCase()
+    .replace(/[. ]+$/, "");
+  if (bare === ".context" || bare === ".git") return true;
   // The vault's rules file: shown and edited on disk, carried by the server.
   if (name.toLowerCase() === ".baaldaignore") return true;
   if (name.startsWith(".~lock.") || name.startsWith("._")) return true;

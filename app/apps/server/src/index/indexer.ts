@@ -218,6 +218,13 @@ export async function indexOrphanedMarks(
  */
 export const WIKILINK_TITLE_MAX = 255;
 
+/**
+ * Links kept per note: far more than a person writes. A generated note past it
+ * keeps its first ones, or one note could fill the link table and the graph.
+ * Same number as the app's own index (`parse.rs MAX_LINKS`).
+ */
+export const WIKILINKS_MAX = 5000;
+
 export function parseWikilinks(text: string): string[] {
   // `wikilinkTitles` (text/md-scan.ts) gives exactly the matches of
   // /\[\[([^\]|#\r\n]+)(?=\]\]|\||#)/g, in one pass: the regex backtracked
@@ -229,6 +236,7 @@ export function parseWikilinks(text: string): string[] {
     if (title && title.length <= WIKILINK_TITLE_MAX && !seen.has(title)) {
       seen.add(title);
       out.push(title);
+      if (out.length >= WIKILINKS_MAX) break;
     }
   }
   return out;

@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
-import { parseWikilinks } from "../src/index/indexer.js";
+import { parseWikilinks, WIKILINKS_MAX } from "../src/index/indexer.js";
 import {
   EMBED_DIM,
   cosineSimilarity,
@@ -33,6 +33,13 @@ describe("wikilink parsing", () => {
     const code = "const grid = [[1, 2],\n  [3, 4]];\nthen [[Real]]";
     expect(parseWikilinks(code)).toEqual(["Real"]);
     expect(parseWikilinks("[[never closed\nmore text")).toEqual([]);
+  });
+
+  it("keeps a bounded number of links from one note", () => {
+    const text = Array.from({ length: WIKILINKS_MAX + 50 }, (_, i) => `[[n${i}]]`).join(" ");
+    const links = parseWikilinks(text);
+    expect(links).toHaveLength(WIKILINKS_MAX);
+    expect(links[0]).toBe("n0");
   });
 
   it("skips titles too long to be a note name", () => {

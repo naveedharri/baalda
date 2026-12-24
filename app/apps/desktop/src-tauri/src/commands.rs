@@ -2367,8 +2367,9 @@ pub async fn upload_attachment(
     expected_sha256: Option<String>,
     expected_size: Option<u64>,
     expected_epoch: Option<u64>,
+    server_url: Option<String>,
 ) -> AppResult<attachments::UploadOutcome> {
-    baalda_core::cmd::upload_attachment(&state.inner, rel_path, url, method, headers, range, expected_sha256, expected_size, expected_epoch).await
+    baalda_core::cmd::upload_attachment(&state.inner, rel_path, url, method, headers, range, expected_sha256, expected_size, expected_epoch, server_url).await
 }
 
 /// Stream a URL into `attachments/<…>`, verifying the sha256 before the rename.
@@ -2384,8 +2385,9 @@ pub async fn download_attachment(
     expected_sha256: Option<String>,
     tree: Option<bool>,
     expected_epoch: Option<u64>,
+    server_url: Option<String>,
 ) -> AppResult<attachments::DownloadOutcome> {
-    baalda_core::cmd::download_attachment(&state.inner, url, rel_path, headers, expected_sha256, tree, expected_epoch).await
+    baalda_core::cmd::download_attachment(&state.inner, url, rel_path, headers, expected_sha256, tree, expected_epoch, server_url).await
 }
 
 /// A one-shot census of the open vault for Vault Settings → Health: what is in

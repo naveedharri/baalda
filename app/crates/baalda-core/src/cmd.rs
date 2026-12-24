@@ -734,7 +734,7 @@ pub fn materialize_notes_with(
     for item in items {
         if let Some(reason) = refuse_bulk_note_path(&item.rel_path) {
             log::warn!(
-                "[materialize] refusing {}: {reason}",
+                "[materialize] refusing {:?}: {reason:?}",
                 item.rel_path
             );
             outcomes.push(MaterializeOutcome {
@@ -941,6 +941,7 @@ pub async fn download_attachment(
     expected_sha256: Option<String>,
     tree: Option<bool>,
     expected_epoch: Option<u64>,
+    server_url: Option<String>,
 ) -> AppResult<attachments::DownloadOutcome> {
     let (vault, _) = require_vault_at(inner, expected_epoch)?;
     attachments::download_file(
@@ -952,6 +953,7 @@ pub async fn download_attachment(
         // Absent means the hidden store, which is what every caller meant
         // before tree binaries existed.
         tree.unwrap_or(false),
+        server_url.as_deref(),
     )
     .await
 }
@@ -1452,6 +1454,7 @@ pub async fn upload_attachment(
     expected_sha256: Option<String>,
     expected_size: Option<u64>,
     expected_epoch: Option<u64>,
+    server_url: Option<String>,
 ) -> AppResult<attachments::UploadOutcome> {
     let (vault, index) = require_vault_at(inner, expected_epoch)?;
     let out = attachments::upload_file(
@@ -1463,6 +1466,7 @@ pub async fn upload_attachment(
         range,
         expected_sha256.as_deref(),
         expected_size,
+        server_url.as_deref(),
     )
     .await;
     // The bytes moved under us: forget this path's cached sha so the next

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 const MAX_LIMIT: usize = 200;
 const MAX_RESULT_BYTES: usize = 2 * 1024 * 1024;
+const MAX_NOTE_FRONTMATTER: usize = 256 * 1024;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -185,6 +186,10 @@ impl Index {
                 frontmatter: row.get(4)?,
                 tags: Vec::new(),
             };
+            // One note's outsized properties must not fail the answer for all.
+            if note.frontmatter.as_ref().is_some_and(|f| f.len() > MAX_NOTE_FRONTMATTER) {
+                note.frontmatter = None;
+            }
             result_bytes += note.id.len()
                 + note.path.len()
                 + note.title.len()
@@ -384,6 +389,16 @@ mod tests {
                 "UPDATE notes SET frontmatter=? WHERE id='bad'",
                 ["x".repeat(MAX_RESULT_BYTES + 1)],
             )
+            .unwrap();
+        // One outsized note answers without its properties; the rest are whole.
+        let rows = index.query_notes(&NoteQuery::default()).unwrap();
+        let bad = rows.iter().find(|n| n.id == "bad").unwrap();
+        assert!(bad.frontmatter.is_none());
+        assert!(rows.iter().any(|n| n.frontmatter.is_some()));
+        // Many large ones together still stop at the total.
+        index
+            .conn
+            .execute("UPDATE notes SET title=?", ["x".repeat(MAX_RESULT_BYTES + 1)])
             .unwrap();
         assert!(index.query_notes(&NoteQuery::default()).is_err());
     }

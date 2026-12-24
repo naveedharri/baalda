@@ -614,8 +614,52 @@ fn header_map(headers: &HashMap<String, String>) -> AppResult<reqwest::header::H
 }
 
 fn method_of(method: &str) -> AppResult<reqwest::Method> {
-    reqwest::Method::from_bytes(method.as_bytes())
-        .map_err(|_| AppError::new(format!("invalid HTTP method: {method}")))
+    // The method comes with the server's answer; an upload is a PUT.
+    if method.eq_ignore_ascii_case("PUT") {
+        Ok(reqwest::Method::PUT)
+    } else {
+        Err(AppError::new(format!("invalid upload method: {method:?}")))
+    }
+}
+
+/// An address only this computer answers on (loopback, link-local).
+fn is_this_computer(ip: std::net::IpAddr) -> bool {
+    match ip.to_canonical() {
+        std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_link_local() || v4.is_unspecified(),
+        std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unicast_link_local() || v6.is_unspecified(),
+    }
+}
+
+/// Does this URL's host lead to this computer itself? A name that can't be
+/// looked up answers false: the request will fail, or go through a proxy.
+fn leads_to_this_computer(url: &reqwest::Url) -> bool {
+    use std::net::ToSocketAddrs;
+    let Some(host) = url.host_str() else { return false };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    (host, url.port_or_known_default().unwrap_or(443))
+        .to_socket_addrs()
+        .is_ok_and(|mut addrs| addrs.any(|a| is_this_computer(a.ip())))
+}
+
+/// Refuse a transfer address that points back at this computer, unless the
+/// sync server is itself here (a local server). The server names the address,
+/// and what listens on this computer is none of its business. A private network
+/// address is fine: a self-hosted store often has one.
+async fn refuse_local_target(url: &str, server_url: Option<&str>) -> AppResult<()> {
+    let Some(server) = server_url.and_then(|s| reqwest::Url::parse(s).ok()) else { return Ok(()) };
+    let target = reqwest::Url::parse(url).map_err(|_| AppError::new("invalid transfer address"))?;
+    if target.origin() == server.origin() {
+        return Ok(());
+    }
+    let refused = tokio::task::spawn_blocking(move || {
+        leads_to_this_computer(&target) && !leads_to_this_computer(&server)
+    })
+    .await
+    .unwrap_or(false);
+    if refused {
+        return Err(AppError::new("the server gave a transfer address on this computer"));
+    }
+    Ok(())
 }
 
 /// Prefix of the error an upload returns when the bytes it streamed are not
@@ -741,8 +785,11 @@ pub async fn upload_file(
     range: Option<ByteRange>,
     expected_sha256: Option<&str>,
     expected_size: Option<u64>,
+    server_url: Option<&str>,
 ) -> AppResult<UploadOutcome> {
+    refuse_local_target(url, server_url).await?;
     let abs = resolve_in_vault(vault, rel)?;
+    crate::vault::refuse_through_link(vault, rel)?;
     let meta = std::fs::metadata(&abs)?;
     if !meta.is_file() {
         return Err(AppError::new("not a file"));
@@ -858,7 +905,9 @@ pub async fn download_file(
     headers: &HashMap<String, String>,
     expected_sha256: Option<&str>,
     tree: bool,
+    server_url: Option<&str>,
 ) -> AppResult<DownloadOutcome> {
+    refuse_local_target(url, server_url).await?;
     if tree {
         ensure_tree_binary_rel(rel)?;
         // Not a permanent failure on purpose: lifting the rule makes it valid.
@@ -1002,11 +1051,11 @@ mod tests {
         std::fs::write(vault.join("Kept/other.png"), b"x").unwrap();
         // Nothing listens on port 1: the request fails before any byte.
         let url = "http://127.0.0.1:1/blob";
-        let out = block_on(download_file(vault, "Gone/Deeper/pic.png", url, &HashMap::new(), None, true));
+        let out = block_on(download_file(vault, "Gone/Deeper/pic.png", url, &HashMap::new(), None, true, None));
         assert!(out.is_err());
         assert!(!vault.join("Gone").exists(), "the folders it made are taken back");
         // A folder that was already there stays, with what is in it.
-        let out = block_on(download_file(vault, "Kept/New/pic.png", url, &HashMap::new(), None, true));
+        let out = block_on(download_file(vault, "Kept/New/pic.png", url, &HashMap::new(), None, true, None));
         assert!(out.is_err());
         assert!(!vault.join("Kept/New").exists());
         assert!(vault.join("Kept/other.png").exists());
@@ -1030,7 +1079,7 @@ mod tests {
         assert!(err.0.contains("linked folder"), "{err}");
         // The download is refused before any request.
         let url = "http://127.0.0.1:1/blob";
-        let err = block_on(download_file(vault, "Projects/app/setup.png", url, &HashMap::new(), None, true)).unwrap_err();
+        let err = block_on(download_file(vault, "Projects/app/setup.png", url, &HashMap::new(), None, true, None)).unwrap_err();
         assert!(err.0.contains("linked folder"), "{err}");
         assert_eq!(std::fs::read(outside.path().join("app/setup.png")).unwrap(), b"mine");
         assert!(!outside.path().join("new").exists());
@@ -1122,6 +1171,7 @@ mod tests {
             &HashMap::new(),
             None,
             true,
+            None,
         ));
         assert!(written.is_err());
         // Refused at the rename, after the bytes arrived (not a failed request).
@@ -1310,6 +1360,7 @@ mod tests {
                 &headers,
                 None,
                 false,
+                None,
             ));
             assert!(err.is_err(), "{rel} must be refused");
         }
@@ -1339,6 +1390,7 @@ mod tests {
                 &headers,
                 None,
                 true,
+                None,
             ));
             assert!(err.is_err(), "{rel} must be refused");
         }
@@ -1444,6 +1496,7 @@ mod tests {
             Some(ByteRange { start: 0, end: 65 }),
             None,
             None,
+            None,
         ));
         assert!(err.is_err());
         // An escaping read path is refused by `resolve_in_vault` just the same.
@@ -1453,6 +1506,7 @@ mod tests {
             "http://127.0.0.1:9/never-reached",
             "PUT",
             &headers,
+            None,
             None,
             None,
             None,
@@ -1528,6 +1582,7 @@ mod tests {
             None,
             Some(&declared),
             Some(80),
+            None,
         ))
         .unwrap_err();
         assert!(err.to_string().starts_with(CHANGED_DURING_UPLOAD), "{err}");
@@ -1566,6 +1621,7 @@ mod tests {
             None,
             Some(&declared),
             Some(64),
+            None,
         ));
         let err = res.expect_err("mismatched bytes must not report success");
         assert!(err.to_string().starts_with(CHANGED_DURING_UPLOAD), "{err}");
@@ -1601,6 +1657,7 @@ mod tests {
             None,
             Some(&declared),
             Some(big.len() as u64),
+            None,
         ));
         assert!(res.is_err(), "an early 200 reported success: {res:?}");
     }
@@ -1672,5 +1729,20 @@ mod tests {
         let a = list.iter().find(|m| m.rel_path == "attachments/a.png").unwrap();
         assert_eq!(a.size, 3);
         assert_eq!(a.sha256, sha256_bytes(&[1, 2, 3]));
+    }
+
+    #[test]
+    fn a_transfer_never_goes_back_to_this_computer_for_a_server_elsewhere() {
+        let ask = |url: &str, server: Option<&str>| block_on(refuse_local_target(url, server)).is_ok();
+        let away = Some("http://192.0.2.10:3010");
+        for url in ["http://127.0.0.1:9/x", "http://[::1]:9/x", "http://169.254.1.1/x", "http://0.0.0.0:9/", "http://[::ffff:127.0.0.1]/"] {
+            assert!(!ask(url, away), "{url}");
+        }
+        // The server itself, a store on a private network, a local server.
+        assert!(ask("http://192.0.2.10:3010/api/blobs/1", away));
+        assert!(ask("http://10.0.0.5:9000/bucket/x", away));
+        assert!(ask("http://127.0.0.1:9000/x", Some("http://localhost:3010")));
+        assert!(method_of("DELETE").is_err());
+        assert!(method_of("put").is_ok());
     }
 }

@@ -92,6 +92,11 @@ pub fn sweep_stale_temp_files(root: &Path, own_pid: u32, max_age: std::time::Dur
 /// Read a `.md` note to a string (vault-relative path).
 pub fn read_note(vault: &Path, rel: &str) -> AppResult<String> {
     let abs = resolve_in_vault(vault, rel)?;
+    // What a link points at is not the vault's, so it is never read as a note
+    // (and so never sent as one).
+    if vault_path_state(vault, rel) == PathState::Symlink {
+        return Err(symlink_refusal(rel));
+    }
     std::fs::read_to_string(&abs).map_err(io_ctx("read the note", &abs))
 }
 
@@ -191,7 +196,7 @@ pub fn write_note_cas(
     // A failed write or rename takes its temp file with it: the vault folder is
     // the user's, and on Windows a note another program holds open refuses the
     // rename, which left one hidden temp file beside it per attempt.
-    if let Err(e) = std::fs::write(&tmp, content.as_bytes()) {
+    if let Err(e) = write_like(&tmp, &abs, content.as_bytes(), false) {
         let _ = std::fs::remove_file(&tmp);
         return Err(io_ctx("write the note", &abs)(e));
     }
@@ -210,6 +215,33 @@ pub fn write_note_cas(
         return Err(io_ctx("save the note", &abs)(e));
     }
     Ok(WriteNoteOutcome::Written)
+}
+
+/// Write the temp file that will replace `target`, readable by exactly those
+/// who could read `target`: the rename keeps the temp file's permissions, so a
+/// file its owner had made private would otherwise open up on the next save.
+fn write_like(tmp: &Path, target: &Path, content: &[u8], sync: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    #[cfg(unix)]
+    let kept = std::fs::metadata(target).ok().map(|m| m.permissions());
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    if kept.is_some() {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(tmp)?;
+    #[cfg(unix)]
+    if let Some(p) = kept {
+        // Best effort: a disk without permissions (a USB stick) still saves.
+        let _ = f.set_permissions(p);
+    }
+    f.write_all(content)?;
+    if sync {
+        f.sync_all()?;
+    }
+    Ok(())
 }
 
 /// An existing file's path with its last component as the disk spells it, asked
@@ -274,12 +306,10 @@ pub fn write_atomic_fsync(target: &Path, content: &[u8]) -> AppResult<()> {
         .ok_or_else(|| AppError::new("invalid file name"))?;
     let tmp = temp_sibling(parent, file_name);
 
-    {
-        use std::io::Write;
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(content)?;
-        // Data on disk BEFORE the rename publishes it.
-        f.sync_all()?;
+    // Data on disk BEFORE the rename publishes it.
+    if let Err(e) = write_like(&tmp, target, content, true) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
     }
     // Leave no debris behind if the rename fails (a full disk, a permissions
     // change): the stale temp file would otherwise sit in `.context` forever.
@@ -368,6 +398,9 @@ pub fn write_note_if_absent_or_empty(
 ) -> AppResult<WriteOutcome> {
     let abs = resolve_in_vault(vault, rel)?;
     crate::vault::refuse_excluded(vault, rel, false)?;
+    if vault_path_state(vault, rel) == PathState::Symlink {
+        return Err(symlink_refusal(rel));
+    }
     // One stat answers both "is it there" and "is it empty", and a missing file
     // is not an error here — it is the common case.
     let size = match std::fs::metadata(&abs) {
@@ -1648,5 +1681,35 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| !n.starts_with('.')).collect();
         assert_eq!(names, vec!["Note.md".to_string()]);
         assert_eq!(read_note(v, "Note.md").unwrap(), "two");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_keeps_who_may_read_the_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let note = tmp.path().join("a.md");
+        std::fs::write(&note, "one").unwrap();
+        std::fs::set_permissions(&note, std::fs::Permissions::from_mode(0o600)).unwrap();
+        write_note(tmp.path(), "a.md", "two").unwrap();
+        assert_eq!(mode(&note), 0o600);
+        write_atomic_fsync(&note, b"three").unwrap();
+        assert_eq!(mode(&note), 0o600);
+        // A new file gets what every new file gets.
+        std::fs::write(tmp.path().join("plain"), "").unwrap();
+        write_note(tmp.path(), "b.md", "new").unwrap();
+        assert_eq!(mode(&tmp.path().join("b.md")), mode(&tmp.path().join("plain")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_note_behind_a_link_is_never_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("n.md"), "mine").unwrap();
+        std::os::unix::fs::symlink(outside.path(), tmp.path().join("Projects")).unwrap();
+        assert!(read_note(tmp.path(), "Projects/n.md").unwrap_err().0.contains("symbolic link"));
+        assert!(write_note_if_absent_or_empty(tmp.path(), "Projects/n.md", "x").is_err());
     }
 }

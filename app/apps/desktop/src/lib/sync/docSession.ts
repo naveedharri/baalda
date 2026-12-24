@@ -9761,12 +9761,13 @@ export class SyncManager implements InboundHost {
             range: input.range,
             expectedSha256: input.expectedSha256,
             expectedSize: input.expectedSize,
+            serverUrl: api.getBaseUrl(),
           },
           epoch,
         ),
       putBytes: (input) => api.uploadBytesTo(input),
       downloadUrl: (blobId) => api.blobDownloadUrl(blobId, vaultId),
-      fetchToFile: (input) => ipc.downloadAttachment(input, epoch),
+      fetchToFile: (input) => ipc.downloadAttachment({ ...input, serverUrl: api.getBaseUrl() }, epoch),
       // ---- Tree binaries: the `files` row that carries their ACL ----------
       localFileIds: async () =>
         new Map((await ipc.listFileRows()).map((r) => [r.path, r.id])),
