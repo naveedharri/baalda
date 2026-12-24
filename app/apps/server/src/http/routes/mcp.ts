@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { noteTokenSeen } from "../../mcp/token-seen.js";
 import { Hono } from "hono";
 import { pool } from "../../db/pool.js";
 import { config } from "../../config.js";
@@ -362,6 +363,7 @@ export function createMcpRoutes(deps: McpDeps): Hono {
       pool,
       vaultKeys,
     );
+    await noteTokenSeen(row.id, session);
     // The plaintext token is returned exactly once.
     return c.json({ token, ...row }, 201);
     } finally {
@@ -377,7 +379,10 @@ export function createMcpRoutes(deps: McpDeps): Hono {
     if (!org || !(await orgRole(org, session.userId))) return c.json({ error: "Token not found" }, 404);
     const found = await readTokenSecret(c.req.param("id"), session.userId, org);
     c.header("Cache-Control", "no-store");
-    if ("token" in found) return c.json({ token: found.token });
+    if ("token" in found) {
+      await noteTokenSeen(c.req.param("id"), session);
+      return c.json({ token: found.token });
+    }
     if (found.missing === "token") return c.json({ error: "Token not found" }, 404);
     return c.json({ error: "not_kept", code: "not_kept", message: "This token can't be shown again" }, 409);
   });

@@ -10,7 +10,7 @@ import { pool } from "../../db/pool.js";
 import { getSession } from "../session.js";
 import { orgRole } from "../../permissions/lookup.js";
 import { dispatchMail, emailEnabled } from "../../email/mailer.js";
-import { vaultOfferedEmail, vaultTransferredEmail } from "../../email/templates.js";
+import { vaultOfferMadeEmail, vaultOfferedEmail, vaultTransferredEmail } from "../../email/templates.js";
 import { announceToUser } from "../../sync/user-events.js";
 import { recheckAccount } from "../../billing/lapse.js";
 import {
@@ -23,6 +23,7 @@ import {
   TransferError,
 } from "../../members/vault-transfer.js";
 import { clearOwnSettings } from "./orgs.js";
+import { isUnconfirmedSignIn, notConfirmedYet } from "./computers.js";
 
 export const VAULT_TRANSFER_FEATURE = "vault-transfer";
 
@@ -69,6 +70,9 @@ export function createVaultTransferRoutes(deps: VaultTransferDeps): Hono {
     const body = (await c.req.json().catch(() => null)) as { toUserId?: unknown } | null;
     const toUserId = typeof body?.toUserId === "string" ? body.toUserId : "";
     if (!toUserId) return c.json({ error: "toUserId required" }, 400);
+    if (s.sessionId && (await isUnconfirmedSignIn(s.sessionId))) {
+      return c.json(notConfirmedYet("give the vault away"), 403);
+    }
     try {
       const previous = await offerForVault(orgId);
       const offer = await offerVault({ orgId, ownerId: s.userId, toUserId });
@@ -81,6 +85,13 @@ export function createVaultTransferRoutes(deps: VaultTransferDeps): Hono {
         dispatchMail(
           "vault offered",
           vaultOfferedEmail({ to: offer.toEmail, organizationName: offer.orgName, fromName: offer.fromName, days: TRANSFER_DAYS }),
+        );
+      }
+      // The owner hears of it too, while there is still time to cancel.
+      if (emailEnabled() && previous?.toUserId !== offer.toUserId) {
+        dispatchMail(
+          "vault offer made",
+          vaultOfferMadeEmail({ to: offer.fromEmail, organizationName: offer.orgName, toName: offer.toName, days: TRANSFER_DAYS }),
         );
       }
       return c.json({ offer: { toUserId: offer.toUserId, toName: offer.toName, toEmail: offer.toEmail, fromUserId: offer.fromUserId, expiresAt: offer.expiresAt } });

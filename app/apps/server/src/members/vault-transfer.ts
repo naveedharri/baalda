@@ -155,7 +155,7 @@ export async function endOffer(
 ): Promise<{ offer: TransferOffer; by: "owner" | "receiver" } | null> {
   const offer = await offerForVault(input.orgId, db);
   if (!offer) {
-    await db.query(`DELETE FROM vault_transfers WHERE organization_id = $1 AND expires_at <= now()`, [input.orgId]);
+    await db.query(`DELETE FROM vault_transfers WHERE organization_id = $1 AND (expires_at <= now() OR from_user_id = $2)`, [input.orgId, input.userId]);
     return null;
   }
   const by = offer.fromUserId === input.userId ? "owner" : offer.toUserId === input.userId ? "receiver" : null;

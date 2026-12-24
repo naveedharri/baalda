@@ -19,7 +19,10 @@
 //  Prints the password when it generated one. Nothing is emailed.
 // ============================================================================
 
+import { dropMicrosoftAfterReset } from "../auth/address-proof.js";
 import { dropUserCliCodes } from "../auth/cli-sign-in.js";
+import { revokeUserOAuthGrants } from "../mcp/oauth-token-endpoint.js";
+import { revokeUserMcpTokens } from "../mcp/tokens.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { clearPasswordWrap, hashPassword } from "../auth/login-pepper.js";
 import { resolvePepperAtBoot } from "../auth/pepper-boot.js";
@@ -99,6 +102,11 @@ async function main(): Promise<void> {
     const sessions = await client.query(`DELETE FROM session WHERE "userId" = $1`, [userId]);
     // A command line code allowed from one of them can't be collected either.
     await dropUserCliCodes(client, userId);
+    // Nor do AI connectors, MCP tokens and an unproven Microsoft sign-in keep
+    // working, exactly as after a reset by email.
+    await revokeUserOAuthGrants(client, userId);
+    await revokeUserMcpTokens(client, userId);
+    await dropMicrosoftAfterReset(client, userId);
     await client.query("COMMIT");
 
     console.log(`Password ${created ? "set" : "replaced"} for ${storedEmail}.`);

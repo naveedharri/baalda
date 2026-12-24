@@ -25,6 +25,7 @@ import { pool } from "../../db/pool.js";
 import { dispatchMail } from "../../email/mailer.js";
 import { MailThrottle } from "../../email/send-throttle.js";
 import { newSignInEmail } from "../../email/templates.js";
+import { dropConnectionsMadeSince, dropTokensSeenBySignIn } from "../../mcp/token-seen.js";
 import { announceUserMessagesChanged } from "../../messages/events.js";
 
 type Queryable = Pick<pg.Pool, "query">;
@@ -159,6 +160,18 @@ async function targetOf(userId: string, callerSession: string, id: string): Prom
 }
 
 async function signOut(userId: string, id: string): Promise<boolean> {
+  // A sign-in nobody ever said was theirs takes with it what it could have
+  // copied or connected; a computer the person confirmed leaves those alone.
+  if (await isUnconfirmedSignIn(id)) {
+    const { rows } = await pool.query<{ createdAt: Date }>(
+      `SELECT "createdAt" FROM session WHERE id = $1 AND "userId" = $2`,
+      [id, userId],
+    );
+    if (rows[0]) {
+      for (const agent of await dropTokensSeenBySignIn(id)) if (agent !== userId) closeUserConnections(agent);
+      await dropConnectionsMadeSince(userId, rows[0].createdAt);
+    }
+  }
   const { rowCount } = await pool.query(`DELETE FROM session WHERE id = $1 AND "userId" = $2`, [id, userId]);
   await dropUserCliCodes(pool, userId);
   await pool.query(
@@ -178,6 +191,12 @@ export const SIGN_IN_NOT_CONFIRMED = {
   error: "This sign-in is new: sign out other computers from one signed in earlier, or after it was confirmed",
   code: "sign_in_not_confirmed",
 };
+
+/** The same refusal for something a new, unanswered sign-in may not do yet. */
+export function notConfirmedYet(what: string): { error: string; message: string; code: string } {
+  const message = `This sign-in is new. On a computer you signed in on earlier, open Baalda and confirm it was you, then ${what}.`;
+  return { error: message, message, code: SIGN_IN_NOT_CONFIRMED.code };
+}
 
 export function createComputerRoutes(): Hono {
   const routes = new Hono();

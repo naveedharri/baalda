@@ -1,4 +1,5 @@
 import { Hono, type Context } from "hono";
+import { noteTokenSeen } from "../../mcp/token-seen.js";
 import { pool } from "../../db/pool.js";
 import { getSession } from "../session.js";
 import {
@@ -168,6 +169,7 @@ export function createAgentRoutes(deps: OrgDeps): Hono {
         pool,
         vaultKeys,
       );
+      await noteTokenSeen(row.id, g.session);
       return c.json({ token, ...row }, 201);
     } catch (e) {
       return fail(c, e);
@@ -185,7 +187,10 @@ export function createAgentRoutes(deps: OrgDeps): Hono {
       if (!ID_RE.test(keyId)) return c.json({ error: "Malformed id" }, 400);
       const found = await readTokenSecret(keyId, g.agentId, g.orgId);
       c.header("Cache-Control", "no-store");
-      if ("token" in found) return c.json({ token: found.token });
+      if ("token" in found) {
+        await noteTokenSeen(keyId, g.session);
+        return c.json({ token: found.token });
+      }
       if (found.missing === "token") return c.json({ error: "Key not found" }, 404);
       return c.json({ error: "not_kept", code: "not_kept", message: "This token can't be shown again" }, 409);
     } catch (e) {

@@ -29,11 +29,14 @@ import {
 import { applyInvitationKeys } from "../../members/invitation-keys.js";
 import { billingEnabled } from "../../config.js";
 import { dispatchMail, emailEnabled } from "../../email/mailer.js";
-import { memberLeftEmail, youLeftVaultEmail } from "../../email/templates.js";
+import { agentTokensEndedEmail, memberLeftEmail, youLeftVaultEmail } from "../../email/templates.js";
 import type { BillingProvider } from "../../billing/provider.js";
 import { onMembershipTrimmed } from "../../billing/lapse.js";
 import { accountIdForOrg } from "../../billing/accounts.js";
 import { isAgent } from "../../agents/identity.js";
+import { dropAgentTokensSeenBy } from "../../mcp/token-seen.js";
+import type { Queryable } from "../../yjs/persistence.js";
+import { closeUserConnections } from "./computers.js";
 import { retireAgent } from "../../agents/service.js";
 
 /**
@@ -142,6 +145,45 @@ async function resolveActiveOrg(
   return rows.length === 1 ? rows[0].organizationId : null;
 }
 
+/** Replace the vault's join code, when it has one, inside a transaction. */
+async function replaceJoinCode(client: Queryable, orgId: string): Promise<void> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    await client.query("SAVEPOINT new_code");
+    try {
+      await client.query("UPDATE org_join_codes SET code = $2, created_at = now() WHERE organization_id = $1", [orgId, generateCode()]);
+      return;
+    } catch (err) {
+      if ((err as { code?: string }).code !== "23505") throw err;
+      await client.query("ROLLBACK TO SAVEPOINT new_code");
+    }
+  }
+  throw new Error("could not replace the join code");
+}
+
+/** Stop what still runs on the ended tokens, and tell the owner which agents they were. */
+async function announceEndedAgentTokens(orgId: string, userId: string, agentIds: string[]): Promise<void> {
+  if (agentIds.length === 0) return;
+  for (const id of agentIds) closeUserConnections(id);
+  if (!emailEnabled()) return;
+  try {
+    const { rows } = await pool.query<{ to: string; org: string; person: string | null; agents: string[] }>(
+      `SELECT ou.email AS to, o.name AS org,
+              (SELECT coalesce(nullif(trim(name), ''), email) FROM "user" WHERE id = $2) AS person,
+              ARRAY(SELECT name FROM "user" WHERE id = ANY($3) ORDER BY name) AS agents
+         FROM organization o
+         JOIN member m ON m."organizationId" = o.id AND m.role = 'owner'
+         JOIN "user" ou ON ou.id = m."userId"
+        WHERE o.id = $1`,
+      [orgId, userId, agentIds],
+    );
+    for (const r of rows) {
+      dispatchMail("agent tokens ended", agentTokensEndedEmail({ to: r.to, organizationName: r.org, personName: r.person ?? "Someone", agents: r.agents }));
+    }
+  } catch (err) {
+    console.error("[orgs] could not tell the owner about ended agent tokens:", (err as Error).message);
+  }
+}
+
 /**
  * Take one user out of a vault. Shared by "admin removes a member" and "a member
  * leaves" so the two can never drift — every hole this closes was found once
@@ -182,6 +224,8 @@ export async function revokeMembership(
       )
     : { rows: [] as Array<{ id: string; vault_id: string }> };
 
+  const person = !(await isAgent(userId));
+  let endedAgents: string[] = [];
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -212,6 +256,13 @@ export async function revokeMembership(
         WHERE "userId" = $1 AND "activeOrganizationId" = $2`,
       [userId, orgId],
     );
+    if (person) {
+      // Someone taken out knows the vault's join code: it gets a new one, or
+      // they could come straight back in.
+      if (reason === "removed") await replaceJoinCode(client, orgId);
+      // Copies of agents' tokens would keep opening the vault for them.
+      endedAgents = await dropAgentTokensSeenBy(orgId, userId, client);
+    }
     await client.query("COMMIT");
   } catch (err) {
     await client.query("ROLLBACK");
@@ -222,6 +273,7 @@ export async function revokeMembership(
 
   // Membership is gone, so a reconnect now fails at token mint (403). Kick the
   // live sockets AFTER the delete so the auto-reconnect can't re-mint a token.
+  await announceEndedAgentTokens(orgId, userId, endedAgents);
   for (const d of docs.rows) deps.disconnectDoc(d.vault_id, d.id);
   // …and tell the vault channel, which `disconnectDoc` cannot reach. Also after
   // the commit, deliberately: the channel answers by re-running
@@ -1261,7 +1313,10 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
         )
       : { rows: [] as Array<{ id: string; vault_id: string }> };
 
+    let endedAgents: string[] = [];
     await withAuditActor(session.userId, async (client) => {
+      // An admin's copies of agents' tokens go with the role.
+      if (role === "member") endedAgents = await dropAgentTokensSeenBy(orgId, targetUserId, client);
       await client.query(
         `UPDATE member SET role = $1 WHERE "organizationId" = $2 AND "userId" = $3`,
         [role, orgId, targetUserId],
@@ -1310,6 +1365,7 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
     // time — a demoted admin keeps edit sockets, a promoted member keeps
     // read-only ones. Kick every live socket AFTER the update so reconnects
     // mint tokens against the new role, then tell the vault channels.
+    await announceEndedAgentTokens(orgId, targetUserId, endedAgents);
     for (const d of docs.rows) deps.disconnectDoc(d.vault_id, d.id);
     // Named: a promotion can let them add notes where they couldn't, and their
     // app re-asks what was refused at once only for a change made for them.

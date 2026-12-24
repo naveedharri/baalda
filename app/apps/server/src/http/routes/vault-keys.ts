@@ -19,6 +19,9 @@
 // GET  /api/me/keys                         my key pair record
 // PUT  /api/me/keys                         set my public key (recovery wrap optional)
 // PUT  /api/me/devices/:deviceId/key        my private key wrapped for a device
+import { dispatchMail, emailEnabled } from "../../email/mailer.js";
+import { passwordAddedEmail } from "../../email/templates.js";
+import { isUnconfirmedSignIn, notConfirmedYet } from "./computers.js";
 import { Hono } from "hono";
 import type pg from "pg";
 import { pool } from "../../db/pool.js";
@@ -978,6 +981,10 @@ export function createVaultKeyRoutes(): Hono {
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
     const password = typeof body?.password === "string" ? body.password : "";
     if (!password) return c.json({ error: "password is required", code: "invalid_argument" }, 400);
+    // A password is a way in that outlives this sign-in.
+    if (session.sessionId && (await isUnconfirmedSignIn(session.sessionId))) {
+      return c.json(notConfirmedYet("add a password"), 403);
+    }
     const { rows } = await pool.query(
       `SELECT 1 FROM account WHERE "userId" = $1 AND "providerId" = 'credential' AND password IS NOT NULL`,
       [session.userId],
@@ -991,6 +998,7 @@ export function createVaultKeyRoutes(): Hono {
       const message = (err as { body?: { message?: string } }).body?.message ?? "That password can't be used";
       return c.json({ error: message, code: "invalid_password" }, 400);
     }
+    if (emailEnabled()) dispatchMail("password added", passwordAddedEmail({ to: session.email }));
     return c.json({ set: true }, 201);
   });
 

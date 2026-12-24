@@ -272,6 +272,18 @@ describe("a current app starts the sign-in in the browser", () => {
     expect(flowCookieMatches(value, "http://127.0.0.1:1/cb")).toBe(false);
     expect((await desktopOauthRoutes.request("/desktop-auth/begin?provider=google&redirect=https%3A%2F%2Fevil.example")).status).toBe(400);
   });
+
+  it("begin opened by a web page, not by the app, leaves the question at the end", async () => {
+    const { desktopOauthRoutes, DESKTOP_FLOW_COOKIE } = await import("../src/http/routes/desktop-oauth.js");
+    const url = `/desktop-auth/begin?provider=google&redirect=${encodeURIComponent("http://127.0.0.1:54321/cb?state=abc")}`;
+    const cookie = async (site?: string) =>
+      (await desktopOauthRoutes.request(url, { headers: site ? { "sec-fetch-site": site } : {} })).headers
+        .getSetCookie()
+        .find((c) => c.startsWith(`${DESKTOP_FLOW_COOKIE}=`)) ?? "";
+    expect(await cookie("none")).not.toContain("Max-Age=0");
+    expect(await cookie("cross-site")).toContain("Max-Age=0");
+    expect(await cookie("same-site")).toContain("Max-Age=0");
+  });
 });
 
 describe("the previous app version against this server", () => {

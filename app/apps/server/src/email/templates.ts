@@ -258,6 +258,41 @@ export function vaultOfferedEmail(input: { to: string; organizationName: string;
   return { to: input.to, subject, text, html };
 }
 
+/** To the owner when an offer to give their vault away is made. */
+export function vaultOfferMadeEmail(input: { to: string; organizationName: string; toName: string; days: number }): MailMessage {
+  const subject = `You offered ${input.organizationName} to ${input.toName}`;
+  const text = [
+    `You offered to make ${input.toName} the owner of the vault "${input.organizationName}" on ${BRAND_NAME}.`,
+    ``,
+    `Nothing changes until they accept. The offer ends in ${input.days} days. You can cancel it in Vault Settings, General.`,
+    ``,
+    `If you didn't do this, cancel the offer now and change your password.`,
+  ].join("\n");
+  const html = layout({
+    title: `You offered ${esc(input.organizationName)} to ${esc(input.toName)}`,
+    intro: `You offered to make <b>${esc(input.toName)}</b> the owner of the vault <b>${esc(input.organizationName)}</b> on ${esc(BRAND_NAME)}. Nothing changes until they accept. You can cancel it in Vault Settings, General.`,
+    outro: `The offer ends in ${input.days} days. If you didn't do this, cancel the offer now and change your password.`,
+  });
+  return { to: input.to, subject, text, html };
+}
+
+/** To the account when a password was added to it. */
+export function passwordAddedEmail(input: { to: string }): MailMessage {
+  const subject = `A password was added to your ${BRAND_NAME} account`;
+  const intro = `A password was just added to your ${BRAND_NAME} account. You can now sign in with your email address and that password.`;
+  const outro = `If you didn't do this, choose "Forgot password" on the sign-in page now. That sets a new one and signs every computer out.`;
+  return { to: input.to, subject, text: [intro, ``, outro].join("\n"), html: layout({ title: esc(subject), intro: esc(intro), outro: esc(outro) }) };
+}
+
+/** To the owner when agents stopped because someone who had their tokens left. */
+export function agentTokensEndedEmail(input: { to: string; organizationName: string; personName: string; agents: string[] }): MailMessage {
+  const subject = `Some agents in ${input.organizationName} need a new token`;
+  const names = input.agents.join(", ");
+  const intro = `${input.personName} no longer manages the vault "${input.organizationName}" and had copies of tokens for: ${names}. Those tokens have stopped working.`;
+  const outro = `To get an agent going again, open it in Vault Settings, People and access, and make a new token.`;
+  return { to: input.to, subject, text: [intro, ``, outro].join("\n"), html: layout({ title: esc(subject), intro: esc(intro), outro: esc(outro) }) };
+}
+
 /** To the previous owner once the vault was accepted (#452). */
 export function vaultTransferredEmail(input: { to: string; organizationName: string; newOwnerName: string }): MailMessage {
   const subject = `${input.newOwnerName} now owns ${input.organizationName}`;

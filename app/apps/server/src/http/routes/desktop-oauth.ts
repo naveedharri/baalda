@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { auth, googleEnabled, microsoftEnabled } from "../../auth/auth.js";
+import { loopbackTarget } from "../../auth/loopback.js";
 import { config } from "../../config.js";
 import { emailEnabled } from "../../email/mailer.js";
 import { mintDesktopCode, redeemDesktopCode } from "../../tokens/desktop-code.js";
@@ -56,22 +57,6 @@ desktopOauthRoutes.get("/auth-methods", (c) => {
     bugReport: bugReportsEnabled(),
   });
 });
-
-/**
- * Only ever redirect back to a loopback address — this endpoint hands out a
- * session-bearing code, so it must never become an open redirector.
- */
-function loopbackTarget(raw: string): URL | null {
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== "http:") return null;
-  if (url.hostname !== "127.0.0.1" && url.hostname !== "localhost") return null;
-  return url;
-}
 
 /** Better Auth's error codes are short snake_case (`email_doesn't_match` has
  *  an apostrophe); anything else becomes `unknown`. */
@@ -163,13 +148,21 @@ desktopOauthRoutes.get("/desktop-auth/begin", async (c) => {
   const body = (await started.json().catch(() => null)) as { url?: string } | null;
   if (!started.ok || !body?.url) return c.text("Sign-in could not start", 502);
   for (const cookie of started.headers.getSetCookie?.() ?? []) c.header("Set-Cookie", cookie, { append: true });
-  setCookie(c, DESKTOP_FLOW_COOKIE, flowCookieValue(target.toString()), {
-    path: "/api/desktop-auth",
-    httpOnly: true,
-    sameSite: "Lax",
-    secure: config.betterAuthUrl.startsWith("https:"),
-    maxAge: FRESH_SIGN_IN_MS / 1000,
-  });
+  // Opened by a program, a browser says `none`; sent here by a web page, it
+  // names that. Such a page may have picked the address, so the person is asked
+  // at the end (no cookie: `finish` shows Continue and keeps no sign-in).
+  const openedBy = c.req.header("sec-fetch-site");
+  if (openedBy === undefined || openedBy === "none") {
+    setCookie(c, DESKTOP_FLOW_COOKIE, flowCookieValue(target.toString()), {
+      path: "/api/desktop-auth",
+      httpOnly: true,
+      sameSite: "Lax",
+      secure: config.betterAuthUrl.startsWith("https:"),
+      maxAge: FRESH_SIGN_IN_MS / 1000,
+    });
+  } else {
+    deleteCookie(c, DESKTOP_FLOW_COOKIE, { path: "/api/desktop-auth" });
+  }
   c.header("Cache-Control", "no-store");
   return c.redirect(body.url);
 });
