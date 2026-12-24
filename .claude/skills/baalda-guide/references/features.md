@@ -191,7 +191,8 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   Only owners and admins see the list of waiting invitations. After too many wrong join codes in a
   row, Baalda asks the person to wait a few minutes before trying again. If a join code got out,
   an owner or admin can press **Make a new code** under the code: the old one stops working at
-  once, and people who already joined keep their access. This can't be undone.
+  once, and people who already joined keep their access. This can't be undone. Taking someone out of
+  the vault makes a new code by itself, so share the code again after that.
 - **Roles**: owner, admin, member.
 - **Leaving a vault** (members and admins): Account Settings → Vaults → **Leave** on the vault, then
   confirm. Access ends on all your devices at once, the vault disappears from your switcher and
@@ -266,7 +267,7 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   folders. Owners and admins can also manage the team's access from the same chat." For example,
   ask Claude or ChatGPT to share a folder with someone, make it view only for a group, or add
   someone to a group.
-  Deleting a token cuts the AI off immediately.
+  Deleting a token cuts the AI off immediately. Each person can have up to 50 tokens in a vault.
 - **Locks**: new locks can no longer be created from the app; read-only access is now given per
   person on the People and access page. A note or folder locked before this change still shows a
   padlock and stays read-only for everyone, admins included, until an owner or admin right-clicks
@@ -345,7 +346,9 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   made on its page (Tokens tab). Any token can be copied again later: open its row and click
   Copy (owners and admins for an agent's tokens; your own tokens only by you). Tokens made
   before this was possible show once only. The AI using a token can open only
-  what the agent can. Removing the agent stops its tokens at once; what it wrote stays. Agents
+  what the agent can. Removing the agent stops its tokens at once; what it wrote stays. When an
+  admin leaves or becomes a member, the agent tokens they made or copied stop too, and the owner gets an
+  email naming the agents that need a new one. Agents
   can't be made admins. Free includes one agent on top of its 2 people; on Team agents are
   unlimited and take no seat. Self-hosted servers have no limit. Not yet: setting up agents through MCP.
 - **The Baalda command line (beta)** keeps a vault in sync with a folder on a computer with no

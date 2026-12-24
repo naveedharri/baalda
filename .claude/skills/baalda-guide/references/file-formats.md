@@ -82,6 +82,9 @@ own `.context` folder, Git's internal `.git` folder, app lock files, system file
 `.gitignore`) are not synced either. Empty files (an empty `__init__.py`, say) do sync on an
 up-to-date server; on an older server they stay on the computer that has them, marked Local.
 
+**Scripts and code files** have no "Open externally" button, only "Reveal" in the file manager, so a
+teammate's script never starts from Baalda.
+
 **Archives are stored, never opened.** `.zip`, `.tar`, `.tar.gz`/`.tgz`, `.gz` and `.7z` show
 in the sidebar and sync as files; clicking one shows a card with "Open externally". Search
 finds an archive by its name (and a `.zip` by the names of the files inside it); Baalda never

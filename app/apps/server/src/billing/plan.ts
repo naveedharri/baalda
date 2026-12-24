@@ -1,5 +1,6 @@
 import type pg from "pg";
 import { pool as defaultPool } from "../db/pool.js";
+import { blobsDeleted } from "../blobs/gc.js";
 import {
   config,
   billingEnabled,
@@ -513,6 +514,7 @@ export async function undoVaultOverCap(pool: pg.Pool, orgId: string, userId: str
     const cap = await vaultCapPassed(client, userId);
     if (cap !== null) await client.query("DELETE FROM organization WHERE id = $1", [orgId]);
     await client.query("COMMIT");
+    if (cap !== null) blobsDeleted();
     return cap;
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});

@@ -83,6 +83,14 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - **New sign-in card.** It says why it is open (turning on sync, joining a vault, accepting an invitation), shows the
   vault it is about, and keeps the self-hosted server one click away. The top bar is flat, with a line under it.
 
+- **An invitation link asks first** when you are already signed in: “Join this vault?”
+- **A folder remembers which server it belongs to**, and asks once before it syncs with another address.
+- **A new version of a picture that other notes show** needs Can edit on those notes too.
+- **Taking someone out of a vault makes a new join code.**
+- **Self-hosting:** a blank setting counts as not set, and the Coolify stack passes the usual optional settings on. Both
+  setup guides say how to choose who can make an account.
+- **Performance, reliability and security improvements** across the app, the server and the command line.
+
 ### Fixed
 - **Exporting a vault, folder or note to the place it is already in makes a copy beside it.** It used to empty the
   original. Importing or exporting a folder into itself no longer goes on without end, and big files import without

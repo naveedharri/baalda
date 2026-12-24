@@ -340,6 +340,8 @@ BEGIN
         FROM want w JOIN shares o ON o.resource_type = w.kind AND o.resource_id = w.id
                                  AND o.principal_type = 'user' AND o.principal_id = w.user_id
        WHERE s.id = o.id
+         -- their own padlock already holds them at view: it stays, unless they have nothing there
+         AND (o.permission <> 'locked' OR w.permission = 'denied')
       RETURNING s.id, s.org_id, s.resource_type, s.resource_id, s.principal_id,
                 o.permission AS old_permission, o.access_revision, o.created_by, o.created_at),
     updlog AS (

@@ -188,6 +188,18 @@ describe("migration 101: team-wide access becomes each person's own", () => {
     expect(log.rows[0]?.old_permission).toBe("view");
   });
 
+  it("a padlock of someone's own never turns into edit", async () => {
+    for (const posture of ["edit", "view"] as const) {
+      const f = await fixture(posture);
+      // Joined when everything there was open to them, then locked on one note.
+      await userRow(f.org, "file", f.docs[0]!, f.people.opener, "locked");
+      const before = await picture(f);
+      expect(before.opener!.notes[0]).toBe("view");
+      await pool.query(CONVERT_SQL);
+      expect(await picture(f)).toEqual(before);
+    }
+  });
+
   it("a never-shared vault: owners and admins get Can edit everything, nobody else changes", async () => {
     const f = await fixture("never");
     const before = await picture(f);
