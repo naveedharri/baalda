@@ -17,6 +17,8 @@ import { verifyVk } from "../crypto/vk-check.js";
 import { serverVaultKey } from "../crypto/server-keys.js";
 import { syncWsMaxPayload } from "./ws-limits.js";
 import { kickMark, kickedDoc, kickedSince, kickedUser } from "./recent-kicks.js";
+import { accountName } from "./account-name.js";
+import { admitAwareness, AWARENESS_BURST, guardAwareness, type AwarenessBudget } from "./awareness-guard.js";
 import { mintedByLiveCredential } from "../tokens/credential-live.js";
 
 /**
@@ -235,6 +237,8 @@ export function noteStateRefusal(doc: Y.Doc, capBytes: number = noteStateCapByte
 /** W3: the key a keyed doc was loaded with, per in-memory Y.Doc. */
 const docCrypto = new WeakMap<Y.Doc, DocCrypto>();
 
+const awarenessBudgets = new WeakMap<object, AwarenessBudget>();
+
 export function createSyncServer(
   port: number = config.hocuspocusPort,
   onDocChanged?: DocChangedHook,
@@ -440,6 +444,20 @@ export function createSyncServer(
         ...(vaultKey ? { vaultKey, vaultKeyGeneration } : {}),
       };
       return context;
+    },
+
+    /** Who is here, cursors and pings: see `awareness-guard.ts`. */
+    async beforeHandleAwareness(data) {
+      const ctx = data.context as SyncContext | undefined;
+      if (!data.connection || !ctx?.userId) return; // the server's own, or an old anonymous token
+      let budget = awarenessBudgets.get(data.connection);
+      if (!budget) awarenessBudgets.set(data.connection, (budget = { credit: AWARENESS_BURST, at: Date.now() }));
+      if (!admitAwareness(budget)) {
+        data.states.clear();
+        return;
+      }
+      const name = await accountName(ctx.userId);
+      guardAwareness(data.states, data.awareness.getStates(), { userId: ctx.userId, name });
     },
 
     /** The socket is on the note now, so a kick reaches it. One that came while

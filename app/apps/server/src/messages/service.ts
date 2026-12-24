@@ -37,6 +37,7 @@ interface ReceiptRow {
 export async function loadUserContext(userId: string, db: Queryable = pool): Promise<MessageUserContext | null> {
   const { rows } = await db.query<{
     email: string;
+    email_verified: boolean | null;
     created_at: Date | null;
     org_id: string | null;
     org_name: string | null;
@@ -46,7 +47,7 @@ export async function loadUserContext(userId: string, db: Queryable = pool): Pro
     generation: number | null;
     saved: boolean | null;
   }>(
-    `SELECT u.email, u."createdAt" AS created_at, m."organizationId" AS org_id, o.name AS org_name, m.role,
+    `SELECT u.email, u."emailVerified" AS email_verified, u."createdAt" AS created_at, m."organizationId" AS org_id, o.name AS org_name, m.role,
             v.id AS vault_id, v.vk_check IS NOT NULL AS keyed, COALESCE(v.key_generation, 1) AS generation,
             EXISTS (SELECT 1 FROM vault_key_backups b
                      WHERE b.org_id = m."organizationId" AND b.user_id = u.id
@@ -65,6 +66,7 @@ export async function loadUserContext(userId: string, db: Queryable = pool): Pro
   return {
     userId,
     email: rows[0].email,
+    emailConfirmed: rows[0].email_verified === true,
     signedUpAt: rows[0].created_at,
     orgs: rows
       .filter((r) => r.org_id)

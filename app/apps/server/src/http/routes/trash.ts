@@ -69,7 +69,7 @@ export function createTrashRoutes(deps: TrashRouteDeps): Hono {
       trashChanged(out.vaultId);
       return c.json({ docId: out.docId, relPath: out.relPath, renamed: out.renamed }, 200);
     } catch (err) {
-      if (err instanceof TrashError && err.status === 402) return c.json(ACCOUNT_READ_ONLY_BODY, 402);
+      if (err instanceof TrashError && err.code === "account_read_only") return c.json(ACCOUNT_READ_ONLY_BODY, 402);
       if (err instanceof TrashError) return c.json({ error: err.message, code: err.code }, err.status);
       throw err;
     }

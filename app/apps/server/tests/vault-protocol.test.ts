@@ -101,9 +101,15 @@ describe("vault channel framing", () => {
 
   it("parses a valid presence frame and rejects malformed ones", () => {
     const ok = parsePresence(
-      JSON.stringify({ t: "presence", docId: "d1", name: "Ada", color: "#fff", status: "busy" }),
+      JSON.stringify({ t: "presence", docId: "d1", name: "Ada", color: "#ffffff", status: "busy" }),
     );
-    expect(ok).toEqual({ t: "presence", docId: "d1", name: "Ada", color: "#fff", status: "busy" });
+    expect(ok).toEqual({ t: "presence", docId: "d1", name: "Ada", color: "#ffffff", status: "busy" });
+    // A colour goes into other people's styles: only a plain one is passed on.
+    expect(
+      parsePresence(
+        JSON.stringify({ t: "presence", docId: "d1", name: "Ada", color: "url(https://x.test)", status: "busy" }),
+      ),
+    ).toMatchObject({ color: "#94a3b8" });
     // null docId is valid ("not viewing anything")
     expect(
       parsePresence(JSON.stringify({ t: "presence", docId: null, name: "A", color: "c", status: "s" }))
@@ -116,7 +122,7 @@ describe("vault channel framing", () => {
 
   it("bounds every presence field, since a presence is copied to every socket in the vault", () => {
     const frame = (o: Record<string, unknown>) =>
-      parsePresence(JSON.stringify({ t: "presence", docId: "d1", name: "Ada", color: "#fff", status: "online", ...o }));
+      parsePresence(JSON.stringify({ t: "presence", docId: "d1", name: "Ada", color: "#ffffff", status: "online", ...o }));
     // A huge name is cut, not refused: the person still shows up.
     expect(frame({ name: "A".repeat(5 * 1024 * 1024) })?.name).toBe("A".repeat(PRESENCE_NAME_MAX));
     // Never left ending on half of an emoji.
@@ -159,7 +165,7 @@ describe("vault channel framing", () => {
 describe("voice frame codec", () => {
   it("round-trips a header and its audio payload", () => {
     const audio = new Uint8Array([0, 1, 2, 250, 255]);
-    const header: VoiceHeader = { s: "tx1", n: 3, f: 1, fmt: "pcm16", sr: 16000, u: "u1", m: "Ada", c: "#fff" };
+    const header: VoiceHeader = { s: "tx1", n: 3, f: 1, fmt: "pcm16", sr: 16000, u: "u1", m: "Ada", c: "#ffffff" };
     const decoded = decodeVoiceFrame(encodeVoiceFrame(header, audio));
     expect(decoded?.header).toEqual(header);
     expect(decoded?.audio).toEqual(audio);

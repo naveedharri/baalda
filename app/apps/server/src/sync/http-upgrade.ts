@@ -30,7 +30,11 @@ export function attachSyncUpgrade(
   const reserved = new Set(reservedPaths.flatMap((p) => [p, `${p}/`]));
 
   httpServer.on("upgrade", (request: IncomingMessage, socket: Socket, head: Buffer) => {
-    const { pathname } = new URL(request.url ?? "/", "http://localhost");
+    const pathname = upgradePath(request);
+    if (pathname === null) {
+      socket.destroy(); // an address no client of ours sends
+      return;
+    }
     if (pathname !== "/sync" && pathname !== "/sync/") {
       if (!reserved.has(pathname)) socket.destroy(); // truly-unknown path
       return;
@@ -51,17 +55,26 @@ export function attachSyncUpgrade(
   return wss;
 }
 
+/** The path an upgrade asks for, or null when its address cannot be read. */
+export function upgradePath(req: IncomingMessage): string | null {
+  try {
+    return new URL(req.url ?? "/", "http://localhost").pathname;
+  } catch {
+    return null;
+  }
+}
+
 // Hocuspocus 4.x's handleConnection expects a Fetch API Request (it reads
 // .headers/.url off it the same way its own standalone listener does), not
-// Node's IncomingMessage — bridge the two.
+// Node's IncomingMessage — bridge the two. The Host header is the client's
+// and may not be a valid one, so it never becomes part of the address.
 function toFetchRequest(req: IncomingMessage): Request {
-  const host = req.headers.host ?? "localhost";
   const headers = new Headers();
   for (const [key, value] of Object.entries(req.headers)) {
     if (value === undefined) continue;
     headers.set(key, Array.isArray(value) ? value.join(", ") : value);
   }
-  return new Request(`http://${host}${req.url ?? "/"}`, { headers });
+  return new Request(new URL(req.url ?? "/", "http://localhost"), { headers });
 }
 
 // ws's 'message' event hands us a Buffer, ArrayBuffer, or Buffer[] depending

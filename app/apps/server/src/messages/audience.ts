@@ -22,6 +22,8 @@ export interface MessageOrg {
 export interface MessageUserContext {
   userId: string;
   email: string;
+  /** The person proved the address is theirs. */
+  emailConfirmed: boolean;
   signedUpAt: Date | null;
   orgs: MessageOrg[];
 }
@@ -46,7 +48,8 @@ export function versionInRange(raw: string | null | undefined, min?: string, max
 export function userMatches(aud: MessageAudience | undefined, ctx: MessageUserContext, version: string | null | undefined): boolean {
   if (!aud) return true;
   if (aud.userIds && !aud.userIds.includes(ctx.userId)) return false;
-  if (aud.emails && !aud.emails.includes(ctx.email.toLowerCase())) return false;
+  // An address nobody confirmed is only what someone typed.
+  if (aud.emails && !(ctx.emailConfirmed && aud.emails.includes(ctx.email.toLowerCase()))) return false;
   if (!versionInRange(version, aud.minVersion, aud.maxVersion)) return false;
   if (aud.signedUpBefore || aud.signedUpAfter) {
     if (!ctx.signedUpAt) return false;

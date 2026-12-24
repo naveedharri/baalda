@@ -1,3 +1,4 @@
+import pg from "pg";
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import * as Y from "yjs";
@@ -516,7 +517,7 @@ describe("the deleted-note purge works in steps", () => {
     );
     const later = await seedNote(vault, null, "later.md");
     await pool.query("UPDATE notes SET deleted_at = now(), purge_after = now() + interval '1 day' WHERE id = $1", [later]);
-    const spy = vi.spyOn(pool, "query");
+    const spy = vi.spyOn(pg.Client.prototype, "query");
     expect(await purgeAllDue()).toBe(n);
     // (Only this sweep's steps: an earlier test's just-deleted purge names its notes.)
     const steps = spy.mock.calls.filter(

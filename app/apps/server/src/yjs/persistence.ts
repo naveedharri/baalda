@@ -1163,6 +1163,48 @@ export async function resetDocCrdt(
   docId: string,
   content: string,
   db: Queryable = defaultPool,
+  /** What the caller read (`docHistoryMark`); more than that is never dropped. */
+  seen?: DocHistoryMark,
+): Promise<{ bytes: number }> {
+  if (seen) {
+    return withDocWriteLock(docId, db, async (q) => {
+      const snap = await q.query<{ seq: string }>("SELECT seq::text AS seq FROM doc_snapshots WHERE doc_id = $1", [docId]);
+      if ((snap.rows[0]?.seq ?? null) !== seen.seq) throw new DocMovedError();
+      return resetLocked(docId, content, { query: q.query.bind(q) } as Queryable, seen);
+    });
+  }
+  return resetLocked(docId, content, db);
+}
+
+/** A doc's stored history as it was when someone read it. */
+export interface DocHistoryMark {
+  seq: string | null;
+  updates: ReadonlySet<string>;
+}
+
+/** Something was stored in the doc after it was read. */
+export class DocMovedError extends Error {
+  constructor() {
+    super("the note changed meanwhile");
+    this.name = "DocMovedError";
+  }
+}
+
+/** Taken BEFORE reading the doc, so what arrives in between counts as new. */
+export async function docHistoryMark(docId: string, db: Queryable = defaultPool): Promise<DocHistoryMark> {
+  const { rows } = await db.query<{ seq: string | null; ids: string[] | null }>(
+    `SELECT (SELECT seq::text FROM doc_snapshots WHERE doc_id = $1) AS seq,
+            (SELECT array_agg(id::text) FROM doc_updates WHERE doc_id = $1) AS ids`,
+    [docId],
+  );
+  return { seq: rows[0]?.seq ?? null, updates: new Set(rows[0]?.ids ?? []) };
+}
+
+async function resetLocked(
+  docId: string,
+  content: string,
+  db: Queryable,
+  seen?: DocHistoryMark,
 ): Promise<{ bytes: number }> {
   const doc = new Y.Doc();
   try {
@@ -1179,7 +1221,10 @@ export async function resetDocCrdt(
       [docId],
     );
     if (sealed.rows[0]?.sealed) throw new KeyRequiredError();
-    await db.query("DELETE FROM doc_updates WHERE doc_id = $1", [docId]);
+    // What the delete itself removed is compared, so an update stored at the
+    // very last moment undoes the whole reset instead of going with it.
+    const gone = await db.query<{ id: string }>("DELETE FROM doc_updates WHERE doc_id = $1 RETURNING id::text AS id", [docId]);
+    if (seen && gone.rows.some((r) => !seen.updates.has(r.id))) throw new DocMovedError();
     await db.query(
       `INSERT INTO doc_snapshots (doc_id, snapshot, state_vector, seq, updated_at)
        VALUES ($1, $2, $3, '0', now())

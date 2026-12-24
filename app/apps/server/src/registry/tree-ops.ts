@@ -448,11 +448,25 @@ export async function moveFolder(
   return moveFolderInTransaction(db, folderId, input);
 }
 
+/**
+ * One folder move at a time in a vault, until the transaction ends. The check
+ * that a folder does not go inside itself reads other folders' rows: two moves
+ * at once could each pass it and leave the two folders inside each other.
+ */
+async function lockFolderTree(db: Queryable, folderIds: readonly string[]): Promise<void> {
+  await db.query(
+    `SELECT pg_advisory_xact_lock(hashtextextended('folder-tree:' || v.vault_id, 0))
+       FROM (SELECT DISTINCT vault_id FROM folders WHERE id = ANY($1::text[]) ORDER BY vault_id) v`,
+    [folderIds],
+  );
+}
+
 async function moveFolderInTransaction(
   db: Queryable,
   folderId: string,
   input: MoveFolderInput,
 ): Promise<{ id: string; vaultId: string; name: string; path: string }> {
+  await lockFolderTree(db, [folderId]);
   const { rows } = await db.query<FolderRow>("SELECT id, vault_id, parent_id, name, path FROM folders WHERE id = $1 FOR UPDATE", [folderId]);
   const folder = rows[0] ?? null;
   if (!folder) throw new TreeOpError("Unknown folder");
@@ -565,6 +579,7 @@ async function cycleFoldersInTransaction(
   if (ids.length < 2 || ids.length > FOLDER_CYCLE_MAX || new Set(ids).size !== ids.length) {
     throw new TreeOpError("Two to " + FOLDER_CYCLE_MAX + " different folders are needed");
   }
+  await lockFolderTree(db, ids);
   // Every row, in id order so two rings over the same folders cannot deadlock.
   const { rows } = await db.query<FolderRow>(
     "SELECT id, vault_id, parent_id, name, path FROM folders WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE",

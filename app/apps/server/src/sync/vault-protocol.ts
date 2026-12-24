@@ -1,3 +1,4 @@
+import { isPlainColor } from "./awareness-guard.js";
 // Framing for the vault replication channel (spec 05 §3.1). Two wire surfaces,
 // both binary-first so Yjs updates never get base64-inflated on the hot path:
 //
@@ -310,6 +311,7 @@ const MOMENT_RE = /^[a-z]{1,16}$/;
 export const PRESENCE_NAME_MAX = 256;
 /** Longest colour, status or doc id a real client sends; longer frames are dropped. */
 const PRESENCE_FIELD_MAX = 256;
+const NEUTRAL_COLOR = "#94a3b8";
 
 /** At most `max` UTF-16 units, never ending on half a surrogate pair. */
 function clip(s: string, max: number): string {
@@ -349,7 +351,8 @@ export function parsePresence(text: string): PresenceFrame | null {
     t: "presence",
     docId: (o.docId as string | null) ?? null,
     name: clip(o.name, PRESENCE_NAME_MAX),
-    color: o.color,
+    // Anything but a plain colour is not passed on: it goes into styles.
+    color: isPlainColor(o.color) ? o.color : NEUTRAL_COLOR,
     status: o.status,
     ...(typeof o.moment === "string" && MOMENT_RE.test(o.moment) ? { moment: o.moment } : {}),
   };
@@ -526,7 +529,7 @@ export function decodeVoiceFrame(bytes: Uint8Array): VoiceFrame | null {
   // everything else is optional metadata that may legitimately be absent.
   if (typeof h.s !== "string" || !h.s || h.s.length > MAX_VOICE_STREAM_ID) return null;
   if (h.fmt !== undefined && (typeof h.fmt !== "string" || h.fmt.length > MAX_VOICE_FORMAT)) return null;
-  if (typeof h.n !== "number" || !Number.isInteger(h.n) || h.n < 0) return null;
+  if (typeof h.n !== "number" || !Number.isSafeInteger(h.n) || h.n < 0) return null;
   const audio = bytes.subarray(3 + hLen);
   if (audio.length > MAX_VOICE_CHUNK_BYTES) return null;
   // Only the closing frame of a transmission may carry no audio.

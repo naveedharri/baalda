@@ -12,7 +12,8 @@ import { processAttachmentCleanup } from "../blobs/attachment-cleanup.js";
 import { randomUUID } from "node:crypto";
 import { pool as defaultPool } from "../db/pool.js";
 import { orgRole, vaultOrg } from "../permissions/lookup.js";
-import { ACCOUNT_READ_ONLY_MESSAGE, refusedForBilling } from "../permissions/http-gates.js";
+import { noteLimitMessage, withNoteQuota } from "../billing/note-quota.js";
+import { ACCOUNT_READ_ONLY_MESSAGE, canCreateIn, refusedForBilling } from "../permissions/http-gates.js";
 import { deletedReadableDocsForActivity } from "../permissions/readable-cache.js";
 import { basename, dirname, findFolderByPath, joinPath } from "../registry/tree-ops.js";
 import { extractDocText, purgeNoteIndex } from "../index/indexer.js";
@@ -255,6 +256,22 @@ async function ensureFolderChain(
 }
 
 /**
+ * The nearest folder on `dir` that still exists; null = the root. `whole` says
+ * it is `dir` itself, so nothing has to be made.
+ */
+async function nearestFolder(
+  db: Queryable,
+  vaultId: string,
+  dir: string,
+): Promise<{ id: string | null; whole: boolean }> {
+  for (let d = dir; d !== ""; d = dirname(d)) {
+    const found = await findFolderByPath(db, vaultId, d);
+    if (found) return { id: found.id, whole: d === dir };
+  }
+  return { id: null, whole: dir === "" };
+}
+
+/**
  * Undelete a note. Caller needs `edit` on the tombstoned doc.
  * The row keeps its doc_id and CRDT, so the restored note carries every edit
  * pushed into it while it sat in Trash.
@@ -287,6 +304,26 @@ export async function restoreNote(
 
   const client = await defaultPool.connect();
   try {
+    // A restored note counts like a new one.
+    return await withNoteQuota(note.vault_id, client, async (_db, remaining, cap) => {
+      if (remaining !== null && remaining <= 0) {
+        throw new TrashError(402, "note_limit_reached", noteLimitMessage(cap));
+      }
+      return restoreLocked(client, userId, docId, note, now);
+    });
+  } finally {
+    client.release();
+  }
+}
+
+async function restoreLocked(
+  client: Queryable,
+  userId: string,
+  docId: string,
+  note: { vault_id: string; rel_path: string },
+  now: Date,
+): Promise<{ docId: string; vaultId: string; relPath: string; renamed: boolean }> {
+  try {
     await client.query("BEGIN");
     // Serialise concurrent restores of one note, and re-check under the lock.
     const { rows: locked } = await client.query<{ deleted_at: Date | null; purged_at: Date | null }>(
@@ -306,6 +343,11 @@ export async function restoreNote(
       relPath = restoredPath(note.rel_path, now, n);
       renamed = true;
     }
+    // Bringing deleted folders back is making folders there.
+    const near = await nearestFolder(client, note.vault_id, dirname(relPath));
+    if (!near.whole && !(await canCreateIn(userId, note.vault_id, near.id, client as typeof defaultPool))) {
+      throw new TrashError(403, "no_edit_permission", "You cannot restore this note");
+    }
     const folderId = await ensureFolderChain(client, note.vault_id, dirname(relPath), userId);
     await client.query(
       `UPDATE notes
@@ -322,8 +364,6 @@ export async function restoreNote(
       throw new TrashError(409, "path_taken", "The restore path was taken concurrently; retry");
     }
     throw err;
-  } finally {
-    client.release();
   }
 }
 
@@ -347,6 +387,39 @@ export async function purgeExpiredTrash(
   limit: number = PURGE_BATCH,
 ): Promise<string[]> {
   if (onlyIds && onlyIds.length === 0) return [];
+  const rows = await inTransaction(db, (q) => purgeDue(q, now, onlyIds, limit));
+  // Open Activity feeds in these vaults drop the purged rows (#260).
+  for (const vaultId of new Set(rows.map((r) => r.vault_id))) trashChanged(vaultId);
+  return rows.map((r) => r.id);
+}
+
+/** Run `fn` in one transaction of its own; a bare `{ query }` runs as it is. */
+async function inTransaction<T>(db: Queryable, fn: (q: Queryable) => Promise<T>): Promise<T> {
+  if (typeof (db as Partial<typeof defaultPool>).connect !== "function" || "release" in db) return fn(db);
+  const client = await (db as typeof defaultPool).connect();
+  try {
+    await client.query("BEGIN");
+    const out = await fn(client);
+    await client.query("COMMIT");
+    return out;
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Mark the due notes purged and remove their content. Together or not at all: a
+ * note marked with its content still there is never looked at again.
+ */
+async function purgeDue(
+  db: Queryable,
+  now: Date | undefined,
+  onlyIds: readonly string[] | undefined,
+  limit: number,
+): Promise<Array<{ id: string; vault_id: string }>> {
   // A deleted note is deleted (decided 2026-11-19): a delete now sets
   // `purge_after = now()`, so it is due at once. Notes deleted under the old
   // 30-day rule keep the date they were given.
@@ -368,8 +441,6 @@ export async function purgeExpiredTrash(
   );
   const ids = rows.map((r) => r.id);
   if (ids.length === 0) return [];
-  // Open Activity feeds in these vaults drop the purged rows (#260).
-  for (const vaultId of new Set(rows.map((r) => r.vault_id))) trashChanged(vaultId);
   // (`dropContent` → `purgeNoteIndex` queues the drops these notes embedded;
   // the delete routes usually did already. See blobs/attachment-cleanup.ts.)
   await dropContent(ids, db);
@@ -377,7 +448,7 @@ export async function purgeExpiredTrash(
   // Per-note share rows are KEPT: they are access settings, not content, and a
   // checkpoint restore carries them over to the note it brings back
   // (`versions/revert.ts`), so a per-note "No access" is not lost.
-  return ids;
+  return rows;
 }
 
 /** The CRDT and derived rows of these notes. */
@@ -406,11 +477,15 @@ export async function scrubPurgedContent(
         -- The daily safety net looks back a day and a bit.
         AND ($1::text[] IS NOT NULL OR n.purged_at > now() - interval '26 hours')
         AND (EXISTS (SELECT 1 FROM doc_updates u WHERE u.doc_id = n.id)
-          OR EXISTS (SELECT 1 FROM doc_snapshots s WHERE s.doc_id = n.id))`,
+          OR EXISTS (SELECT 1 FROM doc_snapshots s WHERE s.doc_id = n.id)
+          OR EXISTS (SELECT 1 FROM note_versions v WHERE v.doc_id = n.id))`,
     [onlyIds ? [...onlyIds] : null],
   );
   const ids = rows.map((r) => r.id);
-  if (ids.length > 0) await dropContent(ids, db);
+  if (ids.length > 0) {
+    await dropContent(ids, db);
+    await db.query("DELETE FROM note_versions WHERE doc_id = ANY($1::text[])", [ids]);
+  }
   return ids.length;
 }
 
