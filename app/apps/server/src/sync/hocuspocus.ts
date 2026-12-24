@@ -16,6 +16,7 @@ import type { DocCrypto } from "../crypto/doc-crypto.js";
 import { verifyVk } from "../crypto/vk-check.js";
 import { serverVaultKey } from "../crypto/server-keys.js";
 import { syncWsMaxPayload } from "./ws-limits.js";
+import { kickMark, kickedDoc, kickedSince, kickedUser } from "./recent-kicks.js";
 import { mintedByLiveCredential } from "../tokens/credential-live.js";
 
 /**
@@ -89,6 +90,8 @@ export interface SyncContext {
   vaultKey?: Buffer;
   /** Generation recorded in `vaults.key_generation` when `vaultKey` was verified. */
   vaultKeyGeneration?: number;
+  /** Where the kicks stood when this socket began to be let in (`recent-kicks.ts`). */
+  kickMark?: number;
   /** Throttle for {@link RejectedHook}: last time this connection reported a
    *  dropped read-only edit (ms epoch). */
   lastRejectedAt?: number;
@@ -342,6 +345,7 @@ export function createSyncServer(
       }
       // A computer that was signed out (or a removed MCP token) can't come
       // back with a token it kept from before.
+      const mark = kickMark(); // before anything below is read
       let live: boolean;
       try {
         live = await mintedByLiveCredential(claims, pool);
@@ -431,10 +435,19 @@ export function createSyncServer(
         vaultId: parsed.vaultId,
         readOnly: readOnly || shrinkHeld,
         userId: claims.userId ?? null,
+        kickMark: mark,
         ...(shrinkHeld ? { shrinkHeld: true } : {}),
         ...(vaultKey ? { vaultKey, vaultKeyGeneration } : {}),
       };
       return context;
+    },
+
+    /** The socket is on the note now, so a kick reaches it. One that came while
+     *  it was still being let in did not: close it, and it is judged afresh. */
+    async connected(data) {
+      const ctx = data.context as SyncContext | undefined;
+      if (ctx?.kickMark === undefined) return;
+      if (kickedSince(ctx.kickMark, data.documentName, ctx.userId ?? undefined)) data.connection.close();
     },
 
     async onLoadDocument(data) {
@@ -601,11 +614,13 @@ export function disconnectDoc(
   vaultId: string,
   docId: string,
 ): void {
+  kickedDoc(formatDocName(vaultId, docId));
   server.hocuspocus.closeConnections(formatDocName(vaultId, docId));
 }
 
 /** Close every per-doc socket of `userId` (a computer of theirs was signed out). */
 export function disconnectUserEverywhere(server: Server<SyncContext>, userId: string): number {
+  kickedUser(userId);
   let closed = 0;
   for (const doc of server.hocuspocus.documents.values()) {
     for (const conn of doc.getConnections()) {
@@ -629,6 +644,7 @@ export function disconnectUserInVault(
   vaultId: string,
   userId: string,
 ): number {
+  kickedUser(userId);
   const prefix = formatDocName(vaultId, "");
   let closed = 0;
   for (const [name, doc] of server.hocuspocus.documents) {
@@ -660,6 +676,7 @@ export async function evictDoc(
 ): Promise<void> {
   const name = formatDocName(vaultId, docId);
   const hp = server.hocuspocus;
+  kickedDoc(name);
   hp.closeConnections(name);
   const doc = hp.documents.get(name);
   if (doc) await hp.unloadDocument(doc);

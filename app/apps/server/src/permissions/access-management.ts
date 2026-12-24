@@ -421,7 +421,8 @@ export async function applyBulkAccess(
 
   const client = await db.connect();
   let cleared = 0;
-  let groupDenied = false;
+  // A group row that gives less than what the group had from above.
+  let groupLowered = false;
   const removedPermissions: string[] = [];
   try {
     await client.query("BEGIN");
@@ -438,6 +439,7 @@ export async function applyBulkAccess(
       );
       if (!rowCount) throw new AccessManagementError("Unknown group", 404, "group_not_found");
     }
+    if (input.audience.type === "users") await holdMembers(client, input.organizationId, selectedUsers);
     const revision = await nextAccessRevision(client, input.organizationId);
     // An Everyone write clears the per-person rows under it; never those of
     // someone this actor may not manage (an admin never touches the owner's).
@@ -478,6 +480,12 @@ export async function applyBulkAccess(
     // stops that group's reach from here down (resolver `rowsGroupGrant`:
     // within one group the deepest row wins).
     const groupNoAccess: AccessResource[] = [];
+    if (input.audience.type === "group" && input.mode === "readonly") {
+      for (const resource of resources) {
+        if (resource.resourceType === "vault" || groupLowered) continue;
+        groupLowered = await groupReachesFromAbove(client, input.organizationId, input.audience.groupId, resource);
+      }
+    }
     if (input.audience.type === "group" && input.mode === "private") {
       for (const resource of resources) {
         if (resource.resourceType === "vault") continue;
@@ -487,7 +495,7 @@ export async function applyBulkAccess(
       }
     }
     for (const resource of groupNoAccess) {
-      groupDenied = true;
+      groupLowered = true;
       await client.query(
         `INSERT INTO shares
            (id, org_id, resource_type, resource_id, principal_type, principal_id,
@@ -558,13 +566,14 @@ export async function applyBulkAccess(
   let disconnectedDocs = 0;
   // Every mode can narrow somebody after replacement, so re-auth all affected
   // editors. A transport failure must not roll back the committed ACL.
-  // A group row only ADDS, so a group write narrows nobody unless it removed a
-  // row that gave more than the new level (edit → view, anything → No access).
+  // A group write narrows nobody unless it removed a row that gave more than
+  // the new level (edit → view, anything → No access), or put a lower level
+  // under one the group has from above.
   // Widening arrives by itself on the next token mint, like team-access.
   const groupRank = (permission: string) => (permission === "edit" ? 2 : permission === "view" ? 1 : 0);
   const narrowed =
     input.audience.type !== "group" ||
-    groupDenied ||
+    groupLowered ||
     removedPermissions.some(
       (permission) => groupRank(permission) > (input.mode === "open" ? 2 : input.mode === "readonly" ? 1 : 0),
     );
@@ -612,6 +621,21 @@ export async function applyBulkAccess(
 
 /** True when `groupId` holds a `view`/`edit` row on an ANCESTOR of the
  *  resource (a parent folder, or the vault), i.e. it reaches it from above. */
+/**
+ * Hold people's membership while their rows are written: a removal at the same
+ * moment waits (and then takes these rows along), or has already happened and
+ * the write is refused. Otherwise the rows outlived the removal.
+ */
+export async function holdMembers(client: Pick<pg.PoolClient, "query">, organizationId: string, userIds: readonly string[]): Promise<void> {
+  const { rowCount } = await client.query(
+    `SELECT 1 FROM member WHERE "organizationId" = $1 AND "userId" = ANY($2::text[]) ORDER BY "userId" FOR SHARE`,
+    [organizationId, [...userIds]],
+  );
+  if ((rowCount ?? 0) < new Set(userIds).size) {
+    throw new AccessManagementError("Every selected person must be a current vault member", 404, "member_not_found");
+  }
+}
+
 async function groupReachesFromAbove(
   db: pg.PoolClient,
   organizationId: string,

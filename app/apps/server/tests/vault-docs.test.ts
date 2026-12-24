@@ -127,7 +127,7 @@ describe("listReadableDocsInVault agrees with effectivePermission (spec 05 §3.1
     const org = await seedOrg("Gamma", "gamma-vd");
     const owner = await seedUser("o3@g.com");
     const member = await seedUser("m3@g.com");
-    const guest = await seedUser("g3@g.com"); // per-user vault grant, not a member
+    const guest = await seedUser("g3@g.com"); // a leftover per-user row, not a member
     const outsider = await seedUser("x3@g.com"); // nothing at all
     await seedMember(org, owner, "owner");
     await seedMember(org, member, "member");
@@ -150,9 +150,9 @@ describe("listReadableDocsInVault agrees with effectivePermission (spec 05 §3.1
     // a freshly-joined member's background vault sync (regression: this set used
     // to come back empty, so new members saw blank notes until they opened each).
     expect(await listReadableDocsInVault(member, vault)).toEqual(new Set(all));
-    // Per-user vault grant works even without membership…
-    expect(await listReadableDocsInVault(guest, vault)).toEqual(new Set(all));
-    // …but the org-wide grant never leaks to outsiders.
+    // A row for somebody who is not in the vault gives nothing (one left behind
+    // by a removal), and the org-wide grant never leaks to outsiders.
+    expect(await listReadableDocsInVault(guest, vault)).toEqual(new Set());
     expect(await listReadableDocsInVault(outsider, vault)).toEqual(new Set());
   });
 

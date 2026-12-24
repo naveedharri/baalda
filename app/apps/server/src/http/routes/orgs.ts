@@ -145,6 +145,16 @@ async function resolveActiveOrg(
   return rows.length === 1 ? rows[0].organizationId : null;
 }
 
+/** Withdraw the invitations someone sent that nobody has answered yet. */
+async function withdrawInvitationsFrom(client: Queryable, orgId: string, userId: string): Promise<Array<{ id: string; email: string }>> {
+  const { rows } = await client.query<{ id: string; email: string }>(
+    `UPDATE invitation SET status = 'canceled'
+      WHERE "organizationId" = $1 AND "inviterId" = $2 AND status = 'pending' RETURNING id, email`,
+    [orgId, userId],
+  );
+  return rows;
+}
+
 /** Replace the vault's join code, when it has one, inside a transaction. */
 async function replaceJoinCode(client: Queryable, orgId: string): Promise<void> {
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -226,6 +236,7 @@ export async function revokeMembership(
 
   const person = !(await isAgent(userId));
   let endedAgents: string[] = [];
+  let withdrawn: Array<{ id: string; email: string }> = [];
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -259,7 +270,11 @@ export async function revokeMembership(
     if (person) {
       // Someone taken out knows the vault's join code: it gets a new one, or
       // they could come straight back in.
-      if (reason === "removed") await replaceJoinCode(client, orgId);
+      if (reason === "removed") {
+        await replaceJoinCode(client, orgId);
+        // Nor may an invitation they sent themselves, on another address.
+        withdrawn = await withdrawInvitationsFrom(client, orgId, userId);
+      }
       // Copies of agents' tokens would keep opening the vault for them.
       endedAgents = await dropAgentTokensSeenBy(orgId, userId, client);
     }
@@ -274,6 +289,7 @@ export async function revokeMembership(
   // Membership is gone, so a reconnect now fails at token mint (403). Kick the
   // live sockets AFTER the delete so the auto-reconnect can't re-mint a token.
   await announceEndedAgentTokens(orgId, userId, endedAgents);
+  for (const i of withdrawn) void announceInvitationGone(i.id, { email: i.email });
   for (const d of docs.rows) deps.disconnectDoc(d.vault_id, d.id);
   // …and tell the vault channel, which `disconnectDoc` cannot reach. Also after
   // the commit, deliberately: the channel answers by re-running
@@ -1314,9 +1330,13 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
       : { rows: [] as Array<{ id: string; vault_id: string }> };
 
     let endedAgents: string[] = [];
+    let withdrawn: Array<{ id: string; email: string }> = [];
     await withAuditActor(session.userId, async (client) => {
       // An admin's copies of agents' tokens go with the role.
-      if (role === "member") endedAgents = await dropAgentTokensSeenBy(orgId, targetUserId, client);
+      if (role === "member") {
+        endedAgents = await dropAgentTokensSeenBy(orgId, targetUserId, client);
+        withdrawn = await withdrawInvitationsFrom(client, orgId, targetUserId);
+      }
       await client.query(
         `UPDATE member SET role = $1 WHERE "organizationId" = $2 AND "userId" = $3`,
         [role, orgId, targetUserId],
@@ -1366,6 +1386,7 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
     // read-only ones. Kick every live socket AFTER the update so reconnects
     // mint tokens against the new role, then tell the vault channels.
     await announceEndedAgentTokens(orgId, targetUserId, endedAgents);
+    for (const i of withdrawn) void announceInvitationGone(i.id, { email: i.email });
     for (const d of docs.rows) deps.disconnectDoc(d.vault_id, d.id);
     // Named: a promotion can let them add notes where they couldn't, and their
     // app re-asks what was refused at once only for a change made for them.

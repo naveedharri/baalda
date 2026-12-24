@@ -651,6 +651,9 @@ export async function registerNotes(
 }
 async function registerNotesWithinQuota(ctx: RegisterCtx, inputs: NoteInput[], remaining: number | null, cap?: number): Promise<Array<RegisterResult<NoteRow>>> {
   const results = new Array<RegisterResult<NoteRow> | undefined>(inputs.length);
+  /** Rows planned here, not inserted yet, and the items that adopted one. */
+  const plannedAt = new Map<NoteRow, number>();
+  const followsPlan: Array<[number, number]> = [];
   const plans: NoteInsertPlan[] = [];
   // Ids this batch has already claimed. Seeds the frozen-root latch's existence
   // check, because the sequential version's earlier insert had already landed.
@@ -690,6 +693,8 @@ async function registerNotesWithinQuota(ctx: RegisterCtx, inputs: NoteInput[], r
       results[index] = (await ctx.canAdoptDoc(byPath.id))
         ? { status: "adopted", row: byPath, wrote: false }
         : NOT_READABLE;
+      const planned = plannedAt.get(byPath);
+      if (planned !== undefined) followsPlan.push([index, planned]);
       continue;
     }
 
@@ -768,15 +773,24 @@ async function registerNotesWithinQuota(ctx: RegisterCtx, inputs: NoteInput[], r
     known.add(id);
     // Write through, so a second item in the SAME batch naming this path (or a
     // case-variant of it) adopts this row instead of racing it to a 23505.
-    ctx.cache.notes.set(pathKey(storedRelPath), {
+    const row: NoteRow = {
       id,
       folderId: resolvedFolder,
       title: typeof input.title === "string" ? pgText(input.title) : null,
       relPath: storedRelPath,
-    });
+    };
+    ctx.cache.notes.set(pathKey(storedRelPath), row);
+    plannedAt.set(row, index);
   }
 
   if (plans.length > 0) await applyNoteInserts(ctx, plans, results);
+  // An item that adopted a row planned in this same call gets that row's real
+  // answer: refused, or another note that was there first.
+  for (const [index, planned] of followsPlan) {
+    const first = results[planned];
+    if (!first) continue;
+    results[index] = "row" in first ? { status: "adopted", row: first.row, wrote: false } : first;
+  }
 
   return results.map((r, i) => {
     if (r) return r;

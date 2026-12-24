@@ -252,4 +252,34 @@ describe("end-to-end Yjs sync through the server (spec 03 §3, 04 §4)", () => {
     );
     c.provider.destroy();
   });
+
+  it("a kick that comes while a socket is being let in closes it", async () => {
+    const docId = "doc-kicked-while-opening";
+    let kicked = false;
+    const extension = {
+      async onLoadDocument(data: { documentName: string }) {
+        if (kicked || data.documentName !== formatDocName(VAULT, docId)) return;
+        kicked = true;
+        disconnectDoc(server, VAULT, docId);
+      },
+    };
+    server.hocuspocus.configuration.extensions.push(extension);
+    let closed = 0;
+    const provider = new HocuspocusProvider({
+      url: URL,
+      name: formatDocName(VAULT, docId),
+      token: await mintSyncToken({ docId, vaultId: VAULT, readOnly: false }),
+      document: new Y.Doc(),
+      WebSocketPolyfill: WebSocket as unknown as typeof globalThis.WebSocket,
+      onClose: () => void closed++,
+    });
+    try {
+      await waitFor(() => closed > 0, 5_000, "socket closed");
+      expect(kicked).toBe(true);
+      expect(server.hocuspocus.documents.get(formatDocName(VAULT, docId))?.getConnectionsCount() ?? 0).toBe(0);
+    } finally {
+      provider.destroy();
+      server.hocuspocus.configuration.extensions.splice(server.hocuspocus.configuration.extensions.indexOf(extension), 1);
+    }
+  });
 });

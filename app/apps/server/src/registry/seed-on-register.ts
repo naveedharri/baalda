@@ -151,7 +151,18 @@ export async function seedRegistered(
   const resolverCache = createResolverCache();
   await resolverCache.prefetch(pool, [...new Set(candidates.map((c) => c.docId))]);
   const permitted: SeedCandidate[] = [];
+  // Only a live note of THIS vault: the key and the seal are this vault's, and
+  // access to a note elsewhere is no reason to write it from here.
+  const { rows: here } = await pool.query<{ id: string }>(
+    "SELECT id FROM notes WHERE vault_id = $1 AND deleted_at IS NULL AND id = ANY($2::text[])",
+    [vaultId, [...new Set(candidates.map((c) => c.docId))]],
+  );
+  const inVault = new Set(here.map((r) => r.id));
   for (const c of candidates) {
+    if (!inVault.has(c.docId)) {
+      out.set(c.key, { seeded: false, content: "refused", reason: "no_write_access" });
+      continue;
+    }
     const perm = await syncPermission(userId, c.docId, pool, resolverCache);
     if (perm !== "edit") {
       console.warn(`[seed-on-register] registered ${c.docId} but the caller cannot edit it`);

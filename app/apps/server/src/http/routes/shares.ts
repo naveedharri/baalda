@@ -33,6 +33,7 @@ import { getSession } from "../session.js";
 import {
   clearRaiseMarks,
   AccessManagementError,
+  holdMembers,
   applyBulkAccess,
   DEFAULT_ACCESS_FIXED_MESSAGE,
   canManageMemberAccess,
@@ -534,8 +535,9 @@ export function createShareRoutes(deps: ShareDeps): Hono {
       }
     }
 
-    const { rows } = await withAuditActor(session.userId, async (client) => {
+    const written = await withAuditActor(session.userId, async (client) => {
       const id = randomUUID();
+      if (principalType === "user") await holdMembers(client, gate.organizationId!, [principalId]);
       const accessRevision = await nextAccessRevision(client, gate.organizationId!);
       const { rows } = await client.query<{ id: string }>(
         `INSERT INTO shares
@@ -576,7 +578,13 @@ export function createShareRoutes(deps: ShareDeps): Hono {
       }
 
       return { rows };
+    }).catch((err: unknown) => {
+      // They were taken out of the vault at the same moment.
+      if (err instanceof AccessManagementError && err.code === "member_not_found") return null;
+      throw err;
     });
+    if (!written) return c.json({ error: "not_a_member", message: "That person is not a member of this vault" }, 400);
+    const { rows } = written;
 
     // Any downgrade to read-only must reach live editors immediately — force
     // reconnect so open sessions come back with fresh (now read-only) sync
