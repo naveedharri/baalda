@@ -689,6 +689,11 @@ export class PolarBillingProvider implements BillingProvider {
     return { url: session.customerPortalUrl };
   }
 
+  async getCustomerEmail(customerId: string): Promise<string | null> {
+    const customer = await polarCall("customers.get", () => client().customers.get({ id: customerId }));
+    return customer.email ?? null;
+  }
+
   /**
    * The customer's owner member id (else its first member), or null. Raw GET
    * read defensively like {@link subscriptionIdForCheckout}.

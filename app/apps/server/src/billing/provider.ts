@@ -307,6 +307,8 @@ export interface BillingProvider {
   createCheckout(args: CreateCheckoutArgs): Promise<{ url: string; id?: string }>;
   /** Create a customer-portal session (manage / cancel) and return its URL. */
   getPortalUrl(args: { customerId: string }): Promise<{ url: string }>;
+  /** The provider's email for a customer, or null when it has none on file. */
+  getCustomerEmail(customerId: string): Promise<string | null>;
   /**
    * Stop a subscription.
    *

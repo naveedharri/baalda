@@ -54,6 +54,7 @@ import {
   SUBSCRIPTION_COLUMNS,
   applySubscriptionState,
   canManageSubscriptionRow,
+  customerHeldByOthers,
   findByOrg,
   findByProviderSubscription,
   isActiveStatus,
@@ -1025,7 +1026,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
     }
   });
 
-  // ── customer portal (owner/admin, or a tombstone's owner) ─────────────────
+  // ── customer portal (whoever the subscription belongs to) ─────────────────
   billing.post("/billing/orgs/:orgId/portal", async (c) => {
     if (!billingEnabled()) return c.json({ error: "Not found" }, 404);
     const session = await getSession(c);
@@ -1037,30 +1038,22 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       if (!accountId) return c.json({ error: "no_account" }, 404);
       return accountPortal(c, accountId, session.userId);
     }
-    const role = await orgRole(orgId, session.userId);
-    const allowed =
-      role === "owner" ||
-      role === "admin" ||
-      (await ownsTombstone(orgId, session.userId));
+    // The portal shows everything the paying customer holds, other vaults
+    // included, so it opens only for the person the subscription belongs to.
+    const row = await findByOrg(pool, orgId);
+    const allowed = row?.owner_user_id
+      ? row.owner_user_id === session.userId
+      : (await orgRole(orgId, session.userId)) === "owner";
     if (!allowed) {
-      return c.json({ error: "Only vault owner/admin can manage billing" }, 403);
+      return c.json({ error: "Only the person who pays for this vault can manage its billing" }, 403);
     }
-
-    const ent = await getEntitlement(orgId);
-    if (!ent.providerCustomerId) {
+    if (!row?.provider_customer_id) {
       return c.json({ error: "No billing customer for this vault" }, 400);
     }
-    try {
-      const { url } = await deps.provider.getPortalUrl({
-        customerId: ent.providerCustomerId,
-      });
-      return c.json({ url });
-    } catch (err) {
-      return providerFailed(c, "portal failed", err);
-    }
+    return openPortal(c, row.provider_customer_id, session.userId);
   });
 
-  // ── cancel (owner only; admins use the provider portal) ───────────────────
+  // ── cancel (owner only) ───────────────────
   // `period_end` keeps the paid period the owner already bought; `now` revokes
   // outright, which is the only way to stop paying for a vault that is gone.
   billing.post("/billing/orgs/:orgId/cancel", async (c) => {
@@ -1280,7 +1273,30 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
     );
     const customerId = row?.provider_customer_id ?? rows[0]?.provider_customer_id ?? null;
     if (!customerId) return c.json({ error: "No billing customer for this account" }, 400);
+    return openPortal(c, customerId, userId);
+  }
+
+  /** Open the provider's portal. A customer that is also on another person's
+   *  record opens only for the one whose own confirmed address it has. */
+  async function openPortal(c: Context, customerId: string, userId: string) {
     try {
+      if (await customerHeldByOthers(customerId, userId)) {
+        const { rows } = await pool.query<{ email: string }>(
+          `SELECT email FROM "user" WHERE id = $1 AND "emailVerified"`,
+          [userId],
+        );
+        const own = rows[0]?.email.toLowerCase();
+        const theirs = (await deps.provider.getCustomerEmail(customerId))?.toLowerCase();
+        if (!own || own !== theirs) {
+          return c.json(
+            {
+              error: "portal_other_account",
+              message: "This plan was paid for with another account's email, so its billing page can't be opened here. Write to us and we'll help.",
+            },
+            409,
+          );
+        }
+      }
       const { url } = await deps.provider.getPortalUrl({ customerId });
       return c.json({ url });
     } catch (err) {

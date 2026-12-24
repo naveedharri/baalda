@@ -351,11 +351,35 @@ export async function findByProviderSubscription(
 }
 
 /**
+ * Does another person's subscription or account here use this provider customer
+ * too? The provider files a checkout under whatever email was typed on its
+ * page, so one customer can end up on two people's records.
+ */
+export async function customerHeldByOthers(
+  customerId: string,
+  userId: string,
+  db: Queryable = defaultPool,
+): Promise<boolean> {
+  const { rows } = await db.query(
+    `SELECT 1 FROM (
+       SELECT COALESCE(a.owner_user_id, s.owner_user_id) AS owner
+         FROM subscriptions s
+         LEFT JOIN billing_accounts a ON a.id = s.billing_account_id
+        WHERE s.provider_customer_id = $1
+       UNION ALL
+       SELECT owner_user_id FROM billing_accounts WHERE provider_customer_id = $1
+     ) h JOIN "user" u ON u.id = h.owner
+      WHERE h.owner <> $2 LIMIT 1`,
+    [customerId, userId],
+  );
+  return rows.length > 0;
+}
+
+/**
  * May this user cancel or transfer this subscription?
  *
  * While the vault lives, the answer is the vault's own authority: the `owner`
- * role and only that (an admin manages billing through the provider portal,
- * which can neither delete nor move anything of ours). Once the vault is gone
+ * role and only that. Once the vault is gone
  * there are no `member` rows left to ask, so the tombstone's recorded
  * `owner_user_id` is the whole answer — which is exactly why migration 024
  * records it.
