@@ -27,15 +27,57 @@ export const REF_WINDOW_CHARS = 512;
 
 const ATTACHMENTS_HEAD = "attachments/";
 
-/** The excerpts of `content` after every occurrence of every head. */
+interface HeadNode {
+  next: Map<string, HeadNode>;
+  /** A whole head ends here (read backwards from its slash). */
+  end: boolean;
+}
+
+/**
+ * Where each head starts in `content`, with its length. A head is one path
+ * segment and its slash, so each slash is read backwards, at most to the slash
+ * before it: one pass over the text however many heads there are.
+ */
+function headStarts(content: string, heads: readonly string[]): Array<[at: number, length: number]> {
+  const root: HeadNode = { next: new Map(), end: false };
+  for (const head of heads) {
+    if (!head.endsWith("/")) continue;
+    let node = root;
+    for (let i = head.length - 2; i >= 0; i--) {
+      let child = node.next.get(head[i]!);
+      if (!child) node.next.set(head[i]!, (child = { next: new Map(), end: false }));
+      node = child;
+    }
+    node.end = true;
+  }
+  const out: Array<[number, number]> = [];
+  for (let slash = content.indexOf("/"); slash !== -1; slash = content.indexOf("/", slash + 1)) {
+    let node: HeadNode | undefined = root;
+    let longest = 0;
+    for (let i = slash - 1; i >= 0 && (node = node.next.get(content[i]!)); i--) if (node.end) longest = slash - i;
+    // The longest head's window starts first and all of them end together.
+    if (longest > 0) out.push([slash - longest, longest + 1]);
+  }
+  return out;
+}
+
+/**
+ * The excerpts of `content` after every occurrence of every head. Excerpts
+ * that touch are kept as one, so all of them together are never longer than the
+ * text itself: a note made of heads was stored many times over.
+ */
 export function refText(content: string, heads: readonly string[]): string {
   const out = new Set<string>();
-  for (const head of heads) {
-    if (!head) continue;
-    for (let at = content.indexOf(head); at !== -1; at = content.indexOf(head, at + 1)) {
-      out.add(content.slice(at, at + head.length + REF_WINDOW_CHARS));
-    }
+  let from = -1;
+  let to = -1;
+  for (const [at, length] of headStarts(content, heads)) {
+    if (at > to) {
+      if (from >= 0) out.add(content.slice(from, to));
+      from = at;
+    } else if (at < from) from = at;
+    to = at + length + REF_WINDOW_CHARS;
   }
+  if (from >= 0) out.add(content.slice(from, to));
   return [...out].join("\n");
 }
 
