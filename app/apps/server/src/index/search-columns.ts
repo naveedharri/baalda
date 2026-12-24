@@ -25,7 +25,8 @@
 // new upload is a new blob) and is part of the entry's stamp anyway. Which
 // files a reader may see is decided at search time, as for the row scan.
 import { createHmac, hkdfSync } from "node:crypto";
-import { deflateRawSync, inflateRawSync } from "node:zlib";
+import { promisify } from "node:util";
+import { deflateRaw, inflateRawSync } from "node:zlib";
 import type pg from "pg";
 import { pool as defaultPool } from "../db/pool.js";
 import { aadFor, open, seal } from "../crypto/envelope.js";
@@ -39,6 +40,7 @@ import { fileWordSet, rankScore, wordSetOfText, wordSetOfTokens, type WordSet } 
 export type ColumnKind = "note" | "file";
 
 type Queryable = Pick<pg.Pool, "query">;
+const deflateRawAsync = promisify(deflateRaw) as (plain: Buffer) => Promise<Buffer>;
 type Connectable = Queryable & { connect?: () => Promise<pg.PoolClient>; totalCount?: number };
 
 const DEFAULT_SEG_DOCS = 8192;
@@ -61,6 +63,10 @@ export function setColumnSegTermsForTests(n: number | null): void {
 }
 /** Changed rows read at a time when writing an add-on segment. */
 const DELTA_READ_ROWS = 1000;
+/** A word set larger than this is read alone, never as part of a batch of rows. */
+const ROW_INLINE_BYTES = 32 * 1024;
+const encFits = (t: string) => `CASE WHEN octet_length(${t}.search_score_enc) <= ${ROW_INLINE_BYTES} THEN ${t}.search_score_enc END AS enc,
+            coalesce(octet_length(${t}.search_score_enc), 0) > ${ROW_INLINE_BYTES} AS enc_alone`;
 
 /**
  * Collects entries and writes a segment whenever the entry or word budget is
@@ -129,8 +135,8 @@ function orderKey(c: DocCrypto): Buffer {
 function partAad(c: DocCrypto, kind: string, seg: number, part: string): Buffer {
   return aadFor("search_columns", kind, c.vaultId, `${seg}.${part}`);
 }
-function sealPart(c: DocCrypto, kind: string, seg: number, part: string, plain: Buffer): Buffer {
-  return seal(c.key, partAad(c, kind, seg, part), deflateRawSync(plain), c.generation);
+async function sealPart(c: DocCrypto, kind: string, seg: number, part: string, plain: Buffer): Promise<Buffer> {
+  return seal(c.key, partAad(c, kind, seg, part), await deflateRawAsync(plain), c.generation);
 }
 function openPart(c: DocCrypto, kind: string, seg: number, part: string, sealed: Buffer): Buffer {
   return inflateRawSync(open(c.key, partAad(c, kind, seg, part), sealed), { maxOutputLength: MAX_PLAIN });
@@ -256,23 +262,35 @@ export interface EncodedSegment {
 }
 
 /** Plaintext parts of one segment; `docs` in segment order. */
-export function encodeSegment(docs: ColumnDoc[], order: Buffer): EncodedSegment {
+export async function encodeSegment(docs: ColumnDoc[], order: Buffer): Promise<EncodedSegment> {
+  // A segment can hold very many words: other requests run in between.
+  const breathe = breather(256);
   const n = docs.length;
   const post = new Map<string, number[]>();
-  docs.forEach((d, o) => {
-    for (const t of d.terms) {
+  for (let o = 0; o < docs.length; o++) {
+    for (const t of docs[o].terms) {
       let p = post.get(t);
       if (!p) post.set(t, (p = []));
       if (p[p.length - 1] !== o) p.push(o);
+      await breathe();
     }
-  });
-  const rank = new Map<string, string>();
-  for (const t of post.keys()) rank.set(t, createHmac("sha256", order).update(t).digest("base64"));
-  const terms = [...post.keys()].sort((a, b) => {
-    const x = rank.get(a)!;
-    const y = rank.get(b)!;
-    return x < y ? -1 : x > y ? 1 : 0;
-  });
+  }
+  // Sorted by rank, one first character at a time: the same order as one sort.
+  const groups = new Map<string, Array<[rank: string, term: string]>>();
+  for (const t of post.keys()) {
+    const r = createHmac("sha256", order).update(t).digest("base64");
+    const g = groups.get(r[0]);
+    if (g) g.push([r, t]);
+    else groups.set(r[0], [[r, t]]);
+    await breathe();
+  }
+  const terms: string[] = [];
+  const turn = breather(1);
+  for (const first of [...groups.keys()].sort()) {
+    const g = groups.get(first)!.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    for (const [, t] of g) terms.push(t);
+    await turn();
+  }
   const vocab = terms.join("\n");
   const starts = new Uint32Array(terms.length);
   let at = 0;
@@ -301,6 +319,7 @@ export function encodeSegment(docs: ColumnDoc[], order: Buffer): EncodedSegment 
       o = new Out();
       started = false;
     }
+    await breathe();
   }
   if (started) blocks.push(o.done());
 
@@ -425,21 +444,21 @@ function applyBlock(h: Head, k: number, body: Buffer, need: Uint32Array, mask: U
 
 async function writeSegment(client: pg.PoolClient, c: DocCrypto, kind: string, seg: number, docs: ColumnDoc[]): Promise<void> {
   const order = orderKey(c);
-  const enc = encodeSegment(docs, order);
+  const enc = await encodeSegment(docs, order).finally(() => order.fill(0));
   await client.query(
     `INSERT INTO search_col_segments (vault_id, kind, seg_no, generation, docs, ids, head_enc)
      VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-    [c.vaultId, kind, seg, c.generation, docs.length, docs.map((d) => d.docId).join("\n"), sealPart(c, kind, seg, "h", enc.head)],
+    [c.vaultId, kind, seg, c.generation, docs.length, docs.map((d) => d.docId).join("\n"), await sealPart(c, kind, seg, "h", enc.head)],
   );
-  order.fill(0);
   const parts: Array<[string, Buffer]> = [];
   enc.blocks.forEach((b, k) => parts.push([`p${k}`, b]));
   for (let i = 0; i < parts.length; i += 32) {
     const slice = parts.slice(i, i + 32);
+    const bodies = await Promise.all(slice.map(([name, plain]) => sealPart(c, kind, seg, name, plain)));
     await client.query(
       `INSERT INTO search_col_parts (vault_id, kind, seg_no, part, body_enc)
        SELECT $1, $2, $3, x.part, x.body FROM unnest($4::text[], $5::bytea[]) AS x(part, body)`,
-      [c.vaultId, kind, seg, slice.map((p) => p[0]), slice.map(([name, plain]) => sealPart(c, kind, seg, name, plain))],
+      [c.vaultId, kind, seg, slice.map((p) => p[0]), bodies],
     );
   }
   await placeDocs(client, c.vaultId, kind, seg, docs.map((d, ord) => ({ id: d.docId, ord, stamp: d.stamp })));
@@ -467,6 +486,8 @@ interface BuildRow {
   doc_id: string;
   stamp: string;
   enc: Buffer | null;
+  /** `enc` was left out of the batch (large): read it by itself. */
+  enc_alone?: boolean;
   rel_path?: string | null;
   title?: string | null;
 }
@@ -480,18 +501,18 @@ export const FILE_STAMP = (bt: string, b: string) => `(${bt}.updated_at::text ||
  */
 function allRowsSql(kind: ColumnKind): string {
   return kind === "note"
-    ? `SELECT ni.doc_id, ni.updated_at::text AS stamp, ni.search_score_enc AS enc, ni.title
+    ? `SELECT ni.doc_id, ni.updated_at::text AS stamp, ${encFits("ni")}, ni.title
          FROM note_index ni WHERE ni.vault_id = $1 AND ni.doc_id > $2 ORDER BY ni.doc_id LIMIT $3`
-    : `SELECT bt.blob_id AS doc_id, ${FILE_STAMP("bt", "b")} AS stamp, bt.search_score_enc AS enc, b.rel_path
+    : `SELECT bt.blob_id AS doc_id, ${FILE_STAMP("bt", "b")} AS stamp, ${encFits("bt")}, b.rel_path
          FROM blob_text bt JOIN blobs b ON b.id = bt.blob_id
         WHERE bt.vault_id = $1 AND bt.blob_id > $2 ORDER BY bt.blob_id LIMIT $3`;
 }
 
 function someRowsSql(kind: ColumnKind): string {
   return kind === "note"
-    ? `SELECT ni.doc_id, ni.updated_at::text AS stamp, ni.search_score_enc AS enc, ni.title
+    ? `SELECT ni.doc_id, ni.updated_at::text AS stamp, ${encFits("ni")}, ni.title
          FROM note_index ni WHERE ni.vault_id = $1 AND ni.doc_id = ANY($2::text[]) ORDER BY ni.doc_id`
-    : `SELECT bt.blob_id AS doc_id, ${FILE_STAMP("bt", "b")} AS stamp, bt.search_score_enc AS enc, b.rel_path
+    : `SELECT bt.blob_id AS doc_id, ${FILE_STAMP("bt", "b")} AS stamp, ${encFits("bt")}, b.rel_path
          FROM blob_text bt JOIN blobs b ON b.id = bt.blob_id
         WHERE bt.vault_id = $1 AND bt.blob_id = ANY($2::text[]) ORDER BY bt.blob_id`;
 }
@@ -538,7 +559,17 @@ async function withLock<T>(db: Connectable, vaultId: string, kind: ColumnKind, r
 }
 
 /** One row's entry, or null (then scored from its own row). */
-async function entryOfRow(c: DocCrypto, kind: ColumnKind, client: Queryable, r: BuildRow): Promise<ColumnDoc | null> {
+async function entryOfRow(c: DocCrypto, kind: ColumnKind, client: Queryable, row: BuildRow): Promise<ColumnDoc | null> {
+  let r = row;
+  if (row.enc_alone) {
+    const { rows } = await client.query<{ enc: Buffer | null }>(
+      kind === "note"
+        ? "SELECT search_score_enc AS enc FROM note_index WHERE doc_id = $1"
+        : "SELECT search_score_enc AS enc FROM blob_text WHERE blob_id = $1",
+      [row.doc_id],
+    );
+    r = { ...row, enc: rows[0]?.enc ?? null };
+  }
   if (kind === "note") {
     return noteDocOf(c, r.doc_id, r.stamp, r.title ?? null, r.enc, async () => {
       const { rows } = await client.query<{ search_enc: Buffer | null }>("SELECT search_enc FROM note_index WHERE doc_id = $1", [r.doc_id]);
