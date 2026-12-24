@@ -11,6 +11,7 @@ import {
   buildSearchColumns,
   refreshSearchColumns,
   setColumnSegDocsForTests,
+  setColumnSegTermsForTests,
 } from "../src/index/search-columns.js";
 import { makeVkCheck } from "../src/crypto/vk-check.js";
 import { vaultKeyCache } from "../src/crypto/key-cache.js";
@@ -123,6 +124,35 @@ describe("column search index", () => {
       }
     }
   }
+
+  it("a query found in almost every word gives the same answer and lets other work run", async () => {
+    setColumnSegTermsForTests(20_000);
+    try {
+      const ids: string[] = [];
+      for (let i = 0; i < 24; i++) {
+        ids.push(await addNote(i, Array.from({ length: 12_000 }, (_, w) => `${(i * 12_000 + w).toString(36)}qwertyuiopasdfghjklzxcvbnm0123456789`).join(" ")));
+      }
+      await reindex(ids);
+      await buildSearchColumns(crypto);
+      const query = "a b c d e f g h i j k l m n o p q r s t u v w x y z 0 1 2 3 4 5 6 7 8 9";
+      let longest = 0;
+      let last = performance.now();
+      const timer = setInterval(() => {
+        longest = Math.max(longest, performance.now() - last);
+        last = performance.now();
+      }, 1);
+      const st = newSearchStats();
+      const got = await searchNoteIndex({ vaultId, query, k: 10, readableDocIds: [], includeFiles: false, vaultWideReader: true, everyLiveDoc: true, crypto, stats: st });
+      longest = Math.max(longest, performance.now() - last);
+      clearInterval(timer);
+      expect(st.columnSegments ?? 0).toBeGreaterThan(5);
+      const want = await reference(vaultId, crypto, query, 10, null);
+      expect(got.map((h) => [h.docId, h.score])).toEqual(want.map((h) => [h.docId, h.score]));
+      expect(longest).toBeLessThan(300);
+    } finally {
+      setColumnSegTermsForTests(null);
+    }
+  }, 120_000);
 
   for (const seed of [3, 19, 71]) {
     it(`equals scoring every note through edits, deletes, add-ons and odd rows (seed ${seed})`, async () => {
