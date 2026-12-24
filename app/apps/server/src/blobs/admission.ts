@@ -21,8 +21,11 @@ export const UPLOAD_WAIT_MS = 30_000;
  */
 export class ByteBudget {
   private inflight = 0;
+  /** Bytes reserved per caller. */
+  private readonly held = new Map<string, number>();
   private readonly waiters: Array<{
     bytes: number;
+    key: string | undefined;
     resolve: (ok: boolean) => void;
     timer: ReturnType<typeof setTimeout>;
   }> = [];
@@ -31,6 +34,9 @@ export class ByteBudget {
     private readonly budget: number,
     private readonly maxQueue: number = MAX_UPLOAD_QUEUE,
     private readonly waitMs: number = UPLOAD_WAIT_MS,
+    /** Most bytes one caller reserves at once, and most of its requests waiting. */
+    private readonly perKey: number = Number.POSITIVE_INFINITY,
+    private readonly maxQueuePerKey: number = maxQueue,
   ) {}
 
   /** Bytes currently reserved. Test/observability helper. */
@@ -50,22 +56,28 @@ export class ByteBudget {
    * `inflight === 0` always admits, so a request larger than the whole budget
    * still makes progress instead of deadlocking. Admission is strictly FIFO —
    * a newcomer never jumps a queue — so a large upload can't be starved by a
-   * stream of small ones.
+   * stream of small ones. Only a caller already holding its own share is passed
+   * over, so its waiting uploads never hold up anyone else's.
    */
-  acquire(bytes: number): Promise<boolean> {
-    if (this.waiters.length === 0 && this.fits(bytes)) {
-      this.inflight += bytes;
+  acquire(bytes: number, key?: string): Promise<boolean> {
+    if (this.fits(bytes) && this.underShare(bytes, key) && !this.waiters.some((w) => this.underShare(w.bytes, w.key))) {
+      this.reserve(bytes, key);
       return Promise.resolve(true);
     }
     if (this.waiters.length >= this.maxQueue) return Promise.resolve(false);
+    if (key !== undefined && this.waiters.filter((w) => w.key === key).length >= this.maxQueuePerKey) {
+      return Promise.resolve(false);
+    }
     return new Promise<boolean>((resolve) => {
       const waiter = {
         bytes,
+        key,
         resolve,
         timer: setTimeout(() => {
           const i = this.waiters.indexOf(waiter);
           if (i >= 0) this.waiters.splice(i, 1);
           resolve(false);
+          this.admit(); // it may have been the one the others waited behind
         }, this.waitMs),
       };
       // Never hold the process open just for a queued upload.
@@ -75,15 +87,36 @@ export class ByteBudget {
   }
 
   /** Give back a previous successful reservation. Always call from a `finally`. */
-  release(bytes: number): void {
-    this.inflight -= bytes;
-    if (this.inflight < 0) this.inflight = 0;
-    while (this.waiters.length > 0 && this.fits(this.waiters[0].bytes)) {
-      const waiter = this.waiters.shift() as (typeof this.waiters)[number];
+  release(bytes: number, key?: string): void {
+    this.inflight = Math.max(0, this.inflight - bytes);
+    if (key !== undefined) {
+      const left = (this.held.get(key) ?? 0) - bytes;
+      if (left > 0) this.held.set(key, left);
+      else this.held.delete(key);
+    }
+    this.admit();
+  }
+
+  private admit(): void {
+    for (;;) {
+      const i = this.waiters.findIndex((w) => this.underShare(w.bytes, w.key));
+      if (i < 0 || !this.fits(this.waiters[i].bytes)) return;
+      const [waiter] = this.waiters.splice(i, 1);
       clearTimeout(waiter.timer);
-      this.inflight += waiter.bytes;
+      this.reserve(waiter.bytes, waiter.key);
       waiter.resolve(true);
     }
+  }
+
+  private reserve(bytes: number, key: string | undefined): void {
+    this.inflight += bytes;
+    if (key !== undefined) this.held.set(key, (this.held.get(key) ?? 0) + bytes);
+  }
+
+  /** One upload always fits a share, whatever its size. */
+  private underShare(bytes: number, key: string | undefined): boolean {
+    const held = key === undefined ? 0 : (this.held.get(key) ?? 0);
+    return held === 0 || held + bytes <= this.perKey;
   }
 
   private fits(bytes: number): boolean {

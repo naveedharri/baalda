@@ -2,7 +2,7 @@ import { sealBlobScoreRow, sealBlobTextRow } from "../../index/sealed-index.js";
 import { searchRowWritten } from "../../index/indexer.js";
 import { docCryptoOf, refuseKeyIncapableClient, requireVaultKey } from "../../crypto/transport.js";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
-import { Readable, Transform } from "node:stream";
+import { pipeline, Readable, Transform } from "node:stream";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -23,7 +23,8 @@ import { config } from "../../config.js";
 import { pgText } from "../../db/text.js";
 import { NO_VECTOR } from "../../index/embedder.js";
 import { searchTokenSet, sealedTokenSet } from "../../index/search-tokens.js";
-import { ByteBudget } from "../../blobs/admission.js";
+import { ByteBudget, MAX_UPLOAD_QUEUE, UPLOAD_WAIT_MS } from "../../blobs/admission.js";
+import { pacedBody, SlowBodyError } from "../../blobs/paced-body.js";
 import {
   BLOB_MIME_ENFORCE,
   MAX_BLOB_BYTES,
@@ -262,7 +263,12 @@ async function withRegistration<T>(
   }
 }
 
-const uploadBudget = new ByteBudget(MAX_INFLIGHT_UPLOAD_BYTES);
+/** One person's uploads reserve at most one full-size file's worth at a time. */
+const uploadBudget = new ByteBudget(MAX_INFLIGHT_UPLOAD_BYTES, MAX_UPLOAD_QUEUE, UPLOAD_WAIT_MS, MAX_BLOB_BYTES, MAX_UPLOAD_QUEUE / 2);
+
+function tooSlow(c: Context): Response {
+  return c.json({ error: "The upload stopped or was too slow. Try again", code: "upload_too_slow" }, 408);
+}
 
 /** One stable contract for every authenticated attachment-sync surface. */
 async function attachmentSyncDenied(orgId: string, relPath: string | null, docId: string | null): Promise<boolean> {
@@ -538,25 +544,29 @@ blobRoutes.post(
       Number.isFinite(declared) && declared > 0
         ? Math.min(Math.trunc(declared), MAX_BLOB_BYTES)
         : MAX_BLOB_BYTES;
-    if (!(await uploadBudget.acquire(reserve))) {
+    if (!(await uploadBudget.acquire(reserve, session.userId))) {
       return c.json({ error: "Too many uploads in flight. Retry shortly" }, 503, {
         "Retry-After": "5",
       });
     }
     try {
-      // `Buffer.from(ArrayBuffer)` is a VIEW over the already-allocated body, not
-      // a copy — the previous `Buffer.from(new Uint8Array(ab))` duplicated the
-      // whole payload (Hono also caches the parsed body, so both copies stayed
-      // live for the rest of the request).
-      const ab = await c.req.arrayBuffer();
-      if (ab.byteLength === 0) {
+      const chunks: Buffer[] = [];
+      try {
+        if (c.req.raw.body) for await (const chunk of pacedBody(c.req.raw.body)) chunks.push(chunk);
+      } catch (e) {
+        if (e instanceof SlowBodyError) return tooSlow(c);
+        throw e;
+      }
+      const buf = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+      chunks.length = 0;
+      if (buf.byteLength === 0) {
         return c.json({ error: "empty body" }, 400);
       }
       // Belt-and-braces: bodyLimit already enforced this above.
-      if (ab.byteLength > MAX_BLOB_BYTES) {
+      if (buf.byteLength > MAX_BLOB_BYTES) {
         return c.json({ error: "Attachment too large" }, 413);
       }
-      if (ab.byteLength > sizeCap) {
+      if (buf.byteLength > sizeCap) {
         return c.json(
           {
             error: `Attachment too large for ${categoryForMime(mime)} (max ${sizeCap} bytes)`,
@@ -565,7 +575,6 @@ blobRoutes.post(
           413,
         );
       }
-      const buf = Buffer.from(ab);
       const sha256 = createHash("sha256").update(buf).digest("hex");
       if (claimedSha && !shaEquals(claimedSha, sha256)) {
         return c.json(
@@ -604,7 +613,7 @@ blobRoutes.post(
         return c.json({ ...toMeta(await claimDoc(existing, docId, relPath)), deduped: true }, 200);
       }
       // New bytes count against the storage limit here exactly as at intent.
-      const quota = await checkStorageQuota(vaultId, org, ab.byteLength, null, docId, relPath);
+      const quota = await checkStorageQuota(vaultId, org, buf.byteLength, null, docId, relPath);
       if (quota) return c.json(quota, 402);
 
       const id = randomUUID();
@@ -681,7 +690,7 @@ blobRoutes.post(
         client.release();
       }
     } finally {
-      uploadBudget.release(reserve);
+      uploadBudget.release(reserve, session.userId);
     }
   },
 );
@@ -998,12 +1007,13 @@ interface UploadRow {
   storage_provider: string | null;
   storage_key: string | null;
   doc_id: string | null;
+  created_by: string | null;
   /** One-step registration `complete` applies (migration 048), or null. */
   pending_register?: unknown;
 }
 
 const UPLOAD_ROW_COLUMNS =
-  "id, vault_id, org_id, sha256, size, mime, rel_path, filename, status, storage_provider, storage_key, doc_id, pending_register";
+  "id, vault_id, org_id, sha256, size, mime, rel_path, filename, status, storage_provider, storage_key, doc_id, created_by, pending_register";
 
 /**
  * Absolute origin for URLs this server hands a client.
@@ -1583,7 +1593,9 @@ blobRoutes.put(
     if (declared > MAX_BLOB_BYTES) {
       return c.json({ error: "Attachment too large", code: "attachment_too_large" }, 413);
     }
-    if (!(await uploadBudget.acquire(declared))) {
+    // Whoever asked for the upload; the token names nobody.
+    const who = row.created_by ?? `vault:${claims.vaultId}`;
+    if (!(await uploadBudget.acquire(declared, who))) {
       return c.json({ error: "Too many uploads in flight. Retry shortly" }, 503, {
         "Retry-After": "5",
       });
@@ -1618,7 +1630,8 @@ blobRoutes.put(
           key,
           blobId: row.id,
           vaultId: row.vault_id ?? "",
-          body: Readable.fromWeb(webBody as never).pipe(meter),
+          // `pipeline`, not `pipe`: a body that fails must fail the write too.
+          body: pipeline(Readable.from(pacedBody(webBody)), meter, () => {}),
           size: declared,
           mime: row.mime ?? "application/octet-stream",
           sha256: row.sha256,
@@ -1626,6 +1639,10 @@ blobRoutes.put(
           relPath: row.rel_path,
         });
       } catch (e) {
+        if (e instanceof SlowBodyError) {
+          await dropUploadedObject(store, row, key);
+          return tooSlow(c);
+        }
         if ((e as Error)?.message === "size_mismatch") {
           await dropUploadedObject(store, row, key);
           return c.json(
@@ -1659,7 +1676,7 @@ blobRoutes.put(
       // list. One meaning per step.
       return c.body(null, 204);
     } finally {
-      uploadBudget.release(declared);
+      uploadBudget.release(declared, who);
     }
   },
 );

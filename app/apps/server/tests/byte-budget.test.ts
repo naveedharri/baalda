@@ -19,6 +19,27 @@ describe("ByteBudget (upload admission)", () => {
     expect(b.reserved).toBe(10_000);
   });
 
+  it("a caller at its share waits without holding up anyone else, and only so many of its uploads wait", async () => {
+    const b = new ByteBudget(100, 16, 30_000, 50, 2);
+    expect(await b.acquire(50, "a")).toBe(true);
+    const order: string[] = [];
+    const a2 = b.acquire(30, "a").then((ok) => order.push(`a2:${ok}`));
+    const a3 = b.acquire(20, "a").then((ok) => order.push(`a3:${ok}`));
+    expect(await b.acquire(1, "a")).toBe(false);
+    expect(await b.acquire(50, "b")).toBe(true);
+    b.release(50, "b");
+    await tick();
+    expect(order).toEqual([]); // room again, but "a" holds its share
+    b.release(50, "a");
+    await Promise.all([a2, a3]);
+    expect(order).toEqual(["a2:true", "a3:true"]);
+    b.release(30, "a");
+    b.release(20, "a");
+    expect(b.reserved).toBe(0);
+    // One file over the share still goes, alone.
+    expect(await b.acquire(80, "a")).toBe(true);
+  });
+
   it("queues past the budget and drains FIFO on release", async () => {
     const b = new ByteBudget(100);
     expect(await b.acquire(80)).toBe(true);
