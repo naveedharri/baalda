@@ -75,12 +75,18 @@ describe("renderEmbeddedHtml", () => {
     }
   });
 
+  it("a drawing's parts still find each other", () => {
+    const el = render('<p id="app">x</p><svg><defs><linearGradient id="g"></linearGradient></defs><rect fill="url(#g)"/></svg>');
+    expect(el.querySelector("p")?.id).toBe("");
+    expect(el.querySelector("linearGradient")?.id).toBe("g");
+  });
+
   it("keeps data:image but not other data: URLs", () => {
     const el = render(
-      '<img id="ok" src="data:image/png;base64,iVBOR"><img id="bad" src="data:text/html,<b>x">',
+      '<img alt="ok" src="data:image/png;base64,iVBOR"><img alt="bad" src="data:text/html,<b>x">',
     );
-    expect(el.querySelector("#ok")?.getAttribute("src")).toContain("data:image/png");
-    expect(el.querySelector("#bad")?.getAttribute("src")).toBeNull();
+    expect(el.querySelector("[alt=ok]")?.getAttribute("src")).toContain("data:image/png");
+    expect(el.querySelector("[alt=bad]")?.getAttribute("src")).toBeNull();
   });
 
   it("resolves <img src> through the supplied resolver", () => {

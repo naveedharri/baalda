@@ -1,17 +1,23 @@
+import { accountName } from "./account-name.js";
+import { upgradePath } from "./http-upgrade.js";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { IncomingMessage, Server as HttpServer } from "node:http";
 import type { Socket } from "node:net";
+import type { Duplex } from "node:stream";
 import { config } from "../config.js";
 import { type PubSub, vaultTopic } from "./pubsub.js";
 import { decodeUserEvent, MESSAGES_CAP, TRANSFERS_CAP, VAULT_LIST_CAP, USER_EVENTS_CAP, userTopic } from "./user-events.js";
 import { verifyVaultToken } from "../tokens/vault-token.js";
 import { mintedByLiveCredential } from "../tokens/credential-live.js";
-import { clientAddressFrom } from "../http/client-address.js";
+import { addressGroup, clientAddressFrom } from "../http/client-address.js";
 import { listDeletedReadableDocsInVault, listReadableDocsInVault, type SharedVaultReads } from "../permissions/vault-docs.js";
 import { bumpVaultSetGeneration, bumpVaultSetGenerationHere } from "../permissions/set-builds.js";
-import { Admission } from "../http/admission.js";
+import { Admission, type Release } from "../http/admission.js";
+import { HELLO_PEEK_BYTES, HelloPeek, tokenInHead } from "./hello-peek.js";
 import { freshStateVectors, listEmptyDocs, loadDocDiff, rankEmptyIds, relationToCached } from "../yjs/persistence.js";
 import { deletedNotesAmong } from "../trash/access.js";
+import { appearanceFor } from "../appearance/visible.js";
+import { orgRole } from "../permissions/lookup.js";
 import { pool } from "../db/pool.js";
 import { vaultKeysEnabled } from "../crypto/config.js";
 import { kickVaultBackfill } from "../crypto/backfill.js";
@@ -101,6 +107,9 @@ export interface VaultChannelDeps {
   /** The deleted docs this member could read — the only ones named as deleted on `ready`. */
   listDeletedReadable?: typeof listDeletedReadableDocsInVault;
   verifyToken?: typeof verifyVaultToken;
+  /** Who signed the token at the start of a hello, before the rest is read
+   *  (default: its signature; none when `verifyToken` is injected). */
+  identifyToken?: ((token: string) => Promise<{ userId: string }>) | null;
   backfillConcurrency?: number;
   /** Per-connection outbound cap in bytes (default `config.vaultSendCapBytes`). */
   sendCapBytes?: number;
@@ -148,23 +157,35 @@ export const WS_CLOSE_UNAUTHORIZED = 4401;
  * moment, so without this a removed member could open a fresh channel with a
  * token minted just before, and keep it (voice, roster and settings frames).
  */
-export async function verifyVaultMember(token: string): Promise<{ userId: string; vaultId: string }> {
+export async function verifyVaultMember(
+  token: string,
+): Promise<{ userId: string; vaultId: string; recheck: () => Promise<boolean> }> {
   const claims = await verifyVaultToken(token);
+  if (!(await isVaultMember(claims))) throw new Error("not a member of this vault");
+  // Nor with a token kept from before its sign-in was ended ("Sign it out").
+  if (!(await mintedByLiveCredential(claims, pool))) throw new Error("this sign-in has ended");
+  return {
+    userId: claims.userId,
+    vaultId: claims.vaultId,
+    recheck: async () => (await isVaultMember(claims)) && (await mintedByLiveCredential(claims, pool)),
+  };
+}
+
+async function isVaultMember(claims: { userId: string; vaultId: string }): Promise<boolean> {
   const { rows } = await pool.query(
     `SELECT 1 FROM vaults v
        JOIN member m ON m."organizationId" = v.organization_id AND m."userId" = $2
       WHERE v.id = $1`,
     [claims.vaultId, claims.userId],
   );
-  if (!rows[0]) throw new Error("not a member of this vault");
-  // Nor with a token kept from before its sign-in was ended ("Sign it out").
-  if (!(await mintedByLiveCredential(claims, pool))) throw new Error("this sign-in has ended");
-  return { userId: claims.userId, vaultId: claims.vaultId };
+  return rows.length > 0;
 }
 export { isPrivateAddress } from "../http/client-address.js";
 
 /** Live updates held per connection while its first ACL read is in flight. */
 export const PRE_ACL_UPDATES_MAX = 256;
+/** Waits before asking again for a readable set that could not be read. */
+export const ACL_RETRY_MS = [250, 1_000, 3_000, 8_000];
 export const WS_CLOSE_PROTOCOL = 4400;
 
 export const REGISTRY_COALESCE_MS = 120;
@@ -209,6 +230,10 @@ export class VaultChannel {
   private readonly listDeletedAmong: typeof deletedNotesAmong;
   private readonly listDeletedReadable: typeof listDeletedReadableDocsInVault;
   private readonly verifyToken: typeof verifyVaultToken;
+  private readonly accountName: typeof accountName | null;
+  private readonly identifyToken: ((token: string) => Promise<{ userId: string }>) | null;
+  /** Bytes of large hellos held right now, all connections ({@link HELLO_BYTES_MAX}). */
+  private readonly helloBytes = { held: 0 };
   private readonly concurrency: number;
   /** Hellos answered at once, per instance ({@link HELLO_SLOTS}). */
   private readonly helloGate: Admission;
@@ -260,8 +285,10 @@ export class VaultChannel {
     this.listDeletedAmong = deps.listDeletedAmong ?? deletedNotesAmong;
     this.listDeletedReadable = deps.listDeletedReadable ?? listDeletedReadableDocsInVault;
     this.verifyToken = deps.verifyToken ?? verifyVaultMember;
+    this.accountName = deps.verifyToken ? null : accountName;
+    this.identifyToken = deps.identifyToken ?? (deps.verifyToken ? null : verifyVaultToken);
     this.concurrency = deps.backfillConcurrency ?? config.backfillConcurrency;
-    this.helloGate = deps.helloGate ?? new Admission(HELLO_SLOTS, HELLO_QUEUE_MAX, HELLO_WAIT_MS);
+    this.helloGate = deps.helloGate ?? new Admission(HELLO_SLOTS, HELLO_QUEUE_MAX, HELLO_WAIT_MS, HELLO_PER_USER);
     this.sendCapBytes = deps.sendCapBytes ?? config.vaultSendCapBytes;
     this.sendStallMs = deps.sendStallMs ?? config.vaultSendStallMs;
     this.sendPollMs = deps.sendPollMs ?? config.vaultSendPollMs;
@@ -530,7 +557,7 @@ export class VaultChannel {
   attachUpgrade(httpServer: HttpServer): WebSocketServer {
     const wss = new WebSocketServer({ noServer: true, maxPayload: vaultChannelMaxPayload() });
     httpServer.on("upgrade", (req: IncomingMessage, socket: Socket, head: Buffer) => {
-      const { pathname } = new URL(req.url ?? "/", "http://localhost");
+      const pathname = upgradePath(req);
       if (pathname !== config.vaultSyncPath && pathname !== `${config.vaultSyncPath}/`) {
         return; // not ours — leave it for other upgrade handlers (e.g. /sync)
       }
@@ -544,7 +571,7 @@ export class VaultChannel {
         if (typeof value === "string") headers.set(name, value);
       }
       const address = clientAddressFrom(headers, req.socket.remoteAddress);
-      wss.handleUpgrade(req, socket, head, (ws) => this.handleConnection(ws, address));
+      wss.handleUpgrade(req, socket, head, (ws) => this.handleConnection(ws, address, socket));
     });
     // One interval for the whole channel; cleared when the server shuts the
     // WebSocketServer down (index.ts `vaultWss.close()`), and unref'd so it can
@@ -613,8 +640,12 @@ export class VaultChannel {
     return this.connections.size;
   }
 
-  /** Drive one connection through hello -> backfill -> live fanout. */
-  handleConnection(ws: WebSocket, address?: string | null): void {
+  /**
+   * Drive one connection through hello -> backfill -> live fanout. `raw` is the
+   * network socket under `ws`: with it, a message is judged while it arrives.
+   */
+  handleConnection(ws: WebSocket, from?: string | null, raw?: Duplex): void {
+    const address = from ? addressGroup(from) : null;
     if (address && (this.preHello.get(address) ?? 0) >= PRE_HELLO_PER_ADDRESS) {
       try {
         ws.send(JSON.stringify({ t: "err", message: "server busy" }));
@@ -639,6 +670,9 @@ export class VaultChannel {
       : undefined;
     const conn = new VaultConnection(ws, this.pubsub, {
       enterPreHello,
+      raw,
+      helloBytes: this.helloBytes,
+      identifyToken: this.identifyToken,
       listReadableDocs: this.listReadableDocs,
       loadDiff: this.loadDiff,
       freshVectors: this.freshVectors,
@@ -646,6 +680,7 @@ export class VaultChannel {
       listDeletedAmong: this.listDeletedAmong,
       listDeletedReadable: this.listDeletedReadable,
       verifyToken: this.verifyToken,
+      accountName: this.accountName,
       concurrency: this.concurrency,
       sendCapBytes: this.sendCapBytes,
       sendStallMs: this.sendStallMs,
@@ -670,7 +705,11 @@ export class VaultChannel {
 interface ConnDeps {
   /** Bounds how many hellos are answered at once; absent = no bound (tests). */
   helloGate?: Admission;
-  /** Counts this connection against its address until its first frame. */
+  /** The network socket under `ws`; absent in tests with a stand-in socket. */
+  raw?: Duplex;
+  helloBytes: { held: number };
+  identifyToken: ((token: string) => Promise<{ userId: string }>) | null;
+  /** Counts this connection against its address until it says who it is. */
   enterPreHello?: () => () => void;
   listReadableDocs: typeof listReadableDocsInVault;
   loadDiff: typeof loadDocDiff;
@@ -680,6 +719,8 @@ interface ConnDeps {
   listDeletedAmong: typeof deletedNotesAmong;
   listDeletedReadable: typeof listDeletedReadableDocsInVault;
   verifyToken: typeof verifyVaultToken;
+  /** Null in a test that brings its own people: the name in the frame is used. */
+  accountName: typeof accountName | null;
   concurrency: number;
   sendCapBytes: number;
   sendStallMs: number;
@@ -698,10 +739,10 @@ interface ConnDeps {
  * HTTP against this same server, and builds up to 0.1.67 also load their whole
  * durable state-vector manifest AFTER the upgrade. On a large vault's first
  * launch that could run past the old 10 s, and the socket was dropped and the
- * whole connect paid again. 30 s still reaps sockets that never authenticate — the
+ * whole connect paid again. 60 s still reaps sockets that never authenticate — the
  * idle-protection point — while leaving slack for a slow mint under load.
  */
-export const HELLO_TIMEOUT_MS = 30_000;
+export const HELLO_TIMEOUT_MS = 60_000;
 /** Hellos answered at once; the rest wait their turn with their socket paused. */
 export const HELLO_SLOTS = 16;
 export const HELLO_QUEUE_MAX = 5_000;
@@ -713,14 +754,31 @@ export const HELLO_QUEUE_MAX = 5_000;
  */
 export const HELLO_WAIT_MS = 600_000;
 /**
- * A turn granted to a connection that has sent nothing yet is given back after
- * this long, and the connection waits at the back of the line again (paused),
- * so silent sockets can't sit on every turn. A real app's hello is usually
- * already waiting in the buffers by its turn.
+ * A turn is given only to a connection that has named a valid sign-in. One whose
+ * hello is still arriving after this long gives the turn back and waits at the
+ * back of the line again (paused), so a slow sender can't sit on it.
  */
 export const HELLO_TURN_IDLE_MS = 5_000;
-/** Turns a silent connection may hold before it is closed (6 × 5 s = the old 30 s). */
-export const HELLO_TURN_LAPSES_MAX = 6;
+/** Turns one hello may take to arrive before the connection is closed. */
+export const HELLO_TURN_LAPSES_MAX = 24;
+/**
+ * Longest an answered hello keeps its turn. Past it the backfill goes on (at the
+ * pace the client reads), but the next in line starts; it still counts against
+ * its own person until it is done.
+ */
+export const HELLO_TURN_MAX_MS = 60_000;
+/** Hellos of one person answered at once; more of theirs wait their turn. */
+export const HELLO_PER_USER = 4;
+/** A hello up to this size is not counted against {@link HELLO_BYTES_MAX}. */
+const HELLO_SMALL_BYTES = 1024 * 1024;
+/** Most memory large hellos may take at once, together: two of the largest allowed. */
+const helloBytesMax = (): number => vaultChannelMaxPayload() * 2;
+/** How long a refused caller has to read the reason before its socket is cut. */
+const REFUSED_LINGER_MS = 1_000;
+/** After its hello a client sends only presence and voice, both far below this. */
+export const CLIENT_FRAME_MAX = 256 * 1024;
+/** A presence frame is a few short fields; a longer text frame is not read. */
+export const PRESENCE_FRAME_MAX = 16 * 1024;
 /**
  * Connections from one address that may wait for their hello at once. Generous,
  * so an office behind one address reconnecting after a restart still gets in;
@@ -733,6 +791,7 @@ const SETTLE_CHUNK = 1000;
 
 class VaultConnection {
   private userId: string | null = null;
+  private appearanceSends: Promise<void> = Promise.resolve();
   private vaultId: string | null = null;
   /** This client's self-declared instance id (hello `origin`), used to skip
    *  telling it to re-pull structural changes it made itself. Null ⇒ no
@@ -767,6 +826,9 @@ class VaultConnection {
   private aclLoaded = false;
   private aclDirty = false;
   /** Live updates heard before that first read lands; replayed through the ACL gate (bounded). */
+  /** The refresh that could not read the readable set, while it asks again. */
+  private aclUnknownSince: number | null = null;
+  private updatesWaiting: Array<{ docId: string; update: Uint8Array }> = [];
   private preAclUpdates: Array<{ docId: string; update: Uint8Array }> | null = [];
   private unsubscribe: (() => void) | null = null;
   /** The user-addressed topic (`invitations` cap only, sync/user-events.ts). */
@@ -781,14 +843,22 @@ class VaultConnection {
   // cleanup() running again — see the subscribe site in onText().
   private closed = false;
   private helloTimer: ReturnType<typeof setTimeout> | undefined;
-  /** Resolves true once this connection may read its hello (`ConnDeps.helloGate`). */
-  private helloTurn: Promise<boolean>;
-  /** Gives a silent connection's turn back ({@link HELLO_TURN_IDLE_MS}). */
+  /** Set once the hello has named its sign-in; resolves true once this
+   *  connection may be answered (`ConnDeps.helloGate`). */
+  private helloTurn: Promise<boolean> | null = null;
+  private turnMaxTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly peek = new HelloPeek();
+  private firstFrameWhole = false;
+  /** Bytes received since the last whole message. */
+  private arriving = 0;
+  /** This connection's share of `ConnDeps.helloBytes`. */
+  private helloBytesHeld = 0;
+  /** Gives the turn back while the hello is still arriving ({@link HELLO_TURN_IDLE_MS}). */
   private turnIdleTimer: ReturnType<typeof setTimeout> | undefined;
   private turnLapses = 0;
-  /** Called once: at the first frame, or when the connection goes. */
+  /** Called once: when it has said who it is, or when the connection goes. */
   private leavePreHello: (() => void) | null = null;
-  private releaseHelloTurn: (() => void) | null = null;
+  private releaseHelloTurn: Release | null = null;
   /** Paused, waiting for a hello turn (no liveness verdict meanwhile). */
   private waitingTurn = false;
   // This connection's last-announced presence (which note the user is viewing),
@@ -845,26 +915,19 @@ class VaultConnection {
     private readonly deps: ConnDeps,
   ) {
     // Drop connections that never authenticate (spec 05 §4 idle protection).
-    // The clock starts once it is this connection's turn (below).
-    const armHelloTimer = () => {
-      this.helloTimer = setTimeout(() => {
-        if (!this.helloSeen) this.fail("hello timeout");
-      }, HELLO_TIMEOUT_MS);
-    };
+    this.helloTimer = setTimeout(() => {
+      if (!this.helloSeen && !this.helloTurn) this.fail("hello timeout");
+    }, HELLO_TIMEOUT_MS);
     // A hello carries the client's whole manifest, and answering it holds that
-    // and the readable set until `ready`. Only so many are answered at once;
-    // the rest wait with their socket paused, so an unread hello stays
-    // in the network buffers, not on our heap.
+    // and the readable set until `ready`. So its first bytes must name a valid
+    // sign-in, and then only so many are read and answered at once; the rest
+    // wait with their socket paused, so an unread hello stays in the network
+    // buffers, not on our heap.
     this.leavePreHello = deps.enterPreHello?.() ?? null;
-    const gate = deps.helloGate;
-    if (!gate) {
-      this.helloTurn = Promise.resolve(true);
-      armHelloTimer();
-    } else {
-      this.helloTurn = this.waitForTurn(gate);
-    }
+    deps.raw?.prependListener("data", this.onArriving);
 
     ws.on("message", (data, isBinary) => {
+      this.arriving = 0;
       this.alive = true; // traffic from the peer is proof of life, like a pong
       if (isBinary) {
         // The only binary a client sends is a push-to-talk voice chunk; anything
@@ -872,7 +935,7 @@ class VaultConnection {
         this.onBinary(toBytes(data));
         return;
       }
-      void this.onText(data.toString());
+      void this.onText(toBuffer(data));
     });
     ws.on("pong", () => {
       this.alive = true;
@@ -884,16 +947,69 @@ class VaultConnection {
     });
   }
 
+  /** Bytes just came in on the network socket; `ws` reads them right after. */
+  private readonly onArriving = (chunk: Uint8Array): void => {
+    if (this.closed) return;
+    this.arriving += chunk.length;
+    if (this.helloSeen) {
+      if (this.arriving > CLIENT_FRAME_MAX + chunk.length) this.abort("message too large");
+      return;
+    }
+    if (!this.helloTurn && !this.firstFrameWhole) {
+      const seen = this.peek.push(chunk);
+      if (seen.kind === "refused") return this.fail("expected hello");
+      if (seen.kind === "whole") this.firstFrameWhole = true;
+      if (seen.kind === "token") this.identify(seen.token);
+    }
+    this.holdHelloBytes();
+  };
+
+  private holdHelloBytes(): void {
+    if (this.arriving <= HELLO_SMALL_BYTES) return;
+    const more = this.arriving - this.helloBytesHeld;
+    if (this.deps.helloBytes.held + more > helloBytesMax()) return this.fail("server busy");
+    this.deps.helloBytes.held += more;
+    this.helloBytesHeld += more;
+  }
+
+  private freeHelloBytes(): void {
+    this.deps.helloBytes.held -= this.helloBytesHeld;
+    this.helloBytesHeld = 0;
+  }
+
+  /** The hello named its sign-in: check it, then wait for a turn to read the rest. */
+  private identify(token: string): void {
+    clearTimeout(this.helloTimer);
+    this.ws.pause?.();
+    this.helloTurn = (async () => {
+      let userId: string | undefined;
+      if (this.deps.identifyToken) {
+        try {
+          userId = (await this.deps.identifyToken(token)).userId;
+        } catch {
+          if (!this.closed) this.fail("invalid or expired vault token", WS_CLOSE_UNAUTHORIZED);
+          return false;
+        }
+      }
+      if (this.closed) return false;
+      this.leavePreHello?.();
+      this.leavePreHello = null;
+      if (this.deps.helloGate) return this.waitForTurn(this.deps.helloGate, userId);
+      this.ws.resume?.();
+      return true;
+    })();
+  }
+
   /**
-   * Wait, paused, for a hello turn. A turn whose connection still has sent
-   * nothing after {@link HELLO_TURN_IDLE_MS} is given back and the wait starts
-   * again at the back of the line; after {@link HELLO_TURN_LAPSES_MAX} such
-   * turns the connection is closed.
+   * Wait, paused, for a hello turn. A turn whose hello still has not all arrived
+   * after {@link HELLO_TURN_IDLE_MS} is given back and the wait starts again at
+   * the back of the line; after {@link HELLO_TURN_LAPSES_MAX} such turns the
+   * connection is closed.
    */
-  private waitForTurn(gate: Admission): Promise<boolean> {
+  private waitForTurn(gate: Admission, userId: string | undefined): Promise<boolean> {
     this.ws.pause?.();
     this.waitingTurn = true;
-    return gate.acquire().then((release) => {
+    return gate.acquire({ key: userId }).then((release) => {
       this.waitingTurn = false;
       this.alive = true; // the clock starts now, not while it was paused
       if (!release) {
@@ -914,7 +1030,7 @@ class VaultConnection {
             this.fail("hello timeout");
             return;
           }
-          this.helloTurn = this.waitForTurn(gate);
+          this.helloTurn = this.waitForTurn(gate, userId);
         }, HELLO_TURN_IDLE_MS);
       }
       return true;
@@ -942,9 +1058,11 @@ class VaultConnection {
     }
   }
 
-  private async onText(text: string): Promise<void> {
+  private async onText(data: Buffer): Promise<void> {
     if (this.closed) return; // socket already gone; don't start any I/O for it
     if (this.helloSeen) {
+      if (data.length > PRESENCE_FRAME_MAX) return;
+      const text = data.toString();
       // Post-hello, the only client message we accept is a presence update.
       const presence = parsePresence(text);
       if (presence) this.handlePresence(presence);
@@ -957,17 +1075,24 @@ class VaultConnection {
     // wherever answering the hello stops).
     this.helloSeen = true;
     clearTimeout(this.turnIdleTimer);
-    this.leavePreHello?.();
-    this.leavePreHello = null;
+    if (!this.helloTurn) {
+      const token = tokenInHead(data.subarray(0, HELLO_PEEK_BYTES).toString("latin1"));
+      if (!token) return this.fail("expected hello");
+      this.identify(token);
+    }
     if (!(await this.helloTurn)) return;
+    this.turnMaxTimer = setTimeout(() => this.releaseHelloTurn?.passOn(), HELLO_TURN_MAX_MS);
+    this.turnMaxTimer.unref?.();
     try {
-      return await this.onHello(text);
+      return await this.onHello(data.toString());
     } finally {
       this.giveBackHelloTurn();
+      this.freeHelloBytes();
     }
   }
 
   private giveBackHelloTurn(): void {
+    clearTimeout(this.turnMaxTimer);
     const release = this.releaseHelloTurn;
     this.releaseHelloTurn = null;
     release?.();
@@ -988,6 +1113,9 @@ class VaultConnection {
       // Fatal: retrying with the same token only burns the ladder.
       return this.fail("invalid or expired vault token", WS_CLOSE_UNAUTHORIZED);
     }
+    // Read before the person is set, so a presence frame right behind the hello
+    // waits for it and goes out under the account's name.
+    if (this.deps.accountName) this.myName = await this.deps.accountName(claims.userId);
     this.userId = claims.userId;
     this.vaultId = claims.vaultId;
     try {
@@ -1049,6 +1177,17 @@ class VaultConnection {
       return;
     }
     this.unsubscribe = off;
+
+    // Removed, or signed out, while this was being let in: the frame that would
+    // have closed the socket went out before it was listening.
+    const recheck = (claims as { recheck?: () => Promise<boolean> }).recheck;
+    try {
+      if (recheck && !(await recheck())) return this.fail("not a member of this vault", WS_CLOSE_UNAUTHORIZED);
+    } catch (err) {
+      console.error("Vault channel member check failed:", (err as Error)?.message ?? err);
+      return this.fail("member check failed");
+    }
+    if (this.closed) return;
 
     // The readable set is read only now, AFTER subscribing: an access change
     // that commits during the auth I/O above is either seen by this read or
@@ -1358,7 +1497,7 @@ class VaultConnection {
     this.pendingPresence = null;
     this.myPresence = {
       docId: frame.docId,
-      name: frame.name,
+      name: this.myName ?? frame.name,
       color: frame.color,
       status: frame.status,
       ...(frame.moment ? { moment: frame.moment } : {}),
@@ -1367,12 +1506,24 @@ class VaultConnection {
       vaultTopic(this.vaultId),
       encodePubsubPresence({ userId: this.userId, ...this.myPresence }),
     );
+    // Another name than the account had: it may just have been changed there.
+    if (this.myName && this.myName !== frame.name && this.deps.accountName) {
+      const { userId, vaultId } = this;
+      void this.deps.accountName(userId).then((name) => {
+        if (!name || name === this.myName || this.closed || !this.myPresence) return;
+        this.myName = name;
+        this.myPresence = { ...this.myPresence, name };
+        void this.pubsub.publish(vaultTopic(vaultId), encodePubsubPresence({ userId, ...this.myPresence }));
+      });
+    }
     if (!this.announced) {
       this.announced = true;
       void this.pubsub.publish(vaultTopic(this.vaultId), encodePubsubPresenceQuery());
     }
   }
 
+  /** The account's own name; what the app sends is used only when it is unknown. */
+  private myName: string | null = null;
   private presenceTimer: ReturnType<typeof setTimeout> | null = null;
   private presenceCredit = PRESENCE_BURST;
   private presenceCreditAt = Date.now();
@@ -1488,7 +1639,8 @@ class VaultConnection {
     this.behindTruncated = false;
     this.covered = [];
     this.coveredTruncated = false;
-    const prioritized = priority.filter((d) => this.readable.has(d));
+    // Each doc once, however often the client names it.
+    const prioritized = [...new Set(priority)].filter((d) => this.readable.has(d));
     const prioritySet = new Set(prioritized);
     const rest = [...this.readable].filter((d) => !prioritySet.has(d));
     let ordered = [...prioritized, ...rest];
@@ -1641,7 +1793,10 @@ class VaultConnection {
         }
         return;
       }
-      if (this.readable.has(msg.docId)) this.forwardLive(msg.docId, msg.update);
+      if (!this.readable.has(msg.docId)) return;
+      if (this.aclUnknownSince === null) return this.forwardLive(msg.docId, msg.update);
+      if (this.updatesWaiting.length >= PRE_ACL_UPDATES_MAX) return this.fail("acl refresh failed");
+      this.updatesWaiting.push({ docId: msg.docId, update: msg.update });
       return;
     }
     if (msg.type === "registry-changed") {
@@ -1765,7 +1920,16 @@ class VaultConnection {
     }
     if (msg.type === "appearance-changed") {
       // Org-wide like `org`: every member applies the vault's appearance.
-      this.send({ t: "appearance-changed", ...msg.change });
+      // Without the pinned folders this person can't see; one after the other,
+      // so the newest is the last to arrive.
+      const { change } = msg;
+      const userId = this.userId;
+      this.appearanceSends = this.appearanceSends.then(async () => {
+        if (this.closed || !userId) return;
+        const role = await orgRole(change.orgId, userId);
+        const settings = await appearanceFor(userId, change.orgId, role, change.settings);
+        if (role && !this.closed) this.send({ t: "appearance-changed", ...change, settings });
+      }).catch((err: unknown) => console.warn("[vault-channel] appearance not sent:", (err as Error).message));
       return;
     }
     if (msg.type === "skills-changed") {
@@ -1837,17 +2001,33 @@ class VaultConnection {
     }
     const seq = ++this.aclRefreshStarted;
     let next: Set<string>;
-    try {
-      next = await this.readableFor(opts.trigger);
-    } catch (err) {
-      console.error("Vault channel ACL refresh failed:", err);
-      return;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        next = await this.readableFor(attempt === 0 ? opts.trigger : undefined);
+        break;
+      } catch (err) {
+        console.error("Vault channel ACL refresh failed:", err);
+        // Until the new set is known, what the old one allows may be gone:
+        // updates wait. Never answered, the app reconnects and starts afresh.
+        if (this.closed || seq < this.aclRefreshApplied) return;
+        this.aclUnknownSince ??= seq;
+        const wait = ACL_RETRY_MS[attempt];
+        if (wait === undefined) return this.fail("acl refresh failed");
+        await new Promise((r) => setTimeout(r, wait).unref?.());
+        if (this.closed || seq < this.aclRefreshApplied) return;
+      }
     }
     // A newer refresh already applied a fresher read: this one is stale.
     if (seq < this.aclRefreshApplied || this.closed) return;
     this.aclRefreshApplied = seq;
     const prev = this.readable;
     this.readable = next;
+    if (this.aclUnknownSince !== null && seq >= this.aclUnknownSince) {
+      this.aclUnknownSince = null;
+      const waited = this.updatesWaiting;
+      this.updatesWaiting = [];
+      for (const u of waited) if (next.has(u.docId)) this.forwardLive(u.docId, u.update);
+    }
     // A doc that fell out because it was DELETED is not a revocation: the
     // `registry` broadcast that accompanies a delete makes the client re-pull,
     // and the pull's tombstone list handles it as a delete (Trash-aware).
@@ -2176,6 +2356,11 @@ class VaultConnection {
     );
     this.send({ t: "err", message });
     this.ws.close(code, message.slice(0, 120));
+    if (this.deps.raw && !this.helloSeen) {
+      // Whatever more it sends is not read: it hears why, then the socket goes.
+      this.ws.pause?.();
+      setTimeout(() => this.ws.terminate?.(), REFUSED_LINGER_MS).unref?.();
+    }
     this.cleanup();
   }
 
@@ -2191,6 +2376,8 @@ class VaultConnection {
     clearTimeout(this.turnIdleTimer);
     this.leavePreHello?.();
     this.leavePreHello = null;
+    this.deps.raw?.off("data", this.onArriving);
+    this.freeHelloBytes();
     if (this.presenceTimer) clearTimeout(this.presenceTimer);
     this.giveBackHelloTurn();
     this.stopSampler();
@@ -2231,6 +2418,10 @@ class VaultConnection {
 
 /** Normalize whatever `ws` hands a binary message handler (Buffer, ArrayBuffer,
  *  or a fragment array) into one flat Uint8Array. */
+function toBuffer(data: unknown): Buffer {
+  return Buffer.isBuffer(data) ? data : typeof data === "string" ? Buffer.from(data) : Buffer.from(toBytes(data));
+}
+
 function toBytes(data: unknown): Uint8Array {
   if (data instanceof ArrayBuffer) return new Uint8Array(data);
   if (Array.isArray(data)) return Buffer.concat(data as Buffer[]);

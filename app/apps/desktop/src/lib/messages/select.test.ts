@@ -59,7 +59,7 @@ describe("selectMessage", () => {
     const list = [msg({ id: "p", perVault: true, title: "Hi {name}", body: "{vaultName} {other}" }, { orgId: "org1", vaultId: "v", vaultName: "Acme" })];
     const pick = selectMessage(list, { ...ctx, userName: "Sam" });
     expect(pick?.spec.title).toBe("Hi Sam");
-    expect(pick?.spec.body).toBe("Acme {other}");
+    expect(fillPlaceholders(pick!.spec.body, pick!.bodyVars)).toBe("Acme {other}");
     expect(selectMessage(list, { ...ctx, skip: new Set([pick!.key]) })).toBeNull();
   });
 

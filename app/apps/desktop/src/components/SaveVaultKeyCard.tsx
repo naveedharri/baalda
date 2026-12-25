@@ -89,8 +89,9 @@ export function SaveVaultKeyCard({ vaultId, vaultName }: { vaultId: string; vaul
     if (pw.length < 8) return toast("Use at least 8 characters.", "error");
     if (pw !== pw2) return toast("The two passwords don't match.", "error");
     try {
+      const server = api.getBaseUrl();
       await api.setAccountPassword(pw);
-      if (userId) await vaultKeysPasswordUnlock(userId, pw);
+      if (userId) await vaultKeysPasswordUnlock(server, userId, pw);
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e), "error");
       return;

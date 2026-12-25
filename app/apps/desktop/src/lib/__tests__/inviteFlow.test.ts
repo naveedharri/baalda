@@ -3,6 +3,7 @@ import { ApiError } from "../api";
 import {
   acceptInviteFailureMessage,
   clearPendingInvite,
+  dropInviteForOtherServer,
   INVITE_GONE_MESSAGE,
   peekPendingInvite,
   queueInvite,
@@ -17,30 +18,45 @@ import {
  * invitation failing usefully and failing with Better Auth's raw wording, which
  * names neither address involved.
  */
+const HERE = "https://notes.example.com";
+
 describe("pending invite queue", () => {
   beforeEach(() => clearPendingInvite());
 
   it("hands back what was queued, exactly once", () => {
     queueInvite({ invitationId: "inv_1", server: null });
-    expect(peekPendingInvite()).toEqual({ invitationId: "inv_1", server: null });
+    expect(peekPendingInvite(HERE)).toEqual({ invitationId: "inv_1", server: null });
     // Peeking must not consume — the landing skip reads it and acceptance eats it.
-    expect(takePendingInvite()).toEqual({ invitationId: "inv_1", server: null });
-    expect(takePendingInvite()).toBeNull();
+    expect(takePendingInvite(HERE)).toEqual({ invitationId: "inv_1", server: null });
+    expect(takePendingInvite(HERE)).toBeNull();
   });
 
   it("keeps only the latest — two clicks means the second one matters", () => {
     queueInvite({ invitationId: "inv_1", server: null });
     queueInvite({ invitationId: "inv_2", server: "https://notes.example.com" });
-    expect(takePendingInvite()).toEqual({
+    expect(takePendingInvite(HERE)).toEqual({
       invitationId: "inv_2",
       server: "https://notes.example.com",
     });
   });
 
+  it("an invitation of another server waits for it and is never used here", () => {
+    queueInvite({ invitationId: "inv_1", server: "https://other.example.com" });
+    expect(peekPendingInvite(HERE)).toBeNull();
+    expect(takePendingInvite(HERE)).toBeNull();
+    expect(takePendingInvite("https://other.example.com/")?.invitationId).toBe("inv_1");
+    queueInvite({ invitationId: "inv_2", server: "https://other.example.com" });
+    dropInviteForOtherServer(HERE);
+    expect(peekPendingInvite("https://other.example.com")).toBeNull();
+    queueInvite({ invitationId: "inv_3", server: null });
+    dropInviteForOtherServer(HERE);
+    expect(peekPendingInvite(HERE)?.invitationId).toBe("inv_3");
+  });
+
   it("clears without consuming into a caller", () => {
     queueInvite({ invitationId: "inv_1", server: null });
     clearPendingInvite();
-    expect(peekPendingInvite()).toBeNull();
+    expect(peekPendingInvite(HERE)).toBeNull();
   });
 });
 

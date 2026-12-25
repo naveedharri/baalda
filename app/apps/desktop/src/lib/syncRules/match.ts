@@ -34,6 +34,11 @@ interface Rule {
   readonly re: { test(path: string): boolean };
 }
 
+interface Token {
+  kind: "char" | "one" | "star" | "any" | "folders";
+  c: string;
+}
+
 /** Compare as the "i" flag does: one character's upper case, when it is one. */
 function foldChar(c: string): string {
   const u = c.toUpperCase();
@@ -50,7 +55,7 @@ function foldChar(c: string): string {
 class GlobMatcher {
   /** "*" within a folder name, "**" anything, "?" one character, "/" + optional
    *  = zero or more whole folders, else the character itself. */
-  private readonly tokens: { kind: "char" | "one" | "star" | "any" | "folders"; c: string }[] = [];
+  private readonly tokens: Token[] = [];
 
   constructor(
     glob: string,
@@ -58,15 +63,19 @@ class GlobMatcher {
     private readonly exactCase: boolean,
   ) {
     const chars = [...glob];
-    if (!anchored) this.tokens.push({ kind: "folders", c: "" });
+    // The same wildcard twice in a row says nothing more than once.
+    const add = (kind: Token["kind"]): void => {
+      if (this.tokens[this.tokens.length - 1]?.kind !== kind) this.tokens.push({ kind, c: "" });
+    };
+    if (!anchored) add("folders");
     for (let i = 0; i < chars.length; i++) {
       const c = chars[i];
       if (c === "*" && chars[i + 1] === "*") {
         const atSegStart = i === 0 || chars[i - 1] === "/";
         const folders = atSegStart && chars[i + 2] === "/";
-        this.tokens.push({ kind: folders ? "folders" : "any", c: "" });
+        add(folders ? "folders" : "any");
         i += folders ? 2 : 1;
-      } else if (c === "*") this.tokens.push({ kind: "star", c: "" });
+      } else if (c === "*") add("star");
       else if (c === "?") this.tokens.push({ kind: "one", c: "" });
       else this.tokens.push({ kind: "char", c: exactCase ? c : foldChar(c) });
     }
@@ -75,37 +84,51 @@ class GlobMatcher {
   test(path: string): boolean {
     const t = this.tokens;
     const n = t.length;
-    // at[i]: the first i tokens match what was read. A "folders" token also has
-    // a state of its own, inside[i]: somewhere in the folders it takes.
-    let at = new Uint8Array(n + 1);
-    let inside = new Uint8Array(n);
-    const settle = (s: Uint8Array): void => {
-      for (let i = 0; i < n; i++) if (s[i] && t[i].kind !== "char" && t[i].kind !== "one") s[i + 1] = 1;
-    };
-    at[0] = 1;
-    settle(at);
-    for (const raw of path) {
-      const c = this.exactCase ? raw : foldChar(raw);
-      const next = new Uint8Array(n + 1);
-      const nextInside = new Uint8Array(n);
-      for (let i = 0; i < n; i++) {
-        const k = t[i].kind;
-        if (k === "folders") {
-          if (!at[i] && !inside[i]) continue;
-          nextInside[i] = 1;
-          if (raw === "/") next[i + 1] = 1;
-        } else if (!at[i]) continue;
-        else if (k === "char") {
-          if (t[i].c === c) next[i + 1] = 1;
-        } else if (k === "one") {
-          if (raw !== "/") next[i + 1] = 1;
-        } else if (k === "any" || raw !== "/") next[i] = 1;
+    // The places in the rule the text read so far can have reached, and only
+    // those are looked at: a long rule costs no more than a short one. A
+    // "folders" token also has a state of its own: somewhere in the folders it
+    // takes.
+    let at: number[] = [];
+    let inside: number[] = [];
+    const seen = new Int32Array(n + 1);
+    const seenInside = new Int32Array(n + 1);
+    let step = 1;
+    const reach = (list: number[], from: number): void => {
+      for (let i = from; seen[i] !== step; i++) {
+        seen[i] = step;
+        list.push(i);
+        if (i === n || t[i].kind === "char" || t[i].kind === "one") return;
       }
-      settle(next);
+    };
+    reach(at, 0);
+    for (const raw of path) {
+      if (at.length === 0 && inside.length === 0) return false;
+      const c = this.exactCase ? raw : foldChar(raw);
+      const next: number[] = [];
+      const nextInside: number[] = [];
+      step++;
+      const enter = (i: number): void => {
+        if (seenInside[i] !== step) {
+          seenInside[i] = step;
+          nextInside.push(i);
+        }
+        if (raw === "/") reach(next, i + 1);
+      };
+      for (const i of inside) enter(i);
+      for (const i of at) {
+        if (i === n) continue;
+        const k = t[i].kind;
+        if (k === "folders") enter(i);
+        else if (k === "char") {
+          if (t[i].c === c) reach(next, i + 1);
+        } else if (k === "one") {
+          if (raw !== "/") reach(next, i + 1);
+        } else if (k === "any" || raw !== "/") reach(next, i);
+      }
       at = next;
       inside = nextInside;
     }
-    return at[n] === 1;
+    return at.includes(n);
   }
 }
 
@@ -262,10 +285,25 @@ export class SyncRuleSet {
   excludes(rel: string, isDir: boolean): boolean {
     if (this.rules.length === 0) return false;
     const path = rel.replace(/^\/+|\/+$/g, "");
-    for (let i = path.indexOf("/"); i > 0; i = path.indexOf("/", i + 1)) {
-      if (this.excludesEntry(path.slice(0, i), true)) return true;
-    }
+    const slash = path.lastIndexOf("/");
+    if (slash > 0 && this.folderExcluded(path.slice(0, slash))) return true;
     return this.excludesEntry(path, isDir);
+  }
+
+  /** Verdicts of folders already asked about: a folder's files all ask again. */
+  private readonly folderVerdicts = new Map<string, boolean>();
+
+  private folderExcluded(dir: string): boolean {
+    const known = this.folderVerdicts.get(dir);
+    if (known !== undefined) return known;
+    let out = false;
+    for (let i = dir.indexOf("/"); !out && i > 0; i = dir.indexOf("/", i + 1)) {
+      out = this.excludesEntry(dir.slice(0, i), true);
+    }
+    out ||= this.excludesEntry(dir, true);
+    if (this.folderVerdicts.size >= 50_000) this.folderVerdicts.clear();
+    this.folderVerdicts.set(dir, out);
+    return out;
   }
 }
 

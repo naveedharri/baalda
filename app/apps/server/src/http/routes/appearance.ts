@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { appearanceFor } from "../../appearance/visible.js";
 import { setAuditActor } from "../../audit/access.js";
 import { randomUUID } from "node:crypto";
 import { nextAccessRevision, type AccessChangeDeps } from "../../permissions/access-management.js";
@@ -47,7 +48,8 @@ export function createAppearanceRoutes(deps: AccessChangeDeps = {}): Hono {
       "SELECT settings, updated_by, updated_at FROM vault_appearance WHERE organization_id = $1",
       [orgId],
     );
-    return c.json(body(rows[0]));
+    const out = body(rows[0]);
+    return c.json({ ...out, settings: await appearanceFor(session.userId, orgId, role, out.settings) });
   });
 
   appearanceRoutes.on(["PUT", "PATCH"], "/orgs/:orgId/appearance", async (c) => {

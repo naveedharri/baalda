@@ -63,6 +63,10 @@ export interface VersionRouteDeps {
   docWriter: DocWriter;
   /** Broadcast so open clients re-pull after a revert. */
   onRegistryChanged: (vaultId: string, originId: string | null) => void;
+  /** Close a doc's open sockets, so each asks for its access again. */
+  disconnectDoc?: (vaultId: string, docId: string) => void;
+  /** Close them and drop the server's in-memory copy too (a deleted note). */
+  evictDoc?: (vaultId: string, docId: string) => Promise<void> | void;
 }
 
 interface VersionRow {
@@ -95,8 +99,9 @@ function versionSummary(r: VersionRow) {
  */
 export function csvCell(value: string | number): string {
   let s = String(value);
-  if (typeof value === "string" && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-  return /[",\n\r\t]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  // Also after a `;`: some countries' spreadsheets start a new cell there.
+  if (typeof value === "string") s = s.replace(/(^|[;\t\r\n])(\s*)(?=[=+\-@\t\r])/g, "$1$2'");
+  return /[",;\n\r\t]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
 /** One row per candidate; `apply` is prefilled yes only for a lossless restore. */
@@ -285,6 +290,8 @@ export function createVersionRoutes(deps: VersionRouteDeps): Hono {
   // back only the pairs they kept. Each restore is a forward write with a
   // pre-revert version, so it is undoable from the note's Version History.
 
+  const recoveryScans = new Map<string, Promise<RecoveryCandidate[]>>();
+
   routes.get("/vaults/:vaultId/recovery", async (c) => {
     const session = await getSession(c);
     if (!session) return c.json({ error: "Authentication required" }, 401);
@@ -296,11 +303,18 @@ export function createVersionRoutes(deps: VersionRouteDeps): Hono {
     }
     const vkr = await requireVaultKey(c, vaultId);
     if (!vkr.ok) return vkr.response;
-    const candidates = await listRecoveryCandidates(vaultId, {
-      docWriter: deps.docWriter,
-      canEdit: (docId) => canEditDoc(session.userId, docId),
-      crypto: docCryptoOf(vaultId, vkr),
-    });
+    // One scan of a vault per person at a time; asking again meanwhile gets its answer.
+    const scanKey = `${session.userId}\u0000${vaultId}`;
+    let scan = recoveryScans.get(scanKey);
+    if (!scan) {
+      scan = listRecoveryCandidates(vaultId, {
+        docWriter: deps.docWriter,
+        canEdit: (docId) => canEditDoc(session.userId, docId),
+        crypto: docCryptoOf(vaultId, vkr),
+      }).finally(() => recoveryScans.delete(scanKey));
+      recoveryScans.set(scanKey, scan);
+    }
+    const candidates = await scan;
     if (c.req.query("format") === "csv") {
       c.header("Content-Type", "text/csv; charset=utf-8");
       c.header("Content-Disposition", `attachment; filename="recovery-${vaultId}.csv"`);
@@ -485,7 +499,7 @@ export function createVersionRoutes(deps: VersionRouteDeps): Hono {
       // Judged under the lock, so two clicks cannot both pass the window.
       const nextAt = await nextManualCheckpointAt(db, vaultId, schedule);
       if (nextAt) return { limited: nextAt } as const;
-      return captureCheckpoint({
+      const made = await captureCheckpoint({
         db,
         docWriter: deps.docWriter,
         crypto: docCryptoOf(vaultId, vkr),
@@ -494,6 +508,9 @@ export function createVersionRoutes(deps: VersionRouteDeps): Hono {
         label,
         createdBy: session.userId,
       });
+      // Kept apart from the checkpoint, which this person can delete.
+      await db.query("UPDATE vaults SET last_manual_checkpoint_at = now() WHERE id = $1", [vaultId]);
+      return made;
     });
     // Busy: another checkpoint or a revert is running on this vault right now.
     if (!outcome.acquired) return c.json({ error: "Vault is busy, try again" }, 409);
@@ -583,6 +600,8 @@ export function createVersionRoutes(deps: VersionRouteDeps): Hono {
         docWriter: deps.docWriter,
         crypto: docCryptoOf(vaultId, vkr),
         onRegistryChanged: deps.onRegistryChanged,
+        disconnectDoc: deps.disconnectDoc,
+        evictDoc: deps.evictDoc,
       });
       if (!outcome.acquired) return c.json({ error: "Vault is busy, try again" }, 409);
       return c.json({ ok: true, ...outcome.result });

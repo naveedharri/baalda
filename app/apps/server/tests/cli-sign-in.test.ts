@@ -13,6 +13,7 @@ import {
   LOOKUPS_PER_ADDRESS,
   __resetCliSignIn,
 } from "../src/auth/cli-sign-in.js";
+import { dropUnprovenWaysIn } from "../src/auth/address-proof.js";
 import { cleanUserCode } from "../src/http/routes/cli-sign-in.js";
 
 const app = createApp(recordingAppDeps().deps);
@@ -233,6 +234,44 @@ describe("baalda login", () => {
     const res = await call("DELETE", `/api/me/computers/${cliSession}`, { token: person.token });
     expect(res.status).toBeLessThan(300);
     expect((await sessionOf(token))?.user).toBeUndefined();
+  });
+
+  it("a code allowed but not collected ends with the account's other sign-ins", async () => {
+    const allowed = async () => {
+      const s = await started();
+      await look(person, s.user_code);
+      expect((await allow(person, s.user_code)).status).toBe(200);
+      return s.device_code;
+    };
+    const refused = async (code: string) => {
+      const got = await collect(code);
+      expect(got.status).toBeGreaterThanOrEqual(400);
+      expect(got.body.access_token).toBeUndefined();
+    };
+    const auth = (path: string, body: unknown) => call("POST", `/api/auth/${path}`, { token: person.token, body });
+
+    let code = await allowed();
+    expect((await auth("change-password", { currentPassword: "password12345", newPassword: "another-pass-1" })).status).toBe(200);
+    await refused(code);
+
+    code = await allowed();
+    expect((await auth("revoke-other-sessions", {})).status).toBe(200);
+    await refused(code);
+
+    code = await allowed();
+    await pool.query(
+      `INSERT INTO verification (id, identifier, value, "expiresAt", "createdAt", "updatedAt")
+       VALUES ('r1', 'reset-password:plainresettoken1', $1, now() + interval '1 hour', now(), now())`,
+      [person.userId],
+    );
+    expect((await auth("reset-password", { newPassword: "another-pass-2", token: "plainresettoken1" })).status).toBe(200);
+    await refused(code);
+    expect((await sessionOf(person.token))?.user).toBeUndefined();
+
+    person = await signUp("second@cli.test");
+    code = await allowed();
+    expect(await dropUnprovenWaysIn(pool, person.userId, "google")).toBe(true);
+    await refused(code);
   });
 
   it("asking for codes and looking codes up are limited per internet address", async () => {

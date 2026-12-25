@@ -161,10 +161,15 @@ describe("checkpoint cadence by plan", () => {
     expect(refusal.message).not.toMatch(/free|team|plan|upgrade/i);
     expect((await schedule(owner, vault)).nextManualAt).toBe(refusal.nextAt);
 
+    // Deleting the checkpoint gives no new one: the week counts from its making.
+    const gone = await api(owner, `/api/vaults/${vault}/checkpoints/${id}`, { method: "DELETE" });
+    expect(gone.status).toBe(204);
+    expect((await create(owner, vault)).status).toBe(429);
+
     // Seven days later the window has rolled.
     await pool.query(
-      "UPDATE vault_checkpoints SET created_at = now() - interval '7 days 1 minute' WHERE id = $1",
-      [id],
+      "UPDATE vaults SET last_manual_checkpoint_at = now() - interval '7 days 1 minute' WHERE id = $1",
+      [vault],
     );
     expect((await schedule(owner, vault)).nextManualAt).toBeNull();
     expect((await create(owner, vault)).status).toBe(201);

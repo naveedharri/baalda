@@ -91,7 +91,7 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   list item. Enter continues the list you are in and renumbers as you go.
 - **Content width** (Settings → Appearance) sets how wide the text runs before it wraps: drag the
   slider between a narrow column and a comfortable one, or all the way to the end for the full
-  window. A live preview shows the shape as you drag, and the setting is per-device. **Line
+  window. It starts at 120 characters. A live preview shows the shape as you drag, and the setting is per-device. **Line
   numbers** live in the same place, off by default. Faint guides mark each level of a nested list.
 - **Zoom** makes the whole app bigger: ⌘ + / ⌘ − (Ctrl on Windows and Linux) in 10% steps from the normal
   size (100%) up to 150%; ⌘0 goes back to 100%. Ctrl + mouse wheel also works on Windows and Linux.
@@ -185,13 +185,15 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   link that opens Baalda on the invitation; otherwise People and access shows a **Copy link** for each
   pending invitation to paste into chat. An invitation also shows inside the app, but only once the
   person's email address is confirmed (Google and Microsoft sign-ins are; a password sign-up confirms
-  through the email Baalda sends, or by opening the invite link, which always works). Someone invited
+  through the email Baalda sends, or by opening the invite link, which always works). Someone already signed in who clicks an invite link
+  is asked “Join this vault?” first. Someone invited
   by email who confirmed their address and uses the join code instead ends up in exactly the same
   place, with the invited role; with an unconfirmed address the code gives what it gives anyone.
   Only owners and admins see the list of waiting invitations. After too many wrong join codes in a
   row, Baalda asks the person to wait a few minutes before trying again. If a join code got out,
   an owner or admin can press **Make a new code** under the code: the old one stops working at
-  once, and people who already joined keep their access. This can't be undone.
+  once, and people who already joined keep their access. This can't be undone. Taking someone out of
+  the vault makes a new code by itself, so share the code again after that.
 - **Roles**: owner, admin, member.
 - **Leaving a vault** (members and admins): Account Settings → Vaults → **Leave** on the vault, then
   confirm. Access ends on all your devices at once, the vault disappears from your switcher and
@@ -266,7 +268,8 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   folders. Owners and admins can also manage the team's access from the same chat." For example,
   ask Claude or ChatGPT to share a folder with someone, make it view only for a group, or add
   someone to a group.
-  Deleting a token cuts the AI off immediately.
+  Deleting a token cuts the AI off immediately. Each person can have up to 50 tokens in a vault.
+  A new token can be given an end date (30 days, 90 days or 1 year); without one it works until deleted.
 - **Locks**: new locks can no longer be created from the app; read-only access is now given per
   person on the People and access page. A note or folder locked before this change still shows a
   padlock and stays read-only for everyone, admins included, until an owner or admin right-clicks
@@ -345,7 +348,9 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   made on its page (Tokens tab). Any token can be copied again later: open its row and click
   Copy (owners and admins for an agent's tokens; your own tokens only by you). Tokens made
   before this was possible show once only. The AI using a token can open only
-  what the agent can. Removing the agent stops its tokens at once; what it wrote stays. Agents
+  what the agent can. Removing the agent stops its tokens at once; what it wrote stays. When an
+  admin leaves or becomes a member, the agent tokens they made or copied stop too, and the owner gets an
+  email naming the agents that need a new one. Agents
   can't be made admins. Free includes one agent on top of its 2 people; on Team agents are
   unlimited and take no seat. Self-hosted servers have no limit. Not yet: setting up agents through MCP.
 - **The Baalda command line (beta)** keeps a vault in sync with a folder on a computer with no

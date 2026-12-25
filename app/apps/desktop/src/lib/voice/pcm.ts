@@ -126,7 +126,7 @@ export class ChunkOrderer {
 
   /** Feed one chunk; returns the chunks now playable, in order. */
   push(seq: number, audio: Uint8Array): Uint8Array[] {
-    if (seq < this.next) return []; // already played past it — too late to matter
+    if (!Number.isSafeInteger(seq) || seq < this.next) return []; // already played past it — too late to matter
     this.held.set(seq, audio);
     const ready: Uint8Array[] = [];
     for (;;) {
@@ -139,8 +139,9 @@ export class ChunkOrderer {
       }
       // Nothing for the slot we want. Skip it only once enough has stacked up
       // behind it that the chunk is clearly lost rather than merely in flight.
+      // Straight to the next one there is: the gap may be any size.
       if (this.held.size > this.gapTolerance) {
-        this.next++;
+        this.next = Math.min(...this.held.keys());
         continue;
       }
       break;

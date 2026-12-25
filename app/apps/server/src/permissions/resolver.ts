@@ -991,6 +991,8 @@ export interface DocLocation {
   /** Creator of the note or tree file (null when its uploader is unknown). */
   createdBy: string | null;
   createdAt: Date;
+  /** A deleted note whose folder is gone: the path it had. */
+  lostPath?: string;
 }
 
 /**
@@ -1011,14 +1013,21 @@ async function locateDoc(
     organization_id: string;
     created_by: string | null;
     created_at: Date;
+    lost_path: string | null;
   }>(
-    `SELECT loc.vault_id, loc.folder_id, loc.created_by, loc.created_at, v.organization_id
+    `SELECT loc.vault_id, loc.folder_id, loc.created_by, loc.created_at, loc.lost_path, v.organization_id
        FROM (
-         SELECT vault_id, folder_id, created_by, created_at FROM notes  WHERE id = $1 AND (deleted_at IS NULL OR $2::boolean)
+         SELECT vault_id, folder_id, created_by, created_at,
+                CASE WHEN deleted_at IS NOT NULL AND folder_id IS NULL AND position('/' IN rel_path) > 0 THEN rel_path END AS lost_path
+           FROM notes  WHERE id = $1 AND (deleted_at IS NULL OR $2::boolean)
          UNION ALL
-         SELECT vault_id, folder_id, created_by, created_at FROM files  WHERE id = $1
+         SELECT vault_id, folder_id, created_by, created_at, NULL FROM files f WHERE id = $1
+            -- in one vault the live note has the id, as in every listing
+            AND NOT EXISTS (SELECT 1 FROM notes n WHERE n.id = f.id AND n.vault_id = f.vault_id AND n.deleted_at IS NULL)
        ) loc
        JOIN vaults v ON v.id = loc.vault_id
+      -- One id is one thing now; of two from before that rule, the first had it.
+      ORDER BY loc.created_at
       LIMIT 1`,
     [docId, includeDeleted],
   );
@@ -1030,7 +1039,37 @@ async function locateDoc(
     organizationId: row.organization_id,
     createdBy: row.created_by,
     createdAt: row.created_at,
+    ...(row.lost_path ? { lostPath: row.lost_path } : {}),
   };
+}
+
+/**
+ * The folders a deleted note was in when its folder is gone too: deleting a
+ * folder leaves its notes with no `folder_id`, but `folder_tombstones` keeps
+ * the ids and paths, and the sharing rows keyed by those ids still say who was
+ * let in or kept out. Deepest first, like {@link ancestorFolderIds}.
+ */
+async function lostAncestorIds(db: Queryable, vaultId: string, relPath: string, createdAt: Date): Promise<string[]> {
+  const parts = relPath.split("/").slice(0, -1);
+  const paths = parts.map((_, i) => parts.slice(0, i + 1).join("/")).reverse();
+  const { rows } = await db.query<{ n: number; id: string; live: boolean }>(
+    `SELECT a.n::int AS n, x.id, x.live
+       FROM unnest($2::text[]) WITH ORDINALITY AS a(path, n)
+       CROSS JOIN LATERAL (
+         (SELECT id, false AS live, deleted_at FROM folder_tombstones
+           WHERE vault_id = $1 AND lower(path) = lower(a.path) AND deleted_at >= $3)
+         UNION ALL
+         (SELECT id, true AS live, NULL FROM folders WHERE vault_id = $1 AND lower(path) = lower(a.path))
+       ) x
+      ORDER BY a.n, x.live, x.deleted_at DESC`,
+    [vaultId, paths, createdAt],
+  );
+  const out: string[] = [];
+  for (const r of rows) {
+    if (!r.live) out.push(r.id);
+    else return [...out, ...(await ancestorFolderIds(db, r.id))];
+  }
+  return out;
 }
 
 export interface MemberAccessSnapshot {
@@ -1550,6 +1589,8 @@ async function effectivePermissionInner(
 
   const folderIds = pre
     ? pre.folderIds
+    : loc.lostPath
+      ? await lostAncestorIds(db, loc.vaultId, loc.lostPath, loc.createdAt)
     : cache
       ? await cache.ancestors(db, loc.folderId)
       : await ancestorFolderIds(db, loc.folderId);
@@ -1608,6 +1649,8 @@ async function effectivePermissionInner(
 
   const facts = cache ? await cache.membership(db, loc.organizationId, userId) : null;
   const role = facts ? facts.role : await memberRole(db, loc.organizationId, userId);
+  // Not in the vault: a sharing row left behind by a removal gives nothing.
+  if (role === null) return "none";
   // What the person's access groups give here (members only). Applied on top
   // of every branch below except the person's own vault level, then capped by
   // locks like any grant. See {@link rowsGroupGrant}.
@@ -1881,6 +1924,7 @@ async function resolveAccessForUserInner(
   cache: ResolverCache | undefined,
   accessIndex: AccessIndex | undefined,
 ): Promise<ResolvedAccess> {
+  if (role === null) return { permission: "none", capped: false, denied: false };
   const index = accessIndex?.organizationId === ctx.organizationId ? accessIndex : undefined;
   const denied = (principalType: "user" | "org", principalId: string) =>
     index

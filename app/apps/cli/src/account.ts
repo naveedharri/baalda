@@ -256,16 +256,25 @@ export async function logout(flags: Flags): Promise<void> {
     throw new CliError("This command line uses BAALDA_TOKEN. Remove it from the environment instead.", EXIT.error);
   }
   const { server, signIn } = requireSignIn(flags);
+  let ended = true;
   if (signIn.kind === "person") {
     // Ends the sign-in on the server too, so the saved copy is worthless.
-    await call(server, "POST", "/api/auth/sign-out", { token: signIn.token, body: {}, raw: true }).catch(() => {});
+    ended = await call(server, "POST", "/api/auth/sign-out", { token: signIn.token, body: {}, raw: true }).then(
+      (r) => (r.status >= 200 && r.status < 300) || r.status === 401,
+      () => false,
+    );
   }
   updateSaved((s) => {
     delete s.servers[server];
     // Keep naming this server, so "you are signed out" says where.
     if (s.current === server && Object.keys(s.servers).length) s.current = Object.keys(s.servers)[0];
   });
-  if (flags.json) return sayJson({ server, signedOut: true });
+  if (flags.json) return sayJson({ server, signedOut: true, endedOnServer: signIn.kind === "person" ? ended : false });
+  if (!ended) {
+    return say(
+      `Forgotten on this computer, but ${server} didn't confirm the sign-out, so this sign-in may still work there. To end it, open the app: Account Settings, Profile, Your computers.`,
+    );
+  }
   say(
     signIn.kind === "token"
       ? "Forgotten on this computer. The token itself still works until it is deleted in the app."

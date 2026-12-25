@@ -175,8 +175,10 @@ export const editorThemeSpec: Record<string, Record<string, string>> = {
   // (The inline inset comes from the shared `.cm-block-inset` class below —
   // `paddingBlock` only, so the two do not fight.)
   // Block widget: vertical spacing as PADDING (see `.cm-note-title`).
+  // `contain: paint` as for diagrams below: nothing in it draws outside its box.
   ".cm-md-html": {
     paddingBlock: "var(--sp-3)",
+    contain: "paint",
   },
   ".cm-md-html img": {
     maxWidth: "100%",
@@ -936,6 +938,8 @@ export const editorThemeSpec: Record<string, Record<string, string>> = {
     paddingBottom: "var(--sp-3)",
     borderBottom: "1px solid var(--border)",
   },
+  // Exactly one empty line (`BodyGapWidget` in noteHeader.ts).
+  ".cm-note-body-gap": { height: "calc(var(--lh-body) * 1em)" },
   ".prop-row": {
     display: "flex",
     alignItems: "center",

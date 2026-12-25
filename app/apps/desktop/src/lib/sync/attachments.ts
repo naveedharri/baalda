@@ -81,6 +81,7 @@ import {
   type RefusalStore,
 } from "./blobRefusals";
 import { reconcileReport } from "./reconcileReport";
+import { sha256OfBytes } from "../skills/validate";
 import type { DocSyncState } from "./vaultScope";
 import type {
   BlobCompleteBody,
@@ -530,6 +531,8 @@ export function planBinarySync(
       if (same) {
         const serverPath = same.relPath as string;
         if (knownId && pathKey(serverPath) !== pathKey(a.relPath)) {
+          // Only to a name a file like this could have been downloaded under.
+          if (!isSafeTreeBinaryRelPath(serverPath)) continue;
           const follow = { docId: same.docId as string, from: a.relPath, to: serverPath, sha256: a.sha256 };
           if (!localPaths.has(pathKey(serverPath))) toFollow.push(follow);
           else blockedFollows.push({ follow, agreed: { relPath: a.relPath, docId: same.docId as string, sha256: a.sha256 } });
@@ -1196,6 +1199,8 @@ export interface AttachmentSyncDeps {
     headers: Record<string, string>;
     expectedSha256?: string | null;
     tree: boolean;
+    /** What may be there when the bytes land: "" nothing, a sha256 only that. */
+    onlyOver?: string;
   }) => Promise<{ status: number; bytes: number }>;
   /** GET bytes from a (possibly presigned) URL in the webview — fallback. */
   fetchBytes?: (url: string, headers: Record<string, string>) => Promise<Uint8Array>;
@@ -2630,6 +2635,7 @@ export class AttachmentSync {
         } catch (e) {
           this.handleAttachmentSyncRequired(e);
           console.error("[attachments] replace failed", relPath, e);
+          this.transientFailed = true;
           settled++;
           this.deps.onDownloadSettled?.("failed");
         }
@@ -2747,16 +2753,17 @@ export class AttachmentSync {
   }
 
   private async replaceOne(r: BinaryReplace, kept: string[]): Promise<void> {
-    const relPath = r.local.relPath;    // Both sides changed (or no shared base): the server's version wins and
+    const relPath = r.local.relPath;
+    // Both sides changed (or no shared base): the server's version wins and
     // no local copy is kept (decided 2026-11-19: nothing goes to .context/trash).
     if (r.keepCopy) {
       console.info(`[attachments] ${relPath} (${r.reason}) — replaced by the server's version`);
-      kept.push(relPath);
     } else {
       console.info(`[attachments] ${relPath} changed on the server — downloading the newer version`);
     }
     if (!this.current()) throw new Error("vault changed");
-    await this.downloadOne(r.blob, { overwrite: true });
+    await this.downloadOne(r.blob, { over: r.local.sha256 });
+    if (r.keepCopy) kept.push(relPath);
   }
 
   // ---- Upload ------------------------------------------------------------
@@ -3282,7 +3289,7 @@ export class AttachmentSync {
    * whole rule: presign ⇒ nothing, our own route ⇒ the bearer.
    */
   /** Download one blob, then tell any embed waiting on it (`attachmentArrivals`). */
-  private async downloadOne(b: ServerBlob, opts: { overwrite?: boolean } = {}): Promise<void> {
+  private async downloadOne(b: ServerBlob, opts: { over?: string } = {}): Promise<void> {
     await this.downloadOneInner(b, opts);
     if (b.relPath && b.sha256 && isUnderAttachments(b.relPath)) {
       this.deps.setAttachmentBase?.(b.relPath, b.sha256, "down");
@@ -3290,7 +3297,7 @@ export class AttachmentSync {
     announceAttachmentArrived(b.relPath as string);
   }
 
-  private async downloadOneInner(b: ServerBlob, opts: { overwrite?: boolean } = {}): Promise<void> {
+  private async downloadOneInner(b: ServerBlob, opts: { over?: string } = {}): Promise<void> {
     const relPath = b.relPath as string;
     // Last line of the "never overwrite an occupied path" invariant
     // ({@link diffAttachments}). The diff already subtracts every path this
@@ -3299,9 +3306,10 @@ export class AttachmentSync {
     // are not the bytes at that path, and a download is a conflict, never an
     // overwrite: it is refused, reported as a failed download, and the next
     // pass uploads the local file instead (uploads run first).
-    // `overwrite` is the three-way's replacement (`replaceOne`), which decided
-    // the server's version wins and kept any copy it needed first.
-    if (!opts.overwrite && this.localPathKeys.has(pathKey(relPath))) {
+    // `over` is the three-way's replacement (`replaceOne`): the version of the
+    // file it decided about. The writers check it again as the bytes land, so a
+    // file saved during the download is kept and judged by the next pass.
+    if (opts.over === undefined && this.localPathKeys.has(pathKey(relPath))) {
       throw new Error(`${relPath} is occupied on disk, so a download will not overwrite it`);
     }
     const tree = !isUnderAttachments(relPath);
@@ -3340,6 +3348,7 @@ export class AttachmentSync {
             headers,
             expectedSha256: b.sha256,
             tree,
+            onlyOver: opts.over ?? "",
           });
           return;
         } catch (e) {
@@ -3349,17 +3358,21 @@ export class AttachmentSync {
         }
       }
       if (this.deps.fetchBytes) {
-        await this.writeOne(relPath, await this.deps.fetchBytes(target.url, headers), tree);
+        await this.writeOne(relPath, await this.deps.fetchBytes(target.url, headers), tree, b.sha256);
         return;
       }
     }
 
     // Legacy: the server proxies the bytes on `/api/blobs/:id`.
-    await this.writeOne(relPath, await this.deps.downloadServer(b.id), tree);
+    await this.writeOne(relPath, await this.deps.downloadServer(b.id), tree, b.sha256);
   }
 
   /** Write downloaded bytes through the guard that matches their home. */
-  private async writeOne(relPath: string, bytes: Uint8Array, tree: boolean): Promise<void> {
+  private async writeOne(relPath: string, bytes: Uint8Array, tree: boolean, expected?: string | null): Promise<void> {
+    const got = expected && /^[0-9a-f]{64}$/i.test(expected) ? await sha256OfBytes(bytes) : null;
+    if (got && got !== expected!.toLowerCase()) {
+      throw new Error(`downloaded bytes hash to ${got}, expected ${expected}`);
+    }
     if (!tree) {
       await this.deps.writeLocal(relPath, bytes);
       return;

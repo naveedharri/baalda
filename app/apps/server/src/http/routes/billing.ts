@@ -1,4 +1,5 @@
 import { FREE_NOTE_LIMIT } from "../../billing/note-quota.js";
+import { MailThrottle } from "../../email/send-throttle.js";
 import { Hono, type Context } from "hono";
 import { pool } from "../../db/pool.js";
 import {
@@ -26,7 +27,7 @@ import {
   ensureAccountForUser,
   orgIdsForAccount,
 } from "../../billing/accounts.js";
-import { resolveAccountPlan, type AccountPlan } from "../../billing/plan.js";
+import { planEnforced, resolveAccountPlan, teamModel, type AccountPlan } from "../../billing/plan.js";
 import { accountUsage } from "../../billing/usage.js";
 import { orgRole } from "../../permissions/lookup.js";
 import { getSession } from "../session.js";
@@ -54,6 +55,7 @@ import {
   SUBSCRIPTION_COLUMNS,
   applySubscriptionState,
   canManageSubscriptionRow,
+  customerHeldByOthers,
   findByOrg,
   findByProviderSubscription,
   isActiveStatus,
@@ -63,7 +65,7 @@ import {
 } from "../../billing/store.js";
 import { successPageHtml } from "./billing-success.js";
 import { recheckAccount } from "../../billing/lapse.js";
-import { checkAccountTotals, TransferError } from "../../members/vault-transfer.js";
+import { checkAccountTakes, TransferError } from "../../members/vault-transfer.js";
 
 /** What the success page learns from confirming a checkout. */
 interface ConfirmedCheckout {
@@ -888,8 +890,8 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
           : null,
         cancelAtPeriodEnd: row?.cancel_at_period_end ?? false,
         interval: normalizeIntervalForApi(row?.interval ?? null),
-        amount: row?.amount === undefined || row.amount === null ? null : Number(row.amount),
-        currency: row?.currency ?? null,
+        amount: role === "member" || row?.amount === undefined || row.amount === null ? null : Number(row.amount),
+        currency: role === "member" ? null : (row?.currency ?? null),
         seats: {
           members: memberCounts.get(m.org_id) ?? 0,
           pendingInvitations: inviteCounts.get(m.org_id) ?? 0,
@@ -957,7 +959,9 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       return c.json({ error: "Not a member of this vault" }, 403);
     }
 
-    return c.json(await readOrgBilling(orgId));
+    const body = await readOrgBilling(orgId);
+    // What the vault costs is for those who manage it.
+    return c.json(role === "member" ? { ...body, amount: null, currency: null } : body);
   });
 
   // ── create checkout (owner/admin) ──────────────────────────────────────────
@@ -1025,7 +1029,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
     }
   });
 
-  // ── customer portal (owner/admin, or a tombstone's owner) ─────────────────
+  // ── customer portal (whoever the subscription belongs to) ─────────────────
   billing.post("/billing/orgs/:orgId/portal", async (c) => {
     if (!billingEnabled()) return c.json({ error: "Not found" }, 404);
     const session = await getSession(c);
@@ -1037,30 +1041,22 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       if (!accountId) return c.json({ error: "no_account" }, 404);
       return accountPortal(c, accountId, session.userId);
     }
-    const role = await orgRole(orgId, session.userId);
-    const allowed =
-      role === "owner" ||
-      role === "admin" ||
-      (await ownsTombstone(orgId, session.userId));
+    // The portal shows everything the paying customer holds, other vaults
+    // included, so it opens only for the person the subscription belongs to.
+    const row = await findByOrg(pool, orgId);
+    const allowed = row?.owner_user_id
+      ? row.owner_user_id === session.userId
+      : (await orgRole(orgId, session.userId)) === "owner";
     if (!allowed) {
-      return c.json({ error: "Only vault owner/admin can manage billing" }, 403);
+      return c.json({ error: "Only the person who pays for this vault can manage its billing" }, 403);
     }
-
-    const ent = await getEntitlement(orgId);
-    if (!ent.providerCustomerId) {
+    if (!row?.provider_customer_id) {
       return c.json({ error: "No billing customer for this vault" }, 400);
     }
-    try {
-      const { url } = await deps.provider.getPortalUrl({
-        customerId: ent.providerCustomerId,
-      });
-      return c.json({ url });
-    } catch (err) {
-      return providerFailed(c, "portal failed", err);
-    }
+    return openPortal(c, row.provider_customer_id, session.userId);
   });
 
-  // ── cancel (owner only; admins use the provider portal) ───────────────────
+  // ── cancel (owner only) ───────────────────
   // `period_end` keeps the paid period the owner already bought; `now` revokes
   // outright, which is the only way to stop paying for a vault that is gone.
   billing.post("/billing/orgs/:orgId/cancel", async (c) => {
@@ -1280,7 +1276,30 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
     );
     const customerId = row?.provider_customer_id ?? rows[0]?.provider_customer_id ?? null;
     if (!customerId) return c.json({ error: "No billing customer for this account" }, 400);
+    return openPortal(c, customerId, userId);
+  }
+
+  /** Open the provider's portal. A customer that is also on another person's
+   *  record opens only for the one whose own confirmed address it has. */
+  async function openPortal(c: Context, customerId: string, userId: string) {
     try {
+      if (await customerHeldByOthers(customerId, userId)) {
+        const { rows } = await pool.query<{ email: string }>(
+          `SELECT email FROM "user" WHERE id = $1 AND "emailVerified"`,
+          [userId],
+        );
+        const own = rows[0]?.email.toLowerCase();
+        const theirs = (await deps.provider.getCustomerEmail(customerId))?.toLowerCase();
+        if (!own || own !== theirs) {
+          return c.json(
+            {
+              error: "portal_other_account",
+              message: "This plan was paid for with another account's email, so its billing page can't be opened here. Write to us and we'll help.",
+            },
+            409,
+          );
+        }
+      }
       const { url } = await deps.provider.getPortalUrl({ customerId });
       return c.json({ url });
     } catch (err) {
@@ -1342,7 +1361,18 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
         }
       }
     }
-    return c.json(await readAccountBody(who.accountId, who.canManage));
+    const account = await readAccountBody(who.accountId, who.canManage);
+    if (!who.canManage) {
+      // The owner's other vaults are not theirs to know about.
+      const { rows: mine } = await pool.query<{ id: string }>(
+        `SELECT "organizationId" AS id FROM member WHERE "userId" = $1`,
+        [session.userId],
+      );
+      const theirs = new Set(mine.map((r) => r.id));
+      account.vaults = account.vaults.filter((v) => theirs.has(v.orgId));
+      account.invitedByVault = account.invitedByVault.filter((v) => theirs.has(v.orgId));
+    }
+    return c.json(account);
   });
 
   billing.get("/billing/account/usage", async (c) => {
@@ -1351,7 +1381,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
     if (!session) return c.json({ error: "Authentication required" }, 401);
     const who = await accountForRead(c, session.userId);
     if (who instanceof Response) return who;
-    return c.json(await accountUsage(pool, who.accountId));
+    return c.json(await accountUsage(pool, who.accountId, who.canManage ? null : session.userId));
   });
 
   billing.get("/billing/account/seats/preview", async (c) => {
@@ -1586,12 +1616,16 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
     const body = (await c.req.json().catch(() => ({}))) as { checkoutId?: unknown };
     const checkoutId = typeof body.checkoutId === "string" ? body.checkoutId : "";
     if (!CHECKOUT_ID_RE.test(checkoutId)) return c.json({ error: "invalid_checkout_id" }, 400);
+    // Ids that aren't theirs still cost the provider a lookup: after a few,
+    // no more are looked up for a while (the same answer as for a wrong id).
+    if (!strangeCheckouts.room(ctx.accountId)) return c.json({ error: "checkout_not_found" }, 404);
     let checkout: CheckoutSnapshot | null;
     try {
       checkout = await deps.provider.getCheckout(checkoutId);
     } catch (err) {
       return providerFailed(c, "provider unavailable", err);
     }
+    if (checkout?.accountId !== ctx.accountId) strangeCheckouts.take(ctx.accountId);
     // Only the account the checkout was started for may reconcile it; anyone
     // else learns nothing about whether the id exists.
     if (!checkout || checkout.accountId !== ctx.accountId) {
@@ -1661,31 +1695,13 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
     const fromAccountId = await ensureAccountForOrg(pool, orgId);
     if (fromAccountId === toAccountId) return c.json({ error: "same_account" }, 400);
 
-    const dest = await resolveAccountPlan(pool, { accountId: toAccountId });
-    if (dest.limits.vaults !== null && dest.vaultsAttached + 1 > dest.limits.vaults) {
-      return c.json(
-        {
-          error: "vault_limit_reached",
-          code: "vault_limit_reached",
-          limit: dest.limits.vaults,
-          message: dest.plan === "plus"
-            ? "That account's Plus plan has all its synced vaults in use. Upgrade it to Team first."
-            : "That account is on Free and already has its synced vault. Upgrade it to Team first.",
-        },
-        409,
-      );
-    }
-    try {
-      await checkAccountTotals(pool, dest, toAccountId, orgId, "move");
-    } catch (err) {
-      if (err instanceof TransferError) return c.json({ error: err.code, code: err.code, message: err.message, ...err.extra }, 409);
-      throw err;
-    }
-
     const client = await pool.connect();
     let movedSub: SubscriptionRow | null = null;
     try {
       await client.query("BEGIN");
+      // Asked under the account's own lock, with this vault counted in: two
+      // moves (or a join) at the same moment can't both take the last place.
+      if (planEnforced() && teamModel()) await checkAccountTakes(client, toAccountId, orgId, "move");
       await client.query(
         `INSERT INTO billing_account_orgs (organization_id, billing_account_id, attached_by)
          VALUES ($1, $2, $3)
@@ -1712,6 +1728,7 @@ export function createBillingRoutes(deps: BillingDeps): Hono {
       await client.query("COMMIT");
     } catch (err) {
       await client.query("ROLLBACK");
+      if (err instanceof TransferError) return c.json({ error: err.code, code: err.code, message: err.message, ...err.extra }, 409);
       throw err;
     } finally {
       client.release();
@@ -1771,6 +1788,8 @@ async function ownsAccount(accountId: string, userId: string): Promise<boolean> 
 /** The account's subscription row: a live one first, else the latest. */
 /** Minimum gap between provider reads for one account's `?refresh=1`. */
 const ACCOUNT_REFRESH_MS = 30_000;
+/** Checkout ids looked up for an account that turned out not to be its own. */
+const strangeCheckouts = new MailThrottle(10 * 60_000, 10);
 const lastAccountRefresh = new Map<string, number>();
 
 /** True (and records the attempt) when this account may refresh now. */

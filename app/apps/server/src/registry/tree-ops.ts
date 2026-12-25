@@ -259,7 +259,9 @@ export async function rewriteDescendantPaths(
   // Postgres substring is 1-indexed; keep everything AFTER the old prefix. The
   // $4::int cast is load-bearing: a bare text param would select substring's
   // REGEX overload (substring(text FROM text)) and silently return NULL.
-  const from = oldPath.length + 1;
+  // Counted in characters, as Postgres does: `.length` counts an emoji twice,
+  // which cut one letter off everything inside a folder named with one.
+  const from = [...oldPath].length + 1;
   // $3 is the LIKE prefix with %/_ escaped so a folder path containing SQL
   // wildcards cannot match (and rewrite) unrelated notes/folders. The substring
   // offset ($4) is the true prefix length, unaffected by escaping.
@@ -446,11 +448,25 @@ export async function moveFolder(
   return moveFolderInTransaction(db, folderId, input);
 }
 
+/**
+ * One folder move at a time in a vault, until the transaction ends. The check
+ * that a folder does not go inside itself reads other folders' rows: two moves
+ * at once could each pass it and leave the two folders inside each other.
+ */
+async function lockFolderTree(db: Queryable, folderIds: readonly string[]): Promise<void> {
+  await db.query(
+    `SELECT pg_advisory_xact_lock(hashtextextended('folder-tree:' || v.vault_id, 0))
+       FROM (SELECT DISTINCT vault_id FROM folders WHERE id = ANY($1::text[]) ORDER BY vault_id) v`,
+    [folderIds],
+  );
+}
+
 async function moveFolderInTransaction(
   db: Queryable,
   folderId: string,
   input: MoveFolderInput,
 ): Promise<{ id: string; vaultId: string; name: string; path: string }> {
+  await lockFolderTree(db, [folderId]);
   const { rows } = await db.query<FolderRow>("SELECT id, vault_id, parent_id, name, path FROM folders WHERE id = $1 FOR UPDATE", [folderId]);
   const folder = rows[0] ?? null;
   if (!folder) throw new TreeOpError("Unknown folder");
@@ -563,6 +579,7 @@ async function cycleFoldersInTransaction(
   if (ids.length < 2 || ids.length > FOLDER_CYCLE_MAX || new Set(ids).size !== ids.length) {
     throw new TreeOpError("Two to " + FOLDER_CYCLE_MAX + " different folders are needed");
   }
+  await lockFolderTree(db, ids);
   // Every row, in id order so two rings over the same folders cannot deadlock.
   const { rows } = await db.query<FolderRow>(
     "SELECT id, vault_id, parent_id, name, path FROM folders WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE",
@@ -702,7 +719,7 @@ export async function moveNote(
 
   await db.query(
     "UPDATE notes SET rel_path = $1, title = $2, folder_id = $3, updated_at = now() WHERE id = $4",
-    [relPath, title, folderId, docId],
+    [relPath, itemName(title), folderId, docId],
   );
   // Search holds the title beside the text.
   if (title !== note.title) scheduleIndex(docId);
@@ -734,6 +751,12 @@ export async function folderIsEmpty(db: Queryable, folderId: string): Promise<bo
     [folderId],
   );
   return rows[0]?.n === "0";
+}
+
+/** The longest title or folder name kept with an item (a path holds far less). */
+export const MAX_ITEM_NAME = 1024;
+export function itemName<T extends string | null | undefined>(name: T): T {
+  return (typeof name === "string" && name.length > MAX_ITEM_NAME ? name.slice(0, MAX_ITEM_NAME).replace(/[\uD800-\uDBFF]$/, "") : name) as T;
 }
 
 /**

@@ -32,6 +32,8 @@ export interface McpTokenRow {
   lastClient: string | null;
   /** The token can be copied again (kept when it was made). */
   copyable: boolean;
+  /** When it stops working; null = no end date. */
+  expiresAt: string | null;
 }
 
 export interface McpAuth {
@@ -63,6 +65,28 @@ function generateToken(): string {
   return PREFIX + randomBytes(24).toString("base64url");
 }
 
+/** Tokens one person (or agent) can have in one vault, and a name's length. */
+export const MAX_TOKENS = 50;
+export const TOKEN_NAME_MAX = 80;
+
+/** Advertised in `GET /health` `features`: a new token takes `expiresInDays`. */
+export const TOKEN_END_DATE_FEATURE = "token-end-date";
+const MAX_EXPIRY_DAYS = 3650;
+
+/** `expiresInDays` of a request: null = no end date, undefined = not a usable value. */
+export function readExpiryDays(value: unknown): number | null | undefined {
+  if (value === undefined || value === null) return null;
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_EXPIRY_DAYS ? value : undefined;
+}
+
+/** A mint past {@link MAX_TOKENS}. */
+export class TooManyTokensError extends Error {
+  readonly code = "too_many_tokens";
+  constructor() {
+    super("There are already 50 tokens here. Remove one you don't use, then make a new one.");
+  }
+}
+
 /**
  * Mint a token for (userId, organizationId). Returns the PLAINTEXT token (shown
  * once) plus the stored row. Caller must have verified the user's role in the org.
@@ -72,16 +96,20 @@ export async function createMcpToken(
   name: string,
   db: Queryable = defaultPool,
   vaultKeys: Array<{ vaultId: string; key: Buffer; generation: number }> = [],
+  expiresInDays: number | null = null,
 ): Promise<{ token: string; row: McpTokenRow }> {
+  name = name.slice(0, TOKEN_NAME_MAX);
   const token = generateToken();
   const id = randomUUID();
   const tokenPrefix = token.slice(0, DISPLAY_LEN) + "…";
-  const { rows } = await db.query<{ created_at: string }>(
-    `INSERT INTO mcp_tokens (id, user_id, organization_id, name, token_hash, token_prefix)
-     VALUES ($1, $2, $3, $4, $5, $6)
-     RETURNING created_at`,
-    [id, auth.userId, auth.organizationId, name, hashToken(token), tokenPrefix],
+  const { rows } = await db.query<{ created_at: string; expires_at: string | null }>(
+    `INSERT INTO mcp_tokens (id, user_id, organization_id, name, token_hash, token_prefix, expires_at)
+     SELECT $1, $2, $3, $4, $5, $6, now() + make_interval(days => $8::int)
+      WHERE (SELECT count(*) FROM mcp_tokens WHERE user_id = $2 AND organization_id = $3) < $7
+     RETURNING created_at, expires_at`,
+    [id, auth.userId, auth.organizationId, name, hashToken(token), tokenPrefix, MAX_TOKENS, expiresInDays],
   );
+  if (!rows[0]) throw new TooManyTokensError();
   if (vaultKeys.length > 0) await storeTokenWraps(token, id, vaultKeys, db);
   const copyable = await keepTokenSecret(id, auth.organizationId, token, db, vaultKeys);
   return {
@@ -95,6 +123,7 @@ export async function createMcpToken(
       useCount: 0,
       lastClient: null,
       copyable,
+      expiresAt: rows[0].expires_at,
     },
   };
 }
@@ -220,9 +249,10 @@ export async function listMcpTokens(
     use_count: number;
     last_client: string | null;
     copyable: boolean;
+    expires_at: string | null;
   }>(
     `SELECT id, name, token_prefix, created_at, last_used_at, use_count, last_client,
-            secret_enc IS NOT NULL AS copyable
+            secret_enc IS NOT NULL AS copyable, expires_at
        FROM mcp_tokens
       WHERE user_id = $1 AND organization_id = $2
       ORDER BY created_at DESC`,
@@ -238,6 +268,7 @@ export async function listMcpTokens(
     useCount: Number(r.use_count ?? 0),
     lastClient: r.last_client,
     copyable: !!r.copyable,
+    expiresAt: r.expires_at,
   }));
 }
 
@@ -308,7 +339,7 @@ export async function verifyMcpToken(
          SELECT role FROM member
           WHERE "organizationId" = t.organization_id AND "userId" = t.user_id LIMIT 1
        ) m ON true
-      WHERE t.token_hash = $1`,
+      WHERE t.token_hash = $1 AND (t.expires_at IS NULL OR t.expires_at > now())`,
     [hashToken(token)],
   );
   const row = rows[0];
@@ -369,7 +400,7 @@ export async function verifyTokenForSync(
          SELECT role FROM member
           WHERE "organizationId" = t.organization_id AND "userId" = t.user_id LIMIT 1
        ) m ON true
-      WHERE t.token_hash = $1`,
+      WHERE t.token_hash = $1 AND (t.expires_at IS NULL OR t.expires_at > now())`,
     [hashToken(token)],
   );
   const row = rows[0];

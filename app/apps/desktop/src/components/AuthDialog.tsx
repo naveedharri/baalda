@@ -4,6 +4,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { SmoothHeight } from "./onboarding/SmoothHeight";
 import { DEFAULT_SERVER_URL, PRODUCTION_SERVER_URL, type SocialProvider } from "../lib/api";
 import { authManager } from "../lib/auth/authManager";
+import { dropInviteForOtherServer } from "../lib/inviteFlow";
 import {
   type AuthStep,
   decideAuthStep,
@@ -597,9 +598,10 @@ export function AuthDialog({
 
   // Stop waiting on the browser and return to the form so the user can retry or
   // sign in with email instead. The abandoned loopback listener harmlessly times
-  // out on its own; its late result is ignored via the generation check above.
+  // out on its own; its late result is never used (cancelProviderSignIn).
   const cancelSocialSignIn = () => {
     socialFlow.current++;
+    authManager.cancelProviderSignIn();
     setSocialBusy(null);
     useStore.setState({ authError: null });
   };
@@ -825,6 +827,7 @@ export function AuthDialog({
                 className="ad-secondary"
                 onClick={() => {
                   useStore.getState().clearServerLink();
+                  dropInviteForOtherServer(serverUrl);
                   setServerError(null);
                   setStep(stepAfterServer());
                 }}

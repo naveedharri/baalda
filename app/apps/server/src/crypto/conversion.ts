@@ -120,6 +120,7 @@ export async function conversionBlockers(
     `SELECT t.id FROM mcp_tokens t JOIN vaults v ON v.organization_id = t.organization_id
       WHERE v.id = $1
         AND t.last_used_at > now() - make_interval(days => $3)
+        AND (t.expires_at IS NULL OR t.expires_at > now())
         AND NOT EXISTS (SELECT 1 FROM mcp_token_keys k
                          WHERE k.token_id = t.id AND k.vault_id = $1 AND k.generation = $2)
         AND NOT EXISTS (SELECT 1 FROM vault_conversion_exclusions x

@@ -10,7 +10,7 @@
 // the vault (notes added or removed, other filters) is simply recomputed.
 
 import type { Graph } from "./buildGraph";
-import { buildGraph } from "./buildGraph";
+import { buildGraphUpTo } from "./buildGraph";
 import type { GraphSettings } from "./graphSettings";
 import { computeLayout, type LayoutPositions } from "./layoutCompute";
 import type { SimNode } from "./simulation";
@@ -27,6 +27,10 @@ let running: { vault: string; key: string; done: Promise<void>; cancel: () => vo
 
 /** Above this a tick is too long to slice on the UI thread, so the layout gets a worker. */
 export const PRELAYOUT_MAX_NODES = 8000;
+/** The same for links. */
+const PRELAYOUT_UI_EDGES = 30_000;
+/** With more links than this, nothing is laid out until the graph is opened. */
+const PRELAYOUT_MAX_EDGES = 200_000;
 
 /** What a layout depends on: the visible notes, their links and the physics. */
 export function layoutKey(graph: Graph, s: GraphSettings): string {
@@ -77,12 +81,13 @@ export function forgetLayouts(): void {
  */
 export async function prewarmGraphLayout(vault: string, settings: GraphSettings): Promise<void> {
   if (settings.scope !== "global") return;
-  let graph: Graph;
+  let graph: Graph | null;
   try {
-    graph = await buildGraph();
+    graph = await buildGraphUpTo(PRELAYOUT_MAX_EDGES);
   } catch {
     return;
   }
+  if (!graph) return;
   const key = layoutKey(graph, settings);
   if (cache.get(vault)?.key === key) return;
   if (running && running.vault === vault && running.key === key) return;
@@ -95,7 +100,7 @@ export async function prewarmGraphLayout(vault: string, settings: GraphSettings)
   running = job;
   const visible = Number(key.split("|")[0]);
   const pos =
-    visible > PRELAYOUT_MAX_NODES
+    visible > PRELAYOUT_MAX_NODES || graph.edges.length > PRELAYOUT_UI_EDGES
       ? await layoutInWorker(graph, settings, (stop) => { stopWorker = stop; })
       : await computeLayout(graph, settings, () => cancelled, yieldToUi);
   if (running === job) running = null;

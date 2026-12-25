@@ -140,7 +140,7 @@ export function UpgradeDialog({
     };
   }, [teamMode, minSeats]);
 
-  const [interval, setInterval] = useState<"month" | "year">(yearly || !monthly ? "year" : "month");
+  const [interval, setInterval] = useState<"month" | "year">(yearly && !monthly ? "year" : "month");
   const [phase, setPhase] = useState<"plan" | "waiting" | "success" | "timeout" | "switch">("plan");
   const headline = upgradeHeadline(reason);
   const [busyPlan, setBusyPlan] = useState<"plus" | "team" | null>(null);

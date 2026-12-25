@@ -96,6 +96,12 @@ describe("team skills", () => {
     }
     expect(parseSkillFrontmatter("---\nname: a\ndescription: b\n---\n", "a")).toEqual({ ok: true, name: "a", description: "b" });
     expect(parseSkillFrontmatter("# no fm", "a")).toEqual({ ok: false, reason: "no_frontmatter" });
+    expect(parseSkillFrontmatter(`---\nname: a\ndescription: b\n---\n${"body\n".repeat(20_000)}`, "a")).toEqual({ ok: true, name: "a", description: "b" });
+    const keys = Array.from({ length: 60_000 }, (_, i) => `k${i}: 1`).join("\n");
+    const t = Date.now();
+    expect(parseSkillFrontmatter(`---\n${keys}\nname: a\ndescription: b\n---\n`, "a").ok).toBe(false);
+    parseSkillFrontmatter(`---\n${keys.slice(0, 16_000)}\n---\n`, "a");
+    expect(Date.now() - t).toBeLessThan(1_000);
     expect(parseSkillFrontmatter("---\n: : [\n---\n", "a")).toEqual({ ok: false, reason: "bad_yaml" });
     expect(parseSkillFrontmatter("---\n- a\n---\n", "a")).toEqual({ ok: false, reason: "bad_yaml" });
     expect(parseSkillFrontmatter("---\nname: a\ndescription: \"\"\n---\n", "a")).toEqual({ ok: false, reason: "description" });
@@ -435,6 +441,40 @@ describe("team skills", () => {
     );
     expect((await create("one-more")).body).toEqual({ error: "skill_limit_reached" });
     await pool.query("UPDATE skills SET deleted_at = now() WHERE id = 'cap-1'");
+    expect((await create("one-more")).status).toBe(201);
+  });
+
+  it("keeps each draft's hash instead of reading its files for every listing, and stays right", async () => {
+    const s = await create("kept", [file("SKILL.md", skillMd("kept")), file("a.md", "one")]);
+    const id = s.body.id as string;
+    const hash = async () =>
+      (await json(req(admin, "GET", `/orgs/${orgId}/skills`))).body.skills.find((x: any) => x.id === id).draftDiffers;
+    await publish(id);
+    expect(await hash()).toBe(false);
+    const { rows } = await pool.query("SELECT draft_bundle, draft_bundle_rev, draft_revision FROM skills WHERE id = $1", [id]);
+    expect(rows[0].draft_bundle).toMatch(/^[0-9a-f]{64}$/);
+    expect(rows[0].draft_bundle_rev).toBe(rows[0].draft_revision);
+    await patchDraft(id, { upsert: [file("a.md", "two")] });
+    expect(await hash()).toBe(true);
+    await patchDraft(id, { upsert: [file("a.md", "one")] });
+    expect(await hash()).toBe(false);
+  });
+
+  it("refuses more once a vault's skills are at their total size; smaller drafts and deleting still go", async () => {
+    const a = (await create("big-a", [file("SKILL.md", skillMd("big-a")), file("x.md", "x".repeat(50))])).body.id as string;
+    const b = (await create("big-b")).body.id as string;
+    await publish(a);
+    await publish(b);
+    await pool.query("UPDATE skill_versions SET total_bytes = 1200000000 WHERE skill_id = ANY($1)", [[a, b]]);
+    expect(await create("one-more")).toMatchObject({ status: 409, body: { error: "skill_storage_full" } });
+    expect(await patchDraft(a, { upsert: [file("y.md", "more")] })).toMatchObject({ status: 409, body: { error: "skill_storage_full" } });
+    expect((await patchDraft(a, { remove: ["x.md"] })).status).toBe(200);
+    expect(await publish(a)).toMatchObject({ status: 409, body: { error: "skill_storage_full" } });
+    // Deleting frees the room, files included.
+    expect((await req(admin, "DELETE", `/orgs/${orgId}/skills/${b}`)).status).toBe(200);
+    const { rows } = await pool.query(
+      "SELECT count(*)::int AS n FROM skill_version_files f JOIN skill_versions v ON v.id = f.version_id WHERE v.skill_id = $1", [b]);
+    expect(rows[0].n).toBe(0);
     expect((await create("one-more")).status).toBe(201);
   });
 

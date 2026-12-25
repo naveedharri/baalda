@@ -1,6 +1,7 @@
 import { getSession } from "./session.js";
 import { bumpVaultSetGeneration } from "../permissions/set-builds.js";
 import { heavyAdmission } from "./admission.js";
+import { RegisterBusyError } from "../registry/register-turns.js";
 import { auditRequestActor, attributeMembershipEvent } from "../audit/access.js";
 import { accessAuditRoutes } from "./routes/access-audit.js";
 import { Hono } from "hono";
@@ -26,7 +27,7 @@ import {
 } from "./client-version.js";
 import { oauthConnectRoutes } from "./routes/oauth-connect.js";
 import { CLI_SIGN_IN_FEATURE, cliSignInRoutes } from "./routes/cli-sign-in.js";
-import { cliSignInOn } from "../auth/cli-sign-in.js";
+import { cliSignInOn, dropUserCliCodes } from "../auth/cli-sign-in.js";
 import { accountPageRoutes } from "./routes/account-pages.js";
 import { invitationRoutes } from "./routes/invitations.js";
 import { createMemberShareRoutes, memberRoutes } from "./routes/members.js";
@@ -45,7 +46,7 @@ import { SKILL_ACCESS_FEATURE, SKILLS_FEATURE } from "../skills/feature.js";
 import { passwordResetRoutes } from "./routes/password-reset.js";
 import { openLinkRoutes, publicBaseUrl } from "./routes/open-link.js";
 import { esc } from "./pages.js";
-import { createPublicPageRoutes, publicLinkApiRoutes } from "./routes/public-links.js";
+import { createPublicLinkApiRoutes, createPublicPageRoutes } from "./routes/public-links.js";
 import { ACCESS_BOARD_FEATURE } from "../permissions/access-board.js";
 import { blobRoutes, EMPTY_FILES_FEATURE, FILES_WITH_BYTES_FEATURE, setBlobRegistryNotifier } from "./routes/blobs.js";
 import { setAttachmentCleanupNotifier } from "../blobs/attachment-cleanup.js";
@@ -65,6 +66,7 @@ import { createAccountDeleteRoutes, DELETE_ACCOUNT_FEATURE } from "./routes/acco
 import { createSignupAnswerRoutes } from "./routes/signup-answers.js";
 import { AGENT_ACCOUNTS_FEATURE, createAgentRoutes } from "./routes/agents.js";
 import { TOKEN_COPY_FEATURE } from "../mcp/token-secret.js";
+import { TOKEN_END_DATE_FEATURE } from "../mcp/tokens.js";
 import { createVaultKeyRoutes } from "./routes/vault-keys.js";
 import { createKeyRecoveryRoutes } from "./routes/key-recovery.js";
 import { createComputerRoutes, isUnconfirmedSignIn, SIGN_IN_NOT_CONFIRMED } from "./routes/computers.js";
@@ -295,6 +297,10 @@ export function createApp(given: AppDeps): Hono {
     if (typeof code === "string" && /^22[0-9A-Z]{3}$/.test(code)) {
       return c.json({ error: "Something in this request is not valid", code: "invalid_input" }, 400);
     }
+    if (err instanceof RegisterBusyError) {
+      c.header("Retry-After", "5");
+      return c.json({ error: err.message, code: err.code }, err.status);
+    }
     console.error(err);
     return c.text("Internal Server Error", 500);
   });
@@ -481,6 +487,7 @@ export function createApp(given: AppDeps): Hono {
         AGENT_ACCOUNTS_FEATURE,
         // A token can be copied again (mcp/token-secret.ts).
         TOKEN_COPY_FEATURE,
+        TOKEN_END_DATE_FEATURE,
         DESKTOP_AUTH_BEGIN_FEATURE,
         SKILLS_FEATURE,
         SKILL_ACCESS_FEATURE,
@@ -623,7 +630,23 @@ export function createApp(given: AppDeps): Hono {
       const r = await auth.api.getSession({ headers: c.req.raw.headers }).catch(() => null);
       const sid = (r?.session as { id?: string } | undefined)?.id;
       if (sid && (await isUnconfirmedSignIn(sid))) return c.json(SIGN_IN_NOT_CONFIRMED, 403);
-      return auth.handler(c.req.raw);
+      if (!r?.user || !sid) return auth.handler(c.req.raw);
+      // The list names other sign-ins by their stored form, not their token, so
+      // the one asking is told apart by its id, and one is ended by that form.
+      if (path.endsWith("other-sessions")) {
+        await pool.query(`DELETE FROM session WHERE "userId" = $1 AND id <> $2`, [r.user.id, sid]);
+        await dropUserCliCodes(pool, r.user.id);
+        return c.json({ status: true });
+      }
+      if (path.endsWith("revoke-session")) {
+        const body = (await c.req.raw.clone().json().catch(() => null)) as { token?: unknown } | null;
+        if (typeof body?.token === "string") {
+          await pool.query(`DELETE FROM session WHERE "userId" = $1 AND token = $2`, [r.user.id, body.token]);
+        }
+      }
+      const res = await auth.handler(c.req.raw);
+      if (res.ok) await dropUserCliCodes(pool, r.user.id);
+      return res;
     });
   }
   app.post("/api/auth/change-password", async (c) => {
@@ -637,6 +660,9 @@ export function createApp(given: AppDeps): Hono {
     }
     const res = await auth.handler(c.req.raw);
     if (res.ok && session) {
+      await dropUserCliCodes(pool, session.userId).catch((err: unknown) =>
+        console.error(`[auth] dropping command line codes after a change failed: ${(err as Error).name}`),
+      );
       await clearPasswordWrap(session.userId).catch((err: unknown) =>
         console.error(`[auth] clearing the password wrap after a change failed: ${(err as Error).name}`),
       );
@@ -831,13 +857,15 @@ export function createApp(given: AppDeps): Hono {
     createVersionRoutes({
       docWriter: deps.docWriter,
       onRegistryChanged: deps.onRegistryChanged,
+      disconnectDoc: deps.disconnectDoc,
+      evictDoc: deps.evictDoc,
     }),
   );
   app.route("/api", createTrashRoutes({ onRegistryChanged: deps.onRegistryChanged }));
   app.route("/api", createShrinkBrakeRoutes());
   app.route("/api", createRepairRoutes({ evictDoc: deps.evictDoc }));
   app.route("/api", createShareRoutes(deps));
-  app.route("/api", publicLinkApiRoutes);
+  app.route("/api", createPublicLinkApiRoutes({ docWriter: deps.docWriter }));
   const billingProvider = deps.billingProvider ?? new PolarBillingProvider();
   app.route(
     "/api",

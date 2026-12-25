@@ -16,6 +16,9 @@ import type { DocCrypto } from "../crypto/doc-crypto.js";
 import { verifyVk } from "../crypto/vk-check.js";
 import { serverVaultKey } from "../crypto/server-keys.js";
 import { syncWsMaxPayload } from "./ws-limits.js";
+import { kickMark, kickedDoc, kickedSince, kickedUser } from "./recent-kicks.js";
+import { accountName } from "./account-name.js";
+import { admitAwareness, AWARENESS_BURST, guardAwareness, type AwarenessBudget } from "./awareness-guard.js";
 import { mintedByLiveCredential } from "../tokens/credential-live.js";
 
 /**
@@ -89,6 +92,8 @@ export interface SyncContext {
   vaultKey?: Buffer;
   /** Generation recorded in `vaults.key_generation` when `vaultKey` was verified. */
   vaultKeyGeneration?: number;
+  /** Where the kicks stood when this socket began to be let in (`recent-kicks.ts`). */
+  kickMark?: number;
   /** Throttle for {@link RejectedHook}: last time this connection reported a
    *  dropped read-only edit (ms epoch). */
   lastRejectedAt?: number;
@@ -184,8 +189,55 @@ export function noteSizeRefusal(
   return null;
 }
 
+/**
+ * The most a note's whole stored state may hold: its text, what was deleted
+ * from it, and anything else a client put beside the text. Several times the
+ * text limit, so a long-edited note is far under it.
+ */
+export function noteStateCapBytes(): number {
+  return 4 * config.maxNoteMb * 1024 * 1024;
+}
+
+/** Bytes that may arrive before a doc near the limit is measured again. */
+const STATE_REMEASURE_BYTES = 1024 * 1024;
+
+type StateSize = { measured: number; added: number };
+const stateSizes = new WeakMap<Y.Doc, StateSize>();
+
+/** Remember what an in-memory doc was loaded with. */
+export function trackStateSize(doc: Y.Doc, bytes: number): void {
+  stateSizes.set(doc, { measured: bytes, added: 0 });
+}
+
+/** Count an update that went into the doc. */
+export function addStateSize(doc: Y.Doc, bytes: number): void {
+  const size = stateSizes.get(doc);
+  if (size) size.added += bytes;
+  else stateSizes.set(doc, { measured: 0, added: bytes });
+}
+
+/**
+ * Why a doc takes no more writes because of its whole state, or null. Runs on
+ * every message, so it goes by the bytes counted so far and encodes the doc
+ * only when those say it may be over (updates counted one by one add up to more
+ * than the doc really holds).
+ */
+export function noteStateRefusal(doc: Y.Doc, capBytes: number = noteStateCapBytes()): string | null {
+  const size = stateSizes.get(doc);
+  if (!size || size.measured + size.added <= capBytes) return null;
+  const step = Math.min(STATE_REMEASURE_BYTES, capBytes / 8);
+  if (size.added >= step || (size.measured > capBytes && size.added > 0)) {
+    size.measured = Y.encodeStateAsUpdate(doc).byteLength;
+    size.added = 0;
+  }
+  if (size.measured <= capBytes) return null;
+  return `Refusing writes to oversized doc state: ${size.measured} bytes (cap ${capBytes}); needs /reset-crdt`;
+}
+
 /** W3: the key a keyed doc was loaded with, per in-memory Y.Doc. */
 const docCrypto = new WeakMap<Y.Doc, DocCrypto>();
+
+const awarenessBudgets = new WeakMap<object, AwarenessBudget>();
 
 export function createSyncServer(
   port: number = config.hocuspocusPort,
@@ -228,7 +280,7 @@ export function createSyncServer(
       const refusal = noteSizeRefusal(
         data.update.byteLength,
         data.document.getText("content"),
-      );
+      ) ?? noteStateRefusal(data.document);
       if (refusal) {
         console.error(`${refusal} for ${data.documentName}`);
         throw new NoteTooLargeError();
@@ -297,6 +349,7 @@ export function createSyncServer(
       }
       // A computer that was signed out (or a removed MCP token) can't come
       // back with a token it kept from before.
+      const mark = kickMark(); // before anything below is read
       let live: boolean;
       try {
         live = await mintedByLiveCredential(claims, pool);
@@ -386,10 +439,33 @@ export function createSyncServer(
         vaultId: parsed.vaultId,
         readOnly: readOnly || shrinkHeld,
         userId: claims.userId ?? null,
+        kickMark: mark,
         ...(shrinkHeld ? { shrinkHeld: true } : {}),
         ...(vaultKey ? { vaultKey, vaultKeyGeneration } : {}),
       };
       return context;
+    },
+
+    /** Who is here, cursors and pings: see `awareness-guard.ts`. */
+    async beforeHandleAwareness(data) {
+      const ctx = data.context as SyncContext | undefined;
+      if (!data.connection || !ctx?.userId) return; // the server's own, or an old anonymous token
+      let budget = awarenessBudgets.get(data.connection);
+      if (!budget) awarenessBudgets.set(data.connection, (budget = { credit: AWARENESS_BURST, at: Date.now() }));
+      if (!admitAwareness(budget)) {
+        data.states.clear();
+        return;
+      }
+      const name = await accountName(ctx.userId);
+      guardAwareness(data.states, data.awareness.getStates(), { userId: ctx.userId, name });
+    },
+
+    /** The socket is on the note now, so a kick reaches it. One that came while
+     *  it was still being let in did not: close it, and it is judged afresh. */
+    async connected(data) {
+      const ctx = data.context as SyncContext | undefined;
+      if (ctx?.kickMark === undefined) return;
+      if (kickedSince(ctx.kickMark, data.documentName, ctx.userId ?? undefined)) data.connection.close();
     },
 
     async onLoadDocument(data) {
@@ -407,6 +483,14 @@ export function createSyncServer(
         const state = await loadDocState(parsed.docId, pool, crypto);
         if (state) {
           Y.applyUpdate(data.document, state, LOAD_ORIGIN);
+          // The stored log still names deleted text the loaded doc dropped, so
+          // a state that looks too big is measured as it stands in memory.
+          trackStateSize(
+            data.document,
+            state.byteLength > noteStateCapBytes()
+              ? Y.encodeStateAsUpdate(data.document).byteLength
+              : state.byteLength,
+          );
         }
         lastSeenText.set(data.document, data.document.getText("content").toString());
       } catch (err) {
@@ -446,6 +530,7 @@ export function createSyncServer(
       lastSeenText.set(data.document, text);
       // Skip the echo from our own onLoadDocument hydration.
       if (data.transactionOrigin === LOAD_ORIGIN) return;
+      addStateSize(data.document, data.update.byteLength);
       const parsed = parseDocName(data.documentName);
       if (!parsed) return;
       // Captured synchronously above any await: the doc's remembered key, or
@@ -547,11 +632,13 @@ export function disconnectDoc(
   vaultId: string,
   docId: string,
 ): void {
+  kickedDoc(formatDocName(vaultId, docId));
   server.hocuspocus.closeConnections(formatDocName(vaultId, docId));
 }
 
 /** Close every per-doc socket of `userId` (a computer of theirs was signed out). */
 export function disconnectUserEverywhere(server: Server<SyncContext>, userId: string): number {
+  kickedUser(userId);
   let closed = 0;
   for (const doc of server.hocuspocus.documents.values()) {
     for (const conn of doc.getConnections()) {
@@ -575,6 +662,7 @@ export function disconnectUserInVault(
   vaultId: string,
   userId: string,
 ): number {
+  kickedUser(userId);
   const prefix = formatDocName(vaultId, "");
   let closed = 0;
   for (const [name, doc] of server.hocuspocus.documents) {
@@ -606,6 +694,7 @@ export async function evictDoc(
 ): Promise<void> {
   const name = formatDocName(vaultId, docId);
   const hp = server.hocuspocus;
+  kickedDoc(name);
   hp.closeConnections(name);
   const doc = hp.documents.get(name);
   if (doc) await hp.unloadDocument(doc);

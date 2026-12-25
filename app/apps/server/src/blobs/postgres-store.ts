@@ -12,13 +12,11 @@
  * HEAP HONESTY. `put` consumes its `Readable` into a single Buffer and encodes
  * that to base64 before handing it to `pg`. It cannot do better: node-postgres
  * has no binary parameter protocol and no way to stream a parameter in, so the
- * whole value is resident, twice, at the moment of the write. `get` is the same
- * shape in reverse — pg renders BYTEA as a hex string of twice the blob's size
- * before decoding it to a Buffer, so a "stream" from this provider is a Buffer
- * wearing a stream's clothes. {@link MAX_BLOB_BYTES} and the `ByteBudget` are
- * what actually bound this provider's memory; the adapter does not change that,
- * it just gives a provider that CAN stream somewhere to live.
+ * whole value is resident, twice, at the moment of the write.
+ * {@link MAX_BLOB_BYTES} and the `ByteBudget` are what bound it. `get` reads a
+ * piece at a time, as the reader takes them, so a slow reader holds one piece.
  */
+import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import { pool } from "../db/pool.js";
 import { config } from "../config.js";
@@ -63,6 +61,9 @@ async function collect(body: Readable): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
+/** How much of a file is read from the database at once. */
+const READ_PIECE_BYTES = 2 * 1024 * 1024;
+
 export class PostgresBlobStore implements BlobStore {
   readonly provider: BlobProvider = "postgres";
 
@@ -72,6 +73,10 @@ export class PostgresBlobStore implements BlobStore {
 
   async put(input: PutInput, db: Queryable = pool): Promise<PutResult> {
     const buf = await collect(input.body);
+    // Before a byte is stored: a teammate may be finishing the same upload.
+    if (createHash("sha256").update(buf).digest("hex") !== input.sha256) {
+      throw new BlobStoreError("sha_mismatch", "The bytes do not hash to the declared sha256");
+    }
     // base64 + server-side `decode`, not a raw Buffer parameter. Handed a
     // Buffer, node-postgres renders it as a `\x…` HEX string — 2 bytes of JS
     // string per payload byte — and then serializes that into the outgoing
@@ -83,7 +88,7 @@ export class PostgresBlobStore implements BlobStore {
           SET data = decode($2::text, 'base64'),
               size = $3,
               updated_at = now()
-        WHERE id = $1`,
+        WHERE id = $1 AND status = 'pending'`,
       [input.key, buf.toString("base64"), buf.byteLength],
     );
     if (!rowCount) {
@@ -93,20 +98,32 @@ export class PostgresBlobStore implements BlobStore {
   }
 
   async get(key: string, _opts: GetOptions = {}): Promise<GetResult> {
-    // Ranges are not served: the whole value has to be detoasted and rendered
-    // to reach any byte of it, so a range would cost exactly what the full read
-    // costs while pretending otherwise. The route answers `Accept-Ranges: none`.
-    const { rows } = await pool.query<{ data: Buffer | null }>(
-      "SELECT data FROM blobs WHERE id = $1",
-      [key],
+    // Ranges are not served: the route answers `Accept-Ranges: none`.
+    const { rows } = await pool.query<{ head: Buffer | null; size: number | null }>(
+      "SELECT substring(data from 1 for $2) AS head, octet_length(data) AS size FROM blobs WHERE id = $1",
+      [key, READ_PIECE_BYTES],
     );
-    const data = rows[0]?.data;
-    if (!data) throw new BlobStoreError("not_found", `no bytes stored for blob ${key}`);
+    const { head, size } = rows[0] ?? {};
+    if (!head || size == null) throw new BlobStoreError("not_found", `no bytes stored for blob ${key}`);
+    async function* pieces() {
+      yield head!;
+      for (let at = head!.byteLength; at < size!; ) {
+        const { rows: more } = await pool.query<{ piece: Buffer | null }>(
+          "SELECT substring(data from $2 for $3) AS piece FROM blobs WHERE id = $1 AND octet_length(data) = $4",
+          [key, at + 1, READ_PIECE_BYTES, size],
+        );
+        const piece = more[0]?.piece;
+        // Deleted while it was read: end in an error, never short.
+        if (!piece?.byteLength) throw new BlobStoreError("not_found", `blob ${key} went while it was read`);
+        at += piece.byteLength;
+        yield piece;
+      }
+    }
     return {
       kind: "stream",
-      body: Readable.from(data),
-      size: data.byteLength,
-      totalSize: data.byteLength,
+      body: Readable.from(pieces(), { highWaterMark: 1 }),
+      size,
+      totalSize: size,
       acceptRanges: false,
     };
   }

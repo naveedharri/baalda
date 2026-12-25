@@ -809,14 +809,27 @@ function settleOccupiedRenames(plan: InboundPlan): void {
       reason: `the server moved this note to ${r.to}, but another note already occupies that path, so it was left at ${r.from}`,
     });
   if (held.length === 0) return;
-  let kept = [...held];
-  for (;;) {
-    const leaving = new Set([...plan.renames, ...kept].map((r) => pathKey(r.from)));
-    const next = kept.filter((r) => leaving.has(pathKey(r.to)) && pathKey(r.to) !== pathKey(r.from));
-    if (next.length === kept.length) break;
-    kept = next;
+  // Refusing one keeps its path taken, which refuses whoever waits for that path.
+  const leaving = new Map<string, number>();
+  for (const r of [...plan.renames, ...held]) {
+    const from = pathKey(r.from);
+    leaving.set(from, (leaving.get(from) ?? 0) + 1);
   }
-  for (const r of held) if (!kept.includes(r)) refuse(r);
+  const waitingFor = new Map<string, typeof held>();
+  for (const r of held) {
+    const line = waitingFor.get(pathKey(r.to));
+    if (line) line.push(r);
+    else waitingFor.set(pathKey(r.to), [r]);
+  }
+  const refused = new Set(held.filter((r) => !leaving.get(pathKey(r.to)) || pathKey(r.to) === pathKey(r.from)));
+  for (const r of refused) {
+    const from = pathKey(r.from);
+    const left = leaving.get(from)! - 1;
+    leaving.set(from, left);
+    if (left === 0) for (const w of waitingFor.get(from) ?? []) refused.add(w);
+  }
+  for (const r of held) if (refused.has(r)) refuse(r);
+  const kept = held.filter((r) => !refused.has(r));
   if (kept.length === 0) return;
   // Vacate first: a rename waits while another still has to leave its target.
   // A cycle (a teammate swapped two folders holding same-named notes) goes

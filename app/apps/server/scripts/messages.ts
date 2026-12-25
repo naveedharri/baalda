@@ -43,10 +43,18 @@ async function call(method: string, path: string, body?: unknown): Promise<void>
   if (!server) fail("BAALDA_SERVER_URL is not set.");
   if (!token) fail("BAALDA_ADMIN_TOKEN is not set.");
 
+  // The admin token goes only over https (or to this computer), and never on
+  // to wherever a redirect points.
+  const u = URL.canParse(server) ? new URL(server) : fail(`Not a server address: ${server}`);
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname);
+  if (u.protocol !== "https:" && !(u.protocol === "http:" && local)) {
+    fail("The server address must start with https:// (http:// only for this computer)");
+  }
   let res: Response;
   try {
     res = await fetch(`${server}/api/admin/messages${path}`, {
       method,
+      redirect: "error",
       headers: {
         [ADMIN_HEADER]: token,
         ...(body === undefined ? {} : { "content-type": "application/json" }),

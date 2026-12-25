@@ -60,6 +60,7 @@ import { openDocBytes, sealDocBytes, type DocCrypto } from "./doc-crypto.js";
 import { vaultKeyCache, type VaultKeyCache } from "./key-cache.js";
 import { verifyVk } from "./vk-check.js";
 import { nullOutVault } from "./null-out.js";
+import { sealOldLinkTokens } from "./link-keys.js";
 
 type Queryable = Pick<pg.Pool, "query">;
 type ClientSource = Queryable & { connect: () => Promise<pg.PoolClient> };
@@ -1052,6 +1053,9 @@ export async function catchUpIndex(
           ]);
           removed += del.rowCount ?? 0;
         } catch (err) {
+          // An id with `|` (refused now) can never be sealed: set aside, so it
+          // doesn't hold up the rest of its vault for good.
+          if (doc_id.includes("|")) await db.query("DELETE FROM index_pending WHERE doc_id = $1", [doc_id]);
           console.error(`[backfill] index catch-up failed for ${doc_id}:`, err);
         }
       }
@@ -1251,6 +1255,10 @@ export async function maintainVault(vaultId: string, opts: BackfillOptions = {})
   // The delayed, compared plaintext removal; gated on its own (retention,
   // fresh recount, key held). Cheap once the vault is sealed.
   const cleared = await nullOutVault(vaultId, { maxBatches: BACKFILL_BATCHES_PER_TICK, db: opts.db, cache: opts.cache });
+  const forLinks = await heldCrypto(vaultId, cache, db);
+  if (forLinks) {
+    await sealOldLinkTokens(forLinks, db).finally(() => forLinks.key.fill(0));
+  }
   // The search index: built or topped up here, from the held key.
   await refreshVaultSearchIndex(vaultId, cache, db);
   // Attachments deleted notes left behind wait for this vault's references to
@@ -1455,6 +1463,24 @@ export function searchRowsChanged(vaultId: string): void {
   scheduleVaultUpkeep(vaultId, n >= COLUMN_DELTA_ROWS ? 0 : COLUMN_DELTA_AGE_MS);
 }
 
+/** Runs started by an arriving key at once. Each holds a database connection
+ *  for as long as it works, and everything else on the server needs those too. */
+const KICK_RUNS = 4;
+let kickRuns = 0;
+const kickQueue: Array<() => void> = [];
+
+export async function withKickSlot<T>(run: () => Promise<T>): Promise<T> {
+  if (kickRuns < KICK_RUNS) kickRuns++;
+  else await new Promise<void>((go) => kickQueue.push(go)); // handed a finished run's place
+  try {
+    return await run();
+  } finally {
+    const next = kickQueue.shift();
+    if (next) next();
+    else kickRuns--;
+  }
+}
+
 const kicked = new Set<string>();
 /** Vaults kicked again while their run was in flight: run once more after it. */
 const rearm = new Set<string>();
@@ -1491,7 +1517,12 @@ export function kickVaultBackfill(vaultId: string, opts: BackfillOptions = {}): 
   kicked.add(vaultId);
   return kickNeeded(vaultId, opts.db ?? defaultPool)
     .then((needed) =>
-      needed ? backfillVault(vaultId, { maxBatches: BACKFILL_BATCHES_PER_TICK, indexCatchUp: true, ...opts }) : undefined,
+      needed
+        ? withKickSlot(async () => {
+            if (stopping) return;
+            await backfillVault(vaultId, { maxBatches: BACKFILL_BATCHES_PER_TICK, indexCatchUp: true, ...opts });
+          })
+        : undefined,
     )
     .then(() => undefined)
     .catch((err) => console.error(`[backfill] vault ${vaultId} failed:`, err))

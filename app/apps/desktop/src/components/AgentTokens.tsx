@@ -6,7 +6,7 @@ import { agentErrorMessage } from "../lib/agents";
 import { toast } from "../lib/toast";
 import { useStore } from "../store";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { CopyField, McpToolGroups, NewMcpTokenDialog, TokenCopy, clientLabel, isConnected, relTime, withoutManagerTools } from "./McpTab";
+import { CopyField, McpToolGroups, NewMcpTokenDialog, TokenCopy, clientLabel, endLabel, isConnected, relTime, withoutManagerTools } from "./McpTab";
 import "./McpTab.css";
 
 /**
@@ -118,6 +118,7 @@ export function AgentTokens({ orgId, agentId, agentName }: { orgId: string; agen
                           t.tokenPrefix,
                           `${t.useCount} ${t.useCount === 1 ? "call" : "calls"}`,
                           t.lastUsedAt ? `last active ${relTime(t.lastUsedAt)}` : `created ${relTime(t.createdAt)}, never used`,
+                          endLabel(t.expiresAt),
                         ].filter(Boolean).join(" · ")}
                       </div>
                     </div>
@@ -154,7 +155,7 @@ export function AgentTokens({ orgId, agentId, agentName }: { orgId: string; agen
       {creating && (
         <NewMcpTokenDialog
           mcpUrl={mcpUrl}
-          mint={(name) => authManager.api.createAgentKey(orgId, agentId, name, syncManager.registry.vaultId)}
+          mint={(name, ...days) => authManager.api.createAgentKey(orgId, agentId, name, syncManager.registry.vaultId, ...days)}
           text={{
             title: `New token for ${agentName}`,
             done: `${agentName}'s new token`,

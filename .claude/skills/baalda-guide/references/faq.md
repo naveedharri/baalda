@@ -197,10 +197,12 @@ plain Docker; see `docs/DEPLOY.md`. The app asks which server on first run — "
 service, or your own?" — and you enter your URL there; it is checked before it is saved.
 Later you can change it in Account settings → Connection. To save your team the typing,
 send them `https://<your-server>/open/connect`: clicking it opens Baalda and asks them to
-confirm connecting to your server. Self-hosted servers have no plan limits.
+confirm connecting to your server. A synced folder remembers the server it belongs to: opening it
+while connected to another address asks once before anything syncs. Self-hosted servers have no plan limits.
 Secrets (the signing secret, database address, mail and storage keys) can come from files, as
 Docker, Compose and Kubernetes secrets do (`JWT_SECRET_FILE` and so on), and sign-up can be limited
-to your own email domains (`SIGNUP_EMAIL_DOMAINS`).
+to your own email domains (`SIGNUP_EMAIL_DOMAINS`). A setting left blank counts as not set. The
+Coolify stack in `deploy/coolify` passes the same optional settings on.
 Keep the server updated: the app updates itself, and when it needs something your server does not
 offer yet it shows a notice at the bottom of the sidebar until you update the server (redeploy the
 Railway project, or pull the latest code and rebuild the Docker image).

@@ -7,6 +7,7 @@ import {
   isValidSkillName,
   isValidSkillPath,
   parseSkillFrontmatter,
+  splitYamlKey,
   sha256OfBase64,
   skillNameNeedsWarning,
   skillPathProblem,
@@ -186,5 +187,26 @@ describe("limitProblemText", () => {
     );
     expect(limitProblemText("skill too large (max 25 MiB)")).toMatch(/over 25 MB in total/);
     expect(limitProblemText("symlinks are not allowed: x")).toBeNull();
+  });
+});
+
+describe("the --- block's keys", () => {
+  it("reads like the rule it replaced, on every kind of line", () => {
+    const rule = /^("[^"]*"|'[^']*'|[^\s#:][^:]*?)\s*:(?:\s+(.*)|$)/;
+    const bits = ["a", "name", '"', "'", ":", " ", "  ", "#", "x y", "\t", "-"];
+    let seed = 11;
+    const pick = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+    for (let i = 0; i < 20_000; i++) {
+      const line = Array.from({ length: 1 + pick(8) }, () => bits[pick(bits.length)]).join("");
+      const m = rule.exec(line);
+      const s = splitYamlKey(line);
+      const got = s && (s.after === "" || /^\s/.test(s.after)) ? [s.key, s.after.trimStart()] : null;
+      expect([line, got]).toEqual([line, m ? [m[1].replace(/^["']|["']$/g, ""), m[2] ?? ""] : null]);
+    }
+  });
+  it("one enormous line answers at once", () => {
+    const began = performance.now();
+    expect(parseSkillFrontmatter(`---\na${" ".repeat(400_000)}b\n---\n`)).toMatchObject({ ok: false });
+    expect(performance.now() - began).toBeLessThan(500);
   });
 });

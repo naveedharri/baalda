@@ -110,7 +110,7 @@ pub struct IndexReady {
 }
 
 /// Which vault a folder on disk belongs to, per its own `.context/config.json`.
-/// Both fields are optional: a never-synced folder has neither, and a folder
+/// Every field is optional: a never-synced folder has neither, and a folder
 /// written before the `organizationId` stamp existed has only the collection id.
 /// `Deserialize` too, so `peek_vault_stamp` can read it straight out of the file
 /// and let serde discard everything else (see that command for why that matters).
@@ -121,6 +121,9 @@ pub struct VaultStamp {
     pub organization_id: Option<String>,
     #[serde(default)]
     pub server_vault_id: Option<String>,
+    /// The server it syncs with; not there in a folder from before it was kept.
+    #[serde(default)]
+    pub server_url: Option<String>,
 }
 
 /// Read one file out of `.context/`. Absent is `None`, never an error — a vault
@@ -734,7 +737,7 @@ pub fn materialize_notes_with(
     for item in items {
         if let Some(reason) = refuse_bulk_note_path(&item.rel_path) {
             log::warn!(
-                "[materialize] refusing {}: {reason}",
+                "[materialize] refusing {:?}: {reason:?}",
                 item.rel_path
             );
             outcomes.push(MaterializeOutcome {
@@ -941,6 +944,8 @@ pub async fn download_attachment(
     expected_sha256: Option<String>,
     tree: Option<bool>,
     expected_epoch: Option<u64>,
+    server_url: Option<String>,
+    only_over: Option<String>,
 ) -> AppResult<attachments::DownloadOutcome> {
     let (vault, _) = require_vault_at(inner, expected_epoch)?;
     attachments::download_file(
@@ -952,6 +957,8 @@ pub async fn download_attachment(
         // Absent means the hidden store, which is what every caller meant
         // before tree binaries existed.
         tree.unwrap_or(false),
+        server_url.as_deref(),
+        only_over.as_deref(),
     )
     .await
 }
@@ -974,6 +981,15 @@ pub fn excluded_hashes(
     Ok(crate::ops::excluded_hashes_impl(&vault, &paths))
 }
 
+/// `path` is the file on disk, inside the open vault (what an asset URL names).
+pub fn is_real_pdf(inner: &Mutex<Inner>, path: String) -> AppResult<bool> {
+    let (vault, _) = require_vault_at(inner, None)?;
+    let rel = Path::new(&path)
+        .strip_prefix(&vault)
+        .map_err(|_| AppError::new("not a file of the open vault"))?;
+    attachments::is_real_pdf(&vault, &rel.to_string_lossy())
+}
+
 pub fn file_stat(
     inner: &Mutex<Inner>,
     rel_path: String,
@@ -981,6 +997,18 @@ pub fn file_stat(
 ) -> AppResult<FileStat> {
     let (vault, _) = require_vault_at(inner, expected_epoch)?;
     attachments::file_stat(&vault, &rel_path)
+}
+
+/// Can this Word or Excel file be opened in the app's own viewer without
+/// filling the memory? See `extract::viewable`.
+pub fn office_file_viewable(
+    inner: &Mutex<Inner>,
+    rel_path: String,
+    expected_epoch: Option<u64>,
+) -> AppResult<bool> {
+    let (vault, _) = require_vault_at(inner, expected_epoch)?;
+    let bytes = attachments::read_binary_file(&vault, &rel_path)?;
+    Ok(crate::extract::viewable(&bytes))
 }
 
 pub fn flush_deferred_links(
@@ -1443,6 +1471,7 @@ pub async fn upload_attachment(
     expected_sha256: Option<String>,
     expected_size: Option<u64>,
     expected_epoch: Option<u64>,
+    server_url: Option<String>,
 ) -> AppResult<attachments::UploadOutcome> {
     let (vault, index) = require_vault_at(inner, expected_epoch)?;
     let out = attachments::upload_file(
@@ -1454,6 +1483,7 @@ pub async fn upload_attachment(
         range,
         expected_sha256.as_deref(),
         expected_size,
+        server_url.as_deref(),
     )
     .await;
     // The bytes moved under us: forget this path's cached sha so the next

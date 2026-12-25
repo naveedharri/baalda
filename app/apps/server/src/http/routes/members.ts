@@ -3,7 +3,7 @@ import { setAuditActor } from "../../audit/access.js";
 import { Hono } from "hono";
 import { APIError } from "better-auth/api";
 import { pool } from "../../db/pool.js";
-import { invitationRecipientThrottle, invitationSenderThrottle } from "../../email/send-throttle.js";
+import { takeInvitationMail } from "../../email/send-throttle.js";
 import { auth } from "../../auth/auth.js";
 import { config } from "../../config.js";
 import { emailEnabled, sendMail } from "../../email/mailer.js";
@@ -12,17 +12,18 @@ import { orgRole } from "../../permissions/lookup.js";
 import { createResolverCache, loadAccessIndex } from "../../permissions/resolver.js";
 import { listReadableDocsInVault, listVisibleFolders } from "../../permissions/vault-docs.js";
 import { bumpVaultSetGeneration } from "../../permissions/set-builds.js";
-import { canManageMemberAccess, type AccessChangeDeps } from "../../permissions/access-management.js";
+import { canManageMemberAccess, type AccessChangeDeps, type AccessMode } from "../../permissions/access-management.js";
 import { summarizeAccess, type SummaryMode } from "../../permissions/access-summary.js";
 import { invitationState, loadInvitation } from "../../registry/invitations.js";
 import { redactAddresses } from "../../invitations/sweep.js";
-import { getSession } from "../session.js";
+import { emailConfirmed, getSession } from "../session.js";
+import { withInvitationChoice } from "../../members/invitation-access.js";
 import { ACCOUNT_READ_ONLY_BODY } from "../../permissions/http-gates.js";
 import { redactKeyFragments, requireVaultKey } from "../../crypto/transport.js";
 import { vaultKeysEnabled } from "../../crypto/config.js";
 import { vaultOrg } from "../../permissions/lookup.js";
 import { parseInviteVaultKeys, storeInvitationWrap } from "../../members/invitation-keys.js";
-import { GroupError, groupsByUser, rememberInvitationGroups, validGroupIds } from "../../groups/service.js";
+import { GroupError, groupsByUser, validGroupIds } from "../../groups/service.js";
 import { isUndeliverableEmail } from "../../agents/address.js";
 import { flushMcpTokenUsage } from "../../mcp/tokens.js";
 
@@ -475,8 +476,7 @@ async function emailInvitation(id: string, senderId: string, secret?: string): P
   // gets a few of these a day, one person sends at most a team's worth an
   // hour. Past them the invitation stands and its link can be shared.
   if (
-    !invitationSenderThrottle.take(senderId) ||
-    !invitationRecipientThrottle.take(inv.email.trim().toLowerCase())
+    !takeInvitationMail({ senderId, senderConfirmed: await emailConfirmed(senderId), to: inv.email })
   ) {
     return false;
   }
@@ -500,14 +500,20 @@ async function emailInvitation(id: string, senderId: string, secret?: string): P
 }
 
 /** The invited address's existing account and its published account key. */
-async function inviteeKey(email: string): Promise<{ userId: string; publicKey: string | null } | null> {
-  const { rows } = await pool.query<{ id: string; public_key: Buffer | null }>(
-    `SELECT u.id, k.public_key FROM "user" u LEFT JOIN user_keys k ON k.user_id = u.id
+async function inviteeKey(
+  email: string,
+): Promise<{ userId: string; publicKey: string | null; keyChangedAt: string | null } | null> {
+  const { rows } = await pool.query<{ id: string; public_key: Buffer | null; key_changed_at: Date | null }>(
+    `SELECT u.id, k.public_key, k.key_changed_at FROM "user" u LEFT JOIN user_keys k ON k.user_id = u.id
       WHERE lower(u.email) = lower($1) LIMIT 1`,
     [email],
   );
   if (!rows[0]) return null;
-  return { userId: rows[0].id, publicKey: rows[0].public_key?.toString("base64") ?? null };
+  return {
+    userId: rows[0].id,
+    publicKey: rows[0].public_key?.toString("base64") ?? null,
+    keyChangedAt: rows[0].key_changed_at?.toISOString() ?? null,
+  };
 }
 
 memberRoutes.post("/orgs/:orgId/invitations", async (c) => {
@@ -589,27 +595,13 @@ memberRoutes.post("/orgs/:orgId/invitations", async (c) => {
   // parallel creates could all pass the same last free seat.
   for (const email of emails) {
     try {
-      const inv = (await auth.api.createInvitation({
-        body: { email, role, organizationId: orgId },
-        headers: c.req.raw.headers,
-      })) as { id: string } | null;
+      const inv = (await withInvitationChoice(
+        { organizationId: orgId, access: access as AccessMode | null, groupIds, onlyShared },
+        () => auth.api.createInvitation({ body: { email, role, organizationId: orgId }, headers: c.req.raw.headers }),
+      )) as { id: string } | null;
       if (!inv?.id) {
         results.push({ email, emailed: false, error: "invite_failed" });
         continue;
-      }
-      if (access !== null) {
-        await pool.query(
-          `INSERT INTO invitation_access (invitation_id, mode) VALUES ($1, $2)
-           ON CONFLICT (invitation_id) DO UPDATE SET mode = EXCLUDED.mode`,
-          [inv.id, access],
-        );
-      }
-      await rememberInvitationGroups(pool, orgId, inv.id, groupIds);
-      if (onlyShared) {
-        await pool.query(
-          "INSERT INTO invitation_no_level (invitation_id) VALUES ($1) ON CONFLICT DO NOTHING",
-          [inv.id],
-        );
       }
       const keyItem = keyItems?.get(email);
       let secret: string | undefined;
@@ -629,12 +621,12 @@ memberRoutes.post("/orgs/:orgId/invitations", async (c) => {
       // The invitee's account and key go back only to an app sealing the vault
       // key to them right now (`vaultKeys` above, checked against the vault):
       // to anyone else they would say whether an address has an account here.
-      const invitee = vaultKeys ? await inviteeKey(email) : null;
+      const invitee = keyItem ? await inviteeKey(email) : null;
       results.push({
         email,
         invitationId: inv.id,
         emailed,
-        ...(keysOn ? { publicKey: invitee?.publicKey ?? null, inviteeUserId: invitee?.userId ?? null } : {}),
+        ...(keysOn ? { publicKey: invitee?.publicKey ?? null, inviteeUserId: invitee?.userId ?? null, keyChangedAt: invitee?.keyChangedAt ?? null } : {}),
       });
     } catch (err) {
       const { code } = inviteErrorCode(err);

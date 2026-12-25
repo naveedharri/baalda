@@ -22,6 +22,9 @@ export type LocalFolderClass = "member" | "local" | "foreign";
 /** The stamp fields the classifier reads (a subset of `ipc.VaultStamp`). */
 export interface FolderStamp {
   organizationId: string | null;
+  /** It syncs with another server than the one in use: nobody's vault here. */
+  elsewhere?: boolean;
+  serverUrl?: string | null;
 }
 
 /**
@@ -40,6 +43,7 @@ export function classifyLocalFolder(
   if (stamp === undefined) return "local";
   const stampedOrgId = stamp?.organizationId ?? null;
   if (!stampedOrgId) return "local";
+  if (stamp?.elsewhere) return "foreign";
   const orgIds = Array.isArray(memberOrgIds)
     ? (memberOrgIds as readonly string[])
     : [...(memberOrgIds as ReadonlySet<string>)];

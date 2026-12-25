@@ -38,6 +38,11 @@ function buildBlockDecorations(view: EditorView): DecorationSet {
   };
 
   for (const { from, to } of view.visibleRanges) {
+    // Only the lines on screen: a block may be the whole note, and quotes may
+    // sit inside one another any number of times over the same lines.
+    const firstShown = doc.lineAt(from).number;
+    const lastShown = doc.lineAt(to).number;
+    let quotedTo = -1;
     syntaxTree(state).iterate({
       from,
       to,
@@ -49,11 +54,13 @@ function buildBlockDecorations(view: EditorView): DecorationSet {
         const endLine = doc.lineAt(Math.max(node.from, node.to - 1)).number;
 
         if (node.name === "Blockquote") {
-          for (let n = startLine; n <= endLine; n++) {
+          if (node.to <= quotedTo) return;
+          quotedTo = node.to;
+          for (let n = Math.max(startLine, firstShown); n <= Math.min(endLine, lastShown); n++) {
             add(doc.line(n).from, "cm-blockquote");
           }
         } else if (node.name === "FencedCode" || node.name === "CodeBlock") {
-          for (let n = startLine; n <= endLine; n++) {
+          for (let n = Math.max(startLine, firstShown); n <= Math.min(endLine, lastShown); n++) {
             add(doc.line(n).from, "cm-codeblock");
           }
           add(doc.line(startLine).from, "cm-codeblock-open");

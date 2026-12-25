@@ -739,6 +739,24 @@ describe("account billing routes (team model)", () => {
     expect((await res.json()).seats.purchased).toBe(3);
   });
 
+  it("a customer on two people's records opens only for the one whose confirmed email it has", async () => {
+    const [a, b] = [await signUp("portal-one@b.com"), await signUp("portal-two@b.com")];
+    for (const who of [a, b]) {
+      const org = await vault(who);
+      await subscribe((await ensureAccountForUser(pool, who.userId))!, org, 3);
+    }
+    const portal = (who: TestUser) => req("POST", "/api/billing/account/portal", { token: who.token });
+    fakeProvider.customerEmails.set("cus_acct", "Portal-One@b.com");
+    await pool.query(`UPDATE "user" SET "emailVerified" = true WHERE id = ANY($1)`, [[a.userId, b.userId]]);
+    expect((await portal(a)).status).toBe(200);
+    const refused = await portal(b);
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).error).toBe("portal_other_account");
+    // An address nobody confirmed proves nothing.
+    await pool.query(`UPDATE "user" SET "emailVerified" = false WHERE id = $1`, [a.userId]);
+    expect((await portal(a)).status).toBe(409);
+  });
+
   it("portal answers the provider URL for the account's customer", async () => {
     const a = await signUp("portal-a@b.com");
     const org = await vault(a);

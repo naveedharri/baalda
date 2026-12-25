@@ -25,19 +25,22 @@
 // new upload is a new blob) and is part of the entry's stamp anyway. Which
 // files a reader may see is decided at search time, as for the row scan.
 import { createHmac, hkdfSync } from "node:crypto";
-import { deflateRawSync, inflateRawSync } from "node:zlib";
+import { promisify } from "node:util";
+import { deflateRaw, inflateRawSync } from "node:zlib";
 import type pg from "pg";
 import { pool as defaultPool } from "../db/pool.js";
 import { aadFor, open, seal } from "../crypto/envelope.js";
 import type { DocCrypto } from "../crypto/doc-crypto.js";
 import { AWAITING_REMOVAL } from "../blobs/attachment-cleanup.js";
 import { openBlobScoreRow, openBlobTextRow, openScoreRow, openSearchRow, type SealedScoreRow } from "./sealed-index.js";
+import { breather } from "../util/breathe.js";
 import { fileWordSet, rankScore, wordSetOfText, wordSetOfTokens, type WordSet } from "./search-score.js";
 
 /** Notes (`note_index`) or files (`blob_text`). */
 export type ColumnKind = "note" | "file";
 
 type Queryable = Pick<pg.Pool, "query">;
+const deflateRawAsync = promisify(deflateRaw) as (plain: Buffer) => Promise<Buffer>;
 type Connectable = Queryable & { connect?: () => Promise<pg.PoolClient>; totalCount?: number };
 
 const DEFAULT_SEG_DOCS = 8192;
@@ -60,6 +63,10 @@ export function setColumnSegTermsForTests(n: number | null): void {
 }
 /** Changed rows read at a time when writing an add-on segment. */
 const DELTA_READ_ROWS = 1000;
+/** A word set larger than this is read alone, never as part of a batch of rows. */
+const ROW_INLINE_BYTES = 32 * 1024;
+const encFits = (t: string) => `CASE WHEN octet_length(${t}.search_score_enc) <= ${ROW_INLINE_BYTES} THEN ${t}.search_score_enc END AS enc,
+            coalesce(octet_length(${t}.search_score_enc), 0) > ${ROW_INLINE_BYTES} AS enc_alone`;
 
 /**
  * Collects entries and writes a segment whenever the entry or word budget is
@@ -101,6 +108,13 @@ export const COLUMN_DELTA_AGE_MS = 10 * 60_000;
 export const COLUMN_MAX_SEGMENTS = 96;
 export const COLUMN_DEAD_SHARE = 0.25;
 const MAX_PLAIN = 512 * 1024 * 1024;
+/** A search opens the segments' vocabularies in groups of about this many
+ *  stored bytes (at least one), and lets each group go before the next. */
+const HEADS_AT_ONCE_BYTES = 4 * 1024 * 1024;
+/** Posting blocks read at once. */
+const PARTS_AT_ONCE = 200;
+/** Matching words looked up before other requests may run. */
+const TERMS_AT_ONCE = 4096;
 /** Extra candidates per segment, for entries the final check drops. */
 const SPARE = 8;
 
@@ -121,8 +135,8 @@ function orderKey(c: DocCrypto): Buffer {
 function partAad(c: DocCrypto, kind: string, seg: number, part: string): Buffer {
   return aadFor("search_columns", kind, c.vaultId, `${seg}.${part}`);
 }
-function sealPart(c: DocCrypto, kind: string, seg: number, part: string, plain: Buffer): Buffer {
-  return seal(c.key, partAad(c, kind, seg, part), deflateRawSync(plain), c.generation);
+async function sealPart(c: DocCrypto, kind: string, seg: number, part: string, plain: Buffer): Promise<Buffer> {
+  return seal(c.key, partAad(c, kind, seg, part), await deflateRawAsync(plain), c.generation);
 }
 function openPart(c: DocCrypto, kind: string, seg: number, part: string, sealed: Buffer): Buffer {
   return inflateRawSync(open(c.key, partAad(c, kind, seg, part), sealed), { maxOutputLength: MAX_PLAIN });
@@ -248,23 +262,35 @@ export interface EncodedSegment {
 }
 
 /** Plaintext parts of one segment; `docs` in segment order. */
-export function encodeSegment(docs: ColumnDoc[], order: Buffer): EncodedSegment {
+export async function encodeSegment(docs: ColumnDoc[], order: Buffer): Promise<EncodedSegment> {
+  // A segment can hold very many words: other requests run in between.
+  const breathe = breather(256);
   const n = docs.length;
   const post = new Map<string, number[]>();
-  docs.forEach((d, o) => {
-    for (const t of d.terms) {
+  for (let o = 0; o < docs.length; o++) {
+    for (const t of docs[o].terms) {
       let p = post.get(t);
       if (!p) post.set(t, (p = []));
       if (p[p.length - 1] !== o) p.push(o);
+      await breathe();
     }
-  });
-  const rank = new Map<string, string>();
-  for (const t of post.keys()) rank.set(t, createHmac("sha256", order).update(t).digest("base64"));
-  const terms = [...post.keys()].sort((a, b) => {
-    const x = rank.get(a)!;
-    const y = rank.get(b)!;
-    return x < y ? -1 : x > y ? 1 : 0;
-  });
+  }
+  // Sorted by rank, one first character at a time: the same order as one sort.
+  const groups = new Map<string, Array<[rank: string, term: string]>>();
+  for (const t of post.keys()) {
+    const r = createHmac("sha256", order).update(t).digest("base64");
+    const g = groups.get(r[0]);
+    if (g) g.push([r, t]);
+    else groups.set(r[0], [[r, t]]);
+    await breathe();
+  }
+  const terms: string[] = [];
+  const turn = breather(1);
+  for (const first of [...groups.keys()].sort()) {
+    const g = groups.get(first)!.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    for (const [, t] of g) terms.push(t);
+    await turn();
+  }
   const vocab = terms.join("\n");
   const starts = new Uint32Array(terms.length);
   let at = 0;
@@ -293,6 +319,7 @@ export function encodeSegment(docs: ColumnDoc[], order: Buffer): EncodedSegment 
       o = new Out();
       started = false;
     }
+    await breathe();
   }
   if (started) blocks.push(o.done());
 
@@ -344,13 +371,17 @@ function termLength(h: Head, t: number): number {
   return end - h.starts[t];
 }
 
-/** Indexes of the vocabulary words containing `tok`. */
-function termsContaining(h: Head, tok: string, each: (t: number) => void): void {
-  let from = 0;
-  for (;;) {
+/**
+ * Indexes of the vocabulary words containing `tok`, from word `first` on and
+ * at most `limit` of them: the word to go on from, or -1 when there are no more.
+ */
+function termsContaining(h: Head, tok: string, first: number, limit: number, each: (t: number) => void): number {
+  if (first >= h.starts.length) return -1;
+  let from = h.starts[first];
+  for (let found = 0; ; ) {
     const p = h.vocab.indexOf(tok, from);
-    if (p < 0) return;
-    let lo = 0;
+    if (p < 0) return -1;
+    let lo = first;
     let hi = h.starts.length - 1;
     while (lo < hi) {
       const mid = (lo + hi + 1) >> 1;
@@ -358,8 +389,10 @@ function termsContaining(h: Head, tok: string, each: (t: number) => void): void 
       else hi = mid - 1;
     }
     each(lo);
-    if (lo + 1 >= h.starts.length) return;
-    from = h.starts[lo + 1];
+    first = lo + 1;
+    if (first >= h.starts.length) return -1;
+    if (++found >= limit) return first;
+    from = h.starts[first];
   }
 }
 
@@ -374,10 +407,14 @@ function blockOf(h: Head, t: number): number {
   return lo;
 }
 
-/** For every word of block `k` that `need` names, OR its bits into each of its notes' masks. */
-function applyBlock(h: Head, k: number, body: Buffer, need: Map<number, Uint32Array>, mask: Uint32Array, words: number): void {
-  const first = h.blockFirst[k];
-  const last = k + 1 < h.blockFirst.length ? h.blockFirst[k + 1] : h.starts.length;
+/** The words of block `k`: from the first, up to (not including) the last. */
+function blockRange(h: Head, k: number): [first: number, last: number] {
+  return [h.blockFirst[k], k + 1 < h.blockFirst.length ? h.blockFirst[k + 1] : h.starts.length];
+}
+
+/** For every word of block `k` with bits in `need` (`words` per word of the block), OR them into each of its notes' masks. */
+function applyBlock(h: Head, k: number, body: Buffer, need: Uint32Array, mask: Uint32Array, words: number): void {
+  const [first, last] = blockRange(h, k);
   let r = 0;
   const varint = () => {
     let v = 0;
@@ -392,11 +429,13 @@ function applyBlock(h: Head, k: number, body: Buffer, need: Map<number, Uint32Ar
   };
   for (let t = first; t < last; t++) {
     const count = varint();
-    const bits = need.get(t);
+    const at = (t - first) * words;
+    let bits = false;
+    for (let w = 0; w < words; w++) if (need[at + w] !== 0) bits = true;
     let ord = 0;
     for (let i = 0; i < count; i++) {
       ord += varint();
-      if (bits) for (let w = 0; w < words; w++) mask[ord * words + w] |= bits[w];
+      if (bits) for (let w = 0; w < words; w++) mask[ord * words + w] |= need[at + w];
     }
   }
 }
@@ -405,21 +444,21 @@ function applyBlock(h: Head, k: number, body: Buffer, need: Map<number, Uint32Ar
 
 async function writeSegment(client: pg.PoolClient, c: DocCrypto, kind: string, seg: number, docs: ColumnDoc[]): Promise<void> {
   const order = orderKey(c);
-  const enc = encodeSegment(docs, order);
+  const enc = await encodeSegment(docs, order).finally(() => order.fill(0));
   await client.query(
     `INSERT INTO search_col_segments (vault_id, kind, seg_no, generation, docs, ids, head_enc)
      VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-    [c.vaultId, kind, seg, c.generation, docs.length, docs.map((d) => d.docId).join("\n"), sealPart(c, kind, seg, "h", enc.head)],
+    [c.vaultId, kind, seg, c.generation, docs.length, docs.map((d) => d.docId).join("\n"), await sealPart(c, kind, seg, "h", enc.head)],
   );
-  order.fill(0);
   const parts: Array<[string, Buffer]> = [];
   enc.blocks.forEach((b, k) => parts.push([`p${k}`, b]));
   for (let i = 0; i < parts.length; i += 32) {
     const slice = parts.slice(i, i + 32);
+    const bodies = await Promise.all(slice.map(([name, plain]) => sealPart(c, kind, seg, name, plain)));
     await client.query(
       `INSERT INTO search_col_parts (vault_id, kind, seg_no, part, body_enc)
        SELECT $1, $2, $3, x.part, x.body FROM unnest($4::text[], $5::bytea[]) AS x(part, body)`,
-      [c.vaultId, kind, seg, slice.map((p) => p[0]), slice.map(([name, plain]) => sealPart(c, kind, seg, name, plain))],
+      [c.vaultId, kind, seg, slice.map((p) => p[0]), bodies],
     );
   }
   await placeDocs(client, c.vaultId, kind, seg, docs.map((d, ord) => ({ id: d.docId, ord, stamp: d.stamp })));
@@ -447,6 +486,8 @@ interface BuildRow {
   doc_id: string;
   stamp: string;
   enc: Buffer | null;
+  /** `enc` was left out of the batch (large): read it by itself. */
+  enc_alone?: boolean;
   rel_path?: string | null;
   title?: string | null;
 }
@@ -460,18 +501,18 @@ export const FILE_STAMP = (bt: string, b: string) => `(${bt}.updated_at::text ||
  */
 function allRowsSql(kind: ColumnKind): string {
   return kind === "note"
-    ? `SELECT ni.doc_id, ni.updated_at::text AS stamp, ni.search_score_enc AS enc, ni.title
+    ? `SELECT ni.doc_id, ni.updated_at::text AS stamp, ${encFits("ni")}, ni.title
          FROM note_index ni WHERE ni.vault_id = $1 AND ni.doc_id > $2 ORDER BY ni.doc_id LIMIT $3`
-    : `SELECT bt.blob_id AS doc_id, ${FILE_STAMP("bt", "b")} AS stamp, bt.search_score_enc AS enc, b.rel_path
+    : `SELECT bt.blob_id AS doc_id, ${FILE_STAMP("bt", "b")} AS stamp, ${encFits("bt")}, b.rel_path
          FROM blob_text bt JOIN blobs b ON b.id = bt.blob_id
         WHERE bt.vault_id = $1 AND bt.blob_id > $2 ORDER BY bt.blob_id LIMIT $3`;
 }
 
 function someRowsSql(kind: ColumnKind): string {
   return kind === "note"
-    ? `SELECT ni.doc_id, ni.updated_at::text AS stamp, ni.search_score_enc AS enc, ni.title
+    ? `SELECT ni.doc_id, ni.updated_at::text AS stamp, ${encFits("ni")}, ni.title
          FROM note_index ni WHERE ni.vault_id = $1 AND ni.doc_id = ANY($2::text[]) ORDER BY ni.doc_id`
-    : `SELECT bt.blob_id AS doc_id, ${FILE_STAMP("bt", "b")} AS stamp, bt.search_score_enc AS enc, b.rel_path
+    : `SELECT bt.blob_id AS doc_id, ${FILE_STAMP("bt", "b")} AS stamp, ${encFits("bt")}, b.rel_path
          FROM blob_text bt JOIN blobs b ON b.id = bt.blob_id
         WHERE bt.vault_id = $1 AND bt.blob_id = ANY($2::text[]) ORDER BY bt.blob_id`;
 }
@@ -518,7 +559,17 @@ async function withLock<T>(db: Connectable, vaultId: string, kind: ColumnKind, r
 }
 
 /** One row's entry, or null (then scored from its own row). */
-async function entryOfRow(c: DocCrypto, kind: ColumnKind, client: Queryable, r: BuildRow): Promise<ColumnDoc | null> {
+async function entryOfRow(c: DocCrypto, kind: ColumnKind, client: Queryable, row: BuildRow): Promise<ColumnDoc | null> {
+  let r = row;
+  if (row.enc_alone) {
+    const { rows } = await client.query<{ enc: Buffer | null }>(
+      kind === "note"
+        ? "SELECT search_score_enc AS enc FROM note_index WHERE doc_id = $1"
+        : "SELECT search_score_enc AS enc FROM blob_text WHERE blob_id = $1",
+      [row.doc_id],
+    );
+    r = { ...row, enc: rows[0]?.enc ?? null };
+  }
   if (kind === "note") {
     return noteDocOf(c, r.doc_id, r.stamp, r.title ?? null, r.enc, async () => {
       const { rows } = await client.query<{ search_enc: Buffer | null }>("SELECT search_enc FROM note_index WHERE doc_id = $1", [r.doc_id]);
@@ -688,7 +739,6 @@ interface Seg {
   n: number;
   /** Scoped readers only: 1 = readable. */
   allow: Uint8Array | null;
-  head: Head;
 }
 
 /**
@@ -737,7 +787,10 @@ export async function columnSearch(opts: {
   let readable = opts.readable;
   let lapAt = Date.now();
   const lap = (name: string) => {
-    if (opts.stats) (opts.stats.laps ??= {})[name] = Date.now() - lapAt;
+    if (opts.stats) {
+      const laps = (opts.stats.laps ??= {});
+      laps[name] = (laps[name] ?? 0) + Date.now() - lapAt;
+    }
     lapAt = Date.now();
   };
   const own = typeof db.connect === "function" && typeof db.totalCount === "number" ? await db.connect() : null;
@@ -765,32 +818,7 @@ export async function columnSearch(opts: {
         readable = new Set(rows.map((r) => r.blob_id));
       }
     }
-    let segs: Seg[];
-    try {
-      const { rows } = await x.query<{ seg_no: number; docs: number; ids: string | null; head_enc: Buffer }>(
-        `SELECT seg_no, docs, CASE WHEN $3::boolean THEN ids END AS ids, head_enc
-           FROM search_col_segments WHERE vault_id = $1 AND kind = $4 AND generation = $2 ORDER BY seg_no`,
-        [c.vaultId, c.generation, readable !== null, kind],
-      );
-      segs = rows.map((r) => {
-        const head = decodeHead(openPart(c, kind, r.seg_no, "h", r.head_enc));
-        const ids = r.ids === null ? null : r.docs === 0 ? [] : r.ids.split("\n");
-        if (head.n !== r.docs || (ids && ids.length !== r.docs)) throw new Error("search columns: segment size");
-        // A scoped reader: which entries it may see, worked out once per search.
-        let allow: Uint8Array | null = null;
-        if (ids) {
-          allow = new Uint8Array(r.docs);
-          for (let o = 0; o < ids.length; o++) if (readable!.has(ids[o])) allow[o] = 1;
-        }
-        return { no: r.seg_no, n: r.docs, allow, head };
-      });
-    } catch (err) {
-      console.error(`[search-columns] vault=${c.vaultId} unreadable index, scoring rows instead:`, (err as Error).message);
-      return null;
-    }
-    lap("heads");
-    if (opts.stats) opts.stats.segments = segs.length;
-
+    const breathe = breather(1);
     // 1. Notes changed since the build, and rows the index cannot hold: scored
     //    from their own rows.
     const { rows: changedRows } = await x.query<{ doc_id: string }>(changedIdsSql(kind), [c.vaultId, st[0].built_at, COLUMN_CHANGE_MARGIN_MS]);
@@ -802,53 +830,26 @@ export async function columnSearch(opts: {
     if (ownIds.length > 0) await opts.scoreOwn(ownIds, (qi, id, score) => ownScores[qi].set(id, score));
 
     lap("own");
-    // 2. The posting blocks of the words that contain a query word.
-    const wordsOf = queries.map((q) => Math.max(1, Math.ceil(q.qTokens.length / 32)));
-    // need[qi][seg] = word index -> bits: first the query words it contains,
-    // then (after `wordsOf[qi]` words) the query words it IS.
-    const need = queries.map((q, qi) =>
-      segs.map((s) => {
-        const m = new Map<number, Uint32Array>();
-        const W = wordsOf[qi];
-        q.qTokens.forEach((tok, j) =>
-          termsContaining(s.head, tok, (t) => {
-            let bits = m.get(t);
-            if (!bits) m.set(t, (bits = new Uint32Array(2 * W)));
-            bits[j >>> 5] |= 1 << (j & 31);
-            if (termLength(s.head, t) === tok.length) bits[W + (j >>> 5)] |= 1 << (j & 31);
-          }),
-        );
-        return m;
-      }),
+    // 2. Every entry's score, a few segments at a time: the vocabulary, then the
+    //    posting blocks of the words that contain a query word, then the score
+    //    exactly as the row scan computes it (search-score.ts; 0 = no query word
+    //    inside any of its words). Only the scores are kept, so what a search
+    //    holds does not grow with how many words its query is found in.
+    const { rows: sizes } = await x.query<{ seg_no: number; bytes: number }>(
+      `SELECT seg_no, octet_length(head_enc)::int AS bytes
+         FROM search_col_segments WHERE vault_id = $1 AND kind = $3 AND generation = $2 ORDER BY seg_no`,
+      [c.vaultId, c.generation, kind],
     );
-    const wantParts: Array<[number, string]> = [];
-    segs.forEach((s, si) => {
-      const blocks = new Set<number>();
-      for (const per of need) for (const t of per[si].keys()) blocks.add(blockOf(s.head, t));
-      for (const k of blocks) wantParts.push([s.no, `p${k}`]);
-    });
-    lap("vocab");
-    const parts = new Map<string, Buffer>();
-    try {
-      for (let i = 0; i < wantParts.length; i += 400) {
-        const slice = wantParts.slice(i, i + 400);
-        const { rows } = await x.query<{ seg_no: number; part: string; body_enc: Buffer }>(
-          `SELECT p.seg_no, p.part, p.body_enc FROM search_col_parts p
-             JOIN unnest($2::int[], $3::text[]) AS w(seg, part) ON p.seg_no = w.seg AND p.part = w.part
-            WHERE p.vault_id = $1 AND p.kind = $4`,
-          [c.vaultId, slice.map((w) => w[0]), slice.map((w) => w[1]), kind],
-        );
-        for (const r of rows) parts.set(`${r.seg_no}.${r.part}`, openPart(c, kind, r.seg_no, r.part, r.body_enc));
+    const groups: number[][] = [];
+    let groupBytes = Infinity;
+    for (const s of sizes) {
+      if (groupBytes + s.bytes > HEADS_AT_ONCE_BYTES) {
+        groups.push([]);
+        groupBytes = 0;
       }
-    } catch (err) {
-      console.error(`[search-columns] vault=${c.vaultId} unreadable part, scoring rows instead:`, (err as Error).message);
-      return null;
+      groups[groups.length - 1].push(s.seg_no);
+      groupBytes += s.bytes;
     }
-    lap("parts");
-    if (opts.stats) opts.stats.parts = parts.size;
-
-    // 3. Every entry's score per segment, exactly as the row scan computes it
-    //    (search-score.ts). 0 = no query word inside any of its words.
     const popcount = (v: number) => {
       let n = 0;
       while (v) {
@@ -857,36 +858,115 @@ export async function columnSearch(opts: {
       }
       return n;
     };
-    const scores = queries.map((q, qi) => {
-      const Q = q.qTokens.length;
-      const W = wordsOf[qi];
-      return segs.map((s, si) => {
-        const out = new Float64Array(s.n);
-        if (Q === 0 || need[qi][si].size === 0) return out;
-        const mask = new Uint32Array(s.n * 2 * W);
-        const blocks = new Set<number>();
-        for (const t of need[qi][si].keys()) blocks.add(blockOf(s.head, t));
-        for (const k of blocks) {
-          const body = parts.get(`${s.no}.p${k}`);
-          if (!body) throw new Error("search columns: missing posting block");
-          applyBlock(s.head, k, body, need[qi][si], mask, 2 * W);
-        }
-        for (let o = 0; o < s.n; o++) {
-          let partial = 0;
-          let exact = 0;
-          for (let w = 0; w < W; w++) {
-            partial += popcount(mask[o * 2 * W + w]);
-            exact += popcount(mask[o * 2 * W + W + w]);
+    const wordsOf = queries.map((q) => Math.max(1, Math.ceil(q.qTokens.length / 32)));
+    const segs: Seg[] = [];
+    /** Per query, per segment. */
+    const scores: Float64Array[][] = queries.map(() => []);
+    let partCount = 0;
+    try {
+      for (const group of groups) {
+        const { rows } = await x.query<{ seg_no: number; docs: number; ids: string | null; head_enc: Buffer }>(
+          `SELECT seg_no, docs, CASE WHEN $3::boolean THEN ids END AS ids, head_enc
+             FROM search_col_segments WHERE vault_id = $1 AND kind = $4 AND generation = $2 AND seg_no = ANY($5::int[]) ORDER BY seg_no`,
+          [c.vaultId, c.generation, readable !== null, kind, group],
+        );
+        // need[qi] = posting block -> per word of it, bits: first the query words
+        // it contains, then (after `wordsOf[qi]` words) the query words it IS.
+        const open: Map<number, { head: Head; need: Array<Map<number, Uint32Array>>; masks: Uint32Array[] }> = new Map();
+        const wantParts: Array<[number, string]> = [];
+        for (const r of rows) {
+          await breathe();
+          const head = decodeHead(openPart(c, kind, r.seg_no, "h", r.head_enc));
+          const ids = r.ids === null ? null : r.docs === 0 ? [] : r.ids.split("\n");
+          if (head.n !== r.docs || (ids && ids.length !== r.docs)) throw new Error("segment size");
+          // A scoped reader: which entries it may see, worked out once per search.
+          let allow: Uint8Array | null = null;
+          if (ids) {
+            allow = new Uint8Array(r.docs);
+            for (let o = 0; o < ids.length; o++) if (readable!.has(ids[o])) allow[o] = 1;
           }
-          if (partial === 0) continue;
-          out[o] = rankScore(Q, s.head.nd[o], exact, partial);
+          segs.push({ no: r.seg_no, n: r.docs, allow });
+          const need = queries.map(() => new Map<number, Uint32Array>());
+          for (const [qi, q] of queries.entries()) {
+            const W = wordsOf[qi];
+            for (const [j, tok] of q.qTokens.entries()) {
+              let k = -1;
+              let first = 0;
+              let last = 0;
+              let bits!: Uint32Array;
+              for (let from = 0; from >= 0; ) {
+                from = termsContaining(head, tok, from, TERMS_AT_ONCE, (t) => {
+                  if (t >= last) {
+                    k = blockOf(head, t);
+                    [first, last] = blockRange(head, k);
+                    const have = need[qi].get(k);
+                    bits = have ?? new Uint32Array((last - first) * 2 * W);
+                    if (!have) need[qi].set(k, bits);
+                  }
+                  const at = (t - first) * 2 * W;
+                  bits[at + (j >>> 5)] |= 1 << (j & 31);
+                  if (termLength(head, t) === tok.length) bits[at + W + (j >>> 5)] |= 1 << (j & 31);
+                });
+                await breathe();
+              }
+            }
+          }
+          open.set(r.seg_no, { head, need, masks: queries.map((_, qi) => new Uint32Array(need[qi].size ? r.docs * 2 * wordsOf[qi] : 0)) });
+          for (const k of new Set(need.flatMap((per) => [...per.keys()]))) wantParts.push([r.seg_no, `p${k}`]);
         }
-        return out;
-      });
-    });
+        lap("vocab");
+        for (let i = 0; i < wantParts.length; i += PARTS_AT_ONCE) {
+          const slice = wantParts.slice(i, i + PARTS_AT_ONCE);
+          const { rows: found } = await x.query<{ seg_no: number; part: string; body_enc: Buffer }>(
+            `SELECT p.seg_no, p.part, p.body_enc FROM search_col_parts p
+               JOIN unnest($2::int[], $3::text[]) AS w(seg, part) ON p.seg_no = w.seg AND p.part = w.part
+              WHERE p.vault_id = $1 AND p.kind = $4`,
+            [c.vaultId, slice.map((w) => w[0]), slice.map((w) => w[1]), kind],
+          );
+          if (found.length !== slice.length) throw new Error("missing posting block");
+          for (const p of found) {
+            const s = open.get(p.seg_no)!;
+            const k = Number(p.part.slice(1));
+            const body = openPart(c, kind, p.seg_no, p.part, p.body_enc);
+            for (let qi = 0; qi < queries.length; qi++) {
+              const bits = s.need[qi].get(k);
+              if (bits) applyBlock(s.head, k, body, bits, s.masks[qi], 2 * wordsOf[qi]);
+            }
+            partCount++;
+            await breathe();
+          }
+        }
+        lap("parts");
+        for (const { head, masks } of open.values()) {
+          for (const [qi, q] of queries.entries()) {
+            const out = new Float64Array(head.n);
+            scores[qi].push(out);
+            const mask = masks[qi];
+            const W = wordsOf[qi];
+            for (let o = 0; mask.length > 0 && o < head.n; o++) {
+              let partial = 0;
+              let exact = 0;
+              for (let w = 0; w < W; w++) {
+                partial += popcount(mask[o * 2 * W + w]);
+                exact += popcount(mask[o * 2 * W + W + w]);
+              }
+              if (partial > 0) out[o] = rankScore(q.qTokens.length, head.nd[o], exact, partial);
+            }
+          }
+          await breathe();
+        }
+        lap("score");
+      }
+    } catch (err) {
+      console.error(`[search-columns] vault=${c.vaultId} unreadable index, scoring rows instead:`, (err as Error).message);
+      return null;
+    }
+    if (opts.stats) {
+      opts.stats.segments = segs.length;
+      opts.stats.parts = partCount;
+    }
 
-    lap("score");
-    // 4. Per segment the best (k + spare) positive scores, checked against
+    // 3. Per segment the best (k + spare) positive scores, checked against
     //    where each note's current entry is; widened when a segment lost more
     //    than its spare (its next best could belong in the result).
     const results: ColumnHit[][] = [];
@@ -964,7 +1044,7 @@ export async function columnSearch(opts: {
           if (opts.stats) opts.stats.widened++;
           continue;
         }
-        // 5. Own-row scores join; zero scores fill in doc_id order when fewer
+        // 4. Own-row scores join; zero scores fill in doc_id order when fewer
         //    than k notes scored above zero.
         const pool = new Map<string, number>(valid.map((h) => [h.docId, h.score]));
         let nonZeroOwn = 0;
@@ -992,7 +1072,7 @@ export async function columnSearch(opts: {
           for (const r of first) if (!pool.has(r.doc_id)) pool.set(r.doc_id, 0);
         }
     lap("fill");
-        // 6. Final order: score, then the database's doc_id order.
+        // 5. Final order: score, then the database's doc_id order.
         const ids = [...pool.keys()];
         const { rows: ranked } = await x.query<{ id: string }>("SELECT x AS id FROM unnest($1::text[]) AS x ORDER BY x", [ids]);
         const rank = new Map(ranked.map((r, i) => [r.id, i]));

@@ -62,8 +62,33 @@ describe("reference excerpts (#343)", () => {
   it("an excerpt keeps every occurrence of each head with the window after it", () => {
     const text = "x attachments/a.png y attachments/b c Projects/p/q.pdf";
     const out = refText(text, ["Projects/", "attachments/"]);
-    expect(out.split("\n").sort()).toEqual(["Projects/p/q.pdf", "attachments/a.png y attachments/b c Projects/p/q.pdf", "attachments/b c Projects/p/q.pdf"].sort());
+    expect(out).toBe("attachments/a.png y attachments/b c Projects/p/q.pdf");
+    const gap = "-".repeat(REF_WINDOW_CHARS);
+    expect(refText(`x a/1${gap} b a/2`, ["a/"]).split("\n")).toEqual([`a/1${gap.slice(1)}`, "a/2"]);
     expect(refText("nothing here", ["attachments/"])).toBe("");
+  });
+
+  it("gives what cutting out every occurrence gives, and is never longer than the text", () => {
+    const r = rng(7);
+    const heads = ["a/", "ba/", "é /", "attachments/", "c/"];
+    const parts = [...heads, "x", " ", "\n", "/", "a", "b", "b/", "-".repeat(300), "漢"];
+    for (let n = 0; n < 3_000; n++) {
+      let text = "";
+      for (let i = 0; i < 1 + r() * 25; i++) text += parts[Math.floor(r() * parts.length)];
+      const out = refText(text, heads);
+      expect(out.length).toBeLessThanOrEqual(text.length);
+      for (const head of heads) {
+        for (let at = text.indexOf(head); at !== -1; at = text.indexOf(head, at + 1)) {
+          const window = text.slice(at, at + head.length + REF_WINDOW_CHARS);
+          if (!out.includes(window)) expect({ text, head, out }).toBe(window);
+        }
+      }
+    }
+    const dense = Array.from({ length: 200_000 }, (_, i) => `a/${i}`).join("");
+    const many = [...heads, ...Array.from({ length: 5_000 }, (_, i) => `folder ${i}/`)];
+    const t = Date.now();
+    expect(refText(dense, many).length).toBeLessThanOrEqual(dense.length);
+    expect(Date.now() - t).toBeLessThan(1_000);
   });
 
   it("answers from excerpts exactly as from full text, random notes and paths", async () => {

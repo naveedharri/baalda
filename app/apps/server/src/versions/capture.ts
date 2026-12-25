@@ -52,6 +52,10 @@ export const MAX_VERSIONS_PER_NOTE = 50;
 export const PINNED_PRE_SHRINK = 10;
 /** How long a `pre-shrink` version stays pinned (matches the shrink feed's window). */
 export const PRE_SHRINK_PIN_DAYS = 30;
+/** The first version of every hour is kept this long… */
+export const SPREAD_HOURS_DAYS = 2;
+/** …and the first and last of every day this long. */
+export const SPREAD_DAYS = 30;
 /** Re-broadcast a stamp to the vault at most this often for the same editor.
  *  (The row itself is written far more often: see {@link STAMP_MIN_GAP_MS}.) */
 const STAMP_THROTTLE_MS = 60_000;
@@ -99,6 +103,8 @@ const CHECKPOINT_CHECK_INTERVAL_MS = 5 * 60_000;
  * `captureCheckpoint` can keep the text from before the wipe instead.
  */
 export const SHRINK_CHECKPOINT_HOLD_MS = 2 * 60_000;
+/** Shrink after shrink holds it no longer than this in all (like an upload under way does). */
+export const SHRINK_CHECKPOINT_MAX_HOLD_MS = 30 * 60_000;
 /** After a deferred daily checkpoint, ask again this soon (not the full
  *  {@link CHECKPOINT_CHECK_INTERVAL_MS}): an upload usually finishes in seconds. */
 export const CHECKPOINT_DEFER_RETRY_MS = 30_000;
@@ -210,6 +216,11 @@ export async function recordVersion(
  * row goes only when it is outside the newest fifty overall, outside the newest
  * fifty that are not `pre-shrink` (so the shrink rows #253 now records never
  * push an older ordinary version out sooner than before), and not pinned.
+ *
+ * Counting alone let a burst of new versions push out everything before it, so
+ * time counts too: the first version of each kind in every hour of the last
+ * {@link SPREAD_HOURS_DAYS} days, and the first and last version of every day
+ * in the last {@link SPREAD_DAYS} days, stay whatever came after them.
  */
 export async function pruneVersions(
   docId: string,
@@ -230,8 +241,18 @@ export async function pruneVersions(
            WHERE doc_id = $1 AND cause = 'pre-shrink'
              AND created_at > now() - ($4::int * interval '1 day')
            ORDER BY id DESC LIMIT $3
+        )
+        AND id NOT IN (
+          SELECT min(id) FROM note_versions
+           WHERE doc_id = $1 AND created_at > now() - ($5::int * interval '1 day')
+           GROUP BY date_trunc('hour', created_at), cause
+        )
+        AND id NOT IN (
+          SELECT unnest(ARRAY[min(id), max(id)]) FROM note_versions
+           WHERE doc_id = $1 AND created_at > now() - ($6::int * interval '1 day')
+           GROUP BY date_trunc('day', created_at)
         )`,
-    [docId, MAX_VERSIONS_PER_NOTE, PINNED_PRE_SHRINK, PRE_SHRINK_PIN_DAYS],
+    [docId, MAX_VERSIONS_PER_NOTE, PINNED_PRE_SHRINK, PRE_SHRINK_PIN_DAYS, SPREAD_HOURS_DAYS, SPREAD_DAYS],
   );
   return rowCount ?? 0;
 }
@@ -343,7 +364,7 @@ export function createVersionCapture(deps: VersionCaptureDeps): VersionCapture {
   const sessions = new Map<string, Session>();
   const vaultChecked = new Map<string, number>();
   /** Last sharp shrink reported per vault — holds its daily checkpoint. */
-  const vaultShrunkAt = new Map<string, number>();
+  const vaultShrunkAt = new Map<string, { first: number; last: number }>();
   /** Bulk sources, keyed by vaultId. */
   const vaultNotices = new Map<string, Notice>();
   /** Live sources, keyed by docId, then by editor: when each was last
@@ -773,9 +794,10 @@ export function createVersionCapture(deps: VersionCaptureDeps): VersionCapture {
       // whose content had not arrived yet. And a vault that just had a sharp
       // shrink waits out {@link SHRINK_CHECKPOINT_HOLD_MS}: the throttle stamp is
       // left alone, so the first edit after the hold asks again.
-      const shrunkAt = vaultShrunkAt.get(vaultId);
-      const holding = shrunkAt !== undefined && now - shrunkAt < SHRINK_CHECKPOINT_HOLD_MS;
-      if (shrunkAt !== undefined && !holding) vaultShrunkAt.delete(vaultId);
+      const shrunk = vaultShrunkAt.get(vaultId);
+      const recent = shrunk !== undefined && now - shrunk.last < SHRINK_CHECKPOINT_HOLD_MS;
+      const holding = recent && now - shrunk.first < SHRINK_CHECKPOINT_MAX_HOLD_MS;
+      if (shrunk !== undefined && !recent) vaultShrunkAt.delete(vaultId);
       //
       // A doc's FIRST content never triggers it either, whatever route it came
       // by (`firstContent`): a first upload of 21 notes one at a time through
@@ -806,7 +828,10 @@ export function createVersionCapture(deps: VersionCaptureDeps): VersionCapture {
       // synchronously for the same reason: that `touch` is what would otherwise
       // fire the daily checkpoint over the freshly emptied note.
       const authorId = sessions.get(docId)?.userId ?? null;
-      vaultShrunkAt.set(vaultId, Date.now());
+      const at = Date.now();
+      const before = vaultShrunkAt.get(vaultId);
+      const goesOn = before !== undefined && at - before.last < SHRINK_CHECKPOINT_HOLD_MS;
+      vaultShrunkAt.set(vaultId, { first: goesOn ? before.first : at, last: at });
       // W3: seal with the WRITER's key (never the cache), copied before the
       // first await: the writer zeroes its own buffer when its request ends.
       const own: DocCrypto | undefined = crypto

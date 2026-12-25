@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { invitationRecipientThrottle, invitationSenderThrottle } from "../../email/send-throttle.js";
+import { takeInvitationMail } from "../../email/send-throttle.js";
 import { pool } from "../../db/pool.js";
 import { config } from "../../config.js";
 import { emailEnabled, sendMail } from "../../email/mailer.js";
@@ -85,8 +85,11 @@ invitationRoutes.post("/invitations/:id/send", async (c) => {
   // However many invitations are made, one address gets a few of these a day
   // and one person sends at most a team's worth an hour (send-throttle.ts).
   if (
-    !invitationSenderThrottle.take(session.userId) ||
-    !invitationRecipientThrottle.take(inv.email.trim().toLowerCase())
+    !takeInvitationMail({
+      senderId: session.userId,
+      senderConfirmed: await emailConfirmed(session.userId),
+      to: inv.email,
+    })
   ) {
     return c.json(
       { error: "rate_limited", message: "Too many invitation emails for now. Share the invitation link instead." },
@@ -108,7 +111,7 @@ invitationRoutes.post("/invitations/:id/send", async (c) => {
   } catch (err) {
     console.error(`[email] invitation ${inv.id} failed: ${redactAddresses(err)}`);
     return c.json(
-      { error: "send_failed", message: `The mail provider refused the message: ${(err as Error).message}` },
+      { error: "send_failed", message: "The email could not be sent. Share the invitation link instead." },
       502,
     );
   }

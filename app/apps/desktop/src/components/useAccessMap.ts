@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { AccessTreeResponse } from "../lib/api";
 import { authManager } from "../lib/auth/authManager";
 import {
+  accessMapCacheGeneration,
   loadAccessMap,
   readCachedAccessMap,
   writeCachedAccessMap,
@@ -45,11 +46,14 @@ export function useAccessMap(vaultId: string | null, userId: string, enabled = t
     const mine = structural ? token.current : ++token.current;
     const bg = ++bgToken.current;
     const current = () => mine === token.current && (!structural || bg === bgToken.current);
+    const generation = accessMapCacheGeneration();
     try {
       const { tree, modes } = await loadAccessMap(authManager.api, vaultId, userId);
       if (!current()) return false;
       if (structural && sameAccessTreeItems(treeRef.current, tree)) return false;
-      writeCachedAccessMap(authManager.getServerUrl(), vaultId, userId, { tree, modes });
+      if (generation === accessMapCacheGeneration()) {
+        writeCachedAccessMap(authManager.getServerUrl(), vaultId, userId, { tree, modes });
+      }
       setState(() => ({ tree, modes, complete: modes !== null, error: null, seq: ++loads }));
       return true;
     } catch {

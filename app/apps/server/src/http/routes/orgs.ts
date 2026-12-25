@@ -29,11 +29,14 @@ import {
 import { applyInvitationKeys } from "../../members/invitation-keys.js";
 import { billingEnabled } from "../../config.js";
 import { dispatchMail, emailEnabled } from "../../email/mailer.js";
-import { memberLeftEmail, youLeftVaultEmail } from "../../email/templates.js";
+import { agentTokensEndedEmail, memberLeftEmail, youLeftVaultEmail } from "../../email/templates.js";
 import type { BillingProvider } from "../../billing/provider.js";
 import { onMembershipTrimmed } from "../../billing/lapse.js";
 import { accountIdForOrg } from "../../billing/accounts.js";
 import { isAgent } from "../../agents/identity.js";
+import { dropAgentTokensSeenBy } from "../../mcp/token-seen.js";
+import type { Queryable } from "../../yjs/persistence.js";
+import { closeUserConnections } from "./computers.js";
 import { retireAgent } from "../../agents/service.js";
 
 /**
@@ -142,6 +145,80 @@ async function resolveActiveOrg(
   return rows.length === 1 ? rows[0].organizationId : null;
 }
 
+/** Withdraw the invitations someone sent that nobody has answered yet. */
+async function withdrawInvitationsFrom(client: Queryable, orgId: string, userId: string): Promise<Array<{ id: string; email: string }>> {
+  const { rows } = await client.query<{ id: string; email: string }>(
+    `UPDATE invitation SET status = 'canceled'
+      WHERE "organizationId" = $1 AND "inviterId" = $2 AND status = 'pending' RETURNING id, email`,
+    [orgId, userId],
+  );
+  return rows;
+}
+
+/** Replace the vault's join code, when it has one, inside a transaction. */
+async function replaceJoinCode(client: Queryable, orgId: string): Promise<void> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    await client.query("SAVEPOINT new_code");
+    try {
+      await client.query("UPDATE org_join_codes SET code = $2, created_at = now() WHERE organization_id = $1", [orgId, generateCode()]);
+      return;
+    } catch (err) {
+      if ((err as { code?: string }).code !== "23505") throw err;
+      await client.query("ROLLBACK TO SAVEPOINT new_code");
+    }
+  }
+  throw new Error("could not replace the join code");
+}
+
+/** Stop what still runs on the ended tokens, and tell the owner which agents they were. */
+async function announceEndedAgentTokens(orgId: string, userId: string, agentIds: string[]): Promise<void> {
+  if (agentIds.length === 0) return;
+  for (const id of agentIds) closeUserConnections(id);
+  if (!emailEnabled()) return;
+  try {
+    const { rows } = await pool.query<{ to: string; org: string; person: string | null; agents: string[] }>(
+      `SELECT ou.email AS to, o.name AS org,
+              (SELECT coalesce(nullif(trim(name), ''), email) FROM "user" WHERE id = $2) AS person,
+              ARRAY(SELECT name FROM "user" WHERE id = ANY($3) ORDER BY name) AS agents
+         FROM organization o
+         JOIN member m ON m."organizationId" = o.id AND m.role = 'owner'
+         JOIN "user" ou ON ou.id = m."userId"
+        WHERE o.id = $1`,
+      [orgId, userId, agentIds],
+    );
+    for (const r of rows) {
+      dispatchMail("agent tokens ended", agentTokensEndedEmail({ to: r.to, organizationName: r.org, personName: r.person ?? "Someone", agents: r.agents }));
+    }
+  } catch (err) {
+    console.error("[orgs] could not tell the owner about ended agent tokens:", (err as Error).message);
+  }
+}
+
+/**
+ * What these people are in the vault right now, with the vault held still until
+ * the transaction ends: giving a vault to someone takes the same lock, so an
+ * answer read before it can't be acted on after it.
+ */
+async function lockedRoles(client: Queryable, orgId: string, userIds: string[]): Promise<Map<string, string>> {
+  await client.query("SELECT 1 FROM organization WHERE id = $1 FOR UPDATE", [orgId]);
+  const { rows } = await client.query<{ user_id: string; role: string }>(
+    `SELECT "userId" AS user_id, role FROM member WHERE "organizationId" = $1 AND "userId" = ANY($2::text[])`,
+    [orgId, userIds],
+  );
+  return new Map(rows.map((r) => [r.user_id, r.role]));
+}
+
+/** May someone with `caller`'s role remove, or change the role of, someone with `target`'s? */
+function mayManage(caller: string | undefined, target: string | undefined): boolean {
+  if (target === "owner") return false;
+  return caller === "owner" || (caller === "admin" && target !== "admin");
+}
+
+const ROLE_MOVED = {
+  error: "role_changed",
+  message: "Someone's role in this vault just changed. Look again, then try once more.",
+};
+
 /**
  * Take one user out of a vault. Shared by "admin removes a member" and "a member
  * leaves" so the two can never drift — every hole this closes was found once
@@ -164,7 +241,7 @@ export async function revokeMembership(
   userId: string,
   reason: "removed" | "left",
   actorUserId: string,
-): Promise<void> {
+): Promise<boolean> {
   // Snapshot the org's docs so we can kill any live sockets the departing
   // member holds. closeConnections on a doc with no live socket is a cheap
   // no-op, so covering every doc in the org is fine (this is rare).
@@ -182,10 +259,19 @@ export async function revokeMembership(
       )
     : { rows: [] as Array<{ id: string; vault_id: string }> };
 
+  const person = !(await isAgent(userId));
+  let endedAgents: string[] = [];
+  let withdrawn: Array<{ id: string; email: string }> = [];
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
     await setAuditActor(client, actorUserId);
+    const roles = await lockedRoles(client, orgId, [userId, actorUserId]);
+    const allowed = reason === "left" ? roles.get(userId) !== "owner" : mayManage(roles.get(actorUserId), roles.get(userId));
+    if (!allowed) {
+      await client.query("ROLLBACK");
+      return false;
+    }
     await client.query(`DELETE FROM member WHERE "organizationId" = $1 AND "userId" = $2`, [
       orgId,
       userId,
@@ -195,6 +281,9 @@ export async function revokeMembership(
         WHERE org_id = $1 AND principal_type = 'user' AND principal_id = $2`,
       [orgId, userId],
     );
+    // Their own tokens for this vault: coming back later must not bring them
+    // back to life.
+    await client.query("DELETE FROM mcp_tokens WHERE organization_id = $1 AND user_id = $2", [orgId, userId]);
     // Client-held vault keys (W3): the departed member's sealed keys and
     // pending requests go with the membership (no-op when none exist).
     await forgetMemberKeys(orgId, userId, client);
@@ -212,6 +301,17 @@ export async function revokeMembership(
         WHERE "userId" = $1 AND "activeOrganizationId" = $2`,
       [userId, orgId],
     );
+    if (person) {
+      // Someone taken out knows the vault's join code: it gets a new one, or
+      // they could come straight back in.
+      if (reason === "removed") {
+        await replaceJoinCode(client, orgId);
+        // Nor may an invitation they sent themselves, on another address.
+        withdrawn = await withdrawInvitationsFrom(client, orgId, userId);
+      }
+      // Copies of agents' tokens would keep opening the vault for them.
+      endedAgents = await dropAgentTokensSeenBy(orgId, userId, client);
+    }
     await client.query("COMMIT");
   } catch (err) {
     await client.query("ROLLBACK");
@@ -222,6 +322,8 @@ export async function revokeMembership(
 
   // Membership is gone, so a reconnect now fails at token mint (403). Kick the
   // live sockets AFTER the delete so the auto-reconnect can't re-mint a token.
+  await announceEndedAgentTokens(orgId, userId, endedAgents);
+  for (const i of withdrawn) void announceInvitationGone(i.id, { email: i.email });
   for (const d of docs.rows) deps.disconnectDoc(d.vault_id, d.id);
   // …and tell the vault channel, which `disconnectDoc` cannot reach. Also after
   // the commit, deliberately: the channel answers by re-running
@@ -234,6 +336,7 @@ export async function revokeMembership(
   await announceMemberRemoved(orgId, userId, reason);
   // Their apps with ANOTHER vault open hear nothing on that channel: the list.
   announceToUser(userId, { t: "vaults-changed" });
+  return true;
 }
 
 /**
@@ -330,7 +433,7 @@ export type VaultTeardown =
       counts: VaultContentCounts;
       subscription: SubscriptionEcho | null;
     }
-  | { ok: false; error: "subscription_cancel_failed"; message: string; detail: string };
+  | { ok: false; error: "subscription_cancel_failed" | "owner_required"; message: string; detail: string };
 
 /** The words a person sees when the provider will not stop the subscription. */
 export const SUBSCRIPTION_CANCEL_FAILED_MESSAGE =
@@ -471,6 +574,12 @@ export async function deleteVaultEverywhere(
     // every attempt rolled back (2026-11-03). Rows are only locked, never
     // lost, until the commit, so a slow delete costs time, not data.
     await client.query("SET LOCAL statement_timeout = '10min'");
+    // Given to someone else a moment ago: it is no longer this person's to delete.
+    if ((await lockedRoles(client, orgId, [actorUserId])).get(actorUserId) !== "owner") {
+      await client.query("ROLLBACK");
+      const message = "Only the vault owner can delete it";
+      return { ok: false, error: "owner_required", message, detail: message };
+    }
     if (docIds.length) {
       await client.query("DELETE FROM doc_updates WHERE doc_id = ANY($1)", [docIds]);
       await client.query("DELETE FROM doc_snapshots WHERE doc_id = ANY($1)", [docIds]);
@@ -759,8 +868,7 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
           [organizationId, session.email],
         )
       : { rows: [] as { id: string; role: string | null; live: boolean }[] };
-    const liveInvite = invited.rows.find((r) => r.live);
-    const role = liveInvite?.role === "admin" ? "admin" : "member";
+    let liveInvite = invited.rows.find((r) => r.live);
 
     if (teamModel()) {
       // Team model: redemption is a HARD gate even with a live invitation
@@ -785,7 +893,16 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
       // account's lock, with this member counted, so two people can't both
       // take the last seat.
       if (teamModel()) await lockAccountSeats(client, organizationId);
-      else if (!liveInvite) {
+      // Withdrawn or run out since it was read above: then it gives nothing.
+      if (liveInvite) {
+        const still = await client.query<{ id: string; role: string | null; live: boolean }>(
+          `SELECT id, role, true AS live FROM invitation
+            WHERE id = $1 AND status = 'pending' AND "expiresAt" > now() FOR UPDATE`,
+          [liveInvite.id],
+        );
+        liveInvite = still.rows[0];
+      }
+      if (!teamModel() && !liveInvite) {
         // The free-tier cap, asked again under the vault's own lock: checked
         // only before the transaction, people joining at the same moment all
         // fit and the vault went past its limit.
@@ -799,7 +916,7 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
       await client.query(
         `INSERT INTO member (id, "organizationId", "userId", role, "createdAt")
          VALUES ($1, $2, $3, $4, now())`,
-        [randomUUID(), organizationId, session.userId, role],
+        [randomUUID(), organizationId, session.userId, liveInvite?.role === "admin" ? "admin" : "member"],
       );
       const over = teamModel() ? await overSeatCapAfterJoin(client, organizationId, session.userId) : null;
       if (over) {
@@ -808,7 +925,7 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
       }
       if (invited.rows.length) {
         await client.query(
-          `UPDATE invitation SET status = 'accepted' WHERE id = ANY($1)`,
+          `UPDATE invitation SET status = 'accepted' WHERE id = ANY($1) AND status = 'pending'`,
           [invited.rows.map((r) => r.id)],
         );
       }
@@ -882,7 +999,7 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
       void announceInvitationGone(r.id, { userId: session.userId });
     }
 
-    return c.json({ organizationId, name: target.name, alreadyMember: false, role });
+    return c.json({ organizationId, name: target.name, alreadyMember: false, role: liveInvite?.role === "admin" ? "admin" : "member" });
   });
 
   // Permanently delete a vault (owner only). The teardown itself lives in
@@ -902,7 +1019,7 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
     // resolves, and the recheck needs it to lift a lapse.
     const accountId = await accountIdForOrg(pool, orgId).catch(() => null);
     const out = await deleteVaultEverywhere(deps, orgId, session.userId, "delete");
-    if (!out.ok) return c.json({ error: out.error, message: out.message, detail: out.detail }, 502);
+    if (!out.ok) return c.json({ error: out.error, message: out.message, detail: out.detail }, out.error === "owner_required" ? 403 : 502);
     await onMembershipTrimmed(pool, orgId, accountId);
 
     return c.json({
@@ -986,7 +1103,7 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
     // resolves, and the recheck needs it to lift a lapse.
     const accountId = await accountIdForOrg(pool, orgId).catch(() => null);
     const out = await deleteVaultEverywhere(deps, orgId, session.userId);
-    if (!out.ok) return c.json({ error: out.error, message: out.message, detail: out.detail }, 502);
+    if (!out.ok) return c.json({ error: out.error, message: out.message, detail: out.detail }, out.error === "owner_required" ? 403 : 502);
     await onMembershipTrimmed(pool, orgId, accountId);
 
     return c.json({
@@ -1123,7 +1240,7 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
       return c.json({ error: "Only the owner can remove an admin" }, 403);
     }
 
-    await revokeMembership(deps, orgId, targetUserId, "removed", session.userId);
+    if (!(await revokeMembership(deps, orgId, targetUserId, "removed", session.userId))) return c.json(ROLE_MOVED, 409);
     // An agent account (#435) removed this way (an older desktop) loses its
     // keys too, not just its membership.
     if (await isAgent(targetUserId)) await retireAgent(orgId, targetUserId);
@@ -1175,7 +1292,7 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
     const me = people.find((p) => p.email === session.email) ?? people.find((p) => p.role !== "owner") ?? null;
     const orgName = people[0]?.org_name ?? "your vault";
 
-    await revokeMembership(deps, orgId, session.userId, "left", session.userId);
+    if (!(await revokeMembership(deps, orgId, session.userId, "left", session.userId))) return c.json(ROLE_MOVED, 409);
     await onMembershipTrimmed(pool, orgId);
 
     // Fire-and-forget, after the commit: a mail failure must never undo or
@@ -1261,7 +1378,16 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
         )
       : { rows: [] as Array<{ id: string; vault_id: string }> };
 
-    await withAuditActor(session.userId, async (client) => {
+    let endedAgents: string[] = [];
+    let withdrawn: Array<{ id: string; email: string }> = [];
+    const changed = await withAuditActor(session.userId, async (client) => {
+      const roles = await lockedRoles(client, orgId, [targetUserId, session.userId]);
+      if (!roles.has(targetUserId) || !mayManage(roles.get(session.userId), roles.get(targetUserId))) return false;
+      // An admin's copies of agents' tokens go with the role.
+      if (role === "member") {
+        endedAgents = await dropAgentTokensSeenBy(orgId, targetUserId, client);
+        withdrawn = await withdrawInvitationsFrom(client, orgId, targetUserId);
+      }
       await client.query(
         `UPDATE member SET role = $1 WHERE "organizationId" = $2 AND "userId" = $3`,
         [role, orgId, targetUserId],
@@ -1303,13 +1429,17 @@ export function createOrgRoutes(deps: OrgDeps): Hono {
           );
         }
       }
+      return true;
     });
+    if (!changed) return c.json(ROLE_MOVED, 409);
 
     // A role change flips effective permissions in BOTH directions, but the
     // `readOnly` flag is baked into the sync token and only checked at connect
     // time — a demoted admin keeps edit sockets, a promoted member keeps
     // read-only ones. Kick every live socket AFTER the update so reconnects
     // mint tokens against the new role, then tell the vault channels.
+    await announceEndedAgentTokens(orgId, targetUserId, endedAgents);
+    for (const i of withdrawn) void announceInvitationGone(i.id, { email: i.email });
     for (const d of docs.rows) deps.disconnectDoc(d.vault_id, d.id);
     // Named: a promotion can let them add notes where they couldn't, and their
     // app re-asks what was refused at once only for a change made for them.

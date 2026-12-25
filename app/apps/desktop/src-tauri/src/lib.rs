@@ -16,6 +16,7 @@ mod start_video;
 mod agent_runner;
 pub use baalda_core::error;
 pub mod folder_safety;
+pub mod host_paths;
 pub use baalda_core::extract;
 pub use baalda_core::extract_worker;
 pub mod import_export;
@@ -25,7 +26,9 @@ pub mod text_export;
 pub use baalda_core::notefile;
 pub mod oauth;
 pub use baalda_core::parse;
+mod lost_release;
 mod nav_guard;
+mod page_wake;
 mod relaunch;
 pub mod skills_sync;
 mod state;
@@ -175,6 +178,17 @@ pub fn run() {
 
     builder
         .manage(agent_runner::AgentRunnerState::default())
+        // What the person drops on the window is theirs to give (host_paths.rs).
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                window.state::<AppState>().host_paths.chosen(paths);
+            }
+        })
+        .on_webview_event(|webview, event| {
+            if let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                webview.state::<AppState>().host_paths.chosen(paths);
+            }
+        })
         .register_asynchronous_uri_scheme_protocol("baalda-view", dashboard::handle_request)
         .plugin(tauri_plugin_opener::init())
         // Keeps the main window on the app (no address bar: a web page there
@@ -196,6 +210,8 @@ pub fn run() {
                 if app.get_webview_window("main").is_some() { "created" } else { "missing" }
             );
             agent_runner::warm_detection(app.handle());
+            #[cfg(target_os = "macos")]
+            lost_release::install();
             // Updater is desktop-only; register it here so mobile builds skip it.
             #[cfg(desktop)]
             app.handle()
@@ -279,14 +295,17 @@ pub fn run() {
             dashboard::dashboard_mount_view,
             dashboard::dashboard_unmount_view,
             dashboard::dashboard_view_served,
+            dashboard::dashboard_view_loads,
             dashboard_remote::mount_dashboard_link,
             dashboard_remote::update_dashboard_link,
             dashboard_remote::unmount_dashboard_link,
             start_video::start_video_native,
             start_video::show_start_video,
             start_video::close_start_video,
+            page_wake::wake_page,
             clipboard::clipboard_write,
-            clipboard::clipboard_clear_if,
+            clipboard::clipboard_write_secret,
+            clipboard::clipboard_clear_secret,
             relaunch::set_background_relaunch,
             relaunch::launched_in_background,
             commands::pick_vault,
@@ -351,6 +370,8 @@ pub fn run() {
             commands::swap_note_ids,
             commands::read_binary_file,
             commands::file_stat,
+            commands::office_file_viewable,
+            commands::is_real_pdf,
             commands::binary_exists,
             commands::write_binary_file,
             commands::write_tree_binary,
@@ -374,6 +395,7 @@ pub fn run() {
             commands::reset_vaults_root,
             commands::pick_folder,
             commands::pick_files,
+            commands::pick_file,
             commands::save_file,
             commands::import_paths,
             commands::export_path,

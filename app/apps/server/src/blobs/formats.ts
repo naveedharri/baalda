@@ -411,7 +411,7 @@ export function isAllowedMime(mime: string | null | undefined): boolean {
 
 export function categoryForMime(mime: string | null | undefined): FormatCategory {
   const m = normalizeMime(mime);
-  const explicit = MIME_CATEGORY[m];
+  const explicit = Object.hasOwn(MIME_CATEGORY, m) ? MIME_CATEGORY[m] : undefined;
   if (explicit) return explicit;
   if (m.startsWith("image/")) return "image";
   if (m.startsWith("audio/")) return "audio";

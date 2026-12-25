@@ -3,6 +3,7 @@ import { bodyLimit } from "hono/body-limit";
 import type pg from "pg";
 import { config } from "../../config.js";
 import { pool } from "../../db/pool.js";
+import { withRegisterTurn } from "../../registry/register-turns.js";
 import { orgRole, vaultOrg } from "../../permissions/lookup.js";
 import { createResolverCache, effectivePermission } from "../../permissions/resolver.js";
 import {
@@ -206,6 +207,14 @@ function folderPathDisagrees(relPath: string, folderPath: string | null): boolea
  *  autocommit on it, so the batch is one pool slot and one session — not 200
  *  interleaved checkouts racing the vault channel for `PG_POOL_MAX`. */
 async function withRegisterCtx<T>(
+  vaultId: string,
+  userId: string,
+  fn: (ctx: RegisterCtx) => Promise<T>,
+): Promise<T> {
+  return withRegisterTurn(vaultId, () => onOneClient(vaultId, userId, fn));
+}
+
+async function onOneClient<T>(
   vaultId: string,
   userId: string,
   fn: (ctx: RegisterCtx) => Promise<T>,

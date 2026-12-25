@@ -1,8 +1,9 @@
 import "dotenv/config";
 import { parseSignupDomains } from "./auth/signup-domains.js";
-import { readSecretFiles } from "./secret-files.js";
+import { dropEmptySettings, readSecretFiles } from "./secret-files.js";
 
-// Before anything reads a setting: `X_FILE` fills `X` (#445).
+// Before anything reads a setting: a blank one is not set, and `X_FILE` fills `X` (#445).
+dropEmptySettings();
 readSecretFiles();
 
 function required(name: string, fallback?: string): string {

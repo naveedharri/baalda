@@ -1,4 +1,5 @@
 import { noteLastSeenForVault } from "./members/last-seen.js";
+import { HASH_OLD_SESSIONS_AFTER_MS, hashOldSessions } from "./auth/session-store.js";
 import { serve } from "@hono/node-server";
 import type { Server as HttpServer } from "node:http";
 import { config } from "./config.js";
@@ -33,6 +34,7 @@ import { resolvePepperAtBoot } from "./auth/pepper-boot.js";
 import { resolveMasterKeyAtBoot } from "./crypto/master-key.js";
 import { startServerKeys, stopServerKeys } from "./crypto/server-keys.js";
 import { startCryptoBackfill, stopCryptoBackfill } from "./crypto/backfill.js";
+import { startTokenExpiry, stopTokenExpiry } from "./mcp/token-expiry.js";
 import { setLapseNotifier, startLapseScheduler, stopLapseScheduler } from "./billing/lapse.js";
 import { formatDocName } from "./sync/doc-name.js";
 import { setTrashActivityPublisher } from "./trash/activity.js";
@@ -179,6 +181,13 @@ async function main() {
   // …and drop this instance's display-only readable sets too.
   await connectSetGenerations(pubsub, invalidateReadableCache);
   const kicks = await createKickFanout(pubsub, {
+    vault: (vaultId) => {
+      const prefix = formatDocName(vaultId, "");
+      for (const [name, doc] of sync.hocuspocus.documents) {
+        if (!name.startsWith(prefix)) continue;
+        for (const conn of doc.getConnections()) conn.close();
+      }
+    },
     doc: (vaultId, docId) => disconnectDoc(sync, vaultId, docId),
     evict: (vaultId, docId) => evictDoc(sync, vaultId, docId),
     user: (vaultId, userId) => void disconnectUserInVault(sync, vaultId, userId),
@@ -284,6 +293,9 @@ async function main() {
       .catch((err) => console.error("[indexer] restart re-index failed:", err));
   }, ORPHAN_MARKS_DELAY_MS);
   orphanMarksTimer.unref?.();
+  setTimeout(() => {
+    hashOldSessions().catch((err) => console.error("[auth] converting old sign-ins failed:", (err as Error).message));
+  }, HASH_OLD_SESSIONS_AFTER_MS).unref?.();
   // And hourly after that: a mark an overlapping old process wrote and never
   // got to (it was killed) would otherwise wait for the next restart. Marks
   // younger than ten minutes may still belong to a live timer here.
@@ -519,13 +531,10 @@ async function main() {
   setLapseNotifier((vaultId) => {
     invalidateReadableCache(vaultId);
     void vaultChannel.publishAclChanged(vaultId).catch(broadcastFailed("acl-changed"));
-    const prefix = formatDocName(vaultId, "");
-    for (const [name, doc] of sync.hocuspocus.documents) {
-      if (!name.startsWith(prefix)) continue;
-      for (const conn of doc.getConnections()) conn.close();
-    }
+    kicks.vault(vaultId);
   });
   startLapseScheduler();
+  startTokenExpiry();
   // Invitation reminders (one email a day before expiry, only when email is
   // configured) and one Activity notice per invitation that expired (#268).
   startInvitationSweep();
@@ -555,6 +564,7 @@ async function main() {
             stopServerKeys();
             stopCryptoBackfill();
             stopLapseScheduler();
+            stopTokenExpiry();
             stopInvitationSweep();
             clearTimeout(orphanMarksTimer);
             clearInterval(orphanMarksEvery);

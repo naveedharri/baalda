@@ -5,6 +5,7 @@
 
 import { useEffect, useState } from "react";
 import { authManager } from "./auth/authManager";
+import { trustedGuideUrl } from "./serverFeatures";
 import { useStore } from "../store";
 
 export const DEFAULT_AI_SETUP_URL = "https://baalda.com/skills/setup.md";
@@ -18,7 +19,7 @@ function ask(serverUrl: string): Promise<string> {
   const p = authManager.api
     .getHealth(serverUrl)
     .then((h) => {
-      const url = h?.aiSetupUrl ?? DEFAULT_AI_SETUP_URL;
+      const url = trustedGuideUrl(serverUrl, h?.aiSetupUrl, DEFAULT_AI_SETUP_URL);
       known.set(serverUrl, url);
       return url;
     })

@@ -163,6 +163,16 @@ export async function handleMcpToken(
     // The presented refresh token now has a successor: the conversion gate
     // stops waiting for this row an hour later (crypto/conversion.ts).
     if (consumed) {
+      // Disconnected while this was being answered (a password reset): the new
+      // tokens go too.
+      const { rowCount } = await db.query('SELECT 1 FROM "oauthAccessToken" WHERE id = $1 FOR SHARE', [consumed.id]);
+      if (!rowCount) {
+        if (grantId) await db.query('DELETE FROM "oauthAccessToken" WHERE id = $1', [grantId]);
+        return new Response(
+          JSON.stringify({ error: "invalid_grant", error_description: "This connection was ended" }),
+          { status: 400, headers: { "content-type": "application/json", "cache-control": "no-store" } },
+        );
+      }
       await db.query(
         "INSERT INTO oauth_grant_consumed (grant_id) VALUES ($1) ON CONFLICT (grant_id) DO NOTHING",
         [consumed.id],

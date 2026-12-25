@@ -5,6 +5,7 @@ import { effectiveHomeNote, isDashboard } from "../lib/pins";
 import { readNote, onFileChanged } from "../lib/ipc";
 import { requestNewDashboard } from "../lib/homeEvents";
 import { DASHBOARD_TEMPLATES } from "../lib/dashboard/templates";
+import { syncManager } from "../lib/sync/docSession";
 import { toast } from "../lib/toast";
 import { DashboardTemplateGallery } from "./DashboardTemplateGallery";
 import "./VaultDashboardsTab.css";
@@ -33,7 +34,11 @@ export function VaultDashboardsTab({ onClose, onNew, resetToken = 0 }: { onClose
     void (async () => {
       const result: Record<string, string> = {};
       // Resolve current Home last so its actual, edited preview wins over copies.
-      for (const path of [...paths.filter((p) => p !== home?.path), ...(home && paths.includes(home.path) ? [home.path] : [])]) {
+      // A template counts as used only through a page this person made, or the
+      // Home they have now. A teammate's page that says it came from a template
+      // would otherwise become their Home, in place of the template they chose.
+      const mine = (path: string) => !st.syncEnabled || syncManager.registry.isAuthoredByMe(path, false);
+      for (const path of [...paths.filter((p) => p !== home?.path && mine(p)), ...(home && paths.includes(home.path) ? [home.path] : [])]) {
         try {
           const html = await readNote(path, epoch);
           if (!alive) return;

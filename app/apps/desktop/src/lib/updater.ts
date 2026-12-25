@@ -588,6 +588,11 @@ export const RELEASES_PAGE_URL =
 
 let serverRequired = false;
 
+/** Another server is in use now: what the last one asked for no longer counts. */
+export function forgetServerRequirement(): void {
+  serverRequired = false;
+}
+
 /**
  * The server refused this build as too old to push note content
  * (`426 client_outdated`, issue #251). Updating is then the only way back to

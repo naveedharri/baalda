@@ -100,6 +100,17 @@ describe("a person's own setting decides over their groups", () => {
     })).toEqual([]);
   });
 
+  it("judges a place named twice once, and refuses more places than one change may name", async () => {
+    const f = await fixture();
+    await seedUserVaultGrant(f.org, f.sam, "view");
+    const ask = (resources: unknown[]) =>
+      heldByOwnSettings({ orgId: f.org, actorUserId: f.owner, groupId: f.sales, access: { resources: resources as never, mode: "open" } });
+    const specs = { resourceType: "folder", resourceId: f.specs };
+    expect(await ask(Array(5000).fill(specs))).toHaveLength(1);
+    await expect(ask(Array.from({ length: 1001 }, () => ({ resourceType: "file", resourceId: randomUUID() })))).rejects.toMatchObject({ status: 400 });
+    await expect(ask([null])).rejects.toMatchObject({ status: 400 });
+  });
+
   it("own No access on a folder: a mark on a subfolder lets the group decide only there", async () => {
     const f = await fixture();
     await seedUserVaultGrant(f.org, f.sam, "edit"); // like a converted member: Can edit everything of their own

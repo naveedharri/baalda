@@ -17,6 +17,7 @@ import {
   resolveParentFolder,
   pathKey as treePathKey,
   samePath,
+  itemName,
   type FolderByPath,
 } from "./tree-ops.js";
 import { isTransientPath } from "./transient.js";
@@ -165,6 +166,10 @@ const DOC_ID_TAKEN = {
   code: "doc_id_conflict",
   message: "doc_id already belongs to another note or file",
 } as const;
+
+/** An id no item can have: `|` parts the pieces an item's text is sealed under. */
+const unusableId = (id: string) => id.includes("|") || id.length > 200;
+const ID_UNUSABLE = { ...DOC_ID_TAKEN, message: "doc_id can't be used" } as const;
 
 /** The trigger of migration 107 (`refuse_shared_doc_id`) refusing an id the other table holds. */
 export function isDocIdConflict(err: unknown): boolean {
@@ -487,7 +492,7 @@ export async function registerFolder(
       `INSERT INTO folders (id, vault_id, parent_id, name, path, sort, created_by, color)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        RETURNING created_by, created_at`,
-      [id, ctx.vaultId, resolvedParent, input.name, storedPath, input.sort ?? 0, ctx.userId, color],
+      [id, ctx.vaultId, resolvedParent, itemName(input.name), storedPath, input.sort ?? 0, ctx.userId, color],
     );
     // The stored row, as `canEditFolder` would SELECT it, for a child of this
     // folder later in the same batch (a no-op unless the batch preloaded).
@@ -651,6 +656,9 @@ export async function registerNotes(
 }
 async function registerNotesWithinQuota(ctx: RegisterCtx, inputs: NoteInput[], remaining: number | null, cap?: number): Promise<Array<RegisterResult<NoteRow>>> {
   const results = new Array<RegisterResult<NoteRow> | undefined>(inputs.length);
+  /** Rows planned here, not inserted yet, and the items that adopted one. */
+  const plannedAt = new Map<NoteRow, number>();
+  const followsPlan: Array<[number, number]> = [];
   const plans: NoteInsertPlan[] = [];
   // Ids this batch has already claimed. Seeds the frozen-root latch's existence
   // check, because the sequential version's earlier insert had already landed.
@@ -676,6 +684,10 @@ async function registerNotesWithinQuota(ctx: RegisterCtx, inputs: NoteInput[], r
     const input = inputs[index];
     // Client may supply a stable doc_id (generated locally); else we mint one.
     const id = typeof input.docId === "string" && input.docId ? input.docId : randomUUID();
+    if (unusableId(id)) {
+      results[index] = { status: "conflict", code: "doc_id_conflict", message: ID_UNUSABLE.message, id };
+      continue;
+    }
 
     // A live note already at this path IS this note — return it so the caller
     // adopts its doc_id. Registering the same path under a DIFFERENT id used to
@@ -690,6 +702,8 @@ async function registerNotesWithinQuota(ctx: RegisterCtx, inputs: NoteInput[], r
       results[index] = (await ctx.canAdoptDoc(byPath.id))
         ? { status: "adopted", row: byPath, wrote: false }
         : NOT_READABLE;
+      const planned = plannedAt.get(byPath);
+      if (planned !== undefined) followsPlan.push([index, planned]);
       continue;
     }
 
@@ -761,22 +775,31 @@ async function registerNotesWithinQuota(ctx: RegisterCtx, inputs: NoteInput[], r
       index,
       id,
       folderId: resolvedFolder,
-      title: typeof input.title === "string" ? pgText(input.title) : null,
+      title: typeof input.title === "string" ? itemName(pgText(input.title)) : null,
       storedRelPath,
       color: normalizeColor(input.color) ?? null,
     });
     known.add(id);
     // Write through, so a second item in the SAME batch naming this path (or a
     // case-variant of it) adopts this row instead of racing it to a 23505.
-    ctx.cache.notes.set(pathKey(storedRelPath), {
+    const row: NoteRow = {
       id,
       folderId: resolvedFolder,
-      title: typeof input.title === "string" ? pgText(input.title) : null,
+      title: typeof input.title === "string" ? itemName(pgText(input.title)) : null,
       relPath: storedRelPath,
-    });
+    };
+    ctx.cache.notes.set(pathKey(storedRelPath), row);
+    plannedAt.set(row, index);
   }
 
   if (plans.length > 0) await applyNoteInserts(ctx, plans, results);
+  // An item that adopted a row planned in this same call gets that row's real
+  // answer: refused, or another note that was there first.
+  for (const [index, planned] of followsPlan) {
+    const first = results[planned];
+    if (!first) continue;
+    results[index] = "row" in first ? { status: "adopted", row: first.row, wrote: false } : first;
+  }
 
   return results.map((r, i) => {
     if (r) return r;
@@ -1078,6 +1101,7 @@ export async function registerFile(
   input: FileInput,
 ): Promise<FileResult> {
   const id = typeof input.docId === "string" && input.docId ? input.docId : randomUUID();
+  if (unusableId(id)) return ID_UNUSABLE;
 
   // A file already at this path IS this file. First, before anything else:
   // re-registration is the NORMAL case (every device registers every binary it
@@ -1135,8 +1159,8 @@ export async function registerFile(
 
   // This id exists but not at this path: the file was renamed or moved on disk.
   // It is a MOVE, never a second row — `doc_id` is identity.
-  const { rows: byId } = await ctx.db.query<{ path: string }>(
-    "SELECT path FROM files WHERE id = $1 AND vault_id = $2",
+  const { rows: byId } = await ctx.db.query<{ path: string; folder_id: string | null }>(
+    "SELECT path, folder_id FROM files WHERE id = $1 AND vault_id = $2",
     [id, ctx.vaultId],
   );
 
@@ -1175,6 +1199,15 @@ export async function registerFile(
           message: gate.code === "account_read_only" ? "Sync is read-only for this vault." : RENAME_NOT_CREATOR_MESSAGE,
         };
       }
+    }
+    // Frozen root: nothing new arrives there, a file moved out of a folder
+    // included, exactly as for a note.
+    if (resolvedFolder === null && byId[0].folder_id !== null && (await ctx.rootFrozen())) {
+      return {
+        status: "error",
+        code: "root_frozen",
+        message: "This vault's root is frozen. Keep this inside a folder instead.",
+      };
     }
     try {
       await ctx.db.query("UPDATE files SET folder_id = $2, path = $3 WHERE id = $1", [

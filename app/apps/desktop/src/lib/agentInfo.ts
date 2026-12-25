@@ -28,23 +28,49 @@ export interface AgentInfoInput {
 
 const LIST_MAX = 200;
 
+/**
+ * Names and paths are typed by people: on one line and without characters that
+ * hide or reorder text, so none can read as a line of this file's own.
+ */
+function oneLine(text: string): string {
+  return text
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]+/g, " ")
+    .trim();
+}
+
+/** A person's or vault's name in running text. */
+function plainName(text: string): string {
+  return oneLine(text).replace(/[`#*<>\[\]]/g, "").replace(/\s+/g, " ").slice(0, 120).trim();
+}
+
+/** A path as code, whatever backticks it holds. */
+function asCode(path: string): string {
+  const p = oneLine(path);
+  const longest = Math.max(0, ...(p.match(/`+/g) ?? []).map((m) => m.length));
+  if (!longest) return `\`${p}\``;
+  const fence = "`".repeat(longest + 1);
+  return `${fence} ${p} ${fence}`;
+}
+
 function list(paths: readonly string[]): string {
-  const shown = paths.slice(0, LIST_MAX).map((p) => `- \`${p}\``);
+  const shown = paths.slice(0, LIST_MAX).map((p) => `- ${asCode(p)}`);
   if (paths.length > LIST_MAX) shown.push(`- …and ${paths.length - LIST_MAX} more`);
   return shown.join("\n");
 }
 
 /** The file's text (pure). Uses the person's name, never a pronoun. */
 export function buildAgentInfo(i: AgentInfoInput): string {
-  const who = i.name.trim() || i.email;
+  const name = plainName(i.name);
+  const email = oneLine(i.email);
+  const who = name || email;
   const manages = i.role === "owner" || i.role === "admin";
   const lines: string[] = [
     "# Who you are working for",
     "",
     "Baalda writes this file for AI tools working in this folder and rewrites it when access changes. Don't edit it.",
     "",
-    `- Person: ${who}${i.name.trim() ? ` (${i.email})` : ""}`,
-    `- Vault: ${i.vaultName}`,
+    `- Person: ${who}${name ? ` (${email})` : ""}`,
+    `- Vault: ${plainName(i.vaultName)}`,
     `- Role in this vault: ${i.role ?? "member"}`,
     `- Updated: ${i.updatedAt}`,
     "",

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { APIError } from "better-auth/api";
 import { config } from "../config.js";
+import { loopbackTarget } from "./loopback.js";
 
 /**
  * Ties a Google/Microsoft sign-in to the browser that started it.
@@ -36,7 +37,11 @@ function handsToDesktop(callbackURL: unknown): boolean {
   if (typeof callbackURL !== "string") return false;
   try {
     const u = new URL(callbackURL, config.betterAuthUrl);
-    return u.origin === new URL(config.betterAuthUrl).origin && u.pathname === DESKTOP_FINISH;
+    if (u.origin !== new URL(config.betterAuthUrl).origin || u.pathname !== DESKTOP_FINISH) return false;
+    // Only an address that page really hands over to: anything it would turn
+    // away, or answer with an error, leaves this browser signed in as is.
+    const to = u.searchParams.getAll("redirect");
+    return to.length === 1 && loopbackTarget(to[0]!) !== null && !u.searchParams.has("error");
   } catch {
     return false;
   }

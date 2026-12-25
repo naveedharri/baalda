@@ -8,9 +8,59 @@ import * as Y from "yjs";
 
 export type Diff = [number, string];
 
+/** Places a piece of one text may sit in the other before the search for a
+ *  shared half is skipped: in very repetitive text it compares the whole text
+ *  at every one of them, and the library's own time limit does not cover it. */
+const MAX_HALF_MATCH_PLACES = 64;
+
+/** The longest end of `a` that `b` starts with, in time in line with their
+ *  length: every step either moves on in `a` or falls back in `b`. */
+export function commonOverlap(a: string, b: string): number {
+  const n = Math.min(a.length, b.length);
+  if (n === 0) return 0;
+  // `fall[i]`: the longest start of `b` that also ends at `b[i]`, short of all of it.
+  const fall = new Uint32Array(n);
+  for (let i = 1, k = 0; i < n; i++) {
+    const c = b.charCodeAt(i);
+    while (k > 0 && c !== b.charCodeAt(k)) k = fall[k - 1];
+    if (c === b.charCodeAt(k)) k++;
+    fall[i] = k;
+  }
+  let k = 0;
+  for (let i = a.length - n; i < a.length; i++) {
+    const c = a.charCodeAt(i);
+    while (k > 0 && c !== b.charCodeAt(k)) k = fall[k - 1];
+    if (c === b.charCodeAt(k)) k++;
+  }
+  return k;
+}
+
+class BoundedDiff extends diff_match_patch {
+  /** The library's own search starts over at every possible length, outside its
+   *  time limit: seconds on very repetitive text. Same answer, one pass. */
+  diff_commonOverlap_(a: string, b: string): number {
+    return commonOverlap(a, b);
+  }
+
+  diff_halfMatch_(a: string, b: string): string[] {
+    const none = null as unknown as string[]; // the library's own "no match"
+    const long = a.length > b.length ? a : b;
+    const short = a.length > b.length ? b : a;
+    if (long.length < 4 || short.length * 2 < long.length) return none;
+    for (const start of [Math.ceil(long.length / 4), Math.ceil(long.length / 2)]) {
+      const seed = long.substring(start, start + Math.floor(long.length / 4));
+      let places = 0;
+      for (let at = short.indexOf(seed); at !== -1; at = short.indexOf(seed, at + 1)) {
+        if (++places > MAX_HALF_MATCH_PLACES) return none;
+      }
+    }
+    return super.diff_halfMatch_(a, b);
+  }
+}
+
 /** Minimal char-level diff from `oldText` to `newText`. */
 export function computeDiff(oldText: string, newText: string): Diff[] {
-  const dmp = new diff_match_patch();
+  const dmp = new BoundedDiff();
   return dmp.diff_main(oldText, newText) as Diff[];
 }
 

@@ -157,4 +157,12 @@ describe("the scanners stay fast on the inputs that froze the regexes", () => {
     refDefs(s);
     expect(Date.now() - t).toBeLessThan(500);
   });
+
+  it("a very long line of unfinished links", () => {
+    const s = "[a](&#60;".repeat(600_000);
+    const t = Date.now();
+    escapedInlineLinks(s, false);
+    escapedInlineLinks(s, true);
+    expect(Date.now() - t).toBeLessThan(3_000);
+  });
 });

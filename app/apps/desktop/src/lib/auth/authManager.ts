@@ -120,6 +120,7 @@ export class AuthManager {
     const clean = stripSlash(url) || DEFAULT_SERVER_URL;
     // Persist first: a failed config write must leave the current client intact.
     await ipc.setServerUrl(clean);
+    this.cancelProviderSignIn();
     // Never expose the old server's bearer token under the new base URL.
     this.api.setToken(null);
     this.serverUrl = clean;
@@ -128,15 +129,19 @@ export class AuthManager {
   }
 
   async signUp(input: { email: string; password: string; name: string }): Promise<AuthUser> {
+    this.cancelProviderSignIn();
+    const key = this.keychainKey();
     const { user, token } = await this.api.signUp(input);
-    if (token) await ipc.keychainSet(this.keychainKey(), token);
+    if (token) await ipc.keychainSet(key, token);
     return user;
   }
 
   async signIn(input: { email: string; password: string }): Promise<AuthUser> {
+    this.cancelProviderSignIn();
+    const key = this.keychainKey();
     const { user, token } = await this.api.signIn(input);
     this.waiting = false;
-    if (token) await ipc.keychainSet(this.keychainKey(), token);
+    if (token) await ipc.keychainSet(key, token);
     return user;
   }
 
@@ -147,13 +152,21 @@ export class AuthManager {
    * like an email/password sign-in.
    */
   async signInWithProvider(provider: SocialProvider): Promise<AuthUser> {
+    // The browser part can take minutes. Cancelling it, another sign-in, signing
+    // out or another server ends it: its late code is then never used.
+    const flow = ++this.providerFlow;
+    const server = this.serverUrl;
+    const key = this.keychainKey();
+    const stillWanted = () => {
+      if (flow !== this.providerFlow || server !== this.serverUrl) throw new Error("Sign-in cancelled");
+    };
     const { port, state } = await ipc.googleOauthListen();
     // Embed the loopback listener's single-use nonce in the callback URL. The
     // server's `finish` only sets `code`/`error`, so this `state` survives the
     // round-trip and the Rust listener rejects any callback that doesn't echo
     // it — blocking a local process from injecting its own auth code.
     const redirect = `http://127.0.0.1:${port}/cb?state=${encodeURIComponent(state)}`;
-    const callbackURL = `${this.serverUrl}/api/desktop-auth/finish?redirect=${encodeURIComponent(
+    const callbackURL = `${server}/api/desktop-auth/finish?redirect=${encodeURIComponent(
       redirect,
     )}`;
     // A refused sign-in (no account link, sign-up off, no email…) comes back
@@ -162,14 +175,18 @@ export class AuthManager {
     // A server that offers it starts the sign-in in the browser itself, which
     // ties the handoff to that browser (no extra click); an older one keeps
     // the call made from here.
-    const features = await serverFeatures(this.serverUrl, () => this.api.getHealth(this.serverUrl));
+    const features = await serverFeatures(server, () => this.api.getHealth(server));
+    stillWanted();
     const authorizeUrl = features.has(DESKTOP_AUTH_BEGIN)
-      ? `${this.serverUrl}/api/desktop-auth/begin?provider=${encodeURIComponent(provider)}&redirect=${encodeURIComponent(redirect)}`
+      ? `${server}/api/desktop-auth/begin?provider=${encodeURIComponent(provider)}&redirect=${encodeURIComponent(redirect)}`
       : await this.api.socialSignInUrl(provider, callbackURL, callbackURL);
+    stillWanted();
     await ipc.openExternal(authorizeUrl);
     const code = await ipc.googleOauthAwait();
+    stillWanted();
     const { user, token } = await this.api.exchangeDesktopCode(code);
-    if (token) await ipc.keychainSet(this.keychainKey(), token);
+    this.waiting = false;
+    if (token) await ipc.keychainSet(key, token);
     // Return only after the exchange and keychain write have succeeded. This
     // invokes the running native process directly, so dev/staging/production
     // installs cannot steal the handoff through a shared URL scheme. Focus is
@@ -182,7 +199,15 @@ export class AuthManager {
     return user;
   }
 
+  private providerFlow = 0;
+
+  /** Stop waiting for a browser sign-in; whatever it still brings is ignored. */
+  cancelProviderSignIn(): void {
+    this.providerFlow++;
+  }
+
   async signOut(): Promise<void> {
+    this.cancelProviderSignIn();
     try {
       await this.api.signOut();
     } finally {

@@ -180,4 +180,30 @@ describe("access index", () => {
     // A has a member-only lock on a.md but the owner edits all of A.
     expect(modes[1]).toBe("open");
   });
+
+  it("resolves a place once, however many groups reach it, and leaves room for others", async () => {
+    const f = await fixture("edit");
+    const index = await loadAccessIndex(pool, f.orgId);
+    const [owner, admin, member] = f.users;
+    const roles = new Map([[owner, "owner"], [admin, "admin"], [member, "member"]]);
+    // Many more notes than the fixture holds, all alike.
+    const like = f.resources.find((r) => index.notes.get(r.resourceId)?.folderId === f.folders.a)!;
+    for (let i = 0; i < 20_000; i++) index.notes.set(`n${i}`, { ...index.notes.get(like.resourceId)! });
+    const ab = { resourceType: "folder" as const, resourceId: f.folders.ab };
+    const a = { resourceType: "folder" as const, resourceId: f.folders.a };
+    const alone = await Promise.all(
+      [[a], [ab], [a, ab]].map(async (g) =>
+        (await summarizeAccess({ db: pool, index, cache: createResolverCache(), groups: [g], userIds: [owner], roles }))[0]),
+    );
+    expect(alone).toEqual(["open", "open", "open"]); // nothing ends a group early
+    let others = 0;
+    const timer = setInterval(() => others++, 1);
+    const started = Date.now();
+    const groups = Array.from({ length: 300 }, (_, i) => [[a], [ab], [a, ab]][i % 3]!);
+    const modes = await summarizeAccess({ db: pool, index, cache: createResolverCache(), groups, userIds: [owner], roles });
+    clearInterval(timer);
+    expect(modes).toEqual(groups.map((_, i) => alone[i % 3]));
+    expect(Date.now() - started).toBeLessThan(3_000);
+    if (Date.now() - started > 100) expect(others).toBeGreaterThan(0);
+  });
 });

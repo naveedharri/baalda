@@ -12,7 +12,7 @@ export const KICK_TOPIC = "sync-kick";
 
 interface Kick {
   from: string;
-  k: "doc" | "evict" | "user";
+  k: "doc" | "evict" | "user" | "vault";
   vaultId: string;
   docId?: string;
   userId?: string;
@@ -22,6 +22,8 @@ export interface LocalKicks {
   doc(vaultId: string, docId: string): void;
   evict(vaultId: string, docId: string): Promise<void>;
   user(vaultId: string, userId: string): void;
+  /** Every note socket of the vault. */
+  vault(vaultId: string): void;
 }
 
 /** Kicks that run here at once, then on every other instance. */
@@ -38,6 +40,7 @@ export async function createKickFanout(
       if (kick.k === "doc" && kick.docId) local.doc(kick.vaultId, kick.docId);
       else if (kick.k === "evict" && kick.docId) void local.evict(kick.vaultId, kick.docId).catch(onError);
       else if (kick.k === "user" && kick.userId) local.user(kick.vaultId, kick.userId);
+      else if (kick.k === "vault") local.vault(kick.vaultId);
     } catch (err) {
       onError(err);
     }
@@ -57,6 +60,10 @@ export async function createKickFanout(
     user(vaultId, userId) {
       local.user(vaultId, userId);
       send({ k: "user", vaultId, userId });
+    },
+    vault(vaultId) {
+      local.vault(vaultId);
+      send({ k: "vault", vaultId });
     },
   };
 }

@@ -8,19 +8,19 @@
 app/apps/desktop/gen/
 
 # Env files and secrets
-.env
-.env.*
-!.env.example
-*.key
-*.key.pub
-*.local
+**/.env
+**/.env.*
+!**/.env.example
+**/*.key
+**/*.key.pub
+**/*.local
 
 # Logs
-*.log
-logs/
+**/*.log
+**/logs/
 
 # OS / editor cruft
-.DS_Store
+**/.DS_Store
 .idea/
 .vscode/
 

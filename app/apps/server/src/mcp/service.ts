@@ -1,6 +1,10 @@
 import { withNoteQuota, noteLimitMessage } from "../billing/note-quota.js";
+import { RegisterBusyError } from "../registry/register-turns.js";
 import { createHash, randomUUID } from "node:crypto";
+import { config } from "../config.js";
 import { pool } from "../db/pool.js";
+import { mcpBuckets, NOTES_PER_UNIT, rateLimitKey } from "./rate-limit.js";
+import { deleteFolderAs } from "../registry/delete-folder.js";
 import { resolveResource } from "../permissions/lookup.js";
 import { createResolverCache, effectivePermission, type Permission } from "../permissions/resolver.js";
 import { listReadableDocsInVault, listVisibleFolders, readsWholeVault } from "../permissions/vault-docs.js";
@@ -16,20 +20,18 @@ import {
   billingReadOnly,
   ACCOUNT_READ_ONLY,
   ACCOUNT_READ_ONLY_MESSAGE,
-  subtreeAllEditable,
 } from "../permissions/http-gates.js";
 import {
   TreeOpError,
-  deleteFolderCascade,
   findFolder,
   findNote,
-  folderIsEmpty,
   moveFolder,
   moveNote,
   planFolderMove,
   planNoteMove,
   resolveFolderParent,
   resolveParentFolder,
+  itemName,
 } from "../registry/tree-ops.js";
 import { indexDoc, newSearchStats, onlyMatches, purgeNoteIndex, searchNoteIndex } from "../index/indexer.js";
 
@@ -39,6 +41,7 @@ import { vaultKeyCache } from "../crypto/key-cache.js";
 import type { McpAuth } from "./tokens.js";
 import {
   NoteTooLargeError,
+  noteTooLargeMessage,
   StaleRevisionError,
   replacementOp,
   revisionOf,
@@ -532,6 +535,23 @@ async function folderVisibleTo(auth: McpAuth, vaultId: string, folderId: string)
   return rows.some((f) => f.id === folderId);
 }
 
+/**
+ * The refusal for a place to create in. A folder the caller can't see is
+ * answered like one that isn't there, whether it was named by its id or path.
+ */
+async function hiddenParent(
+  auth: McpAuth,
+  vaultId: string,
+  path: string,
+  named: string | null | undefined,
+  found: string | null,
+): Promise<McpToolError | null> {
+  const id = named ?? found;
+  if (!id || (await folderVisibleTo(auth, vaultId, id))) return null;
+  const dir = path.split("/").slice(0, -1).join("/");
+  return new McpToolError(named ? "Unknown folder" : `No folder at "${dir}". Create it first`, "invalid_target");
+}
+
 export async function createFolder(
   ctx: McpContext,
   input: { vaultId: string; name: string; path: string; parentId?: string | null },
@@ -547,10 +567,14 @@ export async function createFolder(
     parentId = loc.folderId;
     storedPath = loc.relPath;
   } catch (err) {
-    if (err instanceof TreeOpError) throw new McpToolError(err.message, "invalid_target");
+    if (err instanceof TreeOpError) {
+      throw (await hiddenParent(ctx.auth, input.vaultId, input.path, input.parentId, null)) ?? new McpToolError(err.message, "invalid_target");
+    }
     throw err;
   }
   if ((await folderWritePermission(ctx.auth, parentId)) !== "edit") {
+    const hidden = await hiddenParent(ctx.auth, input.vaultId, input.path, input.parentId, parentId);
+    if (hidden) throw hidden;
     throw await writeRefusal(ctx.auth.organizationId, "You do not have edit access to create a folder here", "no_access");
   }
   // Adopt an existing row at this path instead of inserting a duplicate, exactly
@@ -585,7 +609,7 @@ export async function createFolder(
       // assistant couldn't see it in their own sidebar or rename it in the app.
       `INSERT INTO folders (id, vault_id, parent_id, name, path, sort, created_by)
        VALUES ($1, $2, $3, $4, $5, 0, $6)`,
-      [id, input.vaultId, parentId, input.name, storedPath, ctx.auth.userId],
+      [id, input.vaultId, parentId, itemName(input.name), storedPath, ctx.auth.userId],
     );
   } catch (err) {
     // Lost the race against a concurrent create at this path (unique index
@@ -636,23 +660,28 @@ export async function deleteFolder(
   if ((await folderWritePermission(ctx.auth, folderId)) !== "edit") {
     throw await writeRefusal(ctx.auth.organizationId, "You do not have edit access to delete this folder", "no_access");
   }
+  // The code first (what is refused, before why); judged again with the delete.
   await requireDeletable(ctx, "folder", folderId);
-  if (!opts.recursive) {
-    const { rows: files } = await pool.query<{ n: number }>(
-      "SELECT count(*)::int AS n FROM files WHERE folder_id = $1",
-      [folderId],
-    );
-    if (!(await folderIsEmpty(pool, folderId)) || (files[0]?.n ?? 0) > 0) {
+  const out = await deleteFolderAs({
+    orgId: ctx.auth.organizationId,
+    userId: ctx.auth.userId,
+    folderId,
+    onlyIfEmpty: !opts.recursive,
+  });
+  if (!out.ok) {
+    if (out.code === "folder_not_empty") {
       throw new McpToolError(
         "Folder is not empty. Move its contents first, or pass recursive: true to delete them with it",
         "folder_not_empty",
       );
     }
+    if (out.code === "no_edit_permission") {
+      throw new McpToolError("Something in this folder is view-only for you, so it can't be deleted", "no_access");
+    }
+    await requireDeletable(ctx, "folder", folderId);
+    throw new McpToolError("This folder just changed. Look again, then try once more", "no_access");
   }
-  if (ctx.auth.userId && !(await subtreeAllEditable(pool, ctx.auth.userId, folderId))) {
-    throw new McpToolError("Something in this folder is view-only for you, so it can't be deleted", "no_access");
-  }
-  const { deletedNoteIds } = await deleteFolderCascade(pool, folderId, ctx.auth.userId ?? null);
+  const { deletedNoteIds } = out;
   // Same trailing work as `delete_note`: drop derived index rows and kick anyone
   // whose editor is still attached to a doc that no longer exists.
   await purgeNoteIndex(deletedNoteIds);
@@ -941,7 +970,9 @@ export async function listNotes(
       });
     }
     if (rows.length < want) return paged ? { results: out, nextCursor: null } : out;
-    // The chunk was full but hidden notes kept the page short: read on.
+    // The chunk was full but hidden notes kept the page short: read on, and
+    // count what is read beyond the page that was paid for.
+    if (paged) mcpBuckets.charge(rateLimitKey(ctx.auth), LIST_NOTES_SCAN_CHUNK / NOTES_PER_UNIT);
     const tail = rows[rows.length - 1]!;
     after = [tail.rel_path, tail.id];
   }
@@ -1014,10 +1045,14 @@ export async function createNote(
     folderId = loc.folderId;
     storedRelPath = loc.relPath;
   } catch (err) {
-    if (err instanceof TreeOpError) throw new McpToolError(err.message, "invalid_target");
+    if (err instanceof TreeOpError) {
+      throw (await hiddenParent(ctx.auth, input.vaultId, input.relPath, input.folderId, null)) ?? new McpToolError(err.message, "invalid_target");
+    }
     throw err;
   }
   if ((await folderWritePermission(ctx.auth, folderId)) !== "edit") {
+    const hidden = await hiddenParent(ctx.auth, input.vaultId, input.relPath, input.folderId, folderId);
+    if (hidden) throw hidden;
     throw await writeRefusal(ctx.auth.organizationId, "You do not have edit access to create a note here", "no_access");
   }
   // Adopt the live note already at this path instead of inserting a second row,
@@ -1082,8 +1117,10 @@ export async function createNote(
     await db.query(
     `INSERT INTO notes (id, vault_id, folder_id, title, rel_path, doc_id, created_by)
      VALUES ($1, $2, $3, $4, $5, $1, $6)`,
-      [docId, input.vaultId, folderId, input.title ?? null, storedRelPath, ctx.auth.userId],
+      [docId, input.vaultId, folderId, itemName(input.title) ?? null, storedRelPath, ctx.auth.userId],
     );
+  }).catch((e) => {
+    throw e instanceof RegisterBusyError ? new McpToolError(e.message, e.code) : e;
   });
   if (input.content) {
     const content = input.content;
@@ -1295,13 +1332,27 @@ export class EditError extends Error {
   }
 }
 
-function occurrences(haystack: string, needle: string): number[] {
-  const out: number[] = [];
+/** Most edits one call may carry, and most places they may change together. */
+export const EDIT_NOTE_MAX_EDITS = 500;
+export const EDIT_NOTE_MAX_PLACES = 10_000;
+/**
+ * Most text one call may read to find its anchors, in characters: every edit
+ * looks through the note as the edits before it left it, and one with no exact
+ * match reads it {@link FOLD_COST} times slower. A single edit is never refused.
+ */
+const EDIT_NOTE_MAX_READ = 400_000_000;
+const FOLD_COST = 20;
+
+/** Where `needle` is (the first `EDIT_NOTE_MAX_PLACES + 1`), and how often in all. */
+function occurrences(haystack: string, needle: string): { at: number[]; count: number } {
+  const at: number[] = [];
+  let count = 0;
   let from = 0;
   for (;;) {
     const i = haystack.indexOf(needle, from);
-    if (i === -1) return out;
-    out.push(i);
+    if (i === -1) return { at, count };
+    count++;
+    if (at.length <= EDIT_NOTE_MAX_PLACES) at.push(i);
     from = i + needle.length;
   }
 }
@@ -1409,21 +1460,23 @@ export function foldForMatch(s: string): Folded {
   return { folded: out.join(""), map };
 }
 
-/** `[start, end)` original spans of `anchor` in `text`, exact first, folded as a fallback. */
+/** `[start, end)` original spans of `anchor` in `text`, exact first, folded as a
+ *  fallback; `count` is how many there are, even past the most that are listed. */
 export function findAnchor(
   text: string,
   anchor: string,
-): { spans: Array<[number, number]>; folded: boolean } {
+): { spans: Array<[number, number]>; count: number; folded: boolean } {
   const exact = occurrences(text, anchor);
-  if (exact.length > 0) {
-    return { spans: exact.map((at) => [at, at + anchor.length]), folded: false };
+  if (exact.count > 0) {
+    return { spans: exact.at.map((at) => [at, at + anchor.length]), count: exact.count, folded: false };
   }
   const fa = foldForMatch(anchor).folded;
-  if (fa.length === 0) return { spans: [], folded: true };
+  if (fa.length === 0) return { spans: [], count: 0, folded: true };
   const ft = foldForMatch(text);
   const hits = occurrences(ft.folded, fa);
   return {
-    spans: hits.map((at) => [ft.map[at], ft.map[at + fa.length]]),
+    spans: hits.at.map((at) => [ft.map[at], ft.map[at + fa.length]]),
+    count: hits.count,
     folded: true,
   };
 }
@@ -1459,16 +1512,30 @@ function notFoundHint(text: string, anchor: string): string {
  * place — the failure mode this tool exists to remove. Exact matches win; when
  * there is none, the tolerant fold above gets one try under the same rule.
  */
-export function planEdits(current: string, edits: NoteEdit[]): TextOp[] {
+export function planEdits(
+  current: string,
+  edits: NoteEdit[],
+  maxChars = config.maxNoteMb * 1024 * 1024,
+): TextOp[] {
   if (edits.length === 0) throw new EditError("edit_note needs at least one edit");
+  if (edits.length > EDIT_NOTE_MAX_EDITS) {
+    throw new EditError(`edit_note takes at most ${EDIT_NOTE_MAX_EDITS} edits per call. Send the rest in another call`);
+  }
   const ops: TextOp[] = [];
   let text = current;
+  let read = 0;
   edits.forEach((edit, n) => {
     const anchor = anchorOf(edit);
     if (typeof anchor !== "string" || anchor.length === 0) {
       throw new EditError(`edit ${n + 1}: the anchor text must be a non-empty string`);
     }
-    const { spans } = findAnchor(text, anchor);
+    if (read > EDIT_NOTE_MAX_READ) {
+      throw new EditError(
+        `this note is too long for ${edits.length} edits in one call; nothing was written. Send fewer edits per call`,
+      );
+    }
+    const { spans, count, folded } = findAnchor(text, anchor);
+    read += text.length * (folded ? FOLD_COST : 1);
     const all = (edit.type === "replace" || edit.type === "delete") && edit.all === true;
     if (spans.length === 0) {
       throw new EditError(
@@ -1479,14 +1546,19 @@ export function planEdits(current: string, edits: NoteEdit[]): TextOp[] {
     }
     if (spans.length > 1 && !all) {
       throw new EditError(
-        `edit ${n + 1} (${edit.type}): anchor matches ${spans.length} times. Include more surrounding text to make it unique` +
+        `edit ${n + 1} (${edit.type}): anchor matches ${count} times. Include more surrounding text to make it unique` +
           (edit.type === "replace" || edit.type === "delete" ? ", or set all: true" : ""),
         "anchor_ambiguous",
       );
     }
-    const targets = all ? spans : [spans[0]];
-    // Apply right-to-left so earlier indices stay valid within this one edit.
-    for (const [at, end] of [...targets].reverse()) {
+    if (ops.length + spans.length > EDIT_NOTE_MAX_PLACES) {
+      throw new EditError(
+        `edit ${n + 1} (${edit.type}): the edits change more than ${EDIT_NOTE_MAX_PLACES} places in one call; nothing was written. Use a longer anchor, or update_note with the whole new text`,
+      );
+    }
+    const first = ops.length;
+    // Right-to-left, so earlier indices stay valid within this one edit.
+    for (const [at, end] of spans.reverse()) {
       let op: TextOp;
       switch (edit.type) {
         case "replace":
@@ -1503,8 +1575,20 @@ export function planEdits(current: string, edits: NoteEdit[]): TextOp[] {
           break;
       }
       ops.push(op);
-      text = text.slice(0, op.index) + op.insert + text.slice(op.index + op.deleteLength);
     }
+    // The text as this edit leaves it, in one go over its places (left to right).
+    const mine = ops.slice(first).reverse();
+    let length = text.length;
+    for (const op of mine) length += op.insert.length - op.deleteLength;
+    if (length > maxChars) throw new NoteTooLargeError(noteTooLargeMessage());
+    const parts: string[] = [];
+    let from = 0;
+    for (const op of mine) {
+      parts.push(text.slice(from, op.index), op.insert);
+      from = op.index + op.deleteLength;
+    }
+    parts.push(text.slice(from));
+    text = parts.join("");
   });
   return ops;
 }
@@ -1801,8 +1885,9 @@ export async function readAttachmentText(
   const row = rows[0];
   if (!row) throw new McpToolError("No such file in this vault", "not_found");
   const crypto = await vaultCrypto(ctx.auth, vaultId);
+  // The same answer as for no file at all: a guess must not confirm a name.
   if (!(await writeOrToolError(() => canReadAttachment(ctx.auth.userId, vaultId, row.rel_path, row.doc_id, pool, crypto)))) {
-    throw new McpToolError("You do not have access to this file", "no_access");
+    throw new McpToolError("No such file in this vault", "not_found");
   }
 
   // W3: sealed text is opened with this call's own key (the token's wrap);

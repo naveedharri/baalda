@@ -368,7 +368,7 @@ describe("Plus plan", () => {
     expect(moved.message).not.toMatch(/accept/);
     const { readFileSync } = await import("node:fs");
     expect(readFileSync(new URL("../src/http/routes/billing.ts", import.meta.url), "utf8")).toContain(
-      'await checkAccountTotals(pool, dest, toAccountId, orgId, "move");',
+      'await checkAccountTakes(client, toAccountId, orgId, "move");',
     );
     cfg.plusNotes = 0;
     await blob(theirs, 2 * 1024 * 1024);

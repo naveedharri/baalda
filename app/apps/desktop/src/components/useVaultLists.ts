@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import * as ipc from "../lib/ipc";
 import type { RecentVault } from "../lib/ipc";
 import { readKnownVaults, readOrgVaults, useStore } from "../store";
+import { otherServerOf } from "../lib/vault/folderServer";
 import { unboundRecents } from "../lib/vaultRows";
 import {
   classifyLocalFolder,
@@ -95,6 +96,7 @@ export function useLocalFolderClasses(
   memberOrgIds: readonly string[],
 ): LocalFolderClasses {
   const [version, setVersion] = useState(0);
+  const serverUrl = useStore((s) => s.serverUrl);
   const key = folders.map((f) => f.path).join("\n");
   useEffect(() => {
     let alive = true;
@@ -122,7 +124,8 @@ export function useLocalFolderClasses(
     const orgVaults = readOrgVaults();
     const lookup = (p: string) => {
       const v = stampCache.get(p);
-      return v === "error" ? undefined : v;
+      if (v === "error" || !v) return v === "error" ? undefined : v;
+      return { ...v, elsewhere: otherServerOf(p, serverUrl, v.serverUrl) !== null };
     };
     const classes = new Map<string, LocalFolderClass>();
     const stampedOrgIds = new Map<string, string>();
@@ -138,5 +141,5 @@ export function useLocalFolderClasses(
     }
     return { classes, resolved, stampedOrgIds };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, version, membersKey]);
+  }, [key, version, membersKey, serverUrl]);
 }

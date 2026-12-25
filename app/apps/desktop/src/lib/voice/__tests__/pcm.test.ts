@@ -112,6 +112,15 @@ describe("ChunkOrderer", () => {
     expect(seqOf(o.push(4, chunk(4)))).toEqual([1, 2, 3, 4]);
   });
 
+  it("a gap of any size is passed in one step, and an impossible number is ignored", () => {
+    const o = new ChunkOrderer(3);
+    const far = 2 ** 52;
+    for (let i = 0; i < 3; i++) expect(seqOf(o.push(far + i, chunk(i)))).toEqual([]);
+    expect(seqOf(o.push(far + 3, chunk(3)))).toEqual([0, 1, 2, 3]);
+    expect(o.push(1e300, chunk(4))).toEqual([]);
+    expect(o.flush()).toEqual([]);
+  });
+
   it("discards a chunk that arrives after playback has moved past it", () => {
     const o = new ChunkOrderer();
     o.push(0, chunk(0));

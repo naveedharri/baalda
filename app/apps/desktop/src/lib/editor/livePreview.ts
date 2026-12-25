@@ -45,6 +45,7 @@ import {
   WidgetType,
 } from "@codemirror/view";
 import type { SyntaxNodeRef } from "@lezer/common";
+import { MAX_CSV_BYTES } from "../csv";
 import { formatFor } from "../formats";
 import {
   acquireMediaBlob,
@@ -55,6 +56,7 @@ import {
 } from "../media/blobMedia";
 import * as ipc from "../ipc";
 import { requestOpenFile } from "../openFileRequest";
+import { canFramePdf } from "../pdfFrame";
 import { fenceRenderKind } from "./fenceKind";
 import {
   MIN_IMAGE_WIDTH,
@@ -80,6 +82,7 @@ import {
 } from "./reveal";
 import { type ResolveAsset, renderEmbeddedHtml } from "./sanitizeHtml";
 import { INLINE_ONLY_BLOCKS } from "./table/atomic";
+import { drawnCells } from "./table/parse";
 import { TableWidget } from "./table/TableWidget";
 import { TASK_RE } from "./tasks";
 import { wikilinkRe } from "./wikilinks";
@@ -328,7 +331,12 @@ function commitImageWidth(view: EditorView, dom: HTMLElement, width: number): bo
  * constraint block decorations carry). Interaction (scroll) is left to the frame.
  */
 class PdfEmbedWidget extends WidgetType {
-  constructor(readonly src: string, readonly name: string) {
+  constructor(
+    readonly src: string,
+    readonly name: string,
+    /** Shown in its place when the file isn't a PDF (`lib/pdfFrame.ts`). */
+    readonly fallback: FileChipWidget,
+  ) {
     super();
   }
   eq(other: PdfEmbedWidget) {
@@ -337,11 +345,18 @@ class PdfEmbedWidget extends WidgetType {
   toDOM() {
     const wrap = document.createElement("div");
     wrap.className = "cm-md-pdf";
-    const frame = document.createElement("iframe");
-    frame.className = "cm-md-pdf-frame";
-    frame.src = this.src;
-    frame.title = this.name || "PDF";
-    wrap.appendChild(frame);
+    void canFramePdf(this.src).then((ok) => {
+      if (!ok) {
+        wrap.className = "cm-md-pdf-other";
+        wrap.appendChild(this.fallback.toDOM());
+        return;
+      }
+      const frame = document.createElement("iframe");
+      frame.className = "cm-md-pdf-frame";
+      frame.src = this.src;
+      frame.title = this.name || "PDF";
+      wrap.appendChild(frame);
+    });
     return wrap;
   }
   ignoreEvent() {
@@ -458,6 +473,10 @@ const mediaWidgetState = new WeakMap<
   { lease: MediaLease | null; gone: boolean }
 >();
 
+/** Cells one table, and all of a note's tables, are drawn with. */
+const MAX_TABLE_CELLS = 20_000;
+const MAX_NOTE_TABLE_CELLS = 100_000;
+
 /** Rows × columns a CSV shows INSIDE a note. The pane viewer is where a big
  *  table belongs; here it is a glance, and a 40k-row table in the middle of a
  *  document would cost more layout than the note it is in. */
@@ -521,6 +540,8 @@ function splitDelimited(text: string, delimiter: string, maxRows: number): strin
  * widget uses: `toDOM` must return synchronously, and CodeMirror measures what
  * it returns.
  */
+const CSV_CELL_CHARS = 1_000;
+
 class CsvEmbedWidget extends WidgetType {
   constructor(readonly rel: string, readonly delimiter: string) {
     super();
@@ -541,6 +562,10 @@ class CsvEmbedWidget extends WidgetType {
   private async fill(wrap: HTMLElement, note: HTMLElement): Promise<void> {
     let rows: string[][];
     try {
+      if ((await ipc.fileStat(this.rel)).size > MAX_CSV_BYTES) {
+        note.textContent = `${this.rel.split("/").pop() ?? this.rel} is too big to show here`;
+        return;
+      }
       const bytes = await ipc.readBinaryFile(this.rel);
       rows = splitDelimited(
         new TextDecoder().decode(bytes),
@@ -565,7 +590,7 @@ class CsvEmbedWidget extends WidgetType {
       for (const cell of cells.slice(0, CSV_EMBED_COLS)) {
         // textContent only — a CSV is untrusted content from a teammate's disk.
         const td = document.createElement(r === 0 ? "th" : "td");
-        td.textContent = cell;
+        td.textContent = cell.length > CSV_CELL_CHARS ? `${cell.slice(0, CSV_CELL_CHARS)}…` : cell;
         tr.appendChild(td);
       }
       table.appendChild(tr);
@@ -590,11 +615,16 @@ class CsvEmbedWidget extends WidgetType {
  * said a file was there and showed a torn-page icon.
  */
 class FileChipWidget extends WidgetType {
-  constructor(readonly rel: string | null, readonly name: string) {
+  constructor(
+    readonly rel: string | null,
+    readonly name: string,
+    /** A web address, opened in the browser. */
+    readonly web: string | null = null,
+  ) {
     super();
   }
   eq(other: FileChipWidget) {
-    return other.rel === this.rel && other.name === this.name;
+    return other.rel === this.rel && other.name === this.name && other.web === this.web;
   }
   toDOM() {
     const el = document.createElement("span");
@@ -619,7 +649,10 @@ class FileChipWidget extends WidgetType {
           size.textContent = "missing";
           el.classList.add("is-missing");
         });
-      const open = () => requestOpenFile(this.rel!);
+    }
+    const { rel, web } = this;
+    const open = rel ? () => requestOpenFile(rel) : web ? () => void ipc.openExternal(web) : null;
+    if (open) {
       el.addEventListener("click", open);
       el.addEventListener("keydown", (e) => {
         if (e.key === "Enter" || e.key === " ") {
@@ -652,11 +685,14 @@ function embedWidget(
   const format = formatFor(src);
   const rel = vaultRelFromSrc(src);
   const name = (src.split(/[\\/]/).pop() || alt || "file").split("?")[0];
+  const chip = new FileChipWidget(rel, name, /^https?:/i.test(src) ? src : null);
   switch (format?.viewer) {
     case "image":
       return new ImageWidget(resolved, alt, width, editable, rel);
     case "pdf":
-      return new PdfEmbedWidget(resolved, alt);
+      // On the web, a frame would hold any page its server sends: a chip that
+      // opens the browser instead.
+      return /^(https?|data|blob):/i.test(src) ? chip : new PdfEmbedWidget(resolved, alt, chip);
     case "video":
       return new MediaEmbedWidget("video", resolved, name, rel);
     case "audio":
@@ -666,11 +702,11 @@ function embedWidget(
       // least names the file, rather than a table we cannot fill.
       return rel
         ? new CsvEmbedWidget(rel, name.toLowerCase().endsWith(".tsv") ? "\t" : ",")
-        : new FileChipWidget(null, name);
+        : chip;
     default:
       // Unknown types included: a format the table has never heard of is a file
       // with a name, and that is exactly what the chip shows.
-      return new FileChipWidget(rel, name);
+      return chip;
   }
 }
 
@@ -820,10 +856,12 @@ function buildBlockDecorations(
   resolveAsset: ResolveAsset,
   onNavigate?: (target: string, orWeb?: string) => void,
   inlineTitle?: string,
+  textOnly = false,
 ): BlockDecorations {
   const doc = state.doc;
   const decos: ReturnType<Decoration["range"]>[] = [];
   const blocks: Array<[number, number]> = [];
+  let tableCells = 0;
   const isActive = activeLineChecker(state);
   const inFrontmatter = frontmatterChecker(state);
   const duplicateTitle = redundantInlineTitleRange(state, inlineTitle);
@@ -854,7 +892,7 @@ function buildBlockDecorations(
         blocks.push([node.from, node.to]);
       }
       if (node.name === "HTMLBlock") {
-        if (!isActive(node.from, node.to)) {
+        if (!textOnly && !isActive(node.from, node.to)) {
           const html = doc.sliceString(node.from, node.to);
           decos.push(
             Decoration.replace({
@@ -878,7 +916,7 @@ function buildBlockDecorations(
       if (node.name === "FencedCode") {
         const info = node.node.getChild("CodeInfo");
         const kind = fenceRenderKind(info ? doc.sliceString(info.from, info.to) : "");
-        if (kind && !isActive(node.from, node.to)) {
+        if (kind && !textOnly && !isActive(node.from, node.to)) {
           const codeNode = node.node.getChild("CodeText");
           const body = codeNode ? doc.sliceString(codeNode.from, codeNode.to) : "";
           if (body.trim()) {
@@ -902,6 +940,10 @@ function buildBlockDecorations(
       // are the editing surface and the source is never shown in its place.
       if (node.name === "Table") {
         const src = doc.sliceString(node.from, node.to);
+        // Too many cells to draw: the table stays as its text.
+        const cells = drawnCells(src);
+        if (cells > MAX_TABLE_CELLS || tableCells + cells > MAX_NOTE_TABLE_CELLS) return false;
+        tableCells += cells;
         decos.push(
           Decoration.replace({
             widget: new TableWidget(src, { onNavigate, readOnly: state.readOnly }),
@@ -928,6 +970,7 @@ function buildDecorations(
   view: EditorView,
   resolveAsset: ResolveAsset,
   inlineTitle?: string,
+  textOnly = false,
 ): DecorationSet {
   const { state } = view;
   const doc = state.doc;
@@ -1015,7 +1058,7 @@ function buildDecorations(
         if (node.name === "FencedCode") {
           const info = node.node.getChild("CodeInfo");
           const kind = fenceRenderKind(info ? doc.sliceString(info.from, info.to) : "");
-          if (kind && !isActive(node.from, node.to)) {
+          if (kind && !textOnly && !isActive(node.from, node.to)) {
             return false;
           }
           return;
@@ -1075,6 +1118,7 @@ function buildDecorations(
           case "HighlightMark":
           case "OfmCommentMark":
           case "LinkMark":
+            if (textOnly && node.name === "LinkMark") break;
             if (!isActiveToken(node)) hide(node.from, node.to);
             break;
           case "CodeMark":
@@ -1087,6 +1131,7 @@ function buildDecorations(
           case "LinkTitle": {
             // Hide the (url "title") of a real link; leave autolinks as-is.
             const parent = node.node.parent?.name;
+            if (textOnly) break;
             if (parent === "Link" && !isActiveToken(node)) {
               hide(node.from, node.to);
             } else if (node.name === "URL" && !BARE_URL_SKIP.has(parent ?? "") && !isActiveToken(node)) {
@@ -1119,7 +1164,7 @@ function buildDecorations(
             // The embed scope, not the TOKEN one: a caret just before or after
             // the embed (where a freshly opened note puts it) keeps the file
             // showing; only a caret inside its source reveals the markdown.
-            if (inside(node.from, node.to)) break;
+            if (textOnly || inside(node.from, node.to)) break;
             // Render `![alt](src)` in place; skip its child marks. WHICH
             // rendering is the format registry's call (see `embedWidget`): an
             // image inline, a PDF/video/audio/CSV as a preview block, anything
@@ -1177,18 +1222,20 @@ export function livePreview(
     resolveAsset?: ResolveAsset;
     onNavigate?: (target: string, orWeb?: string) => void;
     inlineTitle?: string;
+    textOnly?: boolean;
   } = {}
 ) {
   const resolveAsset = opts.resolveAsset ?? identityAsset;
   const onNavigate = opts.onNavigate;
   const inlineTitle = opts.inlineTitle;
+  const textOnly = opts.textOnly ?? false;
 
   const blockWidgets = StateField.define<BlockDecorations>({
     create: (state) =>
-      buildBlockDecorations(state, resolveAsset, onNavigate, inlineTitle),
+      buildBlockDecorations(state, resolveAsset, onNavigate, inlineTitle, textOnly),
     update(value, tr) {
       if (tr.docChanged || tr.startState.readOnly !== tr.state.readOnly) {
-        return buildBlockDecorations(tr.state, resolveAsset, onNavigate, inlineTitle);
+        return buildBlockDecorations(tr.state, resolveAsset, onNavigate, inlineTitle, textOnly);
       }
       const selectionMoved = !tr.startState.selection.eq(tr.state.selection);
       const focusMovedHere = tr.effects.some((e) => e.is(setFocused));
@@ -1202,7 +1249,7 @@ export function livePreview(
       ) {
         return value;
       }
-      return buildBlockDecorations(tr.state, resolveAsset, onNavigate, inlineTitle);
+      return buildBlockDecorations(tr.state, resolveAsset, onNavigate, inlineTitle, textOnly);
     },
     provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
   });
@@ -1211,7 +1258,7 @@ export function livePreview(
     class {
       decorations: DecorationSet;
       constructor(view: EditorView) {
-        this.decorations = buildDecorations(view, resolveAsset, inlineTitle);
+        this.decorations = buildDecorations(view, resolveAsset, inlineTitle, textOnly);
       }
       update(u: ViewUpdate) {
         // `focusMoved`: blurring hides every marker, so the set goes stale the
@@ -1224,7 +1271,7 @@ export function livePreview(
           focusMoved(u) ||
           u.startState.readOnly !== u.state.readOnly
         ) {
-          this.decorations = buildDecorations(u.view, resolveAsset, inlineTitle);
+          this.decorations = buildDecorations(u.view, resolveAsset, inlineTitle, textOnly);
         }
       }
     },

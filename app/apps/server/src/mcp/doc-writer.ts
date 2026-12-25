@@ -105,6 +105,8 @@ export function replacementOp(current: string, next: string): TextOp[] {
 /** A mutation's precondition failed: the note is not the text the caller read. */
 /** A write would push the note past `MAX_NOTE_MB`; nothing was written. */
 export class NoteTooLargeError extends Error {}
+export const noteTooLargeMessage = (): string =>
+  `note would exceed the ${config.maxNoteMb} MB size ceiling. Split the content across smaller notes`;
 
 export class StaleRevisionError extends Error {
   constructor(
@@ -250,19 +252,24 @@ export function createDocWriter(
   // Guards especially against a WRITER IN A LOOP — an agent appending to the
   // same note forever grows it unboundedly, and past a few MB the doc starts
   // OOM-ing every rebuild (index backfill, compaction, backfill sends).
-  const capChars = () => config.maxNoteMb * 1024 * 1024;
-  const requireUnderCap = (resulting: number): void => {
-    if (resulting > capChars()) {
-      throw new NoteTooLargeError(
-        `note would exceed the ${config.maxNoteMb} MB size ceiling. Split the content across smaller notes`,
-      );
+  // Measured in BYTES of the resulting text, like the sync server's own limit
+  // (`noteSizeRefusal`): counting characters let a note through here that the
+  // sync server then refused for everyone. `length` first: a character is at
+  // most 3 bytes, so the text itself is only built when it may be over.
+  const requireUnderCap = (length: number, resulting: () => string): void => {
+    const cap = config.maxNoteMb * 1024 * 1024;
+    if (length * 3 <= cap) return;
+    if (length > cap || Buffer.byteLength(resulting(), "utf8") > cap) {
+      throw new NoteTooLargeError(noteTooLargeMessage());
     }
   };
 
   /** Apply a plan's ops to a Y.Text, validating each against the live length. */
   const applyOps = (text: Y.Text, ops: TextOp[]): void => {
+    // Everything is checked before the first change goes in: a refusal half-way
+    // would leave the earlier changes written.
+    let len = text.length;
     for (const op of ops) {
-      const len = text.length;
       if (
         !Number.isInteger(op.index) ||
         !Number.isInteger(op.deleteLength) ||
@@ -272,7 +279,14 @@ export function createDocWriter(
       ) {
         throw new Error(`edit out of range: index ${op.index}, delete ${op.deleteLength}, length ${len}`);
       }
-      requireUnderCap(len - op.deleteLength + op.insert.length);
+      len += op.insert.length - op.deleteLength;
+    }
+    requireUnderCap(len, () => {
+      let out = text.toString();
+      for (const op of ops) out = out.slice(0, op.index) + op.insert + out.slice(op.index + op.deleteLength);
+      return out;
+    });
+    for (const op of ops) {
       if (op.deleteLength > 0) text.delete(op.index, op.deleteLength);
       if (op.insert) text.insert(op.index, op.insert);
     }
@@ -301,7 +315,7 @@ export function createDocWriter(
         vaultId,
         docId,
         (text) => {
-          requireUnderCap(content.length);
+          requireUnderCap(content.length, () => content);
           // The minimal span, never delete-all + insert (#200). Version revert,
           // vault revert and create_note's adopt all come through here, and a
           // whole-body rewrite re-created every character under the server's
@@ -318,7 +332,7 @@ export function createDocWriter(
         vaultId,
         docId,
         (text) => {
-          requireUnderCap(text.length + appended.length);
+          requireUnderCap(text.length + appended.length, () => text.toString() + appended);
           text.insert(text.length, appended);
         },
         actor,

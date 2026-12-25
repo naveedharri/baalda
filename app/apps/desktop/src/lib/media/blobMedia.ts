@@ -40,13 +40,40 @@ export class MediaTooLarge extends Error {
   }
 }
 
+/** All players together: past this, a further file waits its turn as a card. */
+export const BLOB_MEDIA_TOTAL_BYTES = 4 * BLOB_MEDIA_MAX_BYTES;
+
 interface Entry {
   url: Promise<string>;
+  /** The same URL once the file is read. */
+  ready: string | null;
+  size: number;
   users: number;
   revokeTimer: ReturnType<typeof setTimeout> | null;
 }
 
 const entries = new Map<string, Entry>();
+
+function forget(key: string, entry: Entry): void {
+  if (entries.get(key) !== entry) return;
+  if (entry.revokeTimer) clearTimeout(entry.revokeTimer);
+  entries.delete(key);
+  if (entry.ready) URL.revokeObjectURL(entry.ready);
+  else entry.url.then((url) => URL.revokeObjectURL(url), () => {});
+}
+
+/** Room for `size` more bytes? Files no player shows any more go first. */
+function makeRoom(size: number): boolean {
+  let held = size;
+  for (const e of entries.values()) held += e.size;
+  for (const [key, e] of [...entries]) {
+    if (held <= BLOB_MEDIA_TOTAL_BYTES) break;
+    if (e.users > 0) continue;
+    forget(key, e);
+    held -= e.size;
+  }
+  return held <= BLOB_MEDIA_TOTAL_BYTES;
+}
 
 /** A held blob URL; call `release` exactly once when the player goes away. */
 export interface MediaLease {
@@ -66,10 +93,13 @@ export async function acquireMediaBlob(relPath: string): Promise<MediaLease> {
 
   let entry = entries.get(key);
   if (!entry) {
+    if (!makeRoom(stat.size)) throw new MediaTooLarge(stat.size);
     const url = ipc
       .readBinaryFile(relPath)
       .then((bytes) => URL.createObjectURL(new Blob([bytes], { type: mimeForPath(relPath) })));
-    entry = { url, users: 0, revokeTimer: null };
+    const made: Entry = { url, ready: null, size: stat.size, users: 0, revokeTimer: null };
+    entry = made;
+    url.then((u) => { made.ready = u; }, () => {});
     entries.set(key, entry);
     // A failed read must not stay cached: the next player tries again.
     url.catch(() => {
@@ -100,9 +130,7 @@ export async function acquireMediaBlob(relPath: string): Promise<MediaLease> {
       held.users -= 1;
       if (held.users > 0) return;
       held.revokeTimer = setTimeout(() => {
-        if (held.users > 0 || entries.get(key) !== held) return;
-        entries.delete(key);
-        URL.revokeObjectURL(url);
+        if (held.users === 0) forget(key, held);
       }, BLOB_MEDIA_LINGER_MS);
     },
   };
@@ -115,6 +143,9 @@ export function mediaSizeLabel(bytes: number): string {
 
 /** The sentence a too-large file shows where the player would be. */
 export function tooLargeReason(bytes: number): string {
+  if (bytes <= BLOB_MEDIA_MAX_BYTES) {
+    return "There is too much audio and video open at once. Close some of it, or open this file in another player.";
+  }
   return `This file is ${mediaSizeLabel(bytes)}. On Linux, Baalda plays audio and video up to ${mediaSizeLabel(
     BLOB_MEDIA_MAX_BYTES,
   )}. Open it in another player.`;

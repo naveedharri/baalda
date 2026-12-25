@@ -2,7 +2,7 @@ import { attributeMembershipEvent, auditRequestActor } from "../audit/access.js"
 import { betterAuth } from "better-auth";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { bearer, deviceAuthorization, mcp, organization } from "better-auth/plugins";
-import { CLI_CLIENT_ID, CODE_MINUTES, POLL_SECONDS, cliSignInBefore } from "./cli-sign-in.js";
+import { CLI_CLIENT_ID, CODE_MINUTES, POLL_SECONDS, cliSignInBefore, dropUserCliCodes } from "./cli-sign-in.js";
 import { oauthStateBoundBefore } from "./oauth-state-binding.js";
 import { clearPasswordWrap, hashPassword, verifyPassword } from "./login-pepper.js";
 import pg from "pg";
@@ -13,15 +13,15 @@ import { revokeUserMcpTokens } from "../mcp/tokens.js";
 import { dropMicrosoftAfterReset, dropUnprovenWaysIn } from "./address-proof.js";
 import { BRAND_NAME } from "../brand.js";
 import { canAddMember, canCreateOrganization } from "../billing/entitlements.js";
-import { checkInviteSeat, checkJoinSeat, seatRefusalBody, teamModel, undoJoinOverSeatCap, type SeatRefusal } from "../billing/plan.js";
+import { checkInviteSeat, checkJoinSeat, seatRefusalBody, teamModel, undoJoinOverSeatCap, undoVaultOverCap, type SeatRefusal } from "../billing/plan.js";
 import { ensureAccountForOrg } from "../billing/accounts.js";
 import { onMembershipTrimmed } from "../billing/lapse.js";
 import { forgetMemberKeys } from "../crypto/member-keys.js";
 import { announceMemberJoined, announceMemberRemoved, announceOrgChanged } from "../sync/member-events.js";
 import { dispatchMail, emailEnabled } from "../email/mailer.js";
 import { verifyEmailEmail } from "../email/templates.js";
-import { verificationMailThrottle } from "../email/send-throttle.js";
-import { clearThrottle } from "./signin-throttle.js";
+import { takeVerificationMail } from "../email/send-throttle.js";
+import { clearThrottle, noteResetFrom } from "./signin-throttle.js";
 import { isAgent } from "../agents/identity.js";
 import { isValidVaultIcon } from "./vault-icon.js";
 import { isValidProfileImage } from "./profile-image.js";
@@ -30,11 +30,12 @@ import { EMAIL_DOMAIN_NOT_ALLOWED, emailDomainAllowed } from "./signup-domains.j
 import { microsoftUserFields, type MicrosoftClaims } from "./microsoft-profile.js";
 import { hasExpiryNotice } from "../invitations/expiries.js";
 import { invitationActivityChanged } from "../invitations/sweep.js";
-import { applyAdminStart, applyInvitationAccess, applyNewMemberDefault, invitationHadChoice } from "../members/invitation-access.js";
+import { applyAdminStart, applyInvitationAccess, applyNewMemberDefault, invitationHadChoice, storeInvitationChoice } from "../members/invitation-access.js";
 import { applyInvitationGroups } from "../groups/service.js";
 import { applyInvitationKeys } from "../members/invitation-keys.js";
 import { announceInvitation, announceInvitationGone, announceToUser } from "../sync/user-events.js";
 import { noteSessionCreated } from "../http/routes/computers.js";
+import { hashedSessions } from "./session-store.js";
 
 /**
  * Better Auth (spec 04 §1/§2).
@@ -226,12 +227,19 @@ export const auth = betterAuth({
     revokeSessionsOnPasswordReset: true,
     // A completed reset proves ownership of the address: lift any sign-in
     // lockout on it (#237, auth/signin-throttle.ts).
-    onPasswordReset: async ({ user }: { user: { id: string; email: string } }) => {
+    onPasswordReset: async ({ user }: { user: { id: string; email: string } }, request?: Request) => {
       await clearThrottle(user.email);
+      noteResetFrom(user.email, request?.headers);
       // The account key's password wrap is under the old password: now dead.
       await clearPasswordWrap(user.id).catch((err: unknown) =>
         console.error(`[auth] clearing the password wrap after a reset failed: ${(err as Error).name}`),
       );
+      // Every computer is signed out (Better Auth does it again after this),
+      // and a command line code one of them allowed can't be collected.
+      await appPool
+        .query(`DELETE FROM session WHERE "userId" = $1`, [user.id])
+        .then(() => dropUserCliCodes(appPool, user.id))
+        .catch((err: unknown) => console.error(`[auth] ending sign-ins after a reset failed: ${(err as Error).name}`));
       // AI connectors and MCP tokens made with the old password stop too.
       await revokeUserOAuthGrants(appPool, user.id).catch((err: unknown) =>
         console.error(`[auth] disconnecting AI connectors after a reset failed: ${(err as Error).name}`),
@@ -256,7 +264,7 @@ export const auth = betterAuth({
               token,
             )}&callbackURL=${encodeURIComponent(callback)}`;
             // A few a day per address: the resend route needs no sign-in.
-            if (!verificationMailThrottle.take(user.email.trim().toLowerCase())) {
+            if (!takeVerificationMail(user.email)) {
               console.warn("[email] verification mail skipped: too many for one address today");
               return;
             }
@@ -398,6 +406,8 @@ export const auth = betterAuth({
     },
   },
   plugins: [
+    // First, so everything after it meets the same adapter.
+    hashedSessions(),
     bearer(),
     organization({
       creatorRole: "owner",
@@ -475,8 +485,6 @@ export const auth = betterAuth({
         // attaches lazily, so a failure here only logs.
         afterCreateOrganization: async ({ organization, user }) => {
           if (!organization) return;
-          // The maker's other open apps list it now, not after a restart.
-          announceToUser(user.id, { t: "vaults-changed" });
           try {
             await ensureAccountForOrg(authPool, organization.id);
           } catch (err) {
@@ -485,6 +493,12 @@ export const auth = betterAuth({
               (err as Error).message,
             );
           }
+          const limit = await undoVaultOverCap(authPool, organization.id, user.id);
+          if (limit !== null) {
+            throw new APIError("PAYMENT_REQUIRED", { message: "vault_limit_reached", error: "vault_limit_reached", limit });
+          }
+          // The maker's other open apps list it now, not after a restart.
+          announceToUser(user.id, { t: "vaults-changed" });
         },
         beforeCreateInvitation: async (data) => {
           // Only plain roles. Better Auth accepts a comma list ("admin, owner")
@@ -527,6 +541,9 @@ export const auth = betterAuth({
         // for that address (#268): tell open feeds so it drops without a poll.
         // Best-effort; the invitation already exists, so never fail the call.
         afterCreateInvitation: async (data) => {
+          // What the inviter chose is written before anyone hears of the
+          // invitation: accepted quicker than that, it gave the vault's default.
+          await storeInvitationChoice(data.invitation.id);
           try {
             if (await hasExpiryNotice(data.organization.id, data.invitation.email)) {
               invitationActivityChanged(data.organization.id);

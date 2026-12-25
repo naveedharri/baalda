@@ -4,11 +4,13 @@
 // React text node (escaped by React), never HTML: no dangerouslySetInnerHTML.
 
 import type { ReactNode } from "react";
+import { fillPlaceholders, type PlaceholderVars } from "./select";
 
 export type Inline = { t: "text"; v: string } | { t: "bold"; v: string } | { t: "link"; v: string } | { t: "br" };
 
-/** Paragraphs of inline runs. Pure, for tests. */
-export function parseMessageBody(text: string): Inline[][] {
+/** Paragraphs of inline runs. Pure, for tests. The names in `vars` go into the
+ *  finished runs, so one that looks like a link or bold stays plain words. */
+export function parseMessageBody(text: string, vars?: PlaceholderVars): Inline[][] {
   const paragraphs = String(text ?? "")
     .replace(/\r\n?/g, "\n")
     .split(/\n[ \t]*\n+/)
@@ -20,7 +22,8 @@ export function parseMessageBody(text: string): Inline[][] {
       if (i > 0) out.push({ t: "br" });
       out.push(...parseInline(line));
     });
-    return out;
+    if (!vars) return out;
+    return out.map((r) => (r.t === "text" || r.t === "bold" ? { ...r, v: fillPlaceholders(r.v, vars) } : r));
   });
 }
 
@@ -51,8 +54,8 @@ function parseInline(line: string): Inline[] {
 }
 
 /** Render a body. `onOpenLink` opens a link outside the app (ipc.openExternal). */
-export function MessageBody({ text, onOpenLink }: { text: string; onOpenLink: (url: string) => void }): ReactNode {
-  return parseMessageBody(text).map((runs, pi) => (
+export function MessageBody({ text, vars, onOpenLink }: { text: string; vars?: PlaceholderVars; onOpenLink: (url: string) => void }): ReactNode {
+  return parseMessageBody(text, vars).map((runs, pi) => (
     <p key={pi}>
       {runs.map((r, i) => {
         if (r.t === "br") return <br key={i} />;

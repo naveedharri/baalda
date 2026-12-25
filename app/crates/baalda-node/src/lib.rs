@@ -131,6 +131,8 @@ struct ADownloadAttachment {
     expected_sha256: Option<String>,
     tree: Option<bool>,
     expected_epoch: Option<u64>,
+    server_url: Option<String>,
+    only_over: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -395,6 +397,7 @@ struct AUploadAttachment {
     expected_sha256: Option<String>,
     expected_size: Option<u64>,
     expected_epoch: Option<u64>,
+    server_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -514,7 +517,7 @@ async fn dispatch(
         "delete_files_batch" => blocking(move || { let a: ADeleteFilesBatch = args(&json)?; cmd::delete_files_batch(&inner, a.items, a.expected_epoch, a.allow_excluded).and_then(json_out) }).await,
         "delete_folder_if_empty" => blocking(move || { let a: ADeleteFolderIfEmpty = args(&json)?; cmd::delete_folder_if_empty(&inner, a.path, a.expected_epoch, a.allow_excluded).and_then(json_out) }).await,
         "delete_path" => blocking(move || { let a: ADeletePath = args(&json)?; cmd::delete_path(&inner, a.path, a.expected_epoch).and_then(json_out) }).await,
-        "download_attachment" => { let a: ADownloadAttachment = args(&json)?; cmd::download_attachment(&inner, a.url, a.rel_path, a.headers, a.expected_sha256, a.tree, a.expected_epoch).await.and_then(json_out) }
+        "download_attachment" => { let a: ADownloadAttachment = args(&json)?; cmd::download_attachment(&inner, a.url, a.rel_path, a.headers, a.expected_sha256, a.tree, a.expected_epoch, a.server_url, a.only_over).await.and_then(json_out) }
         "ensure_folder" => blocking(move || { let a: AEnsureFolder = args(&json)?; cmd::ensure_folder(&inner, a.path, a.expected_epoch).and_then(json_out) }).await,
         "excluded_hashes" => blocking(move || { let a: AExcludedHashes = args(&json)?; cmd::excluded_hashes(&inner, a.paths, a.expected_epoch).and_then(json_out) }).await,
         "file_stat" => blocking(move || { let a: AFileStat = args(&json)?; cmd::file_stat(&inner, a.rel_path, a.expected_epoch).and_then(json_out) }).await,
@@ -550,7 +553,7 @@ async fn dispatch(
         "set_sync_rules" => blocking(move || { let a: ASetSyncRules = args(&json)?; cmd::set_sync_rules(&sink, &inner, a.doc, a.expected_epoch).and_then(json_out) }).await,
         "set_vault_config" => blocking(move || { let a: ASetVaultConfig = args(&json)?; cmd::set_vault_config(&inner, a.content, a.expected_epoch).and_then(json_out) }).await,
         "swap_note_ids" => blocking(move || { let a: ASwapNoteIds = args(&json)?; cmd::swap_note_ids(&inner, a.entries, a.expected_epoch).and_then(json_out) }).await,
-        "upload_attachment" => { let a: AUploadAttachment = args(&json)?; cmd::upload_attachment(&inner, a.rel_path, a.url, a.method, a.headers, a.range, a.expected_sha256, a.expected_size, a.expected_epoch).await.and_then(json_out) }
+        "upload_attachment" => { let a: AUploadAttachment = args(&json)?; cmd::upload_attachment(&inner, a.rel_path, a.url, a.method, a.headers, a.range, a.expected_sha256, a.expected_size, a.expected_epoch, a.server_url).await.and_then(json_out) }
         "vault_root_state" => blocking(move || { let a: AVaultRootState = args(&json)?; cmd::vault_root_state(&inner, a.expected_epoch).and_then(json_out) }).await,
         "write_binary_file" => blocking(move || { let frame = frame.ok_or_else(|| err("binary command without a body"))?; cmd::write_binary_file(&inner, &frame).and_then(json_out) }).await,
         "write_note" => blocking(move || { let a: AWriteNote = args(&json)?; cmd::write_note(&inner, a.path, a.content, a.expected_epoch, a.doc_id, a.expected_sha).and_then(json_out) }).await,

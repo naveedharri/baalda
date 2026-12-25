@@ -10,17 +10,12 @@
 // footer can say "the first 2 000 of 184 219 rows" honestly.
 
 import { useEffect, useState } from "react";
-import { delimiterFor, parseDelimited, type ParsedTable } from "../../lib/csv";
+import { delimiterFor, MAX_CSV_BYTES, parseDelimited, type ParsedTable } from "../../lib/csv";
 import * as ipc from "../../lib/ipc";
 import { useStore } from "../../store";
 import { DataTable, MAX_TABLE_COLS, MAX_TABLE_ROWS } from "./DataTable";
 import { FileCard } from "./FileCard";
 import type { ViewerProps } from "./types";
-
-/** Past this we show the card instead: a text file this big is a data dump,
- *  not something to read in a pane, and decoding it costs its size twice over
- *  (bytes, then the JS string). */
-export const MAX_CSV_BYTES = 5 * 1024 * 1024;
 
 export function CsvView({ path, abs }: ViewerProps) {
   const [table, setTable] = useState<ParsedTable | null>(null);

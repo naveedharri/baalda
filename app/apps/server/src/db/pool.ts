@@ -19,7 +19,7 @@ import { config } from "../config.js";
  * `connectionTimeoutMillis` failed requests at 5 s while Postgres itself was
  * idle.
  */
-function poolMax(): number {
+export function poolMax(): number {
   const raw = process.env.PG_POOL_MAX;
   const n = raw ? Number(raw) : NaN;
   // Guards "" and garbage: Number("") is 0, and a max of 0 is a pool that never

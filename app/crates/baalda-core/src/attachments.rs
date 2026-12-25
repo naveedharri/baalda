@@ -73,6 +73,22 @@ pub fn file_stat(vault: &Path, rel: &str) -> AppResult<FileStat> {
     Ok(FileStat { size: meta.len(), modified, created })
 }
 
+/// Whether a `.pdf` really holds a PDF, so it may be drawn in a frame. The
+/// asset protocol names a type from the bytes and falls back to a web page, so
+/// a web page called `x.pdf` would run as one. The `%PDF-` mark may come a
+/// little into the file (readers allow it), but never after any markup.
+pub fn is_real_pdf(vault: &Path, rel: &str) -> AppResult<bool> {
+    let abs = resolve_in_vault(vault, rel)?;
+    let named = abs.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    if !named || !std::fs::metadata(&abs)?.is_file() {
+        return Ok(false);
+    }
+    let mut head = Vec::with_capacity(1024);
+    std::io::Read::read_to_end(&mut std::io::Read::take(std::fs::File::open(&abs)?, 1024), &mut head)?;
+    let mark = head.windows(5).position(|w| w == b"%PDF-");
+    Ok(mark.is_some_and(|at| !head[..at].contains(&b'<')))
+}
+
 /// Is there a FILE at this vault-relative path?
 ///
 /// `Ok(false)` only for a definite answer — nothing there, or something that is
@@ -598,8 +614,52 @@ fn header_map(headers: &HashMap<String, String>) -> AppResult<reqwest::header::H
 }
 
 fn method_of(method: &str) -> AppResult<reqwest::Method> {
-    reqwest::Method::from_bytes(method.as_bytes())
-        .map_err(|_| AppError::new(format!("invalid HTTP method: {method}")))
+    // The method comes with the server's answer; an upload is a PUT.
+    if method.eq_ignore_ascii_case("PUT") {
+        Ok(reqwest::Method::PUT)
+    } else {
+        Err(AppError::new(format!("invalid upload method: {method:?}")))
+    }
+}
+
+/// An address only this computer answers on (loopback, link-local).
+fn is_this_computer(ip: std::net::IpAddr) -> bool {
+    match ip.to_canonical() {
+        std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_link_local() || v4.is_unspecified(),
+        std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unicast_link_local() || v6.is_unspecified(),
+    }
+}
+
+/// Does this URL's host lead to this computer itself? A name that can't be
+/// looked up answers false: the request will fail, or go through a proxy.
+fn leads_to_this_computer(url: &reqwest::Url) -> bool {
+    use std::net::ToSocketAddrs;
+    let Some(host) = url.host_str() else { return false };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    (host, url.port_or_known_default().unwrap_or(443))
+        .to_socket_addrs()
+        .is_ok_and(|mut addrs| addrs.any(|a| is_this_computer(a.ip())))
+}
+
+/// Refuse a transfer address that points back at this computer, unless the
+/// sync server is itself here (a local server). The server names the address,
+/// and what listens on this computer is none of its business. A private network
+/// address is fine: a self-hosted store often has one.
+async fn refuse_local_target(url: &str, server_url: Option<&str>) -> AppResult<()> {
+    let Some(server) = server_url.and_then(|s| reqwest::Url::parse(s).ok()) else { return Ok(()) };
+    let target = reqwest::Url::parse(url).map_err(|_| AppError::new("invalid transfer address"))?;
+    if target.origin() == server.origin() {
+        return Ok(());
+    }
+    let refused = tokio::task::spawn_blocking(move || {
+        leads_to_this_computer(&target) && !leads_to_this_computer(&server)
+    })
+    .await
+    .unwrap_or(false);
+    if refused {
+        return Err(AppError::new("the server gave a transfer address on this computer"));
+    }
+    Ok(())
 }
 
 /// Prefix of the error an upload returns when the bytes it streamed are not
@@ -725,8 +785,11 @@ pub async fn upload_file(
     range: Option<ByteRange>,
     expected_sha256: Option<&str>,
     expected_size: Option<u64>,
+    server_url: Option<&str>,
 ) -> AppResult<UploadOutcome> {
+    refuse_local_target(url, server_url).await?;
     let abs = resolve_in_vault(vault, rel)?;
+    crate::vault::refuse_through_link(vault, rel)?;
     let meta = std::fs::metadata(&abs)?;
     if !meta.is_file() {
         return Err(AppError::new("not a file"));
@@ -835,6 +898,10 @@ pub async fn upload_file(
 /// written; the rename only happens once the digest matches `expected_sha256`.
 /// A mismatch (or any non-2xx) deletes the temp file and fails — half a file
 /// under the real name would look like a valid attachment to the next diff.
+///
+/// `only_over` says what may be there when the bytes land: `""` nothing, a
+/// sha256 only that version. Anything else (someone saved the file meanwhile)
+/// is kept and the download refused with [`CHANGED_MEANWHILE`].
 pub async fn download_file(
     vault: &Path,
     rel: &str,
@@ -842,7 +909,10 @@ pub async fn download_file(
     headers: &HashMap<String, String>,
     expected_sha256: Option<&str>,
     tree: bool,
+    server_url: Option<&str>,
+    only_over: Option<&str>,
 ) -> AppResult<DownloadOutcome> {
+    refuse_local_target(url, server_url).await?;
     if tree {
         ensure_tree_binary_rel(rel)?;
         // Not a permanent failure on purpose: lifting the rule makes it valid.
@@ -864,7 +934,7 @@ pub async fn download_file(
     // 2026-12-04: a picture's download hung for a minute while its folder was
     // deleted).
     let created = create_dirs_tracked(parent)?;
-    let out = fetch_into(&abs, parent, url, headers, expected_sha256).await;
+    let out = fetch_into(&abs, parent, url, headers, expected_sha256, only_over).await;
     if out.is_err() {
         remove_created_dirs(&created);
     }
@@ -898,6 +968,18 @@ fn remove_created_dirs(dirs: &[PathBuf]) {
     }
 }
 
+/// A download's refusal when the file changed while the bytes were on their way.
+pub const CHANGED_MEANWHILE: &str = "the file changed on this computer during the download";
+
+fn still_replaceable(abs: &Path, only_over: Option<&str>) -> bool {
+    let Some(want) = only_over else { return true };
+    if std::fs::symlink_metadata(abs).is_err() {
+        return true;
+    }
+    !want.is_empty()
+        && crate::notefile::sha256_file(abs).is_ok_and(|have| have.eq_ignore_ascii_case(want))
+}
+
 /// The fetch half of `download_file`: temp file, hash, rename.
 async fn fetch_into(
     abs: &Path,
@@ -905,6 +987,7 @@ async fn fetch_into(
     url: &str,
     headers: &HashMap<String, String>,
     expected_sha256: Option<&str>,
+    only_over: Option<&str>,
 ) -> AppResult<DownloadOutcome> {
     let file_name = abs
         .file_name()
@@ -965,6 +1048,11 @@ async fn fetch_into(
             )));
         }
     }
+    if !still_replaceable(abs, only_over) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(AppError::new(CHANGED_MEANWHILE));
+    }
+    mark_from_elsewhere(&tmp, file_name);
     // Refused (on Windows, the file held open by another program): the
     // download is not kept beside it as a hidden copy.
     if let Err(e) = std::fs::rename(&tmp, abs) {
@@ -974,9 +1062,71 @@ async fn fetch_into(
     Ok(DownloadOutcome { status, bytes: written, sha256 })
 }
 
+/// Files that can run something when opened (scripts, archives, old Office
+/// files) carry the system's own "came from the internet" mark, as a browser's
+/// download does, so the system asks before it runs one. Best effort: a disk
+/// that keeps no such marks still gets the file.
+fn mark_from_elsewhere(tmp: &Path, name: &str) {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    let ext = ext.as_str();
+    let can_run = crate::vault::CODE_EXTS.contains(&ext)
+        || crate::vault::EXTRA_EXTS.contains(&ext)
+        || matches!(ext, "py" | "sh" | "xlsm" | "zip" | "tar" | "gz" | "tgz" | "7z");
+    if !can_run {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let value = format!("0083;{secs:x};Baalda;");
+        if let Ok(path) = std::ffi::CString::new(tmp.as_os_str().as_bytes()) {
+            // SAFETY: both strings end in NUL and outlive the call; the length is the value's own.
+            unsafe {
+                libc::setxattr(
+                    path.as_ptr(),
+                    c"com.apple.quarantine".as_ptr(),
+                    value.as_ptr().cast(),
+                    value.len(),
+                    0,
+                    0,
+                );
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        let mut mark = tmp.as_os_str().to_os_string();
+        mark.push(":Zone.Identifier");
+        let _ = std::fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = tmp;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_script_from_a_teammate_is_marked_and_a_picture_is_not() {
+        use std::os::unix::ffi::OsStrExt;
+        let tmp = tempfile::tempdir().unwrap();
+        for (name, marked) in [("a.sh", true), ("b.ZIP", true), ("c.png", false), ("d.pdf", false)] {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, b"x").unwrap();
+            mark_from_elsewhere(&path, name);
+            let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+            let len = unsafe {
+                libc::getxattr(c.as_ptr(), c"com.apple.quarantine".as_ptr(), std::ptr::null_mut(), 0, 0, 0)
+            };
+            assert_eq!(len > 0, marked, "{name}");
+        }
+    }
 
     #[test]
     fn a_failed_download_takes_back_the_empty_folders_it_made() {
@@ -986,14 +1136,42 @@ mod tests {
         std::fs::write(vault.join("Kept/other.png"), b"x").unwrap();
         // Nothing listens on port 1: the request fails before any byte.
         let url = "http://127.0.0.1:1/blob";
-        let out = block_on(download_file(vault, "Gone/Deeper/pic.png", url, &HashMap::new(), None, true));
+        let out = block_on(download_file(vault, "Gone/Deeper/pic.png", url, &HashMap::new(), None, true, None, None));
         assert!(out.is_err());
         assert!(!vault.join("Gone").exists(), "the folders it made are taken back");
         // A folder that was already there stays, with what is in it.
-        let out = block_on(download_file(vault, "Kept/New/pic.png", url, &HashMap::new(), None, true));
+        let out = block_on(download_file(vault, "Kept/New/pic.png", url, &HashMap::new(), None, true, None, None));
         assert!(out.is_err());
         assert!(!vault.join("Kept/New").exists());
         assert!(vault.join("Kept/other.png").exists());
+    }
+
+    #[test]
+    fn a_download_lands_only_on_what_it_was_asked_to_replace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/blob", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            while let Ok((mut sock, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf);
+                let _ = sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\nnew");
+            }
+        });
+        let get = |over: Option<&str>| block_on(download_file(vault, "pic.png", &url, &HashMap::new(), None, true, None, over));
+        std::fs::write(vault.join("pic.png"), b"mine").unwrap();
+        let old = sha256_bytes(b"old");
+        for over in [Some(""), Some(old.as_str())] {
+            assert!(get(over).unwrap_err().to_string().contains(CHANGED_MEANWHILE));
+            assert_eq!(std::fs::read(vault.join("pic.png")).unwrap(), b"mine");
+        }
+        get(Some(&sha256_bytes(b"mine"))).unwrap();
+        assert_eq!(std::fs::read(vault.join("pic.png")).unwrap(), b"new");
+        std::fs::remove_file(vault.join("pic.png")).unwrap();
+        get(Some("")).unwrap();
+        assert_eq!(std::fs::read_dir(vault).unwrap().count(), 1);
     }
 
     /// A linked folder in the vault (`Projects -> ~/code`): a teammate's file
@@ -1014,7 +1192,7 @@ mod tests {
         assert!(err.0.contains("linked folder"), "{err}");
         // The download is refused before any request.
         let url = "http://127.0.0.1:1/blob";
-        let err = block_on(download_file(vault, "Projects/app/setup.png", url, &HashMap::new(), None, true)).unwrap_err();
+        let err = block_on(download_file(vault, "Projects/app/setup.png", url, &HashMap::new(), None, true, None, None)).unwrap_err();
         assert!(err.0.contains("linked folder"), "{err}");
         assert_eq!(std::fs::read(outside.path().join("app/setup.png")).unwrap(), b"mine");
         assert!(!outside.path().join("new").exists());
@@ -1106,6 +1284,8 @@ mod tests {
             &HashMap::new(),
             None,
             true,
+            None,
+            None,
         ));
         assert!(written.is_err());
         // Refused at the rename, after the bytes arrived (not a failed request).
@@ -1152,6 +1332,28 @@ mod tests {
     fn rejects_absolute_paths() {
         let tmp = tempfile::tempdir().unwrap();
         assert!(read_binary_file(tmp.path(), "/etc/passwd").is_err());
+    }
+
+    #[test]
+    fn only_a_real_pdf_may_be_framed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let put = |name: &str, bytes: &[u8]| std::fs::write(tmp.path().join(name), bytes).unwrap();
+        put("a.pdf", b"%PDF-1.7\n...");
+        put("b.PDF", b"\xef\xbb\xbf\r\n%PDF-1.4");
+        put("c.pdf", b"<script>1</script>");
+        put("d.pdf", b"<script>1</script>%PDF-1.7");
+        put("e.html", b"%PDF-1.7");
+        put("f.pdf", b"");
+        let mut late = vec![b' '; 1024];
+        late.extend_from_slice(b"%PDF-1.7");
+        put("g.pdf", &late);
+        assert!(is_real_pdf(tmp.path(), "a.pdf").unwrap());
+        assert!(is_real_pdf(tmp.path(), "b.PDF").unwrap());
+        for no in ["c.pdf", "d.pdf", "e.html", "f.pdf", "g.pdf"] {
+            assert!(!is_real_pdf(tmp.path(), no).unwrap(), "{no}");
+        }
+        assert!(is_real_pdf(tmp.path(), "missing.pdf").is_err());
+        assert!(is_real_pdf(tmp.path(), "../a.pdf").is_err());
     }
 
     #[test]
@@ -1272,6 +1474,8 @@ mod tests {
                 &headers,
                 None,
                 false,
+                None,
+                None,
             ));
             assert!(err.is_err(), "{rel} must be refused");
         }
@@ -1301,6 +1505,8 @@ mod tests {
                 &headers,
                 None,
                 true,
+                None,
+                None,
             ));
             assert!(err.is_err(), "{rel} must be refused");
         }
@@ -1406,6 +1612,7 @@ mod tests {
             Some(ByteRange { start: 0, end: 65 }),
             None,
             None,
+            None,
         ));
         assert!(err.is_err());
         // An escaping read path is refused by `resolve_in_vault` just the same.
@@ -1415,6 +1622,7 @@ mod tests {
             "http://127.0.0.1:9/never-reached",
             "PUT",
             &headers,
+            None,
             None,
             None,
             None,
@@ -1490,6 +1698,7 @@ mod tests {
             None,
             Some(&declared),
             Some(80),
+            None,
         ))
         .unwrap_err();
         assert!(err.to_string().starts_with(CHANGED_DURING_UPLOAD), "{err}");
@@ -1528,6 +1737,7 @@ mod tests {
             None,
             Some(&declared),
             Some(64),
+            None,
         ));
         let err = res.expect_err("mismatched bytes must not report success");
         assert!(err.to_string().starts_with(CHANGED_DURING_UPLOAD), "{err}");
@@ -1563,6 +1773,7 @@ mod tests {
             None,
             Some(&declared),
             Some(big.len() as u64),
+            None,
         ));
         assert!(res.is_err(), "an early 200 reported success: {res:?}");
     }
@@ -1634,5 +1845,20 @@ mod tests {
         let a = list.iter().find(|m| m.rel_path == "attachments/a.png").unwrap();
         assert_eq!(a.size, 3);
         assert_eq!(a.sha256, sha256_bytes(&[1, 2, 3]));
+    }
+
+    #[test]
+    fn a_transfer_never_goes_back_to_this_computer_for_a_server_elsewhere() {
+        let ask = |url: &str, server: Option<&str>| block_on(refuse_local_target(url, server)).is_ok();
+        let away = Some("http://192.0.2.10:3010");
+        for url in ["http://127.0.0.1:9/x", "http://[::1]:9/x", "http://169.254.1.1/x", "http://0.0.0.0:9/", "http://[::ffff:127.0.0.1]/"] {
+            assert!(!ask(url, away), "{url}");
+        }
+        // The server itself, a store on a private network, a local server.
+        assert!(ask("http://192.0.2.10:3010/api/blobs/1", away));
+        assert!(ask("http://10.0.0.5:9000/bucket/x", away));
+        assert!(ask("http://127.0.0.1:9000/x", Some("http://localhost:3010")));
+        assert!(method_of("DELETE").is_err());
+        assert!(method_of("put").is_ok());
     }
 }

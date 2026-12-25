@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import type { McpToolInfo, McpTokenRow } from "../lib/api";
 import { authManager } from "../lib/auth/authManager";
 import * as ipc from "../lib/ipc";
-import { isManagedServer, serverFeatures } from "../lib/serverFeatures";
+import { isManagedServer, serverFeatures, TOKEN_END_DATE } from "../lib/serverFeatures";
 import { APP_CHANNEL } from "../lib/deepLinkScheme";
 import { AGENT_ACCOUNTS_FEATURE } from "../lib/agents";
 import { toast } from "../lib/toast";
@@ -13,6 +13,7 @@ import { copySensitiveText, SENSITIVE_COPIED_MESSAGE } from "../lib/clipboard";
 import { useStore } from "../store";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { AsyncButton } from "./AsyncButton";
+import { MenuSelect } from "./MenuSelect";
 import { BusyButton } from "./skills/parts";
 import { ToolLogo } from "./skills/ToolLogos";
 import "./skills/skills.css";
@@ -217,6 +218,7 @@ export function McpTab({ onAddAgent, manager = true }: { onAddAgent?: () => void
                           t.lastUsedAt
                             ? `last active ${relTime(t.lastUsedAt)}`
                             : `created ${relTime(t.createdAt)}, never used`,
+                          endLabel(t.expiresAt),
                         ]
                           .filter(Boolean)
                           .join(" · ")}
@@ -312,6 +314,12 @@ const CLIENTS: { id: Client; label: string }[] = [
  * second step replaces the first in place, so nothing on the page behind it
  * moves; the token list updates underneath.
  */
+/** One value of a pasted terminal command: quoted when it holds anything a
+ *  terminal could read as more than text. */
+export function shellArg(value: string): string {
+  return /^[A-Za-z0-9._:/@%+=,-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
 export function NewMcpTokenDialog({
   mcpUrl,
   onCreated,
@@ -325,7 +333,7 @@ export function NewMcpTokenDialog({
   onClose: () => void;
   /** Make the key; default: one of the caller's own tokens. An agent's key
    *  page (#435) passes its own. */
-  mint?: (name: string) => Promise<McpTokenRow & { token: string }>;
+  mint?: (name: string, ...expiresInDays: number[]) => Promise<McpTokenRow & { token: string }>;
   /** Wording for an agent's key; default: the caller's own token. */
   text?: { title: string; done: string; intro: string; placeholder: string; create: string; fallbackName: string };
   /** A token already made (an agent's first one, made as it is added): open
@@ -341,10 +349,21 @@ export function NewMcpTokenDialog({
     fallbackName: "MCP token",
   };
   const [name, setName] = useState("");
+  const [ends, setEnds] = useState<EndChoice>("never");
+  const [canEnd, setCanEnd] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<{ name: string; token: string; copyable?: boolean } | null>(preMinted ?? null);
   const [client, setClient] = useState<Client>("claude");
   const createRef = useRef<HTMLButtonElement | null>(null);
+
+  // An older server takes no end date, and would make a token without one.
+  useEffect(() => {
+    let live = true;
+    void serverFeatures(authManager.getServerUrl(), () => authManager.api.getHealth()).then((f) => {
+      if (live) setCanEnd(f.has(TOKEN_END_DATE));
+    }).catch(() => {});
+    return () => { live = false; };
+  }, []);
 
   // Esc closes while naming. Once the token is on screen it would be lost for
   // good, so only Done or ✕ close it then; Esc still stays ours either way.
@@ -352,6 +371,11 @@ export function NewMcpTokenDialog({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.stopPropagation();
+      // An open menu closes first (it hears a press outside, never this key).
+      if (document.querySelector(".menu-portal")) {
+        document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+        return;
+      }
       if (!created) onClose();
     };
     window.addEventListener("keydown", onKey, true);
@@ -361,10 +385,13 @@ export function NewMcpTokenDialog({
   const create = async () => {
     setError(null);
     try {
+      const days = canEnd && ends !== "never" ? [Number(ends)] : [];
       const minted = mint
-        ? await mint(name.trim() || words.fallbackName)
-        : await authManager.api.createMcpToken(name.trim() || words.fallbackName, syncManager.registry.vaultId);
+        ? await mint(name.trim() || words.fallbackName, ...days)
+        : await authManager.api.createMcpToken(name.trim() || words.fallbackName, syncManager.registry.vaultId, ...days);
       const { token, ...row } = minted;
+      // It goes into commands people paste into a terminal.
+      if (!/^[A-Za-z0-9_-]+$/.test(token)) throw new Error("the server sent a token this app can't use");
       setCreated({ name: minted.name, token, copyable: minted.copyable });
       onCreated(row);
       // Getting started ticks "Connect your AI": a token is what an AI app uses.
@@ -379,11 +406,12 @@ export function NewMcpTokenDialog({
   };
 
   const token = created?.token ?? "";
-  const claudeSnippet = `claude mcp add --transport http context ${mcpUrl} \\\n  --header "Authorization: Bearer ${token}"`;
+  const mcpArg = shellArg(mcpUrl);
+  const claudeSnippet = `claude mcp add --transport http context ${mcpArg} \\\n  --header "Authorization: Bearer ${token}"`;
   // Codex's own `mcp add` (like Claude's), which writes ~/.codex/config.toml.
   // It reads a bearer token only from an environment variable, so the second
   // line saves the token for new terminals (zsh, the macOS default shell).
-  const codexSnippet = `codex mcp add context --url ${mcpUrl} --bearer-token-env-var CONTEXT_MCP_TOKEN\necho 'export CONTEXT_MCP_TOKEN="${token}"' >> ~/.zshrc`;
+  const codexSnippet = `codex mcp add context --url ${mcpArg} --bearer-token-env-var CONTEXT_MCP_TOKEN\necho 'export CONTEXT_MCP_TOKEN="${token}"' >> ~/.zshrc`;
 
   return createPortal(
     <div
@@ -422,6 +450,20 @@ export function NewMcpTokenDialog({
                 if (e.key === "Enter") createRef.current?.click();
               }}
             />
+            {canEnd && (
+              <label className="invite-field">
+                <span className="invite-field-label">Stops working</span>
+                <MenuSelect<EndChoice>
+                  value={ends}
+                  options={END_CHOICES}
+                  onSelect={setEnds}
+                  ariaLabel="Stops working"
+                  triggerClassName="invite-field-trigger"
+                  menuClassName="access-menu"
+                  anchorClosest=".invite-field"
+                />
+              </label>
+            )}
             {error && <div className="auth-error">{error}</div>}
             <div className="confirm-actions skills-form-actions">
               <button type="button" className="ghost-pill" onClick={onClose}>
@@ -478,7 +520,7 @@ export function NewMcpTokenDialog({
                   <div className="mcp-setup-label">Server address</div>
                   <CopyField value={mcpUrl} label="server address" />
                   <div className="mcp-setup-label">Header</div>
-                  <CopyField value={`Authorization: Bearer ${created.token}`} label="header" wrap />
+                  <CopyField value={`Authorization: Bearer ${created.token}`} label="header" wrap sensitive />
                 </>
               )}
             </div>
@@ -612,7 +654,8 @@ function CopyBlock({ value, label }: { value: string; label: string }) {
     <div className="mcp-field mcp-block">
       <div className="mcp-block-head">
         <span className="mcp-block-label">Terminal</span>
-        <CopyButton value={value} label={label} />
+        {/* The commands carry the token. */}
+        <CopyButton value={value} label={label} sensitive />
       </div>
       <code className="mcp-block-value">
         {lines.map((line, i) => (
@@ -672,6 +715,22 @@ export function McpToolGroups({ tools, note }: { tools: readonly McpToolInfo[]; 
       {note && <p className="mcp-tool-note">{note}</p>}
     </div>
   );
+}
+
+type EndChoice = "never" | "30" | "90" | "365";
+const END_CHOICES: ReadonlyArray<{ value: EndChoice; label: string }> = [
+  { value: "never", label: "Never" },
+  { value: "30", label: "In 30 days" },
+  { value: "90", label: "In 90 days" },
+  { value: "365", label: "In 1 year" },
+];
+
+/** "works until 3 Feb 2027" / "stopped on …"; null without an end date. */
+export function endLabel(expiresAt: string | null | undefined, now = Date.now()): string | null {
+  if (!expiresAt) return null;
+  const at = new Date(expiresAt);
+  const day = at.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  return at.getTime() > now ? `works until ${day}` : `stopped on ${day}`;
 }
 
 export function isConnected(lastUsedAt: string | null): boolean {

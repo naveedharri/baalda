@@ -20,7 +20,10 @@ const ACTION_KINDS: readonly string[] = [
 /** A message ready to render: placeholders filled, unknown actions gone. */
 export interface PreparedMessage {
   delivered: DeliveredMessage;
+  /** The body still holds its placeholders: {@link bodyVars} fill them after
+   *  its links and bold were found, so a vault's name never becomes either. */
   spec: MessageSpec;
+  bodyVars: PlaceholderVars;
   display: MessageDisplayKind;
   actions: MessageAction[];
   /** Stable per (message, vault): what the center remembers it by. */
@@ -44,8 +47,13 @@ export function messageKey(m: Pick<DeliveredMessage, "orgId"> & { spec: Pick<Mes
   return `${m.spec.id}|${m.orgId ?? ""}`;
 }
 
+export interface PlaceholderVars {
+  vaultName?: string | null;
+  name?: string | null;
+}
+
 /** `{vaultName}` and `{name}`; any other `{…}` is left as written. */
-export function fillPlaceholders(text: string, vars: { vaultName?: string | null; name?: string | null }): string {
+export function fillPlaceholders(text: string, vars: PlaceholderVars): string {
   return text.replace(/\{(vaultName|name)\}/g, (_whole, key: "vaultName" | "name") => {
     const v = vars[key];
     if (key === "vaultName") return v?.trim() || "This vault";
@@ -84,7 +92,8 @@ export function prepareMessage(m: DeliveredMessage, ctx: SelectContext): Prepare
     .map((a) => ({ ...a, label: fillPlaceholders(a.label, vars) }));
   return {
     delivered: m,
-    spec: { ...spec, title: fillPlaceholders(spec.title, vars), body: fillPlaceholders(spec.body, vars) },
+    spec: { ...spec, title: fillPlaceholders(spec.title, vars) },
+    bodyVars: vars,
     display: display as MessageDisplayKind,
     actions,
     key,

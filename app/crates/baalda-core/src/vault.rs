@@ -245,6 +245,18 @@ pub const OS_JUNK: &[&str] = &[
     "desktop.ini",
 ];
 
+/// [`IGNORED_DIRS`] in any spelling a disk may answer to: other capitals, the
+/// trailing dots and spaces Windows drops, and the invisible characters an
+/// older Mac disk (HFS+) ignores. Mirrored by `folders.ts isFloorName`.
+fn is_private_dir_name(name: &str) -> bool {
+    let seen = |c: &char| {
+        !matches!(*c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}')
+    };
+    let plain: String = name.chars().filter(seen).collect();
+    let bare = plain.trim_end_matches(['.', ' ']);
+    IGNORED_DIRS.iter().any(|d| bare.eq_ignore_ascii_case(d))
+}
+
 /// Names that never sync whatever the vault's switches or rules say (#401):
 /// each is a design problem, not a preference. Baalda's own data (`.context`),
 /// a Git repository's internals (`.git`, a database two computers cannot
@@ -252,7 +264,7 @@ pub const OS_JUNK: &[&str] = &[
 /// files (`notefile.rs temp_sibling`), and OS bookkeeping (`._x` AppleDouble
 /// shadows, `.DS_Store`, `Thumbs.db`…).
 pub fn is_floor_name(name: &str) -> bool {
-    IGNORED_DIRS.contains(&name)
+    is_private_dir_name(name)
         || is_transient_name(name)
         || name.starts_with(".~lock.")
         || name.starts_with("._")
@@ -448,7 +460,39 @@ pub fn resolve_in_vault(vault: &Path, rel: &str) -> AppResult<PathBuf> {
     if !normalized.starts_with(&vault_norm) {
         return Err(AppError::new("resolved path escapes the vault"));
     }
+    if cfg!(windows) {
+        let on_disk = |p: &Path| {
+            let real = std::fs::canonicalize(p).ok()?;
+            Some(real.file_name()?.to_str()?.to_string())
+        };
+        if has_alias_segment(vault, rel, on_disk) {
+            return Err(AppError::new(format!("this name stands for another one on this disk: {rel}")));
+        }
+    }
     Ok(normalized)
+}
+
+/// Does any part of `rel` reach an existing file or folder under another name?
+/// Windows answers to a second, short name for most of them (`LONGNA~1` for
+/// `long name here`) and to `name:stream`, so a check of the spelling alone
+/// says nothing about where such a path ends. A real `notes~1` is itself, and a
+/// name nothing answers to yet is new: both pass. `on_disk` gives the name the
+/// disk itself uses, or `None` when nothing is there.
+fn has_alias_segment(vault: &Path, rel: &str, on_disk: impl Fn(&Path) -> Option<String>) -> bool {
+    if !rel.contains(['~', ':']) {
+        return false;
+    }
+    let mut cur = vault.to_path_buf();
+    for seg in rel.split(['/', '\\']).filter(|s| !s.is_empty() && *s != ".") {
+        if seg.contains(':') {
+            return true;
+        }
+        cur.push(seg);
+        if seg.contains('~') && on_disk(&cur).is_some_and(|real| real.to_lowercase() != seg.to_lowercase()) {
+            return true;
+        }
+    }
+    false
 }
 
 /// What sits at a path, WITHOUT following a symbolic link at it (#216).
@@ -637,6 +681,33 @@ mod tests {
         assert!(rel_path_is_ignored(".context/index.sqlite"));
         assert!(rel_path_is_ignored("a/.git/config"));
         assert!(!rel_path_is_ignored("a/b/note.md"));
+    }
+
+    #[test]
+    fn private_folders_are_known_in_every_spelling() {
+        for name in [".Context", ".CONTEXT", ".git.", ".GIT", ".context ", ".con\u{200c}text"] {
+            assert!(is_floor_name(name), "{name:?}");
+            assert!(is_ignored_name_with(name, OPT_IN_HIDDEN | OPT_IN_BUILD), "{name:?}");
+        }
+        for name in [".github", ".contexts", "context", ".gitignore"] {
+            assert!(!is_floor_name(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_short_name_for_something_else_is_an_alias() {
+        let disk = |p: &Path| match p.file_name()?.to_str()? {
+            "CONTEX~1" => Some(".context".to_string()),
+            "NOTES~1.MD" => Some("notes~1.md".to_string()),
+            "Docs" => Some("Docs".to_string()),
+            _ => None,
+        };
+        let vault = Path::new("/v");
+        assert!(has_alias_segment(vault, "CONTEX~1/config.json", disk));
+        assert!(has_alias_segment(vault, "Docs/a.md:other", disk));
+        for ok in ["NOTES~1.MD", "Docs/new~1.md", "Docs/plain.md"] {
+            assert!(!has_alias_segment(vault, ok, disk), "{ok}");
+        }
     }
 
     #[test]

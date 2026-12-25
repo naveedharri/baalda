@@ -12,6 +12,11 @@
 // numbers or dates here would only mean re-deriving the original spelling to
 // display it, and the file is the source of truth.
 
+/** Past this a file is not shown as a table: a text file this big is a data
+ *  dump, not something to read here, and decoding it costs its size twice over
+ *  (bytes, then the JS string). */
+export const MAX_CSV_BYTES = 5 * 1024 * 1024;
+
 /** The result of one parse — rows are already capped, the counts are not. */
 export interface ParsedTable {
   /** At most `maxRows` rows, each at most `maxCols` fields. */

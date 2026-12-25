@@ -83,6 +83,7 @@ export function UpdateGateView({
   onRetry,
   onDownloadManually,
   onReload,
+  onContinue,
 }: {
   update: UpdateState;
   version: string | null;
@@ -92,6 +93,9 @@ export function UpdateGateView({
   onRetry: () => Promise<void>;
   onDownloadManually: () => void;
   onReload: () => void;
+  /** Close the card and work without this server. Only offered when no newer
+   *  build was found: then nothing on this computer can satisfy the server. */
+  onContinue?: () => void;
 }) {
   const title = launching ? `Updating ${BRAND_NAME}` : "Update required";
   const progress = updateGateProgress(update);
@@ -162,6 +166,11 @@ export function UpdateGateView({
               <button className="ghost-pill lg" onClick={onReload}>
                 Reload
               </button>
+              {!required && onContinue && (
+                <button className="ghost-pill lg" onClick={onContinue}>
+                  Keep working without sync
+                </button>
+              )}
             </div>
           </>
         )}

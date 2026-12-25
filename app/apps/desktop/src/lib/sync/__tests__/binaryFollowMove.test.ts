@@ -22,6 +22,14 @@ describe("planBinarySync: following a teammate's move", () => {
     expect(plan.toDownload).toEqual([]);
   });
 
+  it("stays where it is when the new name is not one a file is ever downloaded under", () => {
+    for (const to of ["Team/notes.md", ".git/sheet.csv", ".context/sheet.csv", "Team/sheet.unknown"]) {
+      const plan = planBinarySync([L("Team/sheet.csv", "sha-a")], [S("b1", to, "sha-a", "f1")], ctx);
+      expect(plan.toFollow, to).toEqual([]);
+      expect(plan.toUpload, to).toEqual([]);
+    }
+  });
+
   it("does not move onto a path already taken here", () => {
     const plan = planBinarySync(
       [L("Team/sheet.csv", "sha-a"), L("Renamed/sheet.csv", "sha-other")],

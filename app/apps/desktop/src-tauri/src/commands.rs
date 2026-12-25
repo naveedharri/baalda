@@ -565,6 +565,14 @@ pub async fn delete_vault(
     if dir.parent().is_none() {
         return Err(AppError::new("refusing to delete a filesystem root"));
     }
+    // Only a vault: a folder with Baalda's own data in it, or one this app
+    // opened before.
+    if !missing
+        && !dir.join(".context").is_dir()
+        && !read_config(&app, &state).recent_vaults.iter().any(|r| r.path == path)
+    {
+        return Err(AppError::new("that folder is not a vault"));
+    }
     if !missing {
         release_if_open(&state, &dir);
         // Off the async runtime: the retry sleeps between attempts.
@@ -1103,35 +1111,60 @@ pub async fn pick_vaults_root(
 /// a vault). Used to let the user pick the local folder for a vault, which
 /// is then opened via `open_vault_in_root`.
 #[tauri::command]
-pub async fn pick_folder(app: AppHandle) -> AppResult<Option<String>> {
+pub async fn pick_folder(app: AppHandle, state: State<'_, AppState>) -> AppResult<Option<String>> {
     let Some(folder) = app.dialog().file().blocking_pick_folder() else {
         return Ok(None);
     };
     let path = folder
         .into_path()
         .map_err(|e| AppError::new(format!("invalid folder: {e}")))?;
+    state.host_paths.chosen([&path]);
     Ok(Some(path.to_string_lossy().to_string()))
 }
 
 /// Native multi-file picker. Returns the chosen absolute paths, or None if the
 /// dialog was cancelled.
 #[tauri::command]
-pub async fn pick_files(app: AppHandle) -> AppResult<Option<Vec<String>>> {
+pub async fn pick_files(app: AppHandle, state: State<'_, AppState>) -> AppResult<Option<Vec<String>>> {
     let Some(files) = app.dialog().file().blocking_pick_files() else {
         return Ok(None);
     };
-    let paths = files
+    let paths: Vec<String> = files
         .into_iter()
         .filter_map(|f| f.into_path().ok())
         .map(|p| p.to_string_lossy().to_string())
         .collect();
+    state.host_paths.chosen(&paths);
     Ok(Some(paths))
+}
+
+/// Native picker for one file of a kind (the saved vault key's .txt).
+#[tauri::command]
+pub async fn pick_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    label: String,
+    exts: Vec<String>,
+) -> AppResult<Option<String>> {
+    let exts: Vec<&str> = exts.iter().map(String::as_str).collect();
+    let Some(file) = app.dialog().file().add_filter(&label, &exts).blocking_pick_file() else {
+        return Ok(None);
+    };
+    let path = file
+        .into_path()
+        .map_err(|e| AppError::new(format!("invalid path: {e}")))?;
+    state.host_paths.chosen([&path]);
+    Ok(Some(path.to_string_lossy().to_string()))
 }
 
 /// Native save-file dialog (used for single-note export). Returns the chosen
 /// absolute path, or None if cancelled.
 #[tauri::command]
-pub async fn save_file(app: AppHandle, default_name: String) -> AppResult<Option<String>> {
+pub async fn save_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    default_name: String,
+) -> AppResult<Option<String>> {
     let Some(file) = app
         .dialog()
         .file()
@@ -1143,6 +1176,7 @@ pub async fn save_file(app: AppHandle, default_name: String) -> AppResult<Option
     let path = file
         .into_path()
         .map_err(|e| AppError::new(format!("invalid path: {e}")))?;
+    state.host_paths.chosen([&path]);
     Ok(Some(path.to_string_lossy().to_string()))
 }
 
@@ -1160,6 +1194,9 @@ pub async fn import_paths(
     // await in the app, and `dest` is a path from the tree that was on screen when
     // it opened. Without the pin an import could copy files into a different vault.
     let (vault, index) = require_vault_at(&state, expected_epoch)?;
+    for source in &sources {
+        state.host_paths.check(source)?;
+    }
     let summary = import_export::import_paths(&vault, &dest, &sources);
     // Index every new note under the imported top-level items — collected FIRST,
     // then handed to the index as ONE batch. Indexing them one at a time re-ran a
@@ -1206,6 +1243,7 @@ pub async fn export_path(
     // wrong vault's notes to the chosen destination leaks them out of the vault
     // the user actually picked.
     let (vault, _) = require_vault_at(&state, expected_epoch)?;
+    state.host_paths.check(&dest)?;
     import_export::export_path(&vault, &rel, &dest)
 }
 
@@ -2048,10 +2086,13 @@ pub async fn get_backlinks(
 /// Every resolved edge of the note graph in one call — backs the Graph view so
 /// it no longer fires one `get_backlinks` per note.
 #[tauri::command]
-pub async fn graph_edges(state: State<'_, AppState>) -> AppResult<Vec<GraphEdge>> {
+pub async fn graph_edges(
+    state: State<'_, AppState>,
+    limit: Option<u32>,
+) -> AppResult<Vec<GraphEdge>> {
     let (_, index) = require_vault(&state)?;
     let guard = index.lock().unwrap();
-    guard.graph_edges()
+    guard.graph_edges_up_to(limit)
 }
 
 /// The edges touching the given notes only — the Graph view's per-change delta
@@ -2265,6 +2306,12 @@ pub async fn read_binary_file(
     baalda_core::cmd::read_binary_file(&state.inner, rel_path, expected_epoch).map(tauri::ipc::Response::new)
 }
 
+/// Whether a `.pdf` holds a real PDF (see `attachments::is_real_pdf`).
+#[tauri::command]
+pub async fn is_real_pdf(state: State<'_, AppState>, path: String) -> AppResult<bool> {
+    baalda_core::cmd::is_real_pdf(&state.inner, path)
+}
+
 /// Size + mtime of one vault file, without reading it. The file card prints a
 /// size for every non-note format, and a 25 MB video is not worth a round trip
 /// through the IPC bridge to learn how big it is.
@@ -2361,8 +2408,9 @@ pub async fn upload_attachment(
     expected_sha256: Option<String>,
     expected_size: Option<u64>,
     expected_epoch: Option<u64>,
+    server_url: Option<String>,
 ) -> AppResult<attachments::UploadOutcome> {
-    baalda_core::cmd::upload_attachment(&state.inner, rel_path, url, method, headers, range, expected_sha256, expected_size, expected_epoch).await
+    baalda_core::cmd::upload_attachment(&state.inner, rel_path, url, method, headers, range, expected_sha256, expected_size, expected_epoch, server_url).await
 }
 
 /// Stream a URL into `attachments/<…>`, verifying the sha256 before the rename.
@@ -2378,8 +2426,20 @@ pub async fn download_attachment(
     expected_sha256: Option<String>,
     tree: Option<bool>,
     expected_epoch: Option<u64>,
+    server_url: Option<String>,
+    only_over: Option<String>,
 ) -> AppResult<attachments::DownloadOutcome> {
-    baalda_core::cmd::download_attachment(&state.inner, url, rel_path, headers, expected_sha256, tree, expected_epoch).await
+    baalda_core::cmd::download_attachment(&state.inner, url, rel_path, headers, expected_sha256, tree, expected_epoch, server_url, only_over).await
+}
+
+/// Asked before the Word and Excel viewers read a file (`cmd::office_file_viewable`).
+#[tauri::command]
+pub async fn office_file_viewable(
+    state: State<'_, AppState>,
+    rel_path: String,
+    expected_epoch: Option<u64>,
+) -> AppResult<bool> {
+    baalda_core::cmd::office_file_viewable(&state.inner, rel_path, expected_epoch)
 }
 
 /// A one-shot census of the open vault for Vault Settings → Health: what is in
@@ -2491,11 +2551,17 @@ pub async fn rebuild_index(
 /// way into an attachment; the path came from a user drag-drop, not the tree.
 #[tauri::command]
 pub async fn read_external_file(
+    state: State<'_, AppState>,
     path: String,
     max_bytes: Option<u64>,
 ) -> AppResult<tauri::ipc::Response> {
-    Ok(tauri::ipc::Response::new(read_external_capped(&path, max_bytes)?))
+    state.host_paths.check(&path)?;
+    let max = max_bytes.unwrap_or(EXTERNAL_MAX_BYTES).min(EXTERNAL_MAX_BYTES);
+    Ok(tauri::ipc::Response::new(read_external_capped(&path, Some(max))?))
 }
+
+/// Past any limit the app itself names: nothing larger is ever read whole.
+const EXTERNAL_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// The prefix of the refusal `read_external_file` gives a file over its limit;
 /// `ipc.ts readExternalFile` parses the size back out of it.

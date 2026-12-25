@@ -297,6 +297,18 @@ function normalizeAmount(raw: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+
+/** When paid access ends: the period's end, or earlier when the subscription ended before it. */
+function accessEnd(periodEnd: unknown, endedAt: unknown): Date | null {
+  const date = (v: unknown): Date | null => {
+    const d = v ? new Date(v as string | Date) : null;
+    return d && !Number.isNaN(d.getTime()) ? d : null;
+  };
+  const end = date(periodEnd);
+  const ended = date(endedAt);
+  return end && ended && ended < end ? ended : end;
+}
+
 /**
  * Map a Polar `Subscription` (the read model returned by get/update/revoke)
  * onto our neutral snapshot. Reads defensively through `unknown` rather than
@@ -318,7 +330,7 @@ function toSnapshot(raw: unknown): SubscriptionSnapshot {
     providerSubscriptionId: String(sub.id ?? ""),
     providerCustomerId: nonEmpty(pick("customer_id", "customerId")),
     status: normalizeStatus(String(pick("status", "status") ?? "")),
-    currentPeriodEnd: periodEnd ? new Date(periodEnd) : null,
+    currentPeriodEnd: accessEnd(periodEnd, pick("ended_at", "endedAt")),
     cancelAtPeriodEnd: Boolean(pick("cancel_at_period_end", "cancelAtPeriodEnd")),
     interval: normalizeInterval(pick("recurring_interval", "recurringInterval")),
     amount: normalizeAmount(pick("amount", "amount")),
@@ -689,6 +701,11 @@ export class PolarBillingProvider implements BillingProvider {
     return { url: session.customerPortalUrl };
   }
 
+  async getCustomerEmail(customerId: string): Promise<string | null> {
+    const customer = await polarCall("customers.get", () => client().customers.get({ id: customerId }));
+    return customer.email ?? null;
+  }
+
   /**
    * The customer's owner member id (else its first member), or null. Raw GET
    * read defensively like {@link subscriptionIdForCheckout}.
@@ -1009,7 +1026,11 @@ export class PolarBillingProvider implements BillingProvider {
       // Plus is told apart by its product; every other subscription is Team or legacy.
       plan: isPlusProduct(nonEmpty(pick("product_id", "productId"))) ? "plus" : "pro",
       status,
-      currentPeriodEnd: currentPeriodEnd ? new Date(currentPeriodEnd) : null,
+      // Revoked = access ends now, whatever period the provider had begun.
+      currentPeriodEnd: accessEnd(
+        currentPeriodEnd,
+        pick("ended_at", "endedAt") ?? (type === "subscription_revoked" ? this.occurredAt(modifiedAt, headers) : null),
+      ),
       cancelAtPeriodEnd: Boolean(pick("cancel_at_period_end", "cancelAtPeriodEnd")),
       interval: normalizeInterval(pick("recurring_interval", "recurringInterval")),
       amount: normalizeAmount(pick("amount", "amount")),

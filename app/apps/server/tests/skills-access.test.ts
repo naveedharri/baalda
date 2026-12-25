@@ -139,6 +139,25 @@ describe("skill access", () => {
     expect((await setAccess(id, { everyone: "maybe" })).status).toBe(400);
   });
 
+  it("a person's own level goes with their membership, and does not wait for them to come back", async () => {
+    const id = await publishedSkill("theirs");
+    await setAccess(id, { everyone: "none", people: [{ userId: ali.userId, level: "required" }, { userId: sara.userId, level: "optional" }] });
+    expect((await req(owner, "DELETE", `/orgs/${orgId}/members/${ali.userId}`)).status).toBe(200);
+    const { rows } = await pool.query("SELECT user_id FROM skill_member_access WHERE skill_id = $1", [id]);
+    expect(rows.map((r) => r.user_id)).toEqual([sara.userId]);
+    await seedMember(orgId, ali.userId, "member");
+    expect(await manifestFor(ali)).toEqual([]);
+  });
+
+  it("an agent still being set up is in no skill's list of people", async () => {
+    const id = await publishedSkill("listed");
+    await pool.query("INSERT INTO agent_accounts (user_id, organization_id, draft_since) VALUES ($1, $2, now())", [ali.userId, orgId]);
+    const access = (await json(req(admin, "GET", `/orgs/${orgId}/skills/${id}/access`))).body;
+    expect(JSON.stringify(access)).not.toContain(ali.userId);
+    await pool.query("UPDATE agent_accounts SET draft_since = NULL WHERE user_id = $1", [ali.userId]);
+    expect(JSON.stringify((await json(req(admin, "GET", `/orgs/${orgId}/skills/${id}/access`))).body)).toContain(ali.userId);
+  });
+
   it("a person's Skills tab lists their level per skill", async () => {
     const shown = await publishedSkill("shown");
     const hidden = await publishedSkill("hidden");

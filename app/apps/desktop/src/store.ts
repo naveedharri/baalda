@@ -37,6 +37,7 @@ import { loadedFolderPaths, mergeChildren, nodeAt, setChildrenAt } from "./lib/t
 import { applyTitlePatch } from "./lib/tree/titles";
 import {
   ApiError,
+  SERVER_CHANGED_MESSAGE,
   type BillingConfig,
   type Invitation,
   type InvitationPreview,
@@ -58,8 +59,10 @@ import {
   vaultRootFrozen,
 } from "./lib/api";
 import { authManager } from "./lib/auth/authManager";
+import { forgetServerRequirement } from "./lib/updater";
 import {
   effectiveAppearance,
+  APPEARANCE_DEFAULTS,
   APPEARANCE_KEYS,
   withAppearance,
   type AppearanceKey,
@@ -94,6 +97,7 @@ import {
   writeAppearanceOverrides,
   readAutomaticItemColors,
   readMentionSound,
+  defaultContentWidth,
   readEditorMeasure,
   readEditorFontSize,
   writeEditorFontSize,
@@ -125,6 +129,14 @@ import { announceInvited, forgetGettingStarted, markMadeHere, startGuidesOff } f
 import { profileUpdateBody } from "./lib/profileAvatar";
 import { isNewAccount } from "./lib/signupQuestions";
 import { seedWelcomeContent, setStartChoiceHandler, vaultIsEmpty, WELCOME_NOTE_PATH } from "./lib/vault/seed";
+import {
+  bindingsOn,
+  forgetFolderServer,
+  otherServerOf,
+  recordFolderServer,
+  recordOlderFolders,
+  vaultListsHere,
+} from "./lib/vault/folderServer";
 import { planLanding } from "./lib/vault/landing";
 import { foreignFolderMessage, planTurnOnSync } from "./lib/vault/turnOnSync";
 import { planUnsyncStamp } from "./lib/vault/unsyncPlan";
@@ -134,6 +146,7 @@ import {
   forgetMembership,
   frameTargetsMe,
   knownMemberships,
+  LEDGER_KEY,
   markMembershipCheckUnsupported,
   membershipCheckUnsupported,
   membershipLostNotice,
@@ -389,6 +402,17 @@ interface AppStore {
    */
   invitePrompt: InvitationPreview | null;
   clearInvitePrompt: () => void;
+  /**
+   * The invitation a link brought to someone already signed in, waiting for
+   * their Join click (`InviteConfirmHost`). A link is untrusted input: anyone
+   * can invite an address and send the link dressed up as something else.
+   */
+  inviteConfirm: InvitationPreview | null;
+  /** "Join": accepts it. "Not now": the invitation stays in their list. */
+  answerInviteConfirm: (join: boolean) => Promise<void>;
+  /** A folder of this vault was used with another server: use it here (`FolderServerHost`)? */
+  folderServerAsk: { name: string; path: string; from: string; to: string } | null;
+  answerFolderServerAsk: (use: boolean) => void;
   /**
    * A server URL an invite link is offering, awaiting the user's explicit yes.
    *
@@ -1180,13 +1204,24 @@ const slugify = slugifyName;
 // used with each vault and swap to it on switch.
 const ORG_VAULTS_KEY = "context.orgVaults";
 
-/** Persisted { orgId → absolute local folder path } binding, one folder per vault. */
-export function readOrgVaults(): Record<string, string> {
+/** Every { orgId → folder } binding on this computer, whichever server it is for. */
+function readAllOrgVaults(): Record<string, string> {
   try {
     return JSON.parse(localStorage.getItem(ORG_VAULTS_KEY) ?? "{}") as Record<string, string>;
   } catch {
     return {};
   }
+}
+
+/**
+ * Persisted { orgId → absolute local folder path } binding, one folder per
+ * vault, for the server in use: another server naming the same vault id must
+ * not get that folder (`lib/vault/folderServer.ts`).
+ */
+export function readOrgVaults(): Record<string, string> {
+  const all = readAllOrgVaults();
+  recordOlderFolders(all, () => vaultListsHere(`${KNOWN_VAULTS_KEY}:`, LEDGER_KEY));
+  return bindingsOn(authManager.getServerUrl(), all);
 }
 
 /**
@@ -1232,7 +1267,7 @@ export async function freeVaultFolder(name: string): Promise<string> {
     ipc.getVaultsRoot(),
     ipc.listVaultsRootDirs().catch(() => [] as string[]),
   ]);
-  const folder = `${root}/${uniqueFolderSlug(name, readOrgVaults(), onDisk)}`;
+  const folder = `${root}/${uniqueFolderSlug(name, readAllOrgVaults(), onDisk)}`;
   // No folder there now: a Getting started list saved under this path is from
   // one deleted outside the app, and must not show in the vault that lands here.
   forgetGettingStarted(folder);
@@ -1240,7 +1275,8 @@ export async function freeVaultFolder(name: string): Promise<string> {
 }
 
 function rememberOrgVault(orgId: string, vaultPath: string): void {
-  const map = readOrgVaults();
+  recordFolderServer(vaultPath, authManager.getServerUrl());
+  const map = readAllOrgVaults();
   // A local folder backs exactly ONE vault. Claiming it for `orgId` evicts
   // any other vault previously bound to the same folder — this is what
   // keeps every vault showing its own notes (and heals legacy state where
@@ -1270,6 +1306,13 @@ function rememberOrgVault(orgId: string, vaultPath: string): void {
  * duplicate copy materialized under the vaults root.
  */
 async function findExistingVaultFolder(orgId: string): Promise<string | null> {
+  return (await lookForVaultFolder(orgId)).here;
+}
+
+/** `here`: this vault's folder on the server in use. `other`: one used with another server. */
+async function lookForVaultFolder(
+  orgId: string,
+): Promise<{ here: string | null; other: { path: string; server: string } | null }> {
   const [recents, rootDirs] = await Promise.all([
     ipc
       .getRecentVaults()
@@ -1277,8 +1320,9 @@ async function findExistingVaultFolder(orgId: string): Promise<string | null> {
       .catch(() => [] as string[]),
     ipc.listVaultsRootDirs().catch(() => [] as string[]),
   ]);
-  const paths = [...new Set([...recents, ...rootDirs])];
-  const candidates = await Promise.all(
+  const bound = readAllOrgVaults()[orgId];
+  const paths = [...new Set([...recents, ...rootDirs, ...(bound ? [bound] : [])])];
+  const peeked = await Promise.all(
     paths.map(async (path) => ({
       path,
       stamp: await ipc.peekVaultStamp(path).catch(() => null),
@@ -1295,12 +1339,17 @@ async function findExistingVaultFolder(orgId: string): Promise<string | null> {
   } catch {
     // Offline / server error — the stamped (pass-1) match still works.
   }
-  return rediscoverVaultFolder({
+  const server = authManager.getServerUrl();
+  const elsewhere = (c: { path: string; stamp: ipc.VaultStamp | null }) =>
+    otherServerOf(c.path, server, c.stamp?.serverUrl);
+  const here = rediscoverVaultFolder({
     orgId,
-    candidates,
+    candidates: peeked.filter((c) => elsewhere(c) === null),
     orgVaults: readOrgVaults(),
     collectionIds,
   });
+  const other = here ? undefined : peeked.find((c) => c.stamp?.organizationId === orgId && elsewhere(c) !== null);
+  return { here, other: other ? { path: other.path, server: elsewhere(other) as string } : null };
 }
 
 /**
@@ -1311,9 +1360,23 @@ async function findExistingVaultFolder(orgId: string): Promise<string | null> {
  * binding, and what unmasks a folder that belongs to a different account.
  */
 async function peekStampedOrgId(path: string): Promise<string | null> {
-  const stamp = await ipc.peekVaultStamp(path).catch(() => null);
-  return stamp?.organizationId ?? null;
+  const stamp = await peekFolderHome(path);
+  // Another server's folder is no vault's folder here, whatever id it names.
+  return stamp.otherServer ? null : stamp.orgId;
 }
+
+/** The vault `path` is stamped for, and its server when that is not the one in use. */
+async function peekFolderHome(path: string): Promise<{ orgId: string | null; otherServer: string | null }> {
+  const stamp = await ipc.peekVaultStamp(path).catch(() => null);
+  const orgId = stamp?.organizationId ?? null;
+  return {
+    orgId,
+    otherServer: orgId ? otherServerOf(path, authManager.getServerUrl(), stamp?.serverUrl) : null,
+  };
+}
+
+/** The waiting answer to `folderServerAsk`; a new question answers the old one with no. */
+let settleFolderServerAsk: ((use: boolean) => void) | null = null;
 
 /** The collection id `path`'s stamp names for `orgId` (else null). */
 async function stampedVaultIdFor(path: string | null, orgId: string): Promise<string | null> {
@@ -1380,7 +1443,7 @@ const vaultsConfirmedGone = new Set<string>();
  * call, so `turnOnSyncForCurrentVault` can tell "this folder belongs to
  * another vault" apart from a genuine connection failure.
  */
-let lastSyncRefusal: { kind: "stamp-mismatch"; stampedOrgId: string } | { kind: "vault-key" } | null = null;
+let lastSyncRefusal: { kind: "stamp-mismatch"; stampedOrgId: string; server: string | null } | { kind: "vault-key" } | null = null;
 /** The waiting retry of a first sync that failed for a passing reason (enableRetry.ts). */
 let syncEnableRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let syncEnableRetryAttempt = 0;
@@ -1414,17 +1477,21 @@ async function clearVaultStamp(vault: ipc.VaultInfo, orgId: string): Promise<boo
  */
 export function forgetVaultPath(path: string): void {
   forgetGettingStarted(path);
-  for (const [orgId, p] of Object.entries(readOrgVaults())) {
+  for (const [orgId, p] of Object.entries(readAllOrgVaults())) {
     if (p !== path) continue;
-    forgetOrgVault(orgId);
+    forgetOrgVault(orgId, path);
     forgetLastVault(orgId);
   }
+  forgetFolderServer(path);
 }
 
-/** Drop a vault's remembered local folder (used when removing/deleting it). */
-function forgetOrgVault(orgId: string): void {
-  const map = readOrgVaults();
-  if (!(orgId in map)) return;
+/**
+ * Drop a vault's remembered local folder (used when removing/deleting it).
+ * Without `path`, only the binding of the server in use.
+ */
+function forgetOrgVault(orgId: string, path = readOrgVaults()[orgId]): void {
+  const map = readAllOrgVaults();
+  if (path === undefined || map[orgId] !== path) return;
   delete map[orgId];
   try {
     localStorage.setItem(ORG_VAULTS_KEY, JSON.stringify(map));
@@ -1741,7 +1808,8 @@ async function consumeQueuedNoteLink(get: () => AppStore): Promise<void> {
 
 /**
  * Accept the team invitation that was parked while sign-in (or a server switch)
- * happened. A no-op when nothing is queued.
+ * happened. A no-op when nothing is queued. Signing in on the card that named
+ * the invitation is the yes; one that was never shown is asked about instead.
  *
  * The invitation's vault is where the user LANDS — `acceptInvitation` switches
  * into it, binds its folder and turns sync on — so every caller skips the plain
@@ -1754,8 +1822,12 @@ async function consumeQueuedInvite(
   get: () => AppStore,
   set: (partial: Partial<AppStore>) => void,
 ): Promise<boolean> {
-  const invite = takePendingInvite();
+  const invite = takePendingInvite(authManager.getServerUrl());
   if (!invite) return false;
+  if (get().invitePrompt?.id !== invite.invitationId) {
+    await askToJoin(invite.invitationId, set);
+    return false;
+  }
   // The preview may already be in the store (the signed-out prompt fetched it);
   // re-reading it is only for the failure message's "sent to" address, so a
   // failed fetch degrades the copy rather than the flow.
@@ -1785,6 +1857,18 @@ async function consumeQueuedInvite(
   }
 }
 
+/** Show the invitation and wait for Join. One that can't be read or was already
+ *  answered says so instead. */
+async function askToJoin(invitationId: string, set: (partial: Partial<AppStore>) => void): Promise<void> {
+  try {
+    const preview = await authManager.api.previewInvitation(invitationId);
+    if (preview.status !== "pending") throw new Error(INVITE_GONE_MESSAGE);
+    set({ inviteConfirm: preview });
+  } catch {
+    toast(INVITE_GONE_MESSAGE, "error");
+  }
+}
+
 /** A link is queued but there's no session: put the sign-in dialog up and say
  *  why (shared by initAuth's signed-out and error endings). */
 function promptSignInForQueuedLink(
@@ -1807,7 +1891,7 @@ function promptSignInForQueuedLink(
 async function promptSignInForQueuedInvite(
   set: (partial: Partial<AppStore>) => void,
 ): Promise<void> {
-  const invite = peekPendingInvite();
+  const invite = peekPendingInvite(authManager.getServerUrl());
   if (!invite) return;
   try {
     const preview = await authManager.api.previewInvitation(invite.invitationId);
@@ -2120,6 +2204,8 @@ function signedOutLanding(closeVault: boolean) {
     authStatus: "signed-out" as const,
     authPrompt: null,
     invitePrompt: null,
+    inviteConfirm: null,
+    folderServerAsk: null,
     // Ditto an unanswered connect offer: it belongs to the flow that raised
     // it, not to whoever signs in next.
     pendingServerLink: null,
@@ -2455,6 +2541,31 @@ export const useStore = create<AppStore>((set, get) => ({
   clearInvitePrompt: () => {
     clearPendingInvite();
     set({ invitePrompt: null });
+  },
+  folderServerAsk: null,
+  answerFolderServerAsk: (use) => {
+    const settle = settleFolderServerAsk;
+    settleFolderServerAsk = null;
+    set({ folderServerAsk: null });
+    settle?.(use);
+  },
+  inviteConfirm: null,
+  answerInviteConfirm: async (join) => {
+    const invite = get().inviteConfirm;
+    if (!invite) return;
+    if (join) {
+      try {
+        await get().acceptInvitation(invite.id);
+      } catch (e) {
+        throw new Error(
+          acceptInviteFailureMessage(e, {
+            inviteEmail: invite.email,
+            sessionEmail: get().session?.user.email ?? null,
+          }),
+        );
+      }
+    }
+    if (get().inviteConfirm?.id === invite.id) set({ inviteConfirm: null });
   },
   landingVault: false,
   newVaultPrompt: false,
@@ -3237,19 +3348,9 @@ export const useStore = create<AppStore>((set, get) => ({
 
     const authStatus = get().authStatus;
     if (authStatus === "signed-in") {
-      // 4. Accept now. `acceptInvitation` switches into the vault, binds its
-      // folder and celebrates — accepting an invitation IS asking to work there.
-      try {
-        await get().acceptInvitation(link.invitationId);
-      } catch (e) {
-        toast(
-          acceptInviteFailureMessage(e, {
-            inviteEmail: preview.email,
-            sessionEmail: get().session?.user.email ?? null,
-          }),
-          "error",
-        );
-      }
+      // 4. Ask. Joining puts another vault's files on this computer and shows
+      // this person to its members, so a link alone never does it.
+      set({ inviteConfirm: preview });
       return;
     }
 
@@ -3261,8 +3362,8 @@ export const useStore = create<AppStore>((set, get) => ({
       return;
     }
     // 6. "unknown" — the click LAUNCHED the app and `initAuth` is still
-    // restoring the session. Stay silent: initAuth consumes the queue on the
-    // signed-in path and raises the prompt on the signed-out one, and guessing
+    // restoring the session. Stay silent: initAuth asks about the queued one on
+    // the signed-in path and raises the prompt on the signed-out one, and guessing
     // here would either flash a sign-in card at someone who has a session or
     // accept against a session that doesn't exist yet.
   },
@@ -3745,7 +3846,7 @@ export const useStore = create<AppStore>((set, get) => ({
         // skipped while one is queued (landing elsewhere first would bind a
         // folder and reconcile a vault nobody asked for, then do it again).
         // A FAILED accept falls back to it rather than stranding the user.
-        const joined = peekPendingInvite() != null && (await consumeQueuedInvite(get, set));
+        const joined = peekPendingInvite(authManager.getServerUrl()) != null && (await consumeQueuedInvite(get, set));
         // `acceptInvitation` claims the generation itself (it re-reads the
         // session and switches the active vault). That claim is OURS — this
         // restore is what delegated to it — so adopt it instead of reading our
@@ -3768,7 +3869,7 @@ export const useStore = create<AppStore>((set, get) => ({
         // Signed out: no note will ever get a provider, so nothing is waiting
         // for (see the open gate in `openNoteByPath`).
         resolveSyncGate();
-        if (peekPendingInvite()) await promptSignInForQueuedInvite(set);
+        if (peekPendingInvite(authManager.getServerUrl())) await promptSignInForQueuedInvite(set);
         else if (hasPendingNoteLink()) promptSignInForQueuedLink(set);
       }
     } catch (e) {
@@ -3777,7 +3878,7 @@ export const useStore = create<AppStore>((set, get) => ({
       set({ authStatus: "signed-out", authError: errMsg(e), authOffline: offline });
       if (offline) scheduleAuthRetry(get);
       resolveSyncGate();
-      if (peekPendingInvite()) await promptSignInForQueuedInvite(set);
+      if (peekPendingInvite(authManager.getServerUrl())) await promptSignInForQueuedInvite(set);
       else if (hasPendingNoteLink()) promptSignInForQueuedLink(set);
     }
   },
@@ -3787,16 +3888,19 @@ export const useStore = create<AppStore>((set, get) => ({
     // This flow owns the session from here: a detached `initAuth` still
     // restoring the previous one must not land its state on top of ours.
     ++authInitGen;
+    const server = authManager.getServerUrl();
     try {
       await authManager.signIn({ email, password });
       const session = await authManager.currentSession();
+      if (authManager.getServerUrl() !== server) throw new Error(SERVER_CHANGED_MESSAGE);
       // Seamless keys F: the password unlocks this account's key before any
       // vault opens (so a new computer needs no approval). Bounded; any
       // failure falls back to one-click approval and never blocks sign-in.
       if (session) {
         // A good manual password: launch-time unlock may run again.
-        allowLaunchUnlock(authManager.getServerUrl(), session.user.id);
-        await passwordUnlockBounded(session.user.id, password);
+        allowLaunchUnlock(server, session.user.id);
+        await passwordUnlockBounded(server, session.user.id, password);
+        if (authManager.getServerUrl() !== server) throw new Error(SERVER_CHANGED_MESSAGE);
       }
       set({ session, authStatus: session ? "signed-in" : "signed-out" });
       if (session) {
@@ -3806,7 +3910,7 @@ export const useStore = create<AppStore>((set, get) => ({
         // the one the user is joining. Only a failed accept falls through to
         // the ordinary landing (below), so an email mismatch still leaves them
         // somewhere usable with the reason on screen.
-        const joined = peekPendingInvite() != null && (await consumeQueuedInvite(get, set));
+        const joined = peekPendingInvite(authManager.getServerUrl()) != null && (await consumeQueuedInvite(get, set));
         if (!joined) {
           // Open the vault they last used, rather than making them pick one — and
           // if the account has none yet, make one. Signing in never dead-ends back
@@ -3842,7 +3946,7 @@ export const useStore = create<AppStore>((set, get) => ({
       await get().refreshBillingConfig();
       // Same as email sign-in: a queued invitation owns the landing, otherwise
       // land in a vault, creating the first one if the account has none.
-      const joined = peekPendingInvite() != null && (await consumeQueuedInvite(get, set));
+      const joined = peekPendingInvite(authManager.getServerUrl()) != null && (await consumeQueuedInvite(get, set));
       if (!joined) await landInLastVault(get);
       await get().refreshOrgBilling();
       if (!joined) await get().openWelcomeIfPresent();
@@ -3860,16 +3964,19 @@ export const useStore = create<AppStore>((set, get) => ({
     // This flow owns the session from here: a detached `initAuth` still
     // restoring the previous one must not land its state on top of ours.
     ++authInitGen;
+    const server = authManager.getServerUrl();
     try {
       await authManager.signUp({ name, email, password });
       const session = await authManager.currentSession();
+      if (authManager.getServerUrl() !== server) throw new Error(SERVER_CHANGED_MESSAGE);
       // As on sign-in: a brand-new account has no account key yet, so this
       // holds the unlock key and the first key run writes the password wrap.
       // Without it a new solo owner's first vault waited unencrypted (the
       // conversion safety rule saw no way back) until a later sign-in.
       if (session) {
-        allowLaunchUnlock(authManager.getServerUrl(), session.user.id);
-        await passwordUnlockBounded(session.user.id, password);
+        allowLaunchUnlock(server, session.user.id);
+        await passwordUnlockBounded(server, session.user.id, password);
+        if (authManager.getServerUrl() !== server) throw new Error(SERVER_CHANGED_MESSAGE);
       }
       set({ session, authStatus: session ? "signed-in" : "signed-out" });
       if (session) {
@@ -3879,7 +3986,7 @@ export const useStore = create<AppStore>((set, get) => ({
         // sign UP from the invite card. Accepting is the landing — and it also
         // stops `landInLastVault` from inventing a private "My Vault" first,
         // which is what made joining a team look like starting alone.
-        const joined = peekPendingInvite() != null && (await consumeQueuedInvite(get, set));
+        const joined = peekPendingInvite(authManager.getServerUrl()) != null && (await consumeQueuedInvite(get, set));
         if (!joined) {
           // A brand-new account has nothing to restore, so this is what actually
           // creates their first vault and opens it. Sign-up used to skip landing
@@ -4051,6 +4158,7 @@ export const useStore = create<AppStore>((set, get) => ({
         throw e;
       }
       if (switching) {
+        forgetServerRequirement();
         // The client now talks to the new server: the old folder and its
         // vault/billing state belong to the previous one, even if another flow
         // has taken over the session meanwhile.
@@ -4077,7 +4185,7 @@ export const useStore = create<AppStore>((set, get) => ({
         // for the user's Connect click (`openInviteLink` step 2). The click has
         // landed, so pick it back up — otherwise confirming the server silently
         // drops the invitation that asked for it.
-        if (peekPendingInvite()) await consumeQueuedInvite(get, set);
+        if (peekPendingInvite(authManager.getServerUrl())) await consumeQueuedInvite(get, set);
       } else {
         cancelSyncEnableRetry();
         syncManager.disable();
@@ -4085,7 +4193,7 @@ export const useStore = create<AppStore>((set, get) => ({
         // Same invitation, no session on the new server: raise the sign-in card
         // for it rather than leaving the queue to be discovered by the next
         // unrelated sign-in.
-        if (peekPendingInvite()) await promptSignInForQueuedInvite(set);
+        if (peekPendingInvite(authManager.getServerUrl())) await promptSignInForQueuedInvite(set);
       }
       landed = true;
       return true;
@@ -4161,7 +4269,10 @@ export const useStore = create<AppStore>((set, get) => ({
     // Only the OPEN vault's defaults apply: a theme set by a vault you left
     // must not follow you into a local vault or a different team.
     const orgId = st.vault && st.syncEnabled ? (st.session?.activeOrganizationId ?? null) : null;
-    const eff = effectiveAppearance(st.appearanceOverrides, orgId ? st.vaultAppearance[orgId] : null);
+    const eff = effectiveAppearance(st.appearanceOverrides, orgId ? st.vaultAppearance[orgId] : null, {
+      ...APPEARANCE_DEFAULTS,
+      contentWidth: defaultContentWidth(),
+    });
     applyEditorFontSize(eff.textSize);
     applyEffectiveTheme(eff.theme);
     const patch = {
@@ -4382,7 +4493,17 @@ export const useStore = create<AppStore>((set, get) => ({
   turnOnSyncForCurrentVault: async (name) => {
     const vault = get().vault;
     if (!vault) throw new Error("Open a vault first.");
-    const stampedOrgId = await peekStampedOrgId(vault.path);
+    const home = await peekFolderHome(vault.path);
+    if (home.orgId && home.otherServer) {
+      const { orgId } = home;
+      if (!get().organizations.some((o) => o.id === orgId)) {
+        throw new Error(foreignFolderMessage(orgId, home.otherServer));
+      }
+      // This server lists the same vault: opening it asks which folder to use.
+      await get().setActiveOrganization(orgId);
+      return;
+    }
+    const stampedOrgId = home.orgId;
     // Which vault this folder belongs to (if any) decides what happens — NOT
     // whether the account happens to have an active vault. See `planTurnOnSync`
     // for why: `activeOrganizationId` survives opening a plain local folder, so
@@ -4415,7 +4536,7 @@ export const useStore = create<AppStore>((set, get) => ({
         // no amount of reconnecting fixes. Say so instead of blaming the network.
         const refusal = lastSyncRefusal;
         if (refusal?.kind === "stamp-mismatch") {
-          throw new Error(foreignFolderMessage(refusal.stampedOrgId));
+          throw new Error(foreignFolderMessage(refusal.stampedOrgId, refusal.server));
         }
         // Paused for the vault key (its state not known yet, e.g. the server
         // was briefly unreachable): sync starts by itself once it is, and the
@@ -4704,7 +4825,23 @@ export const useStore = create<AppStore>((set, get) => ({
       // of getting a duplicate materialized under the vaults root.
       let found: string | null = null;
       try {
-        found = await findExistingVaultFolder(organizationId);
+        const looked = await lookForVaultFolder(organizationId);
+        if (superseded()) return;
+        found = looked.here;
+        if (looked.other && !bound) {
+          const { path, server } = looked.other;
+          set({ switchingVault: null });
+          const use = await new Promise<boolean>((resolve) => {
+            settleFolderServerAsk?.(false);
+            settleFolderServerAsk = resolve;
+            set({ folderServerAsk: { name: orgName, path, from: server, to: authManager.getServerUrl() } });
+          });
+          if (superseded()) return;
+          if (use) {
+            rememberOrgVault(organizationId, path);
+            found = path;
+          }
+        }
       } catch (e) {
         console.warn("[vault] folder rediscovery failed", e);
       }
@@ -4863,8 +5000,10 @@ export const useStore = create<AppStore>((set, get) => ({
     // "signin": a password reset in the browser revoked every session for that
     // account, this device's included. Re-check rather than assume — the reset
     // may have been for a different account than the one signed in here.
-    const session = await authManager.currentSession().catch(() => null);
-    if (session) {
+    // Only the server's own "no such session" signs this computer out: with no
+    // answer (offline, a busy server) nobody knows, and it stays as it is.
+    const verdict = await authManager.revalidateSession();
+    if (verdict === "valid" || (verdict === "unreachable" && get().authStatus === "signed-in")) {
       toast("Password updated.", "success");
       return;
     }
@@ -5081,7 +5220,9 @@ export const useStore = create<AppStore>((set, get) => ({
   handleMembershipLost: async (organizationId, reason, knownPath) => {
     const name =
       get().organizations.find((o) => o.id === organizationId)?.name ?? null;
-    const path = knownPath ?? readOrgVaults()[organizationId] ?? null;
+    let path: string | null = knownPath ?? readOrgVaults()[organizationId] ?? null;
+    // This server's word is about its own folders only.
+    if (path && (await peekFolderHome(path)).otherServer) path = null;
     // Re-list first: a vault the account still lists is a live membership
     // (owners always are), and a stale or replayed frame must not delete it.
     const refreshed = await authManager.currentSession().catch(() => null);
@@ -5986,14 +6127,14 @@ export const useStore = create<AppStore>((set, get) => ({
     // another vault's (possibly another account's) notes here. The planners
     // (`planTurnOnSync`, `planLanding`) already avoid routing such folders
     // this way; this guard covers every remaining caller.
-    const stamped = await peekStampedOrgId(vault.path);
+    const { orgId: stamped, otherServer } = await peekFolderHome(vault.path);
     if (stale()) return;
-    if (stamped && stamped !== orgId) {
-      lastSyncRefusal = { kind: "stamp-mismatch", stampedOrgId: stamped };
+    if (stamped && (stamped !== orgId || otherServer)) {
+      lastSyncRefusal = { kind: "stamp-mismatch", stampedOrgId: stamped, server: otherServer };
       set({ syncEnabled: false });
       resolveSyncGate();
       console.warn(
-        `[sync] not enabled: folder is stamped for vault ${stamped}, not active vault ${orgId}`,
+        `[sync] not enabled: folder is stamped for vault ${stamped}${otherServer ? " on another server" : ""}, not active vault ${orgId}`,
       );
       return;
     }
@@ -6135,10 +6276,10 @@ function requireSyncedVaultId(get: () => AppStore): string {
 
 /** Password unlock of the account key, capped so sign-in never waits long. */
 const PASSWORD_UNLOCK_WAIT_MS = 8_000;
-async function passwordUnlockBounded(userId: string, password: string): Promise<void> {
+async function passwordUnlockBounded(server: string, userId: string, password: string): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | null = null;
   await Promise.race([
-    vaultKeysPasswordUnlock(userId, password),
+    vaultKeysPasswordUnlock(server, userId, password),
     new Promise<void>((resolve) => {
       timer = setTimeout(resolve, PASSWORD_UNLOCK_WAIT_MS);
     }),
@@ -6154,7 +6295,7 @@ async function launchPasswordUnlock(serverUrl: string, userId: string, email: st
     server: serverUrl,
     userId,
     loadPassword: () => loadRememberedPassword(serverUrl, email),
-    unlock: (password) => vaultKeysPasswordUnlock(userId, password),
+    unlock: (password) => vaultKeysPasswordUnlock(serverUrl, userId, password),
   });
 }
 

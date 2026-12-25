@@ -1,4 +1,5 @@
 import { Hono, type Context } from "hono";
+import { noteTokenSeen } from "../../mcp/token-seen.js";
 import { pool } from "../../db/pool.js";
 import { getSession } from "../session.js";
 import {
@@ -14,7 +15,7 @@ import {
 } from "../../agents/service.js";
 import { GroupError } from "../../groups/service.js";
 import { AccessManagementError } from "../../permissions/access-management.js";
-import { createMcpToken, listMcpTokens, revokeMcpToken } from "../../mcp/tokens.js";
+import { createMcpToken, TooManyTokensError, listMcpTokens, readExpiryDays, revokeMcpToken } from "../../mcp/tokens.js";
 import { closeUserConnections } from "./computers.js";
 import { keysForMint } from "../../mcp/token-keys.js";
 import { vaultKeysEnabled } from "../../crypto/config.js";
@@ -43,6 +44,7 @@ export function createAgentRoutes(deps: OrgDeps): Hono {
     if (err instanceof AgentError) {
       return c.json(err.body ?? { error: err.code, code: err.code, message: err.message }, err.status);
     }
+    if (err instanceof TooManyTokensError) return c.json({ error: err.code, code: err.code, message: err.message }, 409);
     if (err instanceof GroupError || err instanceof AccessManagementError) {
       return c.json({ error: err.code, code: err.code, message: err.message }, err.status);
     }
@@ -124,7 +126,9 @@ export function createAgentRoutes(deps: OrgDeps): Hono {
         await discardDraftAgent(g.orgId, g.agentId);
         return c.json({ removed: true });
       }
-      await revokeMembership(deps, g.orgId, g.agentId, "removed", g.session.userId);
+      if (!(await revokeMembership(deps, g.orgId, g.agentId, "removed", g.session.userId))) {
+        return c.json({ error: "role_changed", message: "Only the vault owner or an admin can remove an agent." }, 403);
+      }
       await retireAgent(g.orgId, g.agentId);
       await onMembershipTrimmed(pool, g.orgId);
       return c.json({ removed: true });
@@ -152,7 +156,9 @@ export function createAgentRoutes(deps: OrgDeps): Hono {
       if ((await requireAgent(g.orgId, g.agentId)).draft) {
         return c.json({ error: "agent_not_finished", code: "agent_not_finished", message: "Finish adding the agent first" }, 409);
       }
-      const body = (await c.req.json().catch(() => ({}))) as { name?: unknown };
+      const body = (await c.req.json().catch(() => ({}))) as { name?: unknown; expiresInDays?: unknown };
+      const expiresInDays = readExpiryDays(body.expiresInDays);
+      if (expiresInDays === undefined) return c.json({ error: "invalid_expiry", code: "invalid_expiry", message: "Choose an end date between 1 day and 10 years" }, 400);
       const raw = typeof body.name === "string" ? body.name.trim() : "";
       const name = (raw || "Agent key").slice(0, KEY_NAME_MAX);
       // A key the admin's app presents is wrapped under the new key's own
@@ -167,7 +173,9 @@ export function createAgentRoutes(deps: OrgDeps): Hono {
         name,
         pool,
         vaultKeys,
+        expiresInDays,
       );
+      await noteTokenSeen(row.id, g.session);
       return c.json({ token, ...row }, 201);
     } catch (e) {
       return fail(c, e);
@@ -185,7 +193,10 @@ export function createAgentRoutes(deps: OrgDeps): Hono {
       if (!ID_RE.test(keyId)) return c.json({ error: "Malformed id" }, 400);
       const found = await readTokenSecret(keyId, g.agentId, g.orgId);
       c.header("Cache-Control", "no-store");
-      if ("token" in found) return c.json({ token: found.token });
+      if ("token" in found) {
+        await noteTokenSeen(keyId, g.session);
+        return c.json({ token: found.token });
+      }
       if (found.missing === "token") return c.json({ error: "Key not found" }, 404);
       return c.json({ error: "not_kept", code: "not_kept", message: "This token can't be shown again" }, 409);
     } catch (e) {

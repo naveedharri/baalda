@@ -248,7 +248,9 @@ CREATE UNIQUE INDEX skill_draft_files_ci ON skill_draft_files (skill_id, lower(p
 CREATE UNIQUE INDEX skill_version_files_ci ON skill_version_files (version_id, lower(path));
 ```
 
-Soft delete: `DELETE` sets `deleted_at/deleted_by`; versions and files stay (no purge job in v1).
+Soft delete: `DELETE` sets `deleted_at/deleted_by` and removes the skill's files, drafts and versions
+both; the version rows stay as a record. A vault's skills together have a size limit (409
+`skill_storage_full`).
 A deleted skill disappears from every listing, the manifest and MCP. Its name is free again.
 `tests/helpers/db.ts` `TABLES` gains `skill_version_files`, `skill_versions`, `skill_draft_files`,
 `skills` (children first).

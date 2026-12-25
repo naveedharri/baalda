@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { allowedVersions, allowVersions, dashboardReadGate, NOT_ALLOWED, pageVersion, resetDashboardConsent } from "../consent";
+import { JSDOM } from "jsdom";
+import { allowedVersions, allowVersions, codeFromTheWeb, dashboardReadGate, NOT_ALLOWED, pageVersion, resetDashboardConsent } from "../consent";
 
 beforeEach(() => resetDashboardConsent());
 
@@ -87,5 +88,18 @@ describe("dashboard read consent", () => {
 
   it("names a version by the SHA-256 of its UTF-8 text, like the Rust side", async () => {
     expect(await pageVersion("one")).toBe("7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed");
+  });
+});
+
+describe("code a page fetches each time", () => {
+  it("is named, unless the page says exactly which file it expects", () => {
+    vi.stubGlobal("DOMParser", new JSDOM().window.DOMParser);
+    const cdn = "https://cdn.jsdelivr.net/npm/x@1/x.js";
+    expect(codeFromTheWeb("<script>1</script>")).toBe(false);
+    expect(codeFromTheWeb(`<a href="${cdn}">x</a>`)).toBe(false);
+    expect(codeFromTheWeb(`<script src="${cdn}"></script>`)).toBe(true);
+    expect(codeFromTheWeb(`<script src="${cdn}" integrity="sha384-x" crossorigin></script>`)).toBe(false);
+    expect(codeFromTheWeb(`<script>s.src = "${cdn}"</script>`)).toBe(true);
+    vi.unstubAllGlobals();
   });
 });

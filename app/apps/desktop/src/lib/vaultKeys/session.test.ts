@@ -471,7 +471,7 @@ describe("vault key session", () => {
     const fresh = session({ api: srv.api, keys: newKeys, deviceId: () => "d-new" });
     const waiting = await fresh.ensureAccountKeys();
     if (waiting.state !== "awaiting-device-approval") throw new Error("expected pending");
-    expect(waiting.code).toMatch(/^[0-9a-f]{4} [0-9a-f]{4}$/);
+    expect(waiting.code).toMatch(/^[0-9a-f]{4}( [0-9a-f]{4}){3}$/);
     // A logged-in session alone yields nothing: still pending on retry.
     expect(await fresh.ensureAccountKeys()).toEqual(waiting);
     expect(newKeys.setAccountPrivateKey).not.toHaveBeenCalled();

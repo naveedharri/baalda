@@ -52,6 +52,13 @@ export async function trashedNotePermission(
   db: Queryable = defaultPool,
   cache?: ResolverCache,
 ): Promise<Permission> {
+  // A note whose folder was deleted is the deleter's alone.
+  const { rows } = await db.query<{ gone: boolean }>(
+    `SELECT (folder_id IS NULL AND position('/' IN rel_path) > 0 AND deleted_by IS DISTINCT FROM $2) AS gone
+       FROM notes WHERE id = $1 AND deleted_at IS NOT NULL`,
+    [docId, userId],
+  );
+  if (rows[0]?.gone) return "none";
   return effectivePermission(userId, docId, db, cache, { includeDeleted: true });
 }
 

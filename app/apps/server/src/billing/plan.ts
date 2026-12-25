@@ -1,5 +1,6 @@
 import type pg from "pg";
 import { pool as defaultPool } from "../db/pool.js";
+import { blobsDeleted } from "../blobs/gc.js";
 import {
   config,
   billingEnabled,
@@ -22,6 +23,8 @@ import {
   orgHasActiveSubscription,
   legacyStorageLimitBytes,
   legacyCanSyncAttachments,
+  countOwnedUnsubscribedOrgs,
+  freeVaultLimitForUser,
 } from "./entitlements.js";
 
 /**
@@ -487,6 +490,49 @@ export async function overSeatCapAfterJoin(
   return refusal(p, cap);
 }
 
+/** Per-vault plans: did this join take an unpaid vault over its people limit? */
+async function overVaultCapAfterJoin(db: Queryable, orgId: string): Promise<SeatRefusal | null> {
+  const p = await legacyPlan(db, { orgId });
+  const cap = p.limits.people;
+  if (cap === null || p.seatsUsed <= cap) return null;
+  return { code: "member_limit_reached", limit: cap, scope: "account", plan: "free" };
+}
+
+/**
+ * Better Auth has already written the vault when its create hook runs, and
+ * creates sent together each passed the check before it. Asked again under the
+ * account's lock: a vault that took the account over its limit is taken back
+ * (nothing is in it yet). Returns the limit when it was.
+ */
+export async function undoVaultOverCap(pool: pg.Pool, orgId: string, userId: string): Promise<number | null> {
+  if (!planEnforced() && !billingEnabled()) return null;
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    if (teamModel()) await lockAccountSeats(client, orgId);
+    else await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`account-seat:user:${userId}`]);
+    const cap = await vaultCapPassed(client, userId);
+    if (cap !== null) await client.query("DELETE FROM organization WHERE id = $1", [orgId]);
+    await client.query("COMMIT");
+    if (cap !== null) blobsDeleted();
+    return cap;
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+async function vaultCapPassed(db: Queryable, userId: string): Promise<number | null> {
+  if (teamModel()) {
+    const p = await resolveAccountPlan(db, { userId });
+    return p.limits.vaults !== null && p.vaultsAttached > p.limits.vaults ? p.limits.vaults : null;
+  }
+  const limit = await freeVaultLimitForUser(userId, db);
+  return (await countOwnedUnsubscribedOrgs(userId, db)) > limit ? limit : null;
+}
+
 /**
  * Better Auth has already written the member row when its accept hook runs:
  * re-check under the lock and, when this person is over the limit, take the
@@ -499,12 +545,14 @@ export async function undoJoinOverSeatCap(
   userId: string,
   invitationId: string,
 ): Promise<SeatRefusal | null> {
-  if (!teamModel()) return null;
+  if (!teamModel() && !billingEnabled()) return null;
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
     await lockAccountSeats(client, orgId);
-    const over = await overSeatCapAfterJoin(client, orgId, userId);
+    const over = teamModel()
+      ? await overSeatCapAfterJoin(client, orgId, userId)
+      : await overVaultCapAfterJoin(client, orgId);
     if (over) {
       await client.query(`DELETE FROM member WHERE "organizationId" = $1 AND "userId" = $2`, [orgId, userId]);
       await client.query(`UPDATE invitation SET status = 'pending' WHERE id = $1`, [invitationId]);

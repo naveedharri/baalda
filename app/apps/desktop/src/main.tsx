@@ -31,6 +31,8 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { AppCrashFallback, logAppCrash } from "./components/AppCrashFallback";
 import { WindowsControls } from "./components/WindowsControls";
 import { UpgradeDialogHost } from "./components/UpgradeDialog";
+import { InviteConfirmHost } from "./components/InviteConfirmHost";
+import { FolderServerHost } from "./components/FolderServerHost";
 import { OAuthConsentHost } from "./components/OAuthConsentHost";
 import { initPlatform } from "./lib/platform";
 import { initAppZoom } from "./lib/appZoom";
@@ -39,6 +41,7 @@ import { initTheme } from "./lib/theme";
 import { mirrorConsoleToTerminal } from "./lib/devConsole";
 import * as perf from "./lib/perf";
 import { installLinkGuard } from "./lib/linkGuard";
+import { installBackdropDrag } from "./lib/backdropDrag";
 import { openExternal } from "./lib/ipc";
 
 // The launch timeline starts here: the first line of our own JS to run.
@@ -52,6 +55,8 @@ initPlatform();
 initAppZoom(document.documentElement.dataset.platform === "macos");
 // Shortcuts work as soon as the window is in front, without a first click.
 initPageFocus();
+// The window can be moved by its top while a pop-up is open.
+installBackdropDrag();
 // Links never take the window off the app: a web link opens in the browser.
 installLinkGuard(window, (url) => void openExternal(url).catch(() => {}));
 // Dev builds only: webview console → `tauri dev` terminal, for sync diagnostics.
@@ -73,6 +78,8 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <WindowsControls />
     <UpgradeDialogHost />
     <OAuthConsentHost />
+    <InviteConfirmHost />
+    <FolderServerHost />
   </React.StrictMode>,
 );
 // Whether the classic scripts in index.html ran (the packaged CSP must allow

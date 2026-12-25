@@ -106,6 +106,11 @@ export async function heldByOwnSettings(
   db: Db = defaultPool,
 ): Promise<HeldPerson[]> {
   const actorRole = await requireManager(input.orgId, input.actorUserId, db);
+  // Each place once, and as many as one access change may name.
+  const asked = new Map((input.access?.resources ?? []).map((r) => [`${r?.resourceType}:${r?.resourceId}`, r] as const));
+  if (asked.size > 1000 || [...asked.values()].some((r) => typeof r?.resourceId !== "string" || !["vault", "folder", "file"].includes(r.resourceType))) {
+    throw new GroupError("resources must hold up to 1000 places", 400, "invalid_resources");
+  }
   const { memberIds } = await groupRow(db, input.orgId, input.groupId);
   const index = await loadAccessIndex(db, input.orgId);
   const cache = createResolverCache();
@@ -122,7 +127,7 @@ export async function heldByOwnSettings(
   let people: string[];
   if (input.access) {
     const gives: Level = input.access.mode === "open" ? "edit" : input.access.mode === "readonly" ? "view" : "none";
-    for (const r of input.access.resources) places.push({ ...r, gives });
+    for (const r of asked.values()) places.push({ resourceType: r.resourceType, resourceId: r.resourceId, gives });
     people = memberIds;
   } else {
     const { rows } = await db.query<{ resource_type: "vault" | "folder" | "file"; resource_id: string }>(
@@ -149,6 +154,8 @@ export async function heldByOwnSettings(
   const out: HeldPerson[] = [];
   const seen = new Set<string>();
   for (const place of places) {
+    // Everything below can answer from memory: let other requests in between.
+    await new Promise((r) => setImmediate(r));
     const ctx = place.resourceType === "vault"
       ? (place.resourceId === input.orgId ? { organizationId: input.orgId, docId: null, folderIds: [] as string[], createdBy: null, createdAt: new Date(0) } : null)
       : await buildAccessContextFromIndex(index, place.resourceType === "file" ? "file" : "folder", place.resourceId, db, cache);

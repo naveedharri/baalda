@@ -15,6 +15,7 @@ import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { insideFold } from "./folding";
 import { visibleBodyPos } from "./livePreview";
+import { plainColor } from "../presence/plainColor";
 import { noteAwareness, titlePresenceOf } from "./titlePresence";
 
 /** Dispatched to nudge the layer into recomputing when awareness changes. */
@@ -81,7 +82,7 @@ function readCursors(view: EditorView, ytext: Y.Text, awareness: Awareness): Rem
       left: pos.left - base.left,
       top,
       height: pos.bottom - pos.top,
-      color: typeof user.color === "string" ? user.color : "#30bced",
+      color: plainColor(user.color) ?? "#30bced",
       name: typeof user.name === "string" && user.name ? user.name : "Someone",
       flip: top < 20, // too close to the top edge to fit the flag above
     });

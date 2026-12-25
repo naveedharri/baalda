@@ -147,7 +147,7 @@ describe("per-note versions", () => {
     expect(rows[0].author_id).toBeNull();
   });
 
-  it(`keeps at most ${MAX_VERSIONS_PER_NOTE} versions per note, dropping the oldest`, async () => {
+  it(`keeps at most ${MAX_VERSIONS_PER_NOTE} versions per note and the hour's first, dropping the others`, async () => {
     const org = await seedOrg("Acme", "acme-v4");
     const vault = await seedVault(org);
     const docId = await seedNote(vault, null, "n.md");
@@ -159,9 +159,34 @@ describe("per-note versions", () => {
       `SELECT COALESCE(v.content, t.content) AS content FROM note_versions v LEFT JOIN note_texts t ON t.doc_id = v.doc_id AND t.sha256 = v.sha256 WHERE v.doc_id = $1 ORDER BY v.id ASC`,
       [docId],
     );
-    expect(rows).toHaveLength(MAX_VERSIONS_PER_NOTE);
-    expect(rows[0].content).toBe("v7");
+    const texts = rows.map((r) => r.content);
+    expect(rows.length).toBeLessThanOrEqual(MAX_VERSIONS_PER_NOTE + 4);
+    expect(texts[0]).toBe("v0");
+    expect(texts).toContain("v7");
+    expect(texts).not.toContain("v1");
     expect(rows[rows.length - 1].content).toBe(`v${MAX_VERSIONS_PER_NOTE + 6}`);
+  });
+
+  it("a burst of new versions never pushes out the earlier hours and days", async () => {
+    const org = await seedOrg("Acme", "acme-v5");
+    const vault = await seedVault(org);
+    const docId = await seedNote(vault, null, "n.md");
+    for (const [text, ago] of [["last week", "7 days"], ["yesterday", "1 day"], ["earlier", "3 hours"]] as const) {
+      await recordVersion({ vaultId: vault, docId, content: text, cause: "idle", authorId: null });
+      await pool.query(
+        "UPDATE note_versions SET created_at = now() - $2::interval WHERE id = (SELECT max(id) FROM note_versions WHERE doc_id = $1)",
+        [docId, ago],
+      );
+    }
+    for (let i = 0; i < MAX_VERSIONS_PER_NOTE + 20; i++) {
+      await recordVersion({ vaultId: vault, docId, content: `b${i}`, cause: "idle", authorId: null });
+    }
+    const { rows } = await pool.query<{ content: string }>(
+      `SELECT COALESCE(v.content, t.content) AS content FROM note_versions v LEFT JOIN note_texts t ON t.doc_id = v.doc_id AND t.sha256 = v.sha256 WHERE v.doc_id = $1 ORDER BY v.id ASC`,
+      [docId],
+    );
+    expect(rows.slice(0, 3).map((r) => r.content)).toEqual(["last week", "yesterday", "earlier"]);
+    expect(rows.length).toBeLessThanOrEqual(MAX_VERSIONS_PER_NOTE + 8);
   });
 
   it("stamps last_edited_by/at on the first touch and broadcasts it", async () => {

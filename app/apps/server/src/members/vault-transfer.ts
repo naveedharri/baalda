@@ -155,12 +155,17 @@ export async function endOffer(
 ): Promise<{ offer: TransferOffer; by: "owner" | "receiver" } | null> {
   const offer = await offerForVault(input.orgId, db);
   if (!offer) {
-    await db.query(`DELETE FROM vault_transfers WHERE organization_id = $1 AND expires_at <= now()`, [input.orgId]);
+    await db.query(`DELETE FROM vault_transfers WHERE organization_id = $1 AND (expires_at <= now() OR from_user_id = $2)`, [input.orgId, input.userId]);
     return null;
   }
   const by = offer.fromUserId === input.userId ? "owner" : offer.toUserId === input.userId ? "receiver" : null;
   if (!by) throw new TransferError(403, "not_your_offer", "Only the owner or the person it was offered to can end this offer.");
-  await db.query(`DELETE FROM vault_transfers WHERE organization_id = $1`, [input.orgId]);
+  const ended = await db.query(
+    `DELETE FROM vault_transfers WHERE organization_id = $1 AND from_user_id = $2 AND to_user_id = $3`,
+    [input.orgId, offer.fromUserId, offer.toUserId],
+  );
+  // Accepted (or replaced) at this very moment: this call ended nothing.
+  if (ended.rowCount === 0) return null;
   return { offer, by };
 }
 
@@ -211,20 +216,33 @@ async function checkReceiverPlan(client: pg.PoolClient, orgId: string, toUserId:
   await requireTeamReceiver(client, orgId, toUserId, "receiver");
   const toAccount = await ensureAccountForUser(client, toUserId);
   if (!toAccount) throw new TransferError(404, "not_a_member", "That person isn't a member of this vault.");
+  await checkAccountTakes(client, toAccount, orgId, "accept");
+  return toAccount;
+}
+
+/** Does this vault fit the account's plan? Throws the refusal. In the transaction that attaches it. */
+export async function checkAccountTakes(
+  client: pg.PoolClient,
+  toAccount: string,
+  orgId: string,
+  when: "accept" | "move",
+): Promise<void> {
+  const [your, Your] = when === "accept" ? ["your", "Your"] : ["that account's", "That account's"];
+  const then = when === "accept" ? "Upgrade to Team, then accept." : "Upgrade it to Team first.";
   // The same per-account lock joins take, so a join racing the transfer can't
   // slip past either check.
   await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`account-seat:${toAccount}`]);
   const plan = await resolveAccountPlan(client, { accountId: toAccount });
   if (plan.lapsed) {
-    throw new TransferError(402, "account_read_only", "Your plan has ended. Renew it, then accept the vault.");
+    throw new TransferError(402, "account_read_only", `${Your} plan has ended. ${when === "accept" ? "Renew it, then accept the vault." : "Renew it first."}`);
   }
   if (plan.limits.vaults !== null && plan.vaultsAttached + 1 > plan.limits.vaults) {
     throw new TransferError(
       402,
       "vault_limit_reached",
       plan.plan === "plus"
-        ? `Your Plus plan includes ${plan.limits.vaults} synced vaults, and they're all in use. Upgrade to Team, then accept.`
-        : "Your account already has its synced vault on the Free plan. Upgrade to Team, then accept.",
+        ? `${Your} Plus plan includes ${plan.limits.vaults} synced vaults, and they're all in use. ${then}`
+        : `${when === "accept" ? "Your account" : "That account"} already has its synced vault on the Free plan. ${then}`,
       { limit: plan.limits.vaults },
     );
   }
@@ -244,14 +262,13 @@ async function checkReceiverPlan(client: pg.PoolClient, orgId: string, toUserId:
   const cap = plan.limits.people;
   if (cap !== null && people > cap) {
     throw plan.plan === "team"
-      ? new TransferError(402, "seat_limit_reached", `This vault would bring you to ${people} people, and you have ${cap} seats. Add seats, then accept.`, { seats: cap, used: people })
-      : new TransferError(402, "member_limit_reached", `The ${plan.plan === "plus" ? "Plus" : "Free"} plan includes ${cap} people, and this vault would bring you to ${people}. Upgrade to Team, then accept.`, { limit: cap });
+      ? new TransferError(402, "seat_limit_reached", `This vault would bring you to ${people} people, and ${when === "accept" ? "you have" : "that account has"} ${cap} seats. Add seats${when === "accept" ? ", then accept" : " first"}.`, { seats: cap, used: people })
+      : new TransferError(402, "member_limit_reached", `The ${plan.plan === "plus" ? "Plus" : "Free"} plan includes ${cap} people, and this vault would bring you to ${people}. ${then}`, { limit: cap });
   }
   if (plan.limits.agents !== null && agents > plan.limits.agents) {
-    throw new TransferError(402, "agent_limit_reached", "This vault has more agent accounts than your plan includes. Upgrade to Team, then accept.", { limit: plan.limits.agents });
+    throw new TransferError(402, "agent_limit_reached", `This vault has more agent accounts than ${your} plan includes. ${then}`, { limit: plan.limits.agents });
   }
-  await checkAccountTotals(client, plan, toAccount, orgId);
-  return toAccount;
+  await checkAccountTotals(client, plan, toAccount, orgId, when);
 }
 
 /**
@@ -347,6 +364,14 @@ export async function acceptOffer(
       if (!offer || offer.toUserId !== input.userId) {
         throw new TransferError(404, "no_offer", "This vault isn't being offered to you any more.");
       }
+      // Taken here, not at the end: ended or replaced at this moment, there is
+      // nothing left to accept (a refusal below puts it back).
+      const taken = await client.query(
+        `DELETE FROM vault_transfers
+          WHERE organization_id = $1 AND to_user_id = $2 AND from_user_id = $3 AND expires_at > now()`,
+        [input.orgId, input.userId, offer.fromUserId],
+      );
+      if (taken.rowCount !== 1) throw new TransferError(404, "no_offer", "This vault isn't being offered to you any more.");
       if (await isAgent(input.userId)) throw new TransferError(409, "agent_cannot_own", "An agent account can't own a vault.");
       const fromAccount = planEnforced() && teamModel() ? await ensureAccountForOrg(client, input.orgId) : null;
       const toAccount = await checkReceiverPlan(client, input.orgId, input.userId);
@@ -371,7 +396,6 @@ export async function acceptOffer(
       await ensureVaultEdit(client, input.orgId, input.userId, input.userId);
       await ensureVaultEdit(client, input.orgId, offer.fromUserId, input.userId);
       if (toAccount && toAccount !== fromAccount) await moveBilling(client, input.orgId, toAccount, input.userId);
-      await client.query(`DELETE FROM vault_transfers WHERE organization_id = $1`, [input.orgId]);
       return { offer, fromAccount, toAccount };
     },
     db,

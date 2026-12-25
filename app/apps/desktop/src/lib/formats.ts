@@ -945,7 +945,13 @@ export function extForMime(mime: string): string | undefined {
  * visible because the name is all the reader gets.
  */
 export function embedMarkdown(name: string, src: string): string {
-  const base = name.split(/[\\/]/).pop() ?? name;
+  // A file may be called anything: what would be Markdown in a label is not.
+  const base = (name.split(/[\\/]/).pop() ?? name)
+    .replace(/[\u0000-\u001f\u007f\u0085\u2028\u2029]+/g, " ")
+    .replace(/[[<]/g, "(")
+    .replace(/[\]>]/g, ")")
+    .replace(/`/g, "'")
+    .replace(/%{2,}/g, "%");
   const dot = base.lastIndexOf(".");
   const label = dot > 0 ? base.slice(0, dot) : base;
   const embed = formatFor(base)?.embed ?? "chip";
@@ -1007,4 +1013,14 @@ const NOTE_EXT_SET = new Set(NOTE_EXTS);
 export function isNoteExt(path: string): boolean {
   const ext = extOf(path);
   return ext !== "" && NOTE_EXT_SET.has(ext);
+}
+
+/**
+ * May "Open externally" hand this file to the computer? Not a program or a
+ * script: on some computers opening one runs it. Those are shown in their
+ * folder instead.
+ */
+export function opensExternally(path: string): boolean {
+  const format = formatFor(path);
+  return !!format && format.optIn !== "code" && !["py", "sh"].some((ext) => format.exts.includes(ext));
 }

@@ -43,6 +43,10 @@ type Queryable = Pick<pg.Pool, "query">;
  *  rounds, which was the whole reason that cap kept coming back. */
 export const EMPTY_DOCS_CAP = 5000;
 
+/** Download lists kept per person and vault: whole-vault ones, and short ones. */
+export const SESSIONS_KEPT = 8;
+export const SHORT_SESSIONS_KEPT = 200;
+
 /** The GET was refused because the session is gone or expired → 410. */
 export class SessionExpiredError extends Error {}
 /** Too many page builds in flight → 503 + Retry-After. */
@@ -175,6 +179,19 @@ export async function createBootstrapSession(input: CreateSessionInput): Promise
     [sessionId, docs, bytes],
   );
 
+  // A person's older lists for this vault go once they have many: a whole-vault
+  // one per computer downloading now, and the short ones apart so they never
+  // push those out. A dropped one answers 410 and the app starts a new list.
+  await db.query(
+    `DELETE FROM bootstrap_sessions WHERE id IN (
+       SELECT id FROM (
+         SELECT id, doc_count > $3 AS big,
+                row_number() OVER (PARTITION BY doc_count > $3 ORDER BY created_at DESC, id) AS n
+           FROM bootstrap_sessions WHERE user_id = $1 AND vault_id = $2
+       ) s WHERE n > CASE WHEN big THEN $4::int ELSE $5::int END)`,
+    [userId, vaultId, config.batchMaxDocs, SESSIONS_KEPT, SHORT_SESSIONS_KEPT],
+  );
+
   const emptyTruncated = emptyRows.length > EMPTY_DOCS_CAP;
   return {
     sessionId,
@@ -252,10 +269,17 @@ async function loadPageLocked(input: LoadPageInput): Promise<BootstrapPageResult
     // existence of someone else's session id.
     if (!session[0] || session[0].expired) throw new SessionExpiredError("session_expired");
 
+    // Sized as they are NOW: a note may have grown a lot since the session was
+    // made, and a page packed by the old sizes would hold far more than one.
     const planned = await q<{ seq: number; doc_id: string; bytes: number }>(
-      `SELECT seq, doc_id, bytes FROM bootstrap_session_docs
-        WHERE session_id = $1 AND seq > $2
-        ORDER BY seq
+      `SELECT p.seq, p.doc_id,
+              (COALESCE((SELECT octet_length(COALESCE(s.snapshot_enc, s.snapshot))
+                           FROM doc_snapshots s WHERE s.doc_id = p.doc_id), 0)
+               + COALESCE((SELECT sum(octet_length(COALESCE(u.update_enc, u.update)))
+                             FROM doc_updates u WHERE u.doc_id = p.doc_id), 0))::float8 AS bytes
+         FROM bootstrap_session_docs p
+        WHERE p.session_id = $1 AND p.seq > $2
+        ORDER BY p.seq
         LIMIT $3`,
       [input.sessionId, input.cursor, config.bootstrapMaxPageDocs],
     );

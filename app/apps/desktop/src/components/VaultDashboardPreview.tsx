@@ -49,12 +49,15 @@ export function VaultDashboardPreview({ path }: { path: string }) {
     }
     return () => { alive = false; unlisten?.(); if (granted) release(granted); };
   }, [path, epoch, html, markdown]);
+  // Only the tests' browser shows the text itself: here a page always loads
+  // through the view protocol, with that protocol's own rules.
+  const simulated = import.meta.env.MODE === "simulator";
   const frameWidth = Math.max(720, width);
   const scale = width / frameWidth;
   return <div ref={host} className="dashboard-template-preview expanded vault-dashboard-preview">
-    {html && (lease || content !== null) && epoch != null ? <iframe key={`${path}:${epoch}:${revision}`} title={`${path} preview`} scrolling="auto" sandbox="allow-scripts" referrerPolicy="no-referrer"
+    {html && (simulated ? content !== null : lease) && epoch != null ? <iframe key={`${path}:${epoch}:${revision}`} title={`${path} preview`} scrolling="auto" sandbox="allow-scripts" referrerPolicy="no-referrer"
       src={lease ? `${dashboardUrl(path, epoch, document.documentElement.dataset.platform ?? "other")}?lease=${encodeURIComponent(lease)}&revision=${revision}` : undefined}
-      srcDoc={lease ? undefined : content ?? undefined}
+      srcDoc={simulated ? content ?? undefined : undefined}
       style={{ width:frameWidth, height:height / scale, transform:`scale(${scale})` }} />
     : markdown && content !== null ? <div className="vault-dashboard-markdown">{content.slice(0, 1400)}</div>
     : <div className="dashboard-preview-placeholder"><span>{error ? "Preview unavailable" : html || markdown ? "Loading preview…" : "Linked dashboard · Open to view"}</span></div>}

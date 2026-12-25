@@ -58,12 +58,18 @@ location / {
     proxy_set_header Upgrade    $http_upgrade;
     proxy_set_header Connection "upgrade";
     proxy_set_header Host       $host;
+    proxy_set_header X-Real-IP  $remote_addr;   # sign-in limits count by this address
     proxy_read_timeout 3600s;   # don't cut idle sync sockets
 }
 ```
 
-Caddy needs no WebSocket config — `reverse_proxy 127.0.0.1:3010` is enough, and
-it gets you a certificate automatically.
+Caddy needs no WebSocket config, and it gets you a certificate automatically:
+
+```caddy
+reverse_proxy 127.0.0.1:3010 {
+    header_up X-Real-IP {remote_host}
+}
+```
 
 Only set `BIND_ADDR=0.0.0.0` when something else already terminates TLS (a cloud
 load balancer, a Tailscale/WireGuard network, another host's proxy).
@@ -87,6 +93,14 @@ docker compose exec -T postgres pg_dump -U baalda baalda | gzip > baalda-$(date 
 ```
 
 ⚠️ `docker compose down -v` deletes that volume. `down` without `-v` does not.
+
+## Who can make an account
+
+By default **anyone who can reach your URL can register** and use this server's
+storage. Before you share the address, set `SIGNUP_EMAIL_DOMAINS`
+(`example.com`) in `.env` so only your own people can, or
+`DISABLE_PASSWORD_SIGNUP=true` so new accounts come only through Google or
+Microsoft. People who already have an account keep signing in.
 
 ## Optional pieces
 

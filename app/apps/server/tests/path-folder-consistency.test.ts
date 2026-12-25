@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { createApp } from "../src/http/app.js";
@@ -312,7 +313,7 @@ describe("rel_path ↔ folder_id consistency", () => {
 
       expect(await noteRow(orphan)).toEqual({ rel_path: "Team/Daily/orphan.md", folder_id: daily });
       expect(await noteRow(stray)).toEqual({
-        rel_path: `Team/Daily/2026-08-27-daily-${stray.slice(0, 8)}.md`,
+        rel_path: `Team/Daily/2026-08-27-daily-${createHash("md5").update(stray).digest("hex")}.md`,
         folder_id: daily,
       });
       expect(await noteRow(mis)).toEqual({ rel_path: "Team/Daily/mis.md", folder_id: daily });
@@ -320,7 +321,7 @@ describe("rel_path ↔ folder_id consistency", () => {
       // Idempotent: a second run changes nothing.
       await pool.query(sql);
       expect(await noteRow(stray)).toEqual({
-        rel_path: `Team/Daily/2026-08-27-daily-${stray.slice(0, 8)}.md`,
+        rel_path: `Team/Daily/2026-08-27-daily-${createHash("md5").update(stray).digest("hex")}.md`,
         folder_id: daily,
       });
     });

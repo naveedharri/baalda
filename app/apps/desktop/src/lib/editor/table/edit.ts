@@ -181,3 +181,9 @@ export function planSetAlignment(
   if (insert === cell.raw) return [];
   return [{ from: cell.span.from, to: cell.span.to, insert }];
 }
+
+/** A cell a spreadsheet would run (`=…`, `+cmd|…`, `@SUM(…)`), marked as text
+ *  the way spreadsheets do; numbers, names and plain words stay as they are. */
+export function asSpreadsheetText(cell: string): string {
+  return /^\s*(=|[+\-@].*[(!|])/.test(cell) ? `'${cell}` : cell;
+}

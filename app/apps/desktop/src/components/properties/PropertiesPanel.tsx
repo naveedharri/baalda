@@ -55,6 +55,10 @@ import { PropertyIcon } from "./PropertyIcons";
 /** The new property a `⌘;` just created, so the panel can focus its name. */
 const pendingFocus = new WeakMap<EditorView, { key: string; cell: "name" | "value" }>();
 
+/** Up to this many properties, every row's known values are asked for at once;
+ *  with more, only those of the row being edited. */
+const MAX_ASKED_ROWS = 40;
+
 function docEntries(view: EditorView): { entries: PropEntry[]; ok: boolean } {
   const fm = findFrontmatter(view.state.doc);
   if (!fm) return { entries: [], ok: true };
@@ -144,6 +148,7 @@ export function PropertiesPanel({
   const [, bump] = useState(0);
   useEffect(() => subscribeTypes(() => bump((n) => n + 1)), []);
 
+  const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const rowRefs = useRef(new Map<string, { name?: HTMLInputElement; value?: HTMLElement }>());
   const refFor = (key: string) => {
     let slot = rowRefs.current.get(key);
@@ -216,7 +221,16 @@ export function PropertiesPanel({
   }
 
   return (
-    <div className="prop-panel" role="table" aria-label="Note properties">
+    <div
+      className="prop-panel"
+      role="table"
+      aria-label="Note properties"
+      onFocusCapture={(e) => {
+        const row = (e.target as HTMLElement).closest(".prop-row");
+        const at = row ? Array.from(e.currentTarget.querySelectorAll(".prop-row")).indexOf(row) : -1;
+        setFocusedKey(entries[at]?.key ?? null);
+      }}
+    >
       {entries.map((entry, index) => (
         <PropertyRow
           key={entry.key}
@@ -225,7 +239,9 @@ export function PropertiesPanel({
           readOnly={readOnly}
           slot={refFor(entry.key)}
           suggestions={getPropertyKeys?.() ?? []}
-          valueSuggestions={getPropertyValues?.(entry.key) ?? []}
+          valueSuggestions={
+            entries.length <= MAX_ASKED_ROWS || focusedKey === entry.key ? getPropertyValues?.(entry.key) ?? [] : []
+          }
           onMove={(delta, cell) => move(index, delta, cell)}
           onToBody={toBody}
         />

@@ -25,7 +25,7 @@ import { VersionedMap } from "../versionedMap";
 import { UnmaterializablePaths, isWindowsHost, strippedServerIndex, windowsStrip } from "./windowsPaths";
 import { NO_RULES, type SyncRuleSet } from "../syncRules/match";
 import { formatFor, setEnabledOptIns, type OptInGroup } from "../formats";
-import { hasHiddenSegment, setFolderSwitches } from "../syncRules/folders";
+import { hasHiddenSegment, NO_FOLDERS, setFolderSwitches } from "../syncRules/folders";
 
 /** The slice of a blob listing entry {@link VaultRegistry.filterBlobListing} reads. */
 interface ServerBlobLike {
@@ -101,7 +101,7 @@ export function conflictPath(relPath: string, taken: ReadonlySet<string>, now = 
     if (!taken.has(pathKey(candidate))) return candidate;
   }
 }
-import { planInbound, samePath, type InboundPlan, type InboundTrash } from "./inbound";
+import { isSafeNotePath, planInbound, samePath, type InboundPlan, type InboundTrash } from "./inbound";
 import type { BootstrapResume } from "./bootstrap";
 import type { FolderBatchItem, NoteBatchItem, NoteDeleteResult } from "./bulkTypes";
 import {
@@ -182,6 +182,8 @@ interface VaultSyncConfig {
    * auto-creating a duplicate under the vaults root.
    */
   organizationId?: string;
+  /** The server this folder syncs with (`lib/vault/folderServer.ts`). */
+  serverUrl?: string;
   serverVaultId?: string;
   /** relPath → server docId (notes). */
   docs?: Record<string, string>;
@@ -982,6 +984,8 @@ export class VaultRegistry {
   } | null = null;
   /** The org this registry is reconciling under (see `VaultSyncConfig.organizationId`). */
   private organizationId: string | null = null;
+  /** The server these maps were read from, as the client named it then. */
+  private serverUrl: string | undefined;
   private byPath = new Map<string, DocMapping>();
   /** Reverse of byPath: docId → relPath, for the vault sync engine (spec 05). */
   private byDocId = new Map<string, string>();
@@ -1665,6 +1669,7 @@ export class VaultRegistry {
     this.primedConfig = null;
     this.serverVaultId = null;
     this.organizationId = null;
+    this.serverUrl = undefined;
     this.passDrift = null;
     this.byPath.clear();
     this.byDocId.clear();
@@ -3032,6 +3037,7 @@ export class VaultRegistry {
     for (const [docId, rp] of this.baselineDocs) baseline[docId] = rp;
     return {
       organizationId: this.organizationId ?? undefined,
+      serverUrl: this.serverUrl,
       serverVaultId: this.serverVaultId ?? undefined,
       docs,
       folders,
@@ -3622,6 +3628,10 @@ export class VaultRegistry {
     }
 
     for (const r of plan.rejected) {
+      // A name no note may have here: the file stays put, still mapped, or the
+      // passes after this one registered it as new over and over.
+      const at = r.kind === "rename" && r.docId && !isSafeNotePath(r.path) ? this.byDocId.get(r.docId) : null;
+      if (at) this.heldRenames.set(r.docId!, at);
       this.recordFailure({
         kind: "inbound-blocked",
         path: r.path,
@@ -5161,6 +5171,7 @@ export class VaultRegistry {
     // Handed to `reconcile` so the file is read once per boot, not twice.
     this.primedConfig = cfg;
     this.organizationId = orgId;
+    this.serverUrl = this.api.getBaseUrl?.();
     this.serverVaultId = cfg.serverVaultId;
     // The layers above read the collection id off the scope.
     if (this.bound) this.bound.serverVaultId = cfg.serverVaultId;
@@ -5210,6 +5221,7 @@ export class VaultRegistry {
     }
     if (this.stale()) return { seeded: false };
     this.organizationId = input.organizationId;
+    this.serverUrl = this.api.getBaseUrl?.();
     this.failed = [];
     this.limitReached = null;
     this.accountReadOnly = false;
@@ -7805,6 +7817,13 @@ export class VaultRegistry {
       if (!rp || !this.isExcludedPath(rp)) continue;
       const from = this.byDocId.get(id);
       if (!from || this.isExcludedPath(from) || !onDisk.has(pathKey(from))) continue;
+      // Never into a dot or build folder, or under a name that is no note:
+      // other programs read their settings there, and nobody here would see
+      // the file arrive. It stays where it is, like a move that can't be made.
+      if (hasHiddenSegment(rp, NO_FOLDERS) || !isNoteFile(rp) || rp.includes("\\")) {
+        this.rulesKeep.add(id);
+        continue;
+      }
       await this.host?.releaseDoc(id);
       if (this.stale()) return { serverFolders, serverNotes: [], changedDisk };
       this.noteOwnMove(from, rp);
@@ -7863,12 +7882,14 @@ export class VaultRegistry {
   }
 
   private async revokeParked(vaultId: string, listed: RegisteredNote[]): Promise<boolean> {
-    if (this.parkedDocs.size + this.parkedFiles.size === 0) return false;
+    if (this.parkedDocs.size + this.parkedFiles.size + this.frozenFiles.size === 0) return false;
     if (this.host?.revocationAuthority?.() !== true) return false;
     const listedIds = new Set(listed.map((n) => noteDocId(n)));
     const ids = [
       ...[...this.parkedDocs.keys()].filter((id) => !listedIds.has(id)),
       ...this.parkedFiles.keys(),
+      // Kept at its old place while its new one is hidden: a team file all the same.
+      ...this.frozenFiles.keys(),
     ];
     if (ids.length === 0) return false;
     const none = new Set<string>();
@@ -7893,9 +7914,10 @@ export class VaultRegistry {
       first.map((docId) => ({ docId }) as InboundTrash),
     );
     if (this.stopRun()) return false;
+    const pathOf = (id: string) => this.parkedDocs.get(id) ?? this.parkedFiles.get(id) ?? this.frozenFiles.get(id);
     const gone = first
-      .filter((id) => !kept.has(id) && (this.parkedDocs.has(id) || this.parkedFiles.has(id)))
-      .map((id) => ({ id, doc: this.parkedDocs.has(id), path: this.parkedDocs.get(id) ?? this.parkedFiles.get(id)! }));
+      .filter((id) => !kept.has(id) && pathOf(id) !== undefined)
+      .map((id) => ({ id, doc: this.parkedDocs.has(id), path: pathOf(id)! }));
     if (gone.length === 0) return false;
     let removedCount = 0;
     const removed: typeof gone = [];
@@ -7935,6 +7957,7 @@ export class VaultRegistry {
           this.host?.noteRemoved(g.id, g.path, null, "revoked", true);
         } else {
           this.parkedFiles.delete(g.id);
+          this.frozenFiles.delete(g.id);
           this.host?.fileRemoved?.(g.id, g.path, null);
         }
       }

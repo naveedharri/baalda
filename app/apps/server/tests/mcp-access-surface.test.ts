@@ -145,6 +145,8 @@ describe("MCP access-management HTTP surface", () => {
       "get_skill",
       "read_skill_file",
     ]);
+    // It can remove text, so an AI app may ask before it runs.
+    expect(tools.get("edit_note").annotations).toMatchObject({ destructiveHint: true, idempotentHint: false });
     expect(tools.get("manage_access").inputSchema).toMatchObject({
       required: ["resources", "audience", "mode"],
       properties: {
@@ -188,6 +190,7 @@ describe("MCP access-management HTTP surface", () => {
       "read_skill_file",
     ]);
     const destructive = new Set([
+      "edit_note",
       "delete_note",
       "delete_file",
       "delete_folder",

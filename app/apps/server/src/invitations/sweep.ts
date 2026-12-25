@@ -24,6 +24,7 @@
 //
 // Nothing here logs an address or a name: ids and counts only (#267).
 
+import { inboxOf, invitationRecipientThrottle } from "../email/send-throttle.js";
 import type pg from "pg";
 import { pool as defaultPool } from "../db/pool.js";
 import { config } from "../config.js";
@@ -210,6 +211,8 @@ export async function sweepInvitationsOnce(opts: SweepOptions = {}): Promise<Swe
       const inv = await loadInvitation(pool, id);
       // Accepted or canceled between the claim and now: nothing to remind.
       if (!inv || invitationState(inv) !== "pending" || !mailer) continue;
+      // Reminders count toward what one address gets in a day, like invitations.
+      if (!invitationRecipientThrottle.take(inboxOf(inv.email))) continue;
       await mailer.send(
         invitationReminderEmail({
           to: inv.email,

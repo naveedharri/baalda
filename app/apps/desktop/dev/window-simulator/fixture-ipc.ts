@@ -212,6 +212,8 @@ export function fixtureIpc(
       return yes([]);
     case "get_file_text":
       return yes(null);
+    case "is_real_pdf":
+      return yes(true);
     case "file_stat":
       return yes({
         size: 2410,

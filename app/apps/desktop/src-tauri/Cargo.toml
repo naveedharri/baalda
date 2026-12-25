@@ -1,6 +1,6 @@
 [package]
 name = "desktop"
-version = "0.1.130"
+version = "0.1.131"
 description = "Baalda — local-first markdown app"
 authors = ["Baalda"]
 license = "Apache-2.0"
@@ -124,7 +124,10 @@ libc = "0.2"
 # The start video's own view gets a web address (start_video.rs): the same
 # versions wry uses, so these are its types.
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDate", "NSGeometry", "NSNotification", "NSObject", "NSString", "NSURL", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSApplication", "NSEvent", "NSGraphicsContext", "NSResponder", "NSView", "NSWindow"] }
+objc2 = "0.6"
+block2 = "0.6"
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "objc2-app-kit", "WKWebView", "WKNavigation"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

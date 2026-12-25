@@ -20,10 +20,12 @@
 import { Hono, type Context } from "hono";
 import type pg from "pg";
 import { auth } from "../../auth/auth.js";
+import { dropUserCliCodes } from "../../auth/cli-sign-in.js";
 import { pool } from "../../db/pool.js";
 import { dispatchMail } from "../../email/mailer.js";
 import { MailThrottle } from "../../email/send-throttle.js";
 import { newSignInEmail } from "../../email/templates.js";
+import { dropConnectionsMadeSince, dropTokensSeenBySignIn } from "../../mcp/token-seen.js";
 import { announceUserMessagesChanged } from "../../messages/events.js";
 
 type Queryable = Pick<pg.Pool, "query">;
@@ -133,8 +135,9 @@ interface Target {
 }
 
 /**
- * The caller is itself a new sign-in nobody has answered yet (within the
- * notice's days). It may not sign out sign-ins older than it: a stranger who
+ * The caller is itself a new sign-in nobody has answered yet: for the first
+ * {@link NOTICE_DAYS}, and after that for as long as an older computer is
+ * signed in and could answer (time alone never makes a sign-in the owner's). It may not sign out sign-ins older than it: a stranger who
  * got in must not be able to sign the owner out and bury the notice about
  * themselves. The owner's older computers can always sign it out.
  */
@@ -142,7 +145,10 @@ export async function isUnconfirmedSignIn(sessionId: string, db: Queryable = poo
   const { rows } = await db.query(
     `SELECT 1 FROM sign_ins
       WHERE session_id = $1 AND needs_answer AND answered_at IS NULL
-        AND created_at > now() - make_interval(days => $2)`,
+        AND (created_at > now() - make_interval(days => $2)
+             OR EXISTS (SELECT 1 FROM session me JOIN session o ON o."userId" = me."userId"
+                         WHERE me.id = $1 AND o.id <> me.id AND o."expiresAt" > now()
+                           AND o."createdAt" < me."createdAt"))`,
     [sessionId, NOTICE_DAYS],
   );
   return rows.length > 0;
@@ -158,7 +164,20 @@ async function targetOf(userId: string, callerSession: string, id: string): Prom
 }
 
 async function signOut(userId: string, id: string): Promise<boolean> {
+  // A sign-in nobody ever said was theirs takes with it what it could have
+  // copied or connected; a computer the person confirmed leaves those alone.
+  if (await isUnconfirmedSignIn(id)) {
+    const { rows } = await pool.query<{ createdAt: Date }>(
+      `SELECT "createdAt" FROM session WHERE id = $1 AND "userId" = $2`,
+      [id, userId],
+    );
+    if (rows[0]) {
+      for (const agent of await dropTokensSeenBySignIn(id)) if (agent !== userId) closeUserConnections(agent);
+      await dropConnectionsMadeSince(userId, rows[0].createdAt);
+    }
+  }
   const { rowCount } = await pool.query(`DELETE FROM session WHERE id = $1 AND "userId" = $2`, [id, userId]);
+  await dropUserCliCodes(pool, userId);
   await pool.query(
     "UPDATE sign_ins SET needs_answer = false, answered_at = now() WHERE session_id = $1 AND user_id = $2",
     [id, userId],
@@ -176,6 +195,12 @@ export const SIGN_IN_NOT_CONFIRMED = {
   error: "This sign-in is new: sign out other computers from one signed in earlier, or after it was confirmed",
   code: "sign_in_not_confirmed",
 };
+
+/** The same refusal for something a new, unanswered sign-in may not do yet. */
+export function notConfirmedYet(what: string): { error: string; message: string; code: string } {
+  const message = `This sign-in is new. On a computer you signed in on earlier, open Baalda and confirm it was you, then ${what}.`;
+  return { error: message, message, code: SIGN_IN_NOT_CONFIRMED.code };
+}
 
 export function createComputerRoutes(): Hono {
   const routes = new Hono();
@@ -215,12 +240,12 @@ export function createComputerRoutes(): Hono {
     }>(
       `SELECT x.id, si.name, si.platform, x."userAgent" AS user_agent, x."createdAt" AS created_at,
               x."updatedAt" AS updated_at,
-              COALESCE(si.needs_answer, false) AND x."createdAt" > now() - make_interval(days => $3) AS needs,
+              COALESCE(si.needs_answer, false) AS needs,
               x."createdAt" > (SELECT me."createdAt" FROM session me WHERE me.id = $2) AS newer
          FROM session x LEFT JOIN sign_ins si ON si.session_id = x.id
         WHERE x."userId" = $1 AND x."expiresAt" > now()
         ORDER BY x."updatedAt" DESC LIMIT 50`,
-      [s.userId, s.sessionId, NOTICE_DAYS],
+      [s.userId, s.sessionId],
     );
     // Only a confirmed sign-in is asked about others (the answer route's rule).
     const callerConfirmed = !(await isUnconfirmedSignIn(s.sessionId));

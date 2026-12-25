@@ -368,6 +368,25 @@ describe("docs batch push", () => {
     expect((await contentOf(grow))!.length).toBe(3 * chunk);
   });
 
+  it("a note's hidden parts count toward its limit as well as its text", async () => {
+    const note = await seedNote(vault, null, "parts.md", owner.userId);
+    const chunk = Math.floor(3.5 * 1024 * 1024);
+    let applied = 0;
+    for (let i = 0; i < 16; i++) {
+      const doc = new Y.Doc();
+      doc.clientID = 7000 + i;
+      doc.getMap("other").set(`k${i}`, "x".repeat(chunk));
+      const { body } = await push(owner, [{ docId: note, update: Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64") }]);
+      doc.destroy();
+      if (body.results[0].status !== "applied") {
+        expect(body.results[0]).toMatchObject({ status: "too_large" });
+        break;
+      }
+      applied++;
+    }
+    expect(applied).toBe(12);
+  }, 60_000);
+
   it("refuses a batch over the item cap and over the decoded-byte cap", async () => {
     const a = await seedNote(vault, null, "a.md", owner.userId);
     const tooMany = await push(

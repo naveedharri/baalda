@@ -7,6 +7,7 @@ import { pool } from "../../db/pool.js";
 import { emailEnabled, sendMail } from "../../email/mailer.js";
 import { resetPasswordEmail } from "../../email/templates.js";
 import { isAgentEmail } from "../../agents/address.js";
+import { redactAddresses } from "../../invitations/sweep.js";
 import { clientAddress, isPrivateAddress } from "../client-address.js";
 
 /**
@@ -26,6 +27,7 @@ import { clientAddress, isPrivateAddress } from "../client-address.js";
  *
  *   200 { sent: true }                       the email is with the provider
  *   404 { error: "no_account" }              no account for that address here
+ *                                            (200 where password sign-up is off)
  *   502 { error: "send_failed", message }    the provider rejected it (logged too)
  *   400 { error: "email_not_configured" }    this server can't send email
  *   429 { error: "too_many_requests" }       per-address throttle
@@ -89,7 +91,12 @@ passwordResetRoutes.post("/password-reset/request", async (c) => {
   const user = rows[0];
   // An agent account has no password and no mailbox: answer as for an unknown
   // address (#435).
-  if (!user || isAgentEmail(user.email)) return c.json({ error: "no_account" }, 404);
+  if (!user || isAgentEmail(user.email)) {
+    // Where nobody can sign up, sign-up doesn't already say who has an
+    // account, so neither does this.
+    if (config.disablePasswordSignup) return c.json({ sent: true });
+    return c.json({ error: "no_account" }, 404);
+  }
 
   // Same shape Better Auth's request-password-reset writes: the token is the
   // identifier, the user id the value. Its reset-password endpoint consumes it.
@@ -113,11 +120,11 @@ passwordResetRoutes.post("/password-reset/request", async (c) => {
       resetPasswordEmail({ to: user.email, url, validMinutes: RESET_TOKEN_TTL_SECONDS / 60 }),
     );
   } catch (err) {
-    console.error(`[email] password reset for user ${user.id} failed:`, err);
+    console.error(`[email] password reset for user ${user.id} failed: ${redactAddresses(err)}`);
     return c.json(
       {
         error: "send_failed",
-        message: `The mail provider refused the message: ${(err as Error).message}`,
+        message: "The email could not be sent. Try again in a few minutes.",
       },
       502,
     );

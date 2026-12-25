@@ -115,3 +115,17 @@ export function dashboardReadGate(options: {
     throw new Error(NOT_ALLOWED);
   };
 }
+
+/**
+ * Does the page run code it fetches each time it opens, without naming the
+ * exact file it expects (`integrity`)? What was allowed can't cover that part.
+ */
+export function codeFromTheWeb(html: string): boolean {
+  if (!/https:\/\/(cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net|unpkg\.com)\//i.test(html)) return false;
+  const page = new DOMParser().parseFromString(html, "text/html");
+  for (const s of Array.from(page.querySelectorAll("script"))) {
+    const src = s.getAttribute("src");
+    if (src ? /^(https?:)?\/\//i.test(src.trim()) && !s.getAttribute("integrity") : /https:\/\/(cdnjs\.|cdn\.jsdelivr|unpkg\.)/i.test(s.textContent ?? "")) return true;
+  }
+  return false;
+}

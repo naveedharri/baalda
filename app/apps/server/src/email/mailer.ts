@@ -1,5 +1,8 @@
 import nodemailer from "nodemailer";
 import { isUndeliverableEmail } from "../agents/address.js";
+import { redactKeyFragments } from "../crypto/transport.js";
+import { isPrivateAddress } from "../http/client-address.js";
+import { redactAddresses } from "../invitations/sweep.js";
 
 /**
  * Outbound email (issue #99). Opt-in via env, on the same pattern as Google
@@ -159,11 +162,33 @@ function logMailer(from: string): Mailer {
   };
 }
 
+/**
+ * smtp:// to another computer must turn encryption on: sent in the clear, the
+ * password and every reset link could be read on the way. A relay on this
+ * computer or the private network is left as it is, and so is a URL that says
+ * itself what it wants (`?requireTLS=false`, `?ignoreTLS=true`).
+ */
+export function requireTlsUrl(smtpUrl: string): string {
+  let url: URL;
+  try {
+    url = new URL(smtpUrl);
+  } catch {
+    return smtpUrl;
+  }
+  if (url.protocol !== "smtp:" || url.searchParams.has("requireTLS") || url.searchParams.has("ignoreTLS")) return smtpUrl;
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  if (host === "localhost" || !host.includes(".") && !host.includes(":") || /\.(local|internal|lan)$/.test(host) || isPrivateAddress(host)) {
+    return smtpUrl;
+  }
+  url.searchParams.set("requireTLS", "true");
+  return url.toString();
+}
+
 function smtpMailer(from: string, smtpUrl: string): Mailer {
   // nodemailer accepts the whole connection as a URL — host, port, auth and
   // TLS (smtps:// for implicit TLS on 465; smtp:// upgrades with STARTTLS
   // when the server offers it).
-  const transport = nodemailer.createTransport(smtpUrl);
+  const transport = nodemailer.createTransport(requireTlsUrl(smtpUrl));
   return {
     kind: "smtp",
     async send(msg) {
@@ -301,7 +326,7 @@ export function dispatchMail(what: string, msg: MailMessage): void {
   void sendMail(msg).catch((err: unknown) => {
     // No recipient address in the log: it is personal data, and `what` plus the
     // error is enough to chase a transport failure.
-    console.error(`[email] ${what} failed:`, err);
+    console.error(`[email] ${what} failed: ${redactKeyFragments(redactAddresses(err))}`);
   });
 }
 

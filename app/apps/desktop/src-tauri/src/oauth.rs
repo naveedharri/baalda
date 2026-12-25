@@ -18,9 +18,11 @@
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use serde::Serialize;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{Manager, State};
 use uuid::Uuid;
@@ -31,6 +33,12 @@ pub type OauthResult = Result<String, String>;
 
 /// How long the browser flow may take before we give up waiting.
 const FLOW_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// How long one visitor may stay silent, and how much of its request is read.
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_REQUEST_LINE: u64 = 8 * 1024;
+/// Visitors answered at the same time; one more is turned away.
+const MAX_OPEN_CONNECTIONS: usize = 16;
 
 /// Returned by `google_oauth_listen`: the loopback port plus a single-use
 /// `state` nonce the caller must embed in the callback URL. The redirect the
@@ -67,37 +75,62 @@ pub fn google_oauth_listen(state: State<AppState>) -> AppResult<OauthListen> {
         .lock()
         .map_err(|_| AppError::new("oauth: state poisoned"))? = Some(rx);
 
-    std::thread::spawn(move || {
-        // Non-blocking accept so the thread can honour the deadline and never
-        // lingers forever if the user abandons the browser.
-        if listener.set_nonblocking(true).is_err() {
-            let _ = tx.send(Err("could not arm loopback listener".into()));
-            return;
-        }
-        let deadline = Instant::now() + FLOW_TIMEOUT;
-        loop {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    let _ = stream.set_nonblocking(false);
-                    let _ = tx.send(handle_connection(stream, &expected));
-                    return;
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if Instant::now() >= deadline {
-                        let _ = tx.send(Err("timed out waiting for sign-in".into()));
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                Err(e) => {
-                    let _ = tx.send(Err(format!("loopback accept failed: {e}")));
-                    return;
-                }
-            }
-        }
-    });
+    std::thread::spawn(move || wait_for_answer(listener, expected, tx, FLOW_TIMEOUT));
 
     Ok(OauthListen { port, state: nonce })
+}
+
+/// Answer visitors until one brings this sign-in's own answer, or time is up.
+fn wait_for_answer(
+    listener: TcpListener,
+    expected: String,
+    tx: mpsc::Sender<OauthResult>,
+    timeout: Duration,
+) {
+    // Non-blocking accept so the thread can honour the deadline and never
+    // lingers forever if the user abandons the browser.
+    if listener.set_nonblocking(true).is_err() {
+        let _ = tx.send(Err("could not arm loopback listener".into()));
+        return;
+    }
+    let deadline = Instant::now() + timeout;
+    // Each visitor is answered on its own thread: one that says nothing (a
+    // browser opening a spare connection) or carries another `state` never
+    // ends the wait for the real answer.
+    let answered = Arc::new(AtomicBool::new(false));
+    let open = Arc::new(AtomicUsize::new(0));
+    while !answered.load(Ordering::Acquire) {
+        if Instant::now() >= deadline {
+            let _ = tx.send(Err("timed out waiting for sign-in".into()));
+            return;
+        }
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                if open.fetch_add(1, Ordering::AcqRel) >= MAX_OPEN_CONNECTIONS {
+                    open.fetch_sub(1, Ordering::AcqRel);
+                    continue; // dropped: closes it
+                }
+                let (tx, expected) = (tx.clone(), expected.clone());
+                let (answered, open) = (answered.clone(), open.clone());
+                std::thread::spawn(move || {
+                    if let Some(result) = handle_connection(stream, &expected) {
+                        if !answered.swap(true, Ordering::AcqRel) {
+                            let _ = tx.send(result);
+                        }
+                    }
+                    open.fetch_sub(1, Ordering::AcqRel);
+                });
+            }
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => {
+                let _ = tx.send(Err(format!("loopback accept failed: {e}")));
+                return;
+            }
+        }
+    }
 }
 
 /// Wait for the redirect and return the one-time code. Errors if the flow
@@ -229,16 +262,17 @@ fn render_page(ok: bool, title: &str, body: &str) -> String {
 /// single-use nonce is trusted. A local process that races to the loopback
 /// port with its own `?code=` (and no/foreign `state`) is refused, so it cannot
 /// sign the user into the attacker's account.
-fn handle_connection(mut stream: std::net::TcpStream, expected_state: &str) -> OauthResult {
-    let mut reader = BufReader::new(
-        stream
-            .try_clone()
-            .map_err(|e| format!("clone stream: {e}"))?,
-    );
+///
+/// `None` when the visitor was not this sign-in's answer: the wait goes on.
+fn handle_connection(
+    mut stream: std::net::TcpStream,
+    expected_state: &str,
+) -> Option<OauthResult> {
+    stream.set_read_timeout(Some(READ_TIMEOUT)).ok()?;
+    stream.set_write_timeout(Some(READ_TIMEOUT)).ok()?;
+    let mut reader = BufReader::new(stream.try_clone().ok()?.take(MAX_REQUEST_LINE));
     let mut request_line = String::new();
-    reader
-        .read_line(&mut request_line)
-        .map_err(|e| format!("read request: {e}"))?;
+    reader.read_line(&mut request_line).ok()?;
 
     // "GET /cb?code=…&state=… HTTP/1.1"
     let target = request_line.split_whitespace().nth(1).unwrap_or("");
@@ -272,7 +306,7 @@ fn handle_connection(mut stream: std::net::TcpStream, expected_state: &str) -> O
         );
         let _ = stream.write_all(response.as_bytes());
         let _ = stream.flush();
-        return Err("unexpected sign-in callback (state mismatch)".to_string());
+        return None;
     }
 
     let (ok, title, body, result) = match (&code, &error) {
@@ -306,7 +340,7 @@ fn handle_connection(mut stream: std::net::TcpStream, expected_state: &str) -> O
     let _ = stream.write_all(response.as_bytes());
     let _ = stream.flush();
 
-    result
+    Some(result)
 }
 
 #[cfg(test)]
@@ -315,14 +349,13 @@ mod tests {
     use std::io::Read;
     use std::net::TcpStream;
 
-    /// Serve one connection with a fixed expected nonce, returning the result.
+    /// Serve one sign-in with a fixed expected nonce, returning the result.
     fn serve_once(expected: &'static str) -> (u16, mpsc::Receiver<OauthResult>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let (tx, rx) = mpsc::channel::<OauthResult>();
         std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let _ = tx.send(handle_connection(stream, expected));
+            wait_for_answer(listener, expected.into(), tx, Duration::from_secs(4))
         });
         (port, rx)
     }
@@ -374,8 +407,23 @@ mod tests {
         let mut buf = String::new();
         let _ = stream.read_to_string(&mut buf);
 
-        assert!(matches!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Err(_)));
-        assert!(!buf.contains("Signed in"));
+        assert!(buf.contains("Sign-in failed"));
+        // Its own answer still gets through afterwards.
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+        let mut own = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        own.write_all(b"GET /cb?code=mine&state=real-nonce HTTP/1.1\r\n\r\n").unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Ok("mine".into()));
+    }
+
+    #[test]
+    fn a_silent_or_endless_visitor_does_not_hold_up_the_answer() {
+        let (port, rx) = serve_once("real-nonce");
+        let _silent = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let mut endless = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let _ = endless.write_all(&[b'a'; 64 * 1024]);
+        let mut own = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        own.write_all(b"GET /cb?code=mine&state=real-nonce HTTP/1.1\r\n\r\n").unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Ok("mine".into()));
     }
 
     #[test]
@@ -388,6 +436,7 @@ mod tests {
         let mut buf = String::new();
         let _ = stream.read_to_string(&mut buf);
 
-        assert!(matches!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Err(_)));
+        assert!(buf.contains("Sign-in failed"));
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
     }
 }

@@ -6,6 +6,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   clampEditorMeasure,
+  defaultContentWidth,
   EDITOR_MEASURE_DEFAULT,
   EDITOR_MEASURE_MAX,
   EDITOR_MEASURE_MIN,
@@ -58,9 +59,19 @@ describe("readEditorMeasure — migration from the old switch", () => {
     }
   });
 
-  it("starts at full width on a device that has never had either key", () => {
+  it("starts at 120 characters on a device that has never had either key", () => {
     stubStorage();
-    expect(readEditorMeasure()).toBe("full");
+    expect(readEditorMeasure()).toBe(120);
+    expect(defaultContentWidth()).toBe(120);
+  });
+
+  it("someone who had picked the full window keeps it, whatever the default is now", () => {
+    for (const stored of [{ [NEW_KEY]: "full" }, { [LEGACY_KEY]: "off" }] as Record<string, string>[]) {
+      stubStorage(stored);
+      expect(defaultContentWidth()).toBe("full");
+    }
+    stubStorage({ [NEW_KEY]: "72" });
+    expect(defaultContentWidth()).toBe(120);
   });
 
   it("ignores the legacy key entirely once the new one exists", () => {
@@ -93,7 +104,7 @@ describe("readEditorMeasure — stored values", () => {
   it("treats a blank or unreadable stored value as corruption, not as a request", () => {
     for (const raw of ["", "   ", "abc"]) {
       stubStorage({ [NEW_KEY]: raw });
-      expect(readEditorMeasure()).toBe("full");
+      expect(readEditorMeasure()).toBe(120);
     }
   });
 
@@ -104,9 +115,9 @@ describe("readEditorMeasure — stored values", () => {
     expect(readEditorMeasure()).toBe(EDITOR_MEASURE_MIN);
   });
 
-  it("falls back to full width when storage itself throws", () => {
+  it("falls back to the default when storage itself throws", () => {
     stubThrowingStorage();
-    expect(readEditorMeasure()).toBe("full");
+    expect(readEditorMeasure()).toBe(120);
     // …and a write on such a device is a no-op rather than a crash.
     expect(() => writeEditorMeasure("full")).not.toThrow();
   });

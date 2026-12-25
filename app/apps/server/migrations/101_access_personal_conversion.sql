@@ -118,7 +118,10 @@ SELECT 'folder'::text AS kind, f.id, v.organization_id AS org_id, f.created_at, 
 UNION ALL
 SELECT 'file', n.id, v.organization_id, n.created_at, n.created_by, n.folder_id
   FROM notes n JOIN vaults v ON v.id = n.vault_id JOIN c_org c ON c.org_id = v.organization_id
- WHERE n.deleted_at IS NULL
+ WHERE (n.deleted_at IS NULL
+        -- a deleted note that was Private stays so for everyone if it comes back
+        OR EXISTS (SELECT 1 FROM shares s WHERE s.resource_type = 'file' AND s.resource_id = n.id
+                     AND s.principal_type = 'org' AND s.permission = 'denied'))
    AND (n.folder_id IN (SELECT id FROM c_hotf)
         OR EXISTS (SELECT 1 FROM shares s WHERE s.resource_type = 'file' AND s.resource_id = n.id)
         OR n.created_at <= (SELECT so.snap_at FROM c_snaporg so WHERE so.org_id = v.organization_id))
@@ -324,14 +327,31 @@ BEGIN
         JOIN c_org c ON c.org_id = a.org_id
         JOIN c_mem m ON m.org_id = a.org_id AND m.user_id = a.user_id
         JOIN c_today t ON t.kind = a.kind AND t.id = a.id AND t.user_id = a.user_id),
-    ins AS (
-      INSERT INTO shares (id, org_id, resource_type, resource_id, principal_type, principal_id, permission, access_revision)
-      SELECT gen_random_uuid()::text, d.org_id, d.kind, d.id, 'user', d.user_id,
-             CASE d.want WHEN 2 THEN 'edit' WHEN 1 THEN 'readonly' ELSE 'denied' END, 0
+    want AS (
+      SELECT d.org_id, d.user_id, d.kind, d.id,
+             CASE d.want WHEN 2 THEN 'edit' WHEN 1 THEN 'readonly' ELSE 'denied' END AS permission
         FROM diff d
        WHERE d.got IS DISTINCT FROM d.want
          -- the decided gain: owners and admins of a never-shared vault can edit everything
-         AND NOT (d.posture = 'never' AND d.role IN ('owner', 'admin') AND d.got > d.want)
+         AND NOT (d.posture = 'never' AND d.role IN ('owner', 'admin') AND d.got > d.want)),
+    -- a setting they already have there takes the level they have today
+    upd AS (
+      UPDATE shares s SET permission = w.permission
+        FROM want w JOIN shares o ON o.resource_type = w.kind AND o.resource_id = w.id
+                                 AND o.principal_type = 'user' AND o.principal_id = w.user_id
+       WHERE s.id = o.id
+         -- their own padlock already holds them at view: it stays, unless they have nothing there
+         AND (o.permission <> 'locked' OR w.permission = 'denied')
+      RETURNING s.id, s.org_id, s.resource_type, s.resource_id, s.principal_id,
+                o.permission AS old_permission, o.access_revision, o.created_by, o.created_at),
+    updlog AS (
+      INSERT INTO access_personal_conversion_rows
+        (organization_id, share_id, action, resource_type, resource_id, principal_type, principal_id, old_permission, access_revision, created_by, created_at)
+      SELECT org_id, id, 'updated', resource_type, resource_id, 'user', principal_id, old_permission, access_revision, created_by, created_at FROM upd),
+    ins AS (
+      INSERT INTO shares (id, org_id, resource_type, resource_id, principal_type, principal_id, permission, access_revision)
+      SELECT gen_random_uuid()::text, w.org_id, w.kind, w.id, 'user', w.user_id, w.permission, 0
+        FROM want w
       ON CONFLICT (resource_type, resource_id, principal_type, principal_id) DO NOTHING
       RETURNING id, org_id, resource_type, resource_id, principal_id)
     INSERT INTO access_personal_conversion_rows (organization_id, share_id, action, resource_type, resource_id, principal_type, principal_id)

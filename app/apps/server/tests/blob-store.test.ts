@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { pool } from "../src/db/pool.js";
@@ -78,7 +78,7 @@ describe.each(PROVIDERS)("BlobStore conformance — $name", (provider) => {
       body: Readable.from(BYTES),
       size: BYTES.byteLength,
       mime: "application/octet-stream",
-      sha256: "0".repeat(64),
+      sha256: createHash("sha256").update(BYTES).digest("hex"),
       filename: "x.bin",
     });
     expect(put.size).toBe(BYTES.byteLength);
@@ -98,6 +98,36 @@ describe.each(PROVIDERS)("BlobStore conformance — $name", (provider) => {
     await store.delete(key);
     expect(await store.head(key)).toBeNull();
     await expect(store.get(key)).rejects.toThrow(BlobStoreError);
+  });
+
+  it("a large file comes back whole, and one deleted while it is read ends in an error", async () => {
+    const store = provider.store();
+    const key = await provider.prepare(randomUUID());
+    const big = Buffer.alloc(5 * 1024 * 1024 + 7);
+    for (let i = 0; i < big.length; i += 1) big[i] = (i * 31 + (i >> 11)) & 0xff;
+    await store.put({ key, blobId: key, vaultId, body: Readable.from(big), size: big.length, mime: "application/octet-stream", sha256: createHash("sha256").update(big).digest("hex"), filename: "x.bin" });
+    const read = async (between?: () => Promise<void>) => {
+      const got = await store.get(key);
+      if (got.kind !== "stream") throw new Error("expected a stream");
+      expect(got.size).toBe(big.length);
+      const parts: Buffer[] = [];
+      for await (const p of got.body) {
+        parts.push(p as Buffer);
+        await between?.();
+      }
+      return { bytes: Buffer.concat(parts), pieces: parts.length };
+    };
+    const whole = await read();
+    expect(whole.bytes.equals(big)).toBe(true);
+    if (provider.name !== "postgres") return;
+    expect(whole.pieces).toBeGreaterThan(1);
+    let gone = false;
+    await expect(
+      read(async () => {
+        if (!gone) await store.delete(key);
+        gone = true;
+      }),
+    ).rejects.toThrow();
   });
 
   it("get on a key that was never written throws not_found", async () => {

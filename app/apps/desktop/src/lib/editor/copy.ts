@@ -9,6 +9,9 @@ import { toast } from "../toast";
 export type ReadCopyAttachment = (path: string) => Promise<Uint8Array>;
 let copyGeneration = 0;
 const MAX_COPY_BYTES = 32 * 1024 * 1024;
+/** Different files one copy reads. */
+const MAX_COPY_FILES = 500;
+const tooBig = () => new Error("Attachments exceed the 32 MB clipboard limit. Copy a smaller selection.");
 
 function attachmentPath(src: string, notePath: string): string | null {
   if (/^[a-z][\w+.-]*:/i.test(src) || src.includes("\\")) return null;
@@ -36,11 +39,17 @@ function parseCopy(markdown: string, notePath: string) {
 }
 
 function finishCopy(doc: Document, embedded: Map<string, string>, markdown: string) {
+  // The same file may be shown many times: what goes out is what counts.
+  let written = 0;
   for (const el of doc.body.querySelectorAll("img[src], a[href]")) {
     const attr = el.tagName === "IMG" ? "src" : "href";
     const value = embedded.get(el.getAttribute(attr)!);
-    if (value) el.setAttribute(attr, value);
+    if (!value) continue;
+    written += value.length;
+    if (written > MAX_COPY_BYTES * 2) throw tooBig();
+    el.setAttribute(attr, value);
   }
+  const ours = new Set(embedded.values());
   const allowed = new Set(["P", "BR", "DIV", "SPAN", "H1", "H2", "H3", "H4", "H5", "H6", "STRONG", "EM", "DEL", "BLOCKQUOTE", "PRE", "CODE", "UL", "OL", "LI", "TABLE", "THEAD", "TBODY", "TR", "TH", "TD", "HR", "IMG", "A"]);
   for (const el of doc.body.querySelectorAll("*")) {
     if (!allowed.has(el.tagName)) { el.remove(); continue; }
@@ -50,7 +59,7 @@ function finishCopy(doc: Document, embedded: Map<string, string>, markdown: stri
     for (const attr of ["src", "href"]) {
       const value = el.getAttribute(attr);
       if (!value) continue;
-      const isEmbedded = [...embedded.values()].includes(value);
+      const isEmbedded = ours.has(value);
       const safeImage = /^data:image\/(png|jpeg|gif|webp|avif);base64,/i.test(value);
       const safeExternal = /^(https?:|mailto:)/i.test(value);
       if (!(attr === "src" ? safeImage || /^https?:/i.test(value) : isEmbedded || safeExternal)) el.removeAttribute(attr);
@@ -66,13 +75,24 @@ export async function portableNoteCopy(markdown: string, notePath: string, read:
   const { doc, attachments } = parseCopy(markdown, notePath);
   const embedded = new Map<string, string>();
   let bytesTotal = 0;
+  const dataOf = new Map<string, string>();
+  if (new Set(attachments.values()).size > MAX_COPY_FILES) {
+    throw new Error("Too many attachments to copy at once. Copy a smaller selection.");
+  }
   for (const [src, path] of attachments) {
+    const known = dataOf.get(path);
+    if (known !== undefined) {
+      embedded.set(src, known);
+      continue;
+    }
     const bytes = await read(path);
     bytesTotal += bytes.byteLength;
-    if (bytesTotal > MAX_COPY_BYTES) throw new Error("Attachments exceed the 32 MB clipboard limit. Copy a smaller selection.");
+    if (bytesTotal > MAX_COPY_BYTES) throw tooBig();
     let binary = "";
     for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-    embedded.set(src, `data:${mimeForPath(path)};base64,${btoa(binary)}`);
+    const data = `data:${mimeForPath(path)};base64,${btoa(binary)}`;
+    dataOf.set(path, data);
+    embedded.set(src, data);
   }
   return finishCopy(doc, embedded, markdown);
 }

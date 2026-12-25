@@ -20,7 +20,7 @@ vi.mock("../../sync/docSession", () => ({ syncManager: mocks.sync }));
 vi.mock("../../ipc", () => mocks.ipc);
 vi.mock("../queries", () => ({ queryNotes: mocks.queryNotes }));
 
-import { DASHBOARD_LISTING_TIMEOUT_MS, DASHBOARD_READ_METHODS, DASHBOARD_READABLE_REUSE_LIVE_MS, DASHBOARD_READABLE_REUSE_MS, dashboardHost } from "../host";
+import { DASHBOARD_LISTING_TIMEOUT_MS, DASHBOARD_READ_METHODS, DASHBOARD_READABLE_REUSE_LIVE_MS, DASHBOARD_READABLE_REUSE_MS, dashboardHost, outsideOpener } from "../host";
 
 const allow = async () => {};
 /** Lets reads get past the page's permission check and start their work. */
@@ -306,5 +306,23 @@ describe("dashboard UI state", () => {
     const restore = replacement["state.get"]({ key: "__scroll" });
     finish(); await write;
     expect(await restore).toEqual([0, 450]);
+  });
+});
+
+describe("links a page opens in the browser", () => {
+  const active = (isActive: boolean) => vi.stubGlobal("navigator", { userActivation: { isActive } });
+  afterEach(() => vi.unstubAllGlobals());
+  it("open for a click in the page, once, and never by themselves", async () => {
+    let inPage = true;
+    const open = outsideOpener(() => inPage);
+    active(false);
+    await expect(open("https://example.test/")).rejects.toThrow("Click");
+    active(true);
+    inPage = false;
+    await expect(open("https://example.test/")).rejects.toThrow("Click");
+    inPage = true;
+    await open("https://example.test/");
+    await expect(open("https://example.test/2")).rejects.toThrow("Click");
+    expect(mocks.ipc.openExternal).toHaveBeenCalledTimes(1);
   });
 });

@@ -2,7 +2,7 @@ import type pg from "pg";
 import { pool as defaultPool } from "../db/pool.js";
 import type { DocWriter } from "../mcp/doc-writer.js";
 import { recordVersion, sha256Hex, stampLastEdited } from "./capture.js";
-import { resolveText, VERSION_CONTENT, VERSION_CONTENT_ENC, VERSION_TEXT_JOIN } from "./texts.js";
+import { resolveText, VERSION_CONTENT, VERSION_CONTENT_ENC, VERSION_SIZE, VERSION_TEXT_JOIN } from "./texts.js";
 import type { DocCrypto } from "../crypto/doc-crypto.js";
 
 /**
@@ -89,53 +89,109 @@ function novelLines(current: string, proposed: string): string[] {
   return out;
 }
 
-/**
- * Judge one note: is its current text damaged, and which version would restore
- * it? `versions` in any order. Pure, for tests.
- */
-export function assessNote(current: string, versions: VersionText[]): Assessment | null {
-  if (versions.length === 0) return null;
-  const ordered = [...versions].sort((a, b) => a.id - b.id);
-  const currentSha = sha256Hex(current);
+/** Character → the longest run of it (six or more in a row) in `text`. */
+function repeatRuns(text: string): Map<string, number> {
+  const longest = new Map<string, number>();
+  for (const m of text.matchAll(new RegExp(REPEAT_RUN.source, "gu"))) {
+    const n = m[0].length / m[1]!.length;
+    if (n > (longest.get(m[1]!) ?? 0)) longest.set(m[1]!, n);
+  }
+  return longest;
+}
+
+/** What judging a note needs of one version, without keeping its text. */
+interface VersionFacts {
+  id: number;
+  createdAt: string;
+  chars: number;
+  runs: Map<string, number>;
+}
+
+function versionFacts(v: VersionText): VersionFacts {
+  return { id: v.id, createdAt: v.createdAt, chars: size(v.content), runs: repeatRuns(v.content) };
+}
+
+/** The versions worth proposing for this note, best first (at most one per kind). */
+function proposals(current: string, versions: VersionFacts[]): Array<{ kind: DamageKind; version: VersionFacts }> {
+  const newestFirst = [...versions].sort((a, b) => b.id - a.id);
+  const out: Array<{ kind: DamageKind; version: VersionFacts }> = [];
 
   // ── shrunk ────────────────────────────────────────────────────────────────
-  const peak = Math.max(...ordered.map((v) => size(v.content)));
+  const peak = newestFirst.reduce((n, v) => Math.max(n, v.chars), 0);
   if (peak >= RECOVERY_MIN_CHARS && size(current) <= peak * RECOVERY_SHRUNK_RATIO) {
-    const good = [...ordered].reverse().find((v) => size(v.content) >= peak * RECOVERY_GOOD_RATIO);
-    if (good && sha256Hex(good.content) !== currentSha) {
-      const novel = novelLines(current, good.content);
-      return {
-        kind: "shrunk",
-        status: novel.length === 0 ? "restore" : "review",
-        proposedVersionId: good.id,
-        proposedAt: good.createdAt,
-        proposedChars: size(good.content),
-        novelLines: novel,
-      };
-    }
+    out.push({ kind: "shrunk", version: newestFirst.find((v) => v.chars >= peak * RECOVERY_GOOD_RATIO)! });
   }
 
   // ── repeated ──────────────────────────────────────────────────────────────
   // Only runs that appeared at some point — some earlier version lacks them. A
   // divider the note always had is not damage (and a later one is still only
-  // proposed for review).
-  const runs = new Set(current.match(new RegExp(REPEAT_RUN.source, "gu")) ?? []);
-  const introduced = [...runs].filter((r) => ordered.some((v) => !v.content.includes(r)));
-  if (introduced.length > 0) {
-    const clean = [...ordered]
-      .reverse()
-      .find((v) => introduced.every((r) => !v.content.includes(r)) && size(v.content) > 0);
-    if (clean && sha256Hex(clean.content) !== currentSha) {
-      return {
-        kind: "repeated",
-        // The loop's output IS novel text, so this is always a judgement call.
-        status: "review",
-        proposedVersionId: clean.id,
-        proposedAt: clean.createdAt,
-        proposedChars: size(clean.content),
-        novelLines: novelLines(current, clean.content),
-      };
-    }
+  // proposed for review). A version lacks a run when its own longest run of
+  // that character is shorter, so per character the shortest introduced run
+  // decides.
+  const introduced = new Map<string, number>();
+  for (const m of current.matchAll(new RegExp(REPEAT_RUN.source, "gu"))) {
+    const char = m[1]!;
+    const n = m[0].length / char.length;
+    if (n >= (introduced.get(char) ?? Infinity)) continue;
+    if (newestFirst.some((v) => (v.runs.get(char) ?? 0) < n)) introduced.set(char, n);
+  }
+  if (introduced.size > 0) {
+    const clean = newestFirst.find(
+      (v) => v.chars > 0 && [...introduced].every(([char, n]) => (v.runs.get(char) ?? 0) < n),
+    );
+    if (clean) out.push({ kind: "repeated", version: clean });
+  }
+  return out;
+}
+
+/** The verdict for one proposal, or null when it is what the note holds now. */
+function judge(current: string, kind: DamageKind, version: VersionFacts, content: string): Assessment | null {
+  if (content === current) return null;
+  const novel = novelLines(current, content);
+  return {
+    kind,
+    // The loop's output IS novel text, so "repeated" is always a judgement call.
+    status: kind === "shrunk" && novel.length === 0 ? "restore" : "review",
+    proposedVersionId: version.id,
+    proposedAt: version.createdAt,
+    proposedChars: version.chars,
+    novelLines: novel,
+  };
+}
+
+/**
+ * Judge one note: is its current text damaged, and which version would restore
+ * it? `versions` in any order. Pure, for tests.
+ */
+export function assessNote(current: string, versions: VersionText[]): Assessment | null {
+  const texts = new Map(versions.map((v) => [v.id, v.content]));
+  for (const p of proposals(current, versions.map(versionFacts))) {
+    const verdict = judge(current, p.kind, p.version, texts.get(p.version.id)!);
+    if (verdict) return verdict;
+  }
+  return null;
+}
+
+/**
+ * {@link assessNote} over stored versions, holding one version's text at a
+ * time. `bytes` is each text's stored size, never below its length, so a note
+ * that can't have shrunk and repeats nothing is answered without opening any.
+ */
+export async function assessStoredNote(
+  current: string,
+  versions: Array<{ id: number; createdAt: string; bytes: number }>,
+  read: (id: number) => Promise<string>,
+): Promise<Assessment | null> {
+  const largest = versions.reduce((n, v) => Math.max(n, v.bytes), 0);
+  const mayHaveShrunk = largest >= RECOVERY_MIN_CHARS && size(current) <= largest * RECOVERY_SHRUNK_RATIO;
+  if (!mayHaveShrunk && !REPEAT_RUN.test(current)) return null;
+  const facts: VersionFacts[] = [];
+  for (const v of versions) {
+    facts.push(versionFacts({ id: v.id, createdAt: v.createdAt, content: await read(v.id) }));
+  }
+  for (const p of proposals(current, facts)) {
+    const verdict = judge(current, p.kind, p.version, await read(p.version.id));
+    if (verdict) return verdict;
   }
   return null;
 }
@@ -173,19 +229,24 @@ export async function listRecoveryCandidates(
   for (const note of notes) {
     if (!(await deps.canEdit(note.id))) continue;
     const current = (await deps.docWriter.peekContent(vaultId, note.id, deps.crypto)) ?? "";
-    const { rows } = await db.query<{ id: string; created_at: Date; content: string; content_enc: Buffer | null; sha256: string }>(
-      `SELECT v.id, v.created_at, v.sha256, ${VERSION_CONTENT} AS content, ${VERSION_CONTENT_ENC} AS content_enc
+    const { rows } = await db.query<{ id: string; created_at: Date; bytes: number }>(
+      `SELECT v.id, v.created_at, (${VERSION_SIZE})::int AS bytes
          FROM note_versions v ${VERSION_TEXT_JOIN}
         WHERE v.doc_id = $1 AND ${VERSION_CONTENT} IS NOT NULL`,
       [note.id],
     );
-    const verdict = assessNote(
+    const verdict = await assessStoredNote(
       current,
-      rows.map((r) => ({
-        id: Number(r.id),
-        createdAt: new Date(r.created_at).toISOString(),
-        content: resolveText(r, { vaultId, docId: note.id, sha: r.sha256 }, deps.crypto) ?? "",
-      })),
+      rows.map((r) => ({ id: Number(r.id), createdAt: new Date(r.created_at).toISOString(), bytes: r.bytes })),
+      async (id) => {
+        const one = await db.query<{ content: string; content_enc: Buffer | null; sha256: string }>(
+          `SELECT v.sha256, ${VERSION_CONTENT} AS content, ${VERSION_CONTENT_ENC} AS content_enc
+             FROM note_versions v ${VERSION_TEXT_JOIN} WHERE v.id = $1`,
+          [id],
+        );
+        const row = one.rows[0]; // gone when an old version was just dropped
+        return row ? (resolveText(row, { vaultId, docId: note.id, sha: row.sha256 }, deps.crypto) ?? "") : "";
+      },
     );
     if (verdict) {
       out.push({ docId: note.id, path: note.rel_path, currentChars: size(current), ...verdict });

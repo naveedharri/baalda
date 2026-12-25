@@ -14,6 +14,16 @@ export type RosterSnapshot = {
   teamAccess: TeamAccess | null;
   accessDefault: AccessDefault | null;
 };
+/**
+ * Counts resets. A load remembers it when it starts and keeps its answer only
+ * if nothing was reset since: an answer that arrives after someone signed out
+ * must not come back for the next person.
+ */
+let generation = 0;
+export function membersAccessCacheGeneration(): number {
+  return generation;
+}
+
 export const rosterCache = new Map<string, RosterSnapshot>();
 
 /** Last activity answer per (server, org, person). */
@@ -29,6 +39,7 @@ export function resetActivityCache(): void {
 
 /** Forget every Members and access session cache. */
 export function resetMembersAccessCaches(): void {
+  generation++;
   resetRosterCache();
   resetActivityCache();
   resetAccessMapCache();

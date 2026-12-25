@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { skillErrorCode } from "../../lib/api";
 import { authManager } from "../../lib/auth/authManager";
 import * as ipc from "../../lib/ipc";
-import { githubTokenKey } from "../../lib/skills/github";
+import { githubTokenKey, sharedGithubTokenKey } from "../../lib/skills/github";
 import { skillDisplayName } from "../../lib/skills/display";
 import {
   browseMarketplace,
@@ -21,6 +21,7 @@ import {
   ownerAvatarUrl,
   peekMarketplace,
   repoLogoUrl,
+  runsCode,
   type GitHubReader,
   type MarketplaceListing,
   type MarketplacePeek,
@@ -63,7 +64,8 @@ function sizeText(bytes: number): string {
 function GitHubTokenRow({ serverUrl, orgId }: { serverUrl: string; orgId: string }) {
   const [saved, setSaved] = useState<boolean | null>(null);
   const [token, setToken] = useState("");
-  const key = githubTokenKey(serverUrl, orgId);
+  const userId = useStore((s) => s.session?.user.id ?? "");
+  const key = githubTokenKey(serverUrl, orgId, userId);
 
   useEffect(() => {
     let cancelled = false;
@@ -221,7 +223,10 @@ const PEEK_LIMIT = 12;
 export async function readerFor(serverUrl: string, orgId: string) {
   let token: string | null = null;
   try {
-    token = (await ipc.keychainGet(githubTokenKey(serverUrl, orgId))) || null;
+    const userId = useStore.getState().session?.user.id;
+    if (userId) token = (await ipc.keychainGet(githubTokenKey(serverUrl, orgId, userId))) || null;
+    // One saved by an older version names nobody: never read, only cleared.
+    void ipc.keychainDelete(sharedGithubTokenKey(serverUrl, orgId)).catch(() => {});
   } catch {
     /* no keychain entry: public repos still work */
   }
@@ -262,6 +267,8 @@ export function MarketplaceBrowser({
     Record<string, { phase: "reading" } | { phase: "importing" | "removing"; done: number; total: number }>
   >({});
   const [confirmAll, setConfirmAll] = useState<{ market: Market; skills: (MarketplaceSkill & { name: string })[] } | null>(null);
+  /** One skill that runs code, or comes from a repository this marketplace only points at. */
+  const [confirmOne, setConfirmOne] = useState<{ market: Market; skill: MarketplaceSkill } | null>(null);
   const [confirmRemoveAll, setConfirmRemoveAll] = useState<{ market: Market; skills: SkillSummary[] } | null>(null);
   const [removing, setRemoving] = useState<Market | null>(null);
   /** Rows whose import or pull is running: their square spins. */
@@ -620,7 +627,12 @@ export function MarketplaceBrowser({
     return p.skills > 0 ? `${p.skills} ${p.skills === 1 ? "skill" : "skills"}` : formatLabel(p.format);
   };
 
+  /** The repository a skill comes from, when it isn't the marketplace's own. */
+  const fromElsewhere = (skill: MarketplaceSkill, market: Market | null) =>
+    market && !sameRepo(skill.repo, market.repo) ? skill.repo : null;
+
   const card = (skill: MarketplaceSkill) => {
+    const elsewhere = fromElsewhere(skill, current);
     const status = importStatus(skill, vaultSkills);
     const busy = importing.has(skill.key);
     let side: React.ReactNode;
@@ -643,9 +655,12 @@ export function MarketplaceBrowser({
     } else if (skill.pending) {
       side = <InstallButton kind="busy" title="Reading…" />;
     } else {
-      side = <InstallButton kind="add" title="Import to this vault" onClick={() => void track(skill.key, () => importSkill(skill))} />;
+      side = <InstallButton kind="add" title="Import to this vault" onClick={() => {
+            if (current && (elsewhere || runsCode(skill))) setConfirmOne({ market: current, skill });
+            else void track(skill.key, () => importSkill(skill));
+          }} />;
     }
-    const meta = `${skill.files.length} ${skill.files.length === 1 ? "file" : "files"} · ${sizeText(skill.totalBytes)}`;
+    const meta = `${skill.files.length} ${skill.files.length === 1 ? "file" : "files"} · ${sizeText(skill.totalBytes)}${elsewhere ? ` · from ${elsewhere}` : ""}`;
     const description = skill.pending
       ? "Reading…"
       : skill.problem && status.kind === "new"
@@ -663,6 +678,26 @@ export function MarketplaceBrowser({
       />
     );
   };
+
+  const oneDialog = confirmOne && (
+    <ConfirmDialog
+      title={`Import ${skillDisplayName(confirmOne.skill.name ?? confirmOne.skill.title)}?`}
+      confirmLabel="Import"
+      tone="accent"
+      onCancel={() => setConfirmOne(null)}
+      onConfirm={async () => {
+        const { skill } = confirmOne;
+        setConfirmOne(null);
+        void track(skill.key, () => importSkill(skill));
+      }}
+    >
+      It installs on everyone's computer, in Claude, Codex and their other AI tools.
+      {runsCode(confirmOne.skill) && <p>It has scripts that an AI tool can run. Import it only if you trust who made it.</p>}
+      {fromElsewhere(confirmOne.skill, confirmOne.market) && (
+        <p>It comes from {confirmOne.skill.repo} on GitHub, not from {confirmOne.market.title}.</p>
+      )}
+    </ConfirmDialog>
+  );
 
   if (current) {
     return (
@@ -757,6 +792,7 @@ export function MarketplaceBrowser({
             Skills you already imported from it stay in the vault.
           </ConfirmDialog>
         )}
+        {oneDialog}
       </section>
     );
   }
@@ -879,6 +915,21 @@ export function MarketplaceBrowser({
         >
           They install on everyone's computer, in Claude, Codex and their other AI tools. You can make any of
           them optional on its page. Skills already in this vault are left as they are.
+          {(() => {
+            const code = confirmAll.skills.filter(runsCode).length;
+            const repos = [...new Set(confirmAll.skills.map((k) => fromElsewhere(k, confirmAll.market)).filter(Boolean))];
+            return (
+              <>
+                {code > 0 && <p>{code} of them {code === 1 ? "has" : "have"} scripts that an AI tool can run.</p>}
+                {repos.length > 0 && (
+                  <p>
+                    Some come from other places on GitHub: {repos.slice(0, 5).join(", ")}
+                    {repos.length > 5 ? ` and ${repos.length - 5} more` : ""}.
+                  </p>
+                )}
+              </>
+            );
+          })()}
         </ConfirmDialog>
       )}
 

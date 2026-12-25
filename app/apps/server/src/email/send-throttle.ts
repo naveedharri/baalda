@@ -36,6 +36,11 @@ export class MailThrottle {
     return allowed;
   }
 
+  /** Would {@link take} say yes now? Counts nothing. */
+  room(key: string, now = Date.now()): boolean {
+    return (this.hits.get(key) ?? []).filter((t) => now - t < this.windowMs).length < this.max;
+  }
+
   /** Tests only. */
   clear(): void {
     this.hits.clear();
@@ -53,3 +58,57 @@ export const verificationMailThrottle = new MailThrottle(24 * 60 * 60_000, 3);
 export const invitationRecipientThrottle = new MailThrottle(24 * 60 * 60_000, 5);
 /** Invitation mail from one person: fifty an hour (a whole team at once fits). */
 export const invitationSenderThrottle = new MailThrottle(60 * 60_000, 50);
+/** …and from one person to one address: three a day, so a stranger can't use up
+ *  what an address may get from its real team. */
+export const invitationPairThrottle = new MailThrottle(24 * 60 * 60_000, 3);
+/** Someone who hasn't confirmed their own address yet: enough for a new team. */
+export const unconfirmedSenderThrottle = new MailThrottle(24 * 60 * 60_000, 10);
+/** "This vault is offered to you" from one person to one address, and from one
+ *  person in all: an offer can be withdrawn and made again without end. */
+export const offerPairThrottle = new MailThrottle(24 * 60 * 60_000, 3);
+export const offerSenderThrottle = new MailThrottle(24 * 60 * 60_000, 10);
+/** The whole server's invitation mail per hour, so no number of accounts uses
+ *  up what password resets need too. */
+export const allInvitationMail = new MailThrottle(60 * 60_000, 500);
+/** The whole server's confirm-your-email mail per hour. */
+export const allVerificationMail = new MailThrottle(60 * 60_000, 500);
+
+/** One inbox, one count: `name+anything@` lands in the same one as `name@`. */
+export function inboxOf(email: string): string {
+  const e = email.trim().toLowerCase();
+  const at = e.lastIndexOf("@");
+  if (at <= 0) return e;
+  const local = e.slice(0, at).split("+")[0] || e.slice(0, at);
+  return local + e.slice(at);
+}
+
+/** May this person's invitation go to this address now? Counts it when it may. */
+export function takeInvitationMail(input: { senderId: string; senderConfirmed: boolean; to: string }): boolean {
+  const to = inboxOf(input.to);
+  const counts: Array<[MailThrottle, string]> = [
+    [invitationSenderThrottle, input.senderId],
+    [invitationPairThrottle, `${input.senderId}\u0000${to}`],
+    [invitationRecipientThrottle, to],
+    [allInvitationMail, "all"],
+    ...(input.senderConfirmed ? [] : [[unconfirmedSenderThrottle, input.senderId] as [MailThrottle, string]]),
+  ];
+  // Asked of all first: a refusal by one uses up none of the others.
+  if (!counts.every(([t, key]) => t.room(key))) return false;
+  for (const [t, key] of counts) t.take(key);
+  return true;
+}
+
+/** May a confirm-your-email message go to this address now? Counts it when it may. */
+export function takeVerificationMail(to: string): boolean {
+  const inbox = inboxOf(to);
+  if (!allVerificationMail.room("all") || !verificationMailThrottle.take(inbox)) return false;
+  return allVerificationMail.take("all");
+}
+
+/** Tests only. */
+export function __clearMailThrottles(): void {
+  for (const t of [
+    verificationMailThrottle, invitationRecipientThrottle, invitationSenderThrottle,
+    invitationPairThrottle, offerPairThrottle, offerSenderThrottle, unconfirmedSenderThrottle, allInvitationMail, allVerificationMail,
+  ]) t.clear();
+}

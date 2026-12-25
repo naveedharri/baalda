@@ -74,7 +74,9 @@ export async function nextManualCheckpointAt(
 ): Promise<Date | null> {
   if (schedule.manualEveryMs === null) return null;
   const { rows } = await db.query<{ at: Date | null }>(
-    "SELECT max(created_at) AS at FROM vault_checkpoints WHERE vault_id = $1 AND kind = 'manual'",
+    `SELECT GREATEST(
+       (SELECT last_manual_checkpoint_at FROM vaults WHERE id = $1),
+       (SELECT max(created_at) FROM vault_checkpoints WHERE vault_id = $1 AND kind = 'manual')) AS at`,
     [vaultId],
   );
   const at = rows[0]?.at;

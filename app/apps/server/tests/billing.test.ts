@@ -409,6 +409,29 @@ describe("billing", () => {
       expect(fakeProvider.lastCheckout).not.toBeNull();
     });
 
+    it("the portal opens only for the person the subscription belongs to", async () => {
+      const owner = await signUp("pp@billing.com");
+      const admin = await signUp("pp-admin@billing.com");
+      const org = await createOrg(owner, "Pp", "pp-org");
+      const member = (id: string, role: string) =>
+        pool.query(
+          `INSERT INTO member (id, "organizationId", "userId", role, "createdAt") VALUES ($1, $2, $3, $4, now())
+           ON CONFLICT DO NOTHING`,
+          [id, org.id, admin.userId, role],
+        );
+      await member("mem_pp", "admin");
+      await seedSubscription(org.id, "active", { customerId: "cus_pp" });
+      const portal = async (token: string) =>
+        (await req(app, "POST", `/api/billing/orgs/${org.id}/portal`, { token })).status;
+      expect(await portal(owner.token)).toBe(200);
+      expect(await portal(admin.token)).toBe(403);
+      // Given to someone else, the vault's old plan stays its payer's.
+      await pool.query("UPDATE subscriptions SET owner_user_id = $2 WHERE organization_id = $1", [org.id, owner.userId]);
+      await pool.query(`UPDATE member SET role = CASE WHEN "userId" = $2 THEN 'owner' ELSE 'admin' END WHERE "organizationId" = $1`, [org.id, admin.userId]);
+      expect(await portal(admin.token)).toBe(403);
+      expect(await portal(owner.token)).toBe(200);
+    });
+
     it("portal returns a URL when a customer exists, 400 otherwise", async () => {
       const owner = await signUp("po@billing.com");
       const org = await createOrg(owner, "Po", "po-org");

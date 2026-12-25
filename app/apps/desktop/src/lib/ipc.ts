@@ -25,6 +25,12 @@ export const setWebviewZoom = async (scale: number): Promise<void> => getCurrent
 export const focusPageWebview = async (): Promise<void> => getCurrentWebview().setFocus();
 /** Whether this window is the one the keyboard goes to. */
 export const windowIsFocused = async (): Promise<boolean> => getCurrentWindow().isFocused();
+/** Bring this window to the front; only ever after the person pressed in it. */
+export const focusThisWindow = async (): Promise<void> => getCurrentWindow().setFocus();
+/** Tell the page again that its window is the active one (macOS; lib/pageFocus.ts). */
+export const wakePage = (): Promise<void> => invoke("wake_page");
+/** Move the window with the mouse button that is down now (lib/backdropDrag.ts). */
+export const startWindowDrag = async (): Promise<void> => getCurrentWindow().startDragging();
 /** Called with true/false as this window gains or loses the keyboard. */
 export const onWindowFocusChanged = (cb: (focused: boolean) => void): Promise<UnlistenFn> =>
   getCurrentWindow().onFocusChanged(({ payload }) => cb(payload));
@@ -72,14 +78,14 @@ export const openInFileManager = async (path: string): Promise<void> => {
  * The reverse fallback order from {@link openInFileManager}: `revealItemInDir`
  * is the right verb here and carries no path scope, so it works for a vault on
  * an external volume too. `openPath` is the backstop for a platform where
- * revealing isn't wired up — opening a folder still beats a dead menu item, and
- * for a file the OS opens it in its default app.
+ * revealing isn't wired up: it opens the folder the item is in, never the item
+ * itself, which for a script would run it.
  */
 export const revealInFileManager = async (path: string): Promise<void> => {
   try {
     await revealItemInDir(path);
   } catch {
-    await openPath(path);
+    await openPath(path.replace(/[\\/][^\\/]*[\\/]?$/, "") || "/");
   }
 };
 
@@ -326,10 +332,13 @@ export interface ImportSummary {
 export const clipboardWrite = (text: string, html?: string) =>
   invoke<void>("clipboard_write", { text, html: html ?? null });
 
-/** Clears the clipboard only while it still holds the text with this sha256
- *  (hex); true when it cleared. The contents never come back to the webview. */
-export const clipboardClearIf = (expectedSha256: string) =>
-  invoke<boolean>("clipboard_clear_if", { expectedSha256 });
+/** The same for a secret: marked so clipboard histories and other computers
+ *  skip it, and remembered (as a hash, in Rust) for {@link clipboardClearSecret}. */
+export const clipboardWriteSecret = (text: string) => invoke<void>("clipboard_write_secret", { text });
+
+/** Clears the last secret written, only while the clipboard still holds it. The
+ *  page never learns what is there. */
+export const clipboardClearSecret = () => invoke<boolean>("clipboard_clear_secret");
 
 // ---- Vault ----------------------------------------------------------------
 
@@ -403,6 +412,8 @@ export const resetVaultsRoot = () => invoke<string>("reset_vaults_root");
 export const pickFolder = () => invoke<string | null>("pick_folder");
 /** Native multi-file picker; returns chosen absolute paths (null if cancelled). */
 export const pickFiles = () => invoke<string[] | null>("pick_files");
+/** Native picker for one file of a kind, by extension (null if cancelled). */
+export const pickFile = (label: string, exts: string[]) => invoke<string | null>("pick_file", { label, exts });
 /** Native save-file dialog; returns the chosen absolute path (null if cancelled). */
 export const saveFile = (defaultName: string) =>
   invoke<string | null>("save_file", { defaultName });
@@ -422,6 +433,8 @@ export const folderExists = (path: string) =>
 export interface VaultStamp {
   organizationId: string | null;
   serverVaultId: string | null;
+  /** The server the folder syncs with; missing on a folder from before it was kept. */
+  serverUrl?: string | null;
 }
 /** The identity fields of an arbitrary folder's `.context/config.json`, WITHOUT
  *  opening it — null when the folder isn't a vault (or its config is
@@ -690,8 +703,8 @@ export const getBacklinks = (noteId: string) =>
   invoke<Backlink[]>("get_backlinks", { noteId });
 /** Every resolved graph edge (source id -> target id) in one call — backs the
  *  Graph view instead of one getBacklinks per note. */
-export const getGraphEdges = () =>
-  invoke<{ source: string; target: string }[]>("graph_edges");
+export const getGraphEdges = (limit?: number) =>
+  invoke<{ source: string; target: string }[]>("graph_edges", { limit });
 /** Only the edges touching `noteIds` — the Graph view's per-change delta (#83). */
 export const getGraphEdgesFor = (noteIds: string[]) =>
   invoke<{ source: string; target: string }[]>("graph_edges_for", { noteIds });
@@ -1007,6 +1020,14 @@ export const readBinaryFile = (relPath: string, expectedEpoch?: VaultEpoch) =>
 export const fileStat = (relPath: string, expectedEpoch?: VaultEpoch) =>
   invoke<FileStat>("file_stat", { relPath, expectedEpoch: expectedEpoch ?? null });
 
+/** May the app's own Word/Excel viewer open this file without filling memory? */
+export const officeFileViewable = (relPath: string, expectedEpoch?: VaultEpoch) =>
+  invoke<boolean>("office_file_viewable", { relPath, expectedEpoch: expectedEpoch ?? null });
+
+/** Whether the `.pdf` at this absolute path (inside the open vault) really is
+ *  one: a web page under that name must never be put in a frame. */
+export const isRealPdf = (path: string) => invoke<boolean>("is_real_pdf", { path });
+
 /** Is there a file at this path? `false` only for a definite not-found; any
  *  other failure rejects (see `attachments.rs binary_exists`). */
 export const binaryExists = (relPath: string, expectedEpoch?: VaultEpoch) =>
@@ -1078,6 +1099,9 @@ export const uploadAttachment = (
      *  to this (whole-file PUTs only) and the file is `expectedSize` bytes. */
     expectedSha256?: string;
     expectedSize?: number;
+    /** The sync server: an address back to this computer is refused for a
+     *  server that is somewhere else. */
+    serverUrl?: string;
   },
   expectedEpoch?: VaultEpoch,
 ) =>
@@ -1089,6 +1113,7 @@ export const uploadAttachment = (
     range: input.range ?? null,
     expectedSha256: input.expectedSha256 ?? null,
     expectedSize: input.expectedSize ?? null,
+    serverUrl: input.serverUrl ?? null,
     expectedEpoch: expectedEpoch ?? null,
   });
 
@@ -1109,6 +1134,11 @@ export const downloadAttachment = (
     /** True when `relPath` is a TREE binary, so Rust applies the tree guard
      *  ({@link writeTreeBinary}) instead of the `attachments/` one. */
     tree?: boolean;
+    /** As in {@link uploadAttachment}. */
+    serverUrl?: string;
+    /** What may be at `relPath` when the bytes land: "" nothing, a sha256 only
+     *  that version. Otherwise the file is kept and the download refused. */
+    onlyOver?: string;
   },
   expectedEpoch?: VaultEpoch,
 ) =>
@@ -1118,6 +1148,8 @@ export const downloadAttachment = (
     headers: input.headers ?? {},
     expectedSha256: input.expectedSha256 ?? null,
     tree: input.tree ?? false,
+    serverUrl: input.serverUrl ?? null,
+    onlyOver: input.onlyOver ?? null,
     expectedEpoch: expectedEpoch ?? null,
   });
 

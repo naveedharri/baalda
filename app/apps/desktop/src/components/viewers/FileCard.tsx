@@ -10,7 +10,7 @@
 // opening a 25 MB archive costs nothing but the row it prints.
 
 import { useEffect, useState } from "react";
-import { formatFor, type FormatCategory } from "../../lib/formats";
+import { formatFor, opensExternally, type FormatCategory } from "../../lib/formats";
 import { formatBytes } from "../../lib/health/format";
 import * as ipc from "../../lib/ipc";
 import { useStore } from "../../store";
@@ -180,13 +180,15 @@ export function FileCard({ path, abs, reason }: FileCardProps) {
           )}
           {reason && <p className="file-card-reason">{reason}</p>}
           <div className="file-card-actions">
-            <button
-              type="button"
-              className="ghost-pill sm"
-              onClick={() => void ipc.openInFileManager(abs)}
-            >
-              Open externally
-            </button>
+            {opensExternally(path) && (
+              <button
+                type="button"
+                className="ghost-pill sm"
+                onClick={() => void ipc.openInFileManager(abs)}
+              >
+                Open externally
+              </button>
+            )}
             <button
               type="button"
               className="ghost-pill sm"

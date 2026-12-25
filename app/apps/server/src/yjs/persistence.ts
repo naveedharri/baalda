@@ -318,7 +318,9 @@ async function invalidateStateVector(docId: string, db: Queryable): Promise<void
  * doc's current log. `upto_update_id` must equal the log's max id (both NULL when
  * the log is empty); anything else means an append landed after the vector was
  * written, and a vector that is merely close is worse than none — it would report
- * a client "up to date" while ops it has never seen sit in the log.
+ * a client "up to date" while ops it has never seen sit in the log. The number of
+ * log rows must match too: an append gets its id before it commits, so one with a
+ * LOWER id can appear later and leave the max where it was (#471).
  *
  * One indexed query, no BYTEA of the log, no merge.
  */
@@ -329,7 +331,9 @@ async function currentStateVector(
   const { rows } = await db.query<{ state_vector: Buffer; fresh: boolean }>(
     `SELECT v.state_vector,
             v.upto_update_id IS NOT DISTINCT FROM
-              (SELECT max(u.id) FROM doc_updates u WHERE u.doc_id = $1) AS fresh
+              (SELECT max(u.id) FROM doc_updates u WHERE u.doc_id = $1)
+            AND (v.upto_count IS NULL OR v.upto_count =
+              (SELECT count(*) FROM doc_updates u WHERE u.doc_id = $1)) AS fresh
        FROM doc_state_vectors v
       WHERE v.doc_id = $1`,
     [docId],
@@ -356,7 +360,9 @@ export async function freshStateVectors(
        FROM doc_state_vectors v
       WHERE v.doc_id = ANY($1::text[])
         AND v.upto_update_id IS NOT DISTINCT FROM
-              (SELECT max(u.id) FROM doc_updates u WHERE u.doc_id = v.doc_id)`,
+              (SELECT max(u.id) FROM doc_updates u WHERE u.doc_id = v.doc_id)
+        AND (v.upto_count IS NULL OR v.upto_count =
+              (SELECT count(*) FROM doc_updates u WHERE u.doc_id = v.doc_id))`,
     [docIds],
   );
   for (const r of rows) out.set(r.doc_id, new Uint8Array(r.state_vector));
@@ -386,16 +392,18 @@ async function writeStateVector(
   docId: string,
   stateVector: Uint8Array,
   uptoUpdateId: string | null,
+  uptoCount: number,
   db: Queryable,
 ): Promise<void> {
   await db.query(
-    `INSERT INTO doc_state_vectors (doc_id, state_vector, upto_update_id, updated_at)
-     VALUES ($1, $2, $3, now())
+    `INSERT INTO doc_state_vectors (doc_id, state_vector, upto_update_id, upto_count, updated_at)
+     VALUES ($1, $2, $3, $4, now())
      ON CONFLICT (doc_id) DO UPDATE
        SET state_vector = EXCLUDED.state_vector,
            upto_update_id = EXCLUDED.upto_update_id,
+           upto_count = EXCLUDED.upto_count,
            updated_at = now()`,
-    [docId, Buffer.from(stateVector), uptoUpdateId],
+    [docId, Buffer.from(stateVector), uptoUpdateId, uptoCount],
   );
 }
 
@@ -404,10 +412,11 @@ async function rememberStateVector(
   docId: string,
   stateVector: Uint8Array,
   uptoUpdateId: string | null,
+  uptoCount: number,
   db: Queryable,
 ): Promise<void> {
   try {
-    await writeStateVector(docId, stateVector, uptoUpdateId, db);
+    await writeStateVector(docId, stateVector, uptoUpdateId, uptoCount, db);
   } catch (err) {
     // A cache miss is a slow read, never a failed one — this must not be able to
     // fail a sync.
@@ -514,14 +523,15 @@ export async function loadDocDiff(
     // (absorbed below, but logged by Postgres as an error each time). The row
     // as this same snapshot sees it is compared first; equal means nothing to
     // write.
-    const cachedNow = await q.query<{ state_vector: Buffer; upto_update_id: string | null }>(
-      "SELECT state_vector, upto_update_id FROM doc_state_vectors WHERE doc_id = $1",
+    const cachedNow = await q.query<{ state_vector: Buffer; upto_update_id: string | null; upto_count: number | null }>(
+      "SELECT state_vector, upto_update_id, upto_count FROM doc_state_vectors WHERE doc_id = $1",
       [docId],
     );
     const row = cachedNow.rows[0];
     const alreadyCached =
       row != null &&
       (row.upto_update_id ?? null) === uptoUpdateId &&
+      row.upto_count === updates.rows.length &&
       bytesEqual(new Uint8Array(row.state_vector), serverStateVector);
     // The THROWING write: `bestEffort` is what absorbs a failure, by rolling its
     // savepoint back. A write that swallowed its own error left the transaction
@@ -529,7 +539,7 @@ export async function loadDocDiff(
     // — two error lines per read, and the cache never written for a busy doc.
     if (!alreadyCached) {
       await bestEffort(q, inTx, "sv_cache", (qq) =>
-        writeStateVector(docId, serverStateVector, uptoUpdateId, qq),
+        writeStateVector(docId, serverStateVector, uptoUpdateId, updates.rows.length, qq),
       );
     }
     return { merged, serverStateVector };
@@ -963,10 +973,14 @@ async function compactLocked(docId: string, db: Queryable, crypto: DocCrypto | u
       // so there is nothing to truncate against and nothing to invalidate.
       if (wrote.rowCount === 0) return;
 
-      await q.query(
-        "DELETE FROM doc_updates WHERE doc_id = $1 AND id <= $2",
-        [docId, maxId],
-      );
+      // Exactly the rows merged above, never "up to the highest id": an append
+      // gets its id before it commits, so one with a lower id can appear only now,
+      // and deleting it here lost that edit (#471). It stays in the log, is read
+      // with the note, and is folded in with the next edit.
+      await q.query("DELETE FROM doc_updates WHERE doc_id = $1 AND id = ANY($2::bigint[])", [
+        docId,
+        raw.rows.map((r) => r.id),
+      ]);
       // Compacting rewrites what the log contains, so any cached vector's watermark
       // now describes rows that are gone. Drop it and let the next read recompute —
       // same reasoning as `appendUpdate`: an update appended while we were merging
@@ -1116,10 +1130,10 @@ async function compactConverting(
         legacyEnc,
       ]);
     }
-    await q.query("DELETE FROM doc_updates WHERE doc_id = $1 AND id <= $2 AND id <> $3", [
+    // Only the rows read, as in `compactLocked` (#471).
+    await q.query("DELETE FROM doc_updates WHERE doc_id = $1 AND id = ANY($2::bigint[])", [
       docId,
-      maxId,
-      keep?.id ?? "0",
+      rows.filter((r) => r.id !== keep?.id).map((r) => r.id),
     ]);
     inc("compact.converting");
     await bestEffort(q, inTx, "sv_invalidate", (qq) => invalidateStateVector(docId, qq));
@@ -1163,6 +1177,48 @@ export async function resetDocCrdt(
   docId: string,
   content: string,
   db: Queryable = defaultPool,
+  /** What the caller read (`docHistoryMark`); more than that is never dropped. */
+  seen?: DocHistoryMark,
+): Promise<{ bytes: number }> {
+  if (seen) {
+    return withDocWriteLock(docId, db, async (q) => {
+      const snap = await q.query<{ seq: string }>("SELECT seq::text AS seq FROM doc_snapshots WHERE doc_id = $1", [docId]);
+      if ((snap.rows[0]?.seq ?? null) !== seen.seq) throw new DocMovedError();
+      return resetLocked(docId, content, { query: q.query.bind(q) } as Queryable, seen);
+    });
+  }
+  return resetLocked(docId, content, db);
+}
+
+/** A doc's stored history as it was when someone read it. */
+export interface DocHistoryMark {
+  seq: string | null;
+  updates: ReadonlySet<string>;
+}
+
+/** Something was stored in the doc after it was read. */
+export class DocMovedError extends Error {
+  constructor() {
+    super("the note changed meanwhile");
+    this.name = "DocMovedError";
+  }
+}
+
+/** Taken BEFORE reading the doc, so what arrives in between counts as new. */
+export async function docHistoryMark(docId: string, db: Queryable = defaultPool): Promise<DocHistoryMark> {
+  const { rows } = await db.query<{ seq: string | null; ids: string[] | null }>(
+    `SELECT (SELECT seq::text FROM doc_snapshots WHERE doc_id = $1) AS seq,
+            (SELECT array_agg(id::text) FROM doc_updates WHERE doc_id = $1) AS ids`,
+    [docId],
+  );
+  return { seq: rows[0]?.seq ?? null, updates: new Set(rows[0]?.ids ?? []) };
+}
+
+async function resetLocked(
+  docId: string,
+  content: string,
+  db: Queryable,
+  seen?: DocHistoryMark,
 ): Promise<{ bytes: number }> {
   const doc = new Y.Doc();
   try {
@@ -1179,7 +1235,10 @@ export async function resetDocCrdt(
       [docId],
     );
     if (sealed.rows[0]?.sealed) throw new KeyRequiredError();
-    await db.query("DELETE FROM doc_updates WHERE doc_id = $1", [docId]);
+    // What the delete itself removed is compared, so an update stored at the
+    // very last moment undoes the whole reset instead of going with it.
+    const gone = await db.query<{ id: string }>("DELETE FROM doc_updates WHERE doc_id = $1 RETURNING id::text AS id", [docId]);
+    if (seen && gone.rows.some((r) => !seen.updates.has(r.id))) throw new DocMovedError();
     await db.query(
       `INSERT INTO doc_snapshots (doc_id, snapshot, state_vector, seq, updated_at)
        VALUES ($1, $2, $3, '0', now())
@@ -1193,7 +1252,7 @@ export async function resetDocCrdt(
     // REPLACE, never merge: this doc's history was deliberately discarded, so the
     // new vector is not a superset of the old one and folding them together would
     // claim clocks that no longer exist. The log is empty, hence a NULL watermark.
-    await rememberStateVector(docId, new Uint8Array(stateVector), null, db);
+    await rememberStateVector(docId, new Uint8Array(stateVector), null, 0, db);
     return { bytes: snapshot.byteLength };
   } finally {
     doc.destroy();

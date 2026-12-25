@@ -29,6 +29,21 @@ DELETE FROM folder_dupes WHERE loser = keeper;
 UPDATE notes n SET folder_id = d.keeper FROM folder_dupes d WHERE n.folder_id = d.loser;
 UPDATE files fi SET folder_id = d.keeper FROM folder_dupes d WHERE fi.folder_id = d.loser;
 UPDATE folders c SET parent_id = d.keeper FROM folder_dupes d WHERE c.parent_id = d.loser;
+-- What was set on a loser follows it. Where both carry a row for the same person
+-- the stricter one stays: a No access or a lock set on either still holds.
+CREATE TEMP TABLE share_merge AS
+SELECT DISTINCT ON (m.keeper, s.principal_type, s.principal_id) s.id, m.keeper
+  FROM shares s
+  JOIN (SELECT loser AS id, keeper FROM folder_dupes
+        UNION SELECT keeper, keeper FROM folder_dupes) m ON m.id = s.resource_id
+ WHERE s.resource_type = 'folder'
+ ORDER BY m.keeper, s.principal_type, s.principal_id,
+          CASE s.permission WHEN 'denied' THEN 0 WHEN 'locked' THEN 1 WHEN 'view' THEN 2 ELSE 3 END, s.id;
+DELETE FROM shares s USING folder_dupes d
+ WHERE s.resource_type = 'folder' AND s.resource_id IN (d.loser, d.keeper)
+   AND NOT EXISTS (SELECT 1 FROM share_merge k WHERE k.id = s.id);
+UPDATE shares s SET resource_id = k.keeper FROM share_merge k WHERE k.id = s.id AND s.resource_id <> k.keeper;
+DROP TABLE share_merge;
 -- Children were re-pointed above, so ON DELETE CASCADE has nothing to cascade.
 DELETE FROM folders f USING folder_dupes d WHERE f.id = d.loser;
 DROP TABLE folder_dupes;
@@ -51,33 +66,41 @@ UPDATE notes n
 
 -- 2. No folder exists at the path's directory but folder_id names a real folder →
 --    the folder wins; move the file under it, keeping its name. If that name is
---    taken there, suffix the doc id's first 8 chars before the extension so the
+--    taken there, put a hash of the doc id before the extension so the
 --    live-path unique index (migration 021) is honoured and no content is lost.
 --    (dirname of a root-level path is '', which a bare regexp_replace would not
 --    give — hence the CASE.)
+--    Two notes moved here at once can want the same name too: the first keeps it.
+WITH moving AS (
+  SELECT n.id, n.vault_id, f.path AS dir, regexp_replace(n.rel_path, '^.*/', '') AS name,
+         row_number() OVER (PARTITION BY n.vault_id, f.path, regexp_replace(n.rel_path, '^.*/', '')
+                            ORDER BY n.created_at, n.id) AS nth
+    FROM notes n
+    JOIN folders f ON f.id = n.folder_id
+   WHERE n.deleted_at IS NULL
+     AND f.path <> (CASE WHEN position('/' IN n.rel_path) > 0
+                         THEN regexp_replace(n.rel_path, '/[^/]*$', '') ELSE '' END)
+     AND NOT EXISTS (
+       SELECT 1 FROM folders g
+        WHERE g.vault_id = n.vault_id
+          AND g.path = (CASE WHEN position('/' IN n.rel_path) > 0
+                             THEN regexp_replace(n.rel_path, '/[^/]*$', '') ELSE '' END)
+     )
+)
 UPDATE notes n
-   SET rel_path = f.path || '/' ||
+   SET rel_path = m.dir || '/' ||
        CASE
-         WHEN EXISTS (
+         WHEN m.nth > 1 OR EXISTS (
            SELECT 1 FROM notes o
-            WHERE o.vault_id = n.vault_id AND o.deleted_at IS NULL AND o.id <> n.id
-              AND o.rel_path = f.path || '/' || regexp_replace(n.rel_path, '^.*/', '')
+            WHERE o.vault_id = m.vault_id AND o.deleted_at IS NULL AND o.id <> m.id
+              AND o.rel_path = m.dir || '/' || m.name
          )
-         THEN regexp_replace(regexp_replace(n.rel_path, '^.*/', ''), '(\.[^./]*)?$', '-' || left(n.id, 8) || '\1')
-         ELSE regexp_replace(n.rel_path, '^.*/', '')
+         THEN regexp_replace(m.name, '(\.[^./]*)?$', '-' || md5(m.id) || '\1')
+         ELSE m.name
        END,
        updated_at = now()
-  FROM folders f
- WHERE n.deleted_at IS NULL
-   AND n.folder_id = f.id
-   AND f.path <> (CASE WHEN position('/' IN n.rel_path) > 0
-                       THEN regexp_replace(n.rel_path, '/[^/]*$', '') ELSE '' END)
-   AND NOT EXISTS (
-     SELECT 1 FROM folders g
-      WHERE g.vault_id = n.vault_id
-        AND g.path = (CASE WHEN position('/' IN n.rel_path) > 0
-                           THEN regexp_replace(n.rel_path, '/[^/]*$', '') ELSE '' END)
-   );
+  FROM moving m
+ WHERE n.id = m.id;
 
 -- 3. Same as (1) for binary files (path column). None mismatched in production;
 --    kept so the two tables can't drift apart in shape.

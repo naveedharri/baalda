@@ -17,6 +17,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
+  getBaseUrl: () => "http://localhost:3010",
   listOrganizations: vi.fn(async () => [] as unknown[]),
   setActiveOrganization: vi.fn(async () => {}),
   listMembers: vi.fn(async () => [] as unknown[]),
@@ -30,6 +31,16 @@ const api = vi.hoisted(() => ({
   getAuthMethods: vi.fn(async () => ({ passwordReset: false })),
   getOnboardingSeen: vi.fn(async () => false as boolean | null),
   markOnboardingSeen: vi.fn(async () => {}),
+  previewInvitation: vi.fn(async (id: string) => ({
+    id,
+    email: "ann@example.com",
+    role: "member",
+    status: "pending",
+    organizationId: "org-b",
+    organizationName: "Team",
+    inviterName: "Bo",
+  })),
+  acceptInvitation: vi.fn(async () => {}),
 }));
 
 const authManager = vi.hoisted(() => ({
@@ -708,6 +719,56 @@ describe("openNoteByPath — the gate that keeps a first click safe", () => {
     await useStore.getState().openNoteByPath("a.md");
 
     expect(useStore.getState().openNote?.path).toBe("a.md");
+  });
+});
+
+describe("an invitation link", () => {
+  const LINK = "baalda://invite/inv-1";
+  beforeEach(() => {
+    useStore.setState({ inviteConfirm: null, invitePrompt: null, setActiveOrganization: vi.fn(async () => {}) } as never);
+    api.listOrganizations.mockResolvedValue([{ id: ORG, name: "A" }]);
+  });
+
+  it("asks someone who is signed in, and joins only on their yes", async () => {
+    useStore.setState({ session: session(), authStatus: "signed-in" });
+    await useStore.getState().openInviteLink(LINK);
+    expect(useStore.getState().inviteConfirm?.organizationName).toBe("Team");
+    expect(api.acceptInvitation).not.toHaveBeenCalled();
+    await useStore.getState().answerInviteConfirm(false);
+    expect(useStore.getState().inviteConfirm).toBeNull();
+    expect(api.acceptInvitation).not.toHaveBeenCalled();
+
+    await useStore.getState().openInviteLink(LINK);
+    await useStore.getState().answerInviteConfirm(true);
+    expect(api.acceptInvitation).toHaveBeenCalledExactlyOnceWith("inv-1");
+    expect(useStore.getState().inviteConfirm).toBeNull();
+  });
+
+  it("keeps the question up, with the reason, when joining fails", async () => {
+    useStore.setState({ session: session(), authStatus: "signed-in" });
+    await useStore.getState().openInviteLink(LINK);
+    api.acceptInvitation.mockRejectedValueOnce(new Error("Invitation not found"));
+    await expect(useStore.getState().answerInviteConfirm(true)).rejects.toThrow(/expired or was already used/);
+    expect(useStore.getState().inviteConfirm).not.toBeNull();
+  });
+
+  it("that launched the app asks once the saved sign-in is back", async () => {
+    authManager.init.mockResolvedValue(session());
+    await useStore.getState().openInviteLink(LINK);
+    await useStore.getState().initAuth();
+    await flush();
+    expect(api.acceptInvitation).not.toHaveBeenCalled();
+    expect(useStore.getState().inviteConfirm?.id).toBe("inv-1");
+  });
+
+  it("signing up on the card that names it is the yes", async () => {
+    authManager.currentSession.mockResolvedValue(session(null));
+    useStore.setState({ authStatus: "signed-out" });
+    await useStore.getState().openInviteLink(LINK);
+    expect(useStore.getState().authPrompt).toBe("invite");
+    await useStore.getState().signUp("Ann", "ann@example.com", "secret-pass");
+    expect(api.acceptInvitation).toHaveBeenCalledExactlyOnceWith("inv-1");
+    expect(useStore.getState().inviteConfirm).toBeNull();
   });
 });
 

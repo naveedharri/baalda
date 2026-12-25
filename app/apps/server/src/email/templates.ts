@@ -98,6 +98,22 @@ export function verifyEmailEmail(input: { to: string; url: string }): MailMessag
   return { to: input.to, subject, text, html };
 }
 
+/**
+ * A name somebody typed (a person, a vault, an agent), as it goes into mail
+ * from this server: short, and never a link. Mail apps turn a bare web address
+ * into one, and an invitation goes to people who don't know the sender.
+ */
+export function mailName(name: string): string {
+  const plain = name
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/+/gi, "")
+    .replace(/\bwww\./gi, "www ")
+    .replace(/([\p{L}\p{N}-])\.(?=\p{L}{2,})/gu, "$1.\u200b")
+    .replace(/\s+/g, " ")
+    .trim();
+  const chars = [...plain];
+  return chars.length > 60 ? `${chars.slice(0, 59).join("").trimEnd()}…` : plain;
+}
+
 export function invitationEmail(input: {
   to: string;
   url: string;
@@ -106,12 +122,12 @@ export function invitationEmail(input: {
   role: string;
   expiresAt: Date;
 }): MailMessage {
-  const who = input.inviterName?.trim() || "A teammate";
-  const subject = `${who} invited you to ${input.organizationName} on ${BRAND_NAME}`;
+  const who = mailName(input.inviterName ?? "") || "A teammate";
+  const subject = `${who} invited you to ${mailName(input.organizationName)} on ${BRAND_NAME}`;
   const roleNote = input.role === "admin" ? " as an admin" : "";
   const expires = input.expiresAt.toUTCString();
   const text = [
-    `${who} invited you to join the vault "${input.organizationName}" on ${BRAND_NAME}${roleNote}.`,
+    `${who} invited you to join the vault "${mailName(input.organizationName)}" on ${BRAND_NAME}${roleNote}.`,
     ``,
     `Accept the invitation:`,
     input.url,
@@ -122,8 +138,8 @@ export function invitationEmail(input: {
     `Don't have ${BRAND_NAME} yet? Get it at https://baalda.com and then open the link again.`,
   ].join("\n");
   const html = layout({
-    title: `Join ${esc(input.organizationName)}`,
-    intro: `<b>${esc(who)}</b> invited you to join the vault <b>${esc(input.organizationName)}</b> on ${esc(BRAND_NAME)}${esc(roleNote)}. Sign in with <b>${esc(input.to)}</b> (or create an account with that address) and you'll land in the vault.`,
+    title: `Join ${esc(mailName(input.organizationName))}`,
+    intro: `<b>${esc(who)}</b> invited you to join the vault <b>${esc(mailName(input.organizationName))}</b> on ${esc(BRAND_NAME)}${esc(roleNote)}. Sign in with <b>${esc(input.to)}</b> (or create an account with that address) and you'll land in the vault.`,
     cta: "Accept invitation",
     url: input.url,
     outro: `This invitation expires ${esc(expires)}. Don't have ${esc(BRAND_NAME)} yet? <a href="https://baalda.com" style="color:#6b6b66;">Get it</a>, then open the link again.`,
@@ -143,13 +159,13 @@ export function invitationReminderEmail(input: {
   inviterName: string | null;
   expiresAt: Date;
 }): MailMessage {
-  const inviter = input.inviterName?.trim() || null;
+  const inviter = mailName(input.inviterName ?? "") || null;
   const who = inviter ?? "A teammate";
   const askWho = inviter ?? "the person who invited you";
-  const subject = `Reminder: your invitation to ${input.organizationName} expires soon`;
+  const subject = `Reminder: your invitation to ${mailName(input.organizationName)} expires soon`;
   const expires = input.expiresAt.toUTCString();
   const text = [
-    `${who} invited you to join the vault "${input.organizationName}" on ${BRAND_NAME}, and the invitation expires ${expires}.`,
+    `${who} invited you to join the vault "${mailName(input.organizationName)}" on ${BRAND_NAME}, and the invitation expires ${expires}.`,
     ``,
     `Accept it before then:`,
     input.url,
@@ -158,8 +174,8 @@ export function invitationReminderEmail(input: {
     `After it expires, ask ${askWho} to send a new one.`,
   ].join("\n");
   const html = layout({
-    title: `Your invitation to ${esc(input.organizationName)} expires soon`,
-    intro: `<b>${esc(who)}</b> invited you to join the vault <b>${esc(input.organizationName)}</b> on ${esc(BRAND_NAME)}. Sign in with <b>${esc(input.to)}</b> (or create an account with that address) and you'll land in the vault.`,
+    title: `Your invitation to ${esc(mailName(input.organizationName))} expires soon`,
+    intro: `<b>${esc(who)}</b> invited you to join the vault <b>${esc(mailName(input.organizationName))}</b> on ${esc(BRAND_NAME)}. Sign in with <b>${esc(input.to)}</b> (or create an account with that address) and you'll land in the vault.`,
     cta: "Accept invitation",
     url: input.url,
     outro: `This invitation expires ${esc(expires)}. After that, ask ${esc(askWho)} to send a new one.`,
@@ -201,18 +217,18 @@ export function memberLeftEmail(input: {
   memberName: string | null;
   memberEmail: string;
 }): MailMessage {
-  const who = input.memberName?.trim() || input.memberEmail;
-  const subject = `${who} left ${input.organizationName}`;
+  const who = mailName(input.memberName ?? "") || input.memberEmail;
+  const subject = `${who} left ${mailName(input.organizationName)}`;
   const text = [
-    `${who} (${input.memberEmail}) left the vault "${input.organizationName}" on ${BRAND_NAME}.`,
+    `${who} (${input.memberEmail}) left the vault "${mailName(input.organizationName)}" on ${BRAND_NAME}.`,
     ``,
     `They no longer have access to any of its notes. Any folders or files that were shared with them directly have been un-shared.`,
     ``,
     `If this wasn't expected, you can invite them again from the vault's Members page.`,
   ].join("\n");
   const html = layout({
-    title: `${esc(who)} left ${esc(input.organizationName)}`,
-    intro: `<b>${esc(who)}</b> (${esc(input.memberEmail)}) left the vault <b>${esc(input.organizationName)}</b> on ${esc(BRAND_NAME)}. They no longer have access to any of its notes, and any folders or files that were shared with them directly have been un-shared.`,
+    title: `${esc(who)} left ${esc(mailName(input.organizationName))}`,
+    intro: `<b>${esc(who)}</b> (${esc(input.memberEmail)}) left the vault <b>${esc(mailName(input.organizationName))}</b> on ${esc(BRAND_NAME)}. They no longer have access to any of its notes, and any folders or files that were shared with them directly have been un-shared.`,
     outro: `If this wasn't expected, you can invite them again from the vault's Members page.`,
   });
   return { to: input.to, subject, text, html };
@@ -223,9 +239,9 @@ export function memberLeftEmail(input: {
  * their devices — removed, not kept — and how to come back.
  */
 export function youLeftVaultEmail(input: { to: string; organizationName: string }): MailMessage {
-  const subject = `You left ${input.organizationName}`;
+  const subject = `You left ${mailName(input.organizationName)}`;
   const text = [
-    `You left the vault "${input.organizationName}" on ${BRAND_NAME}.`,
+    `You left the vault "${mailName(input.organizationName)}" on ${BRAND_NAME}.`,
     ``,
     `It has been removed from your devices and you no longer have access to its notes.`,
     `To rejoin, ask the vault's owner for a new invitation or join code.`,
@@ -233,8 +249,8 @@ export function youLeftVaultEmail(input: { to: string; organizationName: string 
     `If you didn't do this, change your password right away. Someone else may have access to your account.`,
   ].join("\n");
   const html = layout({
-    title: `You left ${esc(input.organizationName)}`,
-    intro: `You left the vault <b>${esc(input.organizationName)}</b> on ${esc(BRAND_NAME)}. It has been removed from your devices and you no longer have access to its notes. To rejoin, ask the vault's owner for a new invitation or join code.`,
+    title: `You left ${esc(mailName(input.organizationName))}`,
+    intro: `You left the vault <b>${esc(mailName(input.organizationName))}</b> on ${esc(BRAND_NAME)}. It has been removed from your devices and you no longer have access to its notes. To rejoin, ask the vault's owner for a new invitation or join code.`,
     outro: `If you didn't do this, change your password right away. Someone else may have access to your account.`,
   });
   return { to: input.to, subject, text, html };
@@ -242,35 +258,70 @@ export function youLeftVaultEmail(input: { to: string; organizationName: string 
 
 /** To a member a vault is being offered to (#452). They answer in the app. */
 export function vaultOfferedEmail(input: { to: string; organizationName: string; fromName: string; days: number }): MailMessage {
-  const subject = `${input.fromName} wants to give you ${input.organizationName}`;
+  const subject = `${mailName(input.fromName)} wants to give you ${mailName(input.organizationName)}`;
   const text = [
-    `${input.fromName} wants to make you the owner of the vault "${input.organizationName}" on ${BRAND_NAME}.`,
+    `${mailName(input.fromName)} wants to make you the owner of the vault "${mailName(input.organizationName)}" on ${BRAND_NAME}.`,
     ``,
     `Open ${BRAND_NAME} to accept or decline. Nothing changes until you accept. The offer ends in ${input.days} days.`,
     ``,
     `As the owner you manage the vault and its people, and on a paid plan your account pays for it.`,
   ].join("\n");
   const html = layout({
-    title: `${esc(input.fromName)} wants to give you ${esc(input.organizationName)}`,
-    intro: `<b>${esc(input.fromName)}</b> wants to make you the owner of the vault <b>${esc(input.organizationName)}</b> on ${esc(BRAND_NAME)}. Open ${esc(BRAND_NAME)} to accept or decline. Nothing changes until you accept.`,
+    title: `${esc(mailName(input.fromName))} wants to give you ${esc(mailName(input.organizationName))}`,
+    intro: `<b>${esc(mailName(input.fromName))}</b> wants to make you the owner of the vault <b>${esc(mailName(input.organizationName))}</b> on ${esc(BRAND_NAME)}. Open ${esc(BRAND_NAME)} to accept or decline. Nothing changes until you accept.`,
     outro: `As the owner you manage the vault and its people, and on a paid plan your account pays for it. The offer ends in ${input.days} days.`,
   });
   return { to: input.to, subject, text, html };
 }
 
+/** To the owner when an offer to give their vault away is made. */
+export function vaultOfferMadeEmail(input: { to: string; organizationName: string; toName: string; days: number }): MailMessage {
+  const subject = `You offered ${mailName(input.organizationName)} to ${mailName(input.toName)}`;
+  const text = [
+    `You offered to make ${mailName(input.toName)} the owner of the vault "${mailName(input.organizationName)}" on ${BRAND_NAME}.`,
+    ``,
+    `Nothing changes until they accept. The offer ends in ${input.days} days. You can cancel it in Vault Settings, General.`,
+    ``,
+    `If you didn't do this, cancel the offer now and change your password.`,
+  ].join("\n");
+  const html = layout({
+    title: `You offered ${esc(mailName(input.organizationName))} to ${esc(mailName(input.toName))}`,
+    intro: `You offered to make <b>${esc(mailName(input.toName))}</b> the owner of the vault <b>${esc(mailName(input.organizationName))}</b> on ${esc(BRAND_NAME)}. Nothing changes until they accept. You can cancel it in Vault Settings, General.`,
+    outro: `The offer ends in ${input.days} days. If you didn't do this, cancel the offer now and change your password.`,
+  });
+  return { to: input.to, subject, text, html };
+}
+
+/** To the account when a password was added to it. */
+export function passwordAddedEmail(input: { to: string }): MailMessage {
+  const subject = `A password was added to your ${BRAND_NAME} account`;
+  const intro = `A password was just added to your ${BRAND_NAME} account. You can now sign in with your email address and that password.`;
+  const outro = `If you didn't do this, choose "Forgot password" on the sign-in page now. That sets a new one and signs every computer out.`;
+  return { to: input.to, subject, text: [intro, ``, outro].join("\n"), html: layout({ title: esc(subject), intro: esc(intro), outro: esc(outro) }) };
+}
+
+/** To the owner when agents stopped because someone who had their tokens left. */
+export function agentTokensEndedEmail(input: { to: string; organizationName: string; personName: string; agents: string[] }): MailMessage {
+  const subject = `Some agents in ${mailName(input.organizationName)} need a new token`;
+  const names = input.agents.join(", ");
+  const intro = `${mailName(input.personName)} no longer manages the vault "${mailName(input.organizationName)}" and had copies of tokens for: ${names}. Those tokens have stopped working.`;
+  const outro = `To get an agent going again, open it in Vault Settings, People and access, and make a new token.`;
+  return { to: input.to, subject, text: [intro, ``, outro].join("\n"), html: layout({ title: esc(subject), intro: esc(intro), outro: esc(outro) }) };
+}
+
 /** To the previous owner once the vault was accepted (#452). */
 export function vaultTransferredEmail(input: { to: string; organizationName: string; newOwnerName: string }): MailMessage {
-  const subject = `${input.newOwnerName} now owns ${input.organizationName}`;
+  const subject = `${mailName(input.newOwnerName)} now owns ${mailName(input.organizationName)}`;
   const text = [
-    `${input.newOwnerName} accepted the vault "${input.organizationName}" on ${BRAND_NAME} and is now its owner.`,
+    `${mailName(input.newOwnerName)} accepted the vault "${mailName(input.organizationName)}" on ${BRAND_NAME} and is now its owner.`,
     ``,
     `You are an admin of the vault now and can still edit everything in it.`,
     ``,
     `If you didn't offer this vault, change your password right away and contact the new owner.`,
   ].join("\n");
   const html = layout({
-    title: `${esc(input.newOwnerName)} now owns ${esc(input.organizationName)}`,
-    intro: `<b>${esc(input.newOwnerName)}</b> accepted the vault <b>${esc(input.organizationName)}</b> and is now its owner. You are an admin of the vault now and can still edit everything in it.`,
+    title: `${esc(mailName(input.newOwnerName))} now owns ${esc(mailName(input.organizationName))}`,
+    intro: `<b>${esc(mailName(input.newOwnerName))}</b> accepted the vault <b>${esc(mailName(input.organizationName))}</b> and is now its owner. You are an admin of the vault now and can still edit everything in it.`,
     outro: `If you didn't offer this vault, change your password right away and contact the new owner.`,
   });
   return { to: input.to, subject, text, html };

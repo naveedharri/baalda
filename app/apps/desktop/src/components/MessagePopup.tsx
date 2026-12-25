@@ -181,6 +181,7 @@ function MessageDialog({ m }: { m: PreparedMessage }) {
         <div className="message-body">
           <MessageBody
             text={m.spec.body}
+            vars={m.bodyVars}
             onOpenLink={(url) => void ipc.openExternal(url).catch((e) => console.warn("open link failed:", e))}
           />
         </div>

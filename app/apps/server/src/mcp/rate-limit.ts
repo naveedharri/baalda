@@ -60,7 +60,7 @@ const MAX_PAGE = 5000;
  */
 export function toolCallCost(name: unknown, args: unknown): number {
   const a = args && typeof args === "object" ? (args as Record<string, unknown>) : {};
-  const given = (k: string) => a[k] !== undefined && a[k] !== null;
+  const given = (k: string) => a[k] !== undefined && a[k] !== null && a[k] !== "";
   if (name === "list_notes") {
     if (given("limit") || given("cursor")) {
       const asked = Number(a.limit ?? DEFAULT_PAGE);
@@ -138,6 +138,15 @@ export class TokenBuckets {
       this.buckets.set(key, { units: left, at: now });
     }
     return { ok: true };
+  }
+
+  /** Take units for work already done (it may go below zero, then has to
+   *  refill first). Nothing is refused here: the next call is. */
+  charge(key: string, cost: number, now = Date.now()): void {
+    const b = this.buckets.get(key);
+    if (!b) return;
+    b.units = Math.max(-this.cfg.burst, this.level(b, now) - cost);
+    b.at = now;
   }
 
   /** Keep the map bounded: a refilled bucket is the same as no bucket, so

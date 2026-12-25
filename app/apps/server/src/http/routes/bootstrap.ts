@@ -1,4 +1,5 @@
 import { Hono, type Context } from "hono";
+import { takeHeavyTurn } from "../admission.js";
 import { config } from "../../config.js";
 import { orgRole, vaultOrg } from "../../permissions/lookup.js";
 import {
@@ -77,13 +78,19 @@ bootstrapRoutes.post("/vaults/:vaultId/bootstrap", async (c) => {
     }
     only = rawOnly.filter((d): d is string => typeof d === "string" && d !== "");
   }
-  const session = await createBootstrapSession({
-    vaultId: auth.vaultId,
-    userId: auth.userId,
-    have,
-    only,
-  });
-  return c.json(session);
+  const turn = await takeHeavyTurn(c, auth.userId);
+  if (turn instanceof Response) return turn;
+  try {
+    const session = await createBootstrapSession({
+      vaultId: auth.vaultId,
+      userId: auth.userId,
+      have,
+      only,
+    });
+    return c.json(session);
+  } finally {
+    turn?.();
+  }
 });
 
 bootstrapRoutes.get("/vaults/:vaultId/bootstrap/:sessionId", async (c) => {

@@ -576,6 +576,31 @@ describe("VaultSyncEngine — inbound queue", () => {
     expect(created).toHaveLength(2);
   });
 
+  it("one frame bigger than the cap is taken whole, never asked for again", async () => {
+    const sink = new SlowSink();
+    const created: FakeWs[] = [];
+    const engine = new VaultSyncEngine({
+      api: tokenApi(),
+      vaultId: "v1",
+      sink,
+      wsFactory: () => {
+        const w = new FakeWs();
+        created.push(w);
+        return w;
+      },
+      inboundQueueMaxBytes: 8,
+    });
+    engine.start(); await tick(); await tick();
+    created[0].onopen?.(null);
+    await tick();
+    created[0].onmessage?.({ data: updateFrame("d", Array.from({ length: 100 }, () => 1)) });
+    expect(created[0].closed).toBe(false);
+    for (let i = 0; i < 60 && !engine.inboundIdle(); i++) await tick();
+    expect(sink.applied).toHaveLength(1);
+    expect(created).toHaveLength(1);
+    engine.stop();
+  });
+
   it("stop() drops whatever is still queued for the vault being left", async () => {
     const sink = new SlowSink();
     let ws: FakeWs | null = null;

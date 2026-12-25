@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type pg from "pg";
 import { pool } from "../db/pool.js";
+import { withRegisterTurn } from "../registry/register-turns.js";
 import { requiresCloudPlan } from "../deployment-policy.js";
 import { orgHasActiveSubscription } from "./entitlements.js";
 import { resolveAccountPlan, teamModel } from "./plan.js";
@@ -46,8 +47,13 @@ export async function withNoteQuota<T>(vaultId: string, fallback: DB, work: (db:
   if (!requiresCloudPlan()) return work(fallback, null, FREE_NOTE_LIMIT);
   // Bulk registration already owns a client: borrowing another slot can deadlock
   // when simultaneous batches fill the pool. Reuse that same session.
-  const owned = !("release" in fallback);
-  const db = owned ? await pool.connect() : fallback as pg.PoolClient;
+  if (!("release" in fallback)) {
+    return withRegisterTurn(vaultId, async () => underQuota(await pool.connect(), true, vaultId, work));
+  }
+  return underQuota(fallback as pg.PoolClient, false, vaultId, work);
+}
+
+async function underQuota<T>(db: pg.PoolClient, owned: boolean, vaultId: string, work: (db: DB, remaining: number | null, cap: number) => Promise<T>): Promise<T> {
   let locked = false;
   let accountLock: string | null = null;
   try {

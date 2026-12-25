@@ -160,7 +160,21 @@ describe("seamless vault keys", () => {
     );
     expect(sealing.status).toBe(200);
     const sealed = (await sealing.json()) as { results: Array<Record<string, unknown>> };
-    expect(sealed.results[0]).toMatchObject({ publicKey: b64(pk), inviteeUserId: existing.userId });
+    expect(sealed.results[0]).toMatchObject({ publicKey: b64(pk), inviteeUserId: existing.userId, keyChangedAt: null });
+    // A key that replaced an older one says so: the app then asks a person.
+    await pool.query("UPDATE user_keys SET key_changed_at = now() WHERE user_id = $1", [existing.userId]);
+    const again = await call(
+      s.owner,
+      "POST",
+      `/orgs/${s.orgId}/invitations`,
+      {
+        emails: ["existing@seamless.test"],
+        vaultKeys: { vaultId: s.vaultId, generation: 1, items: [{ email: "existing@seamless.test", wrappedVk: b64(randomBytes(72)), secret: secret() }] },
+      },
+      s.vk,
+    );
+    const renewed = (await again.json()) as { results: Array<Record<string, unknown>> };
+    expect(typeof renewed.results[0].keyChangedAt).toBe("string");
     const mail = memoryOutbox.find((m) => m.to === "existing@seamless.test");
     expect(JSON.stringify(mail)).not.toContain("#k=");
   });

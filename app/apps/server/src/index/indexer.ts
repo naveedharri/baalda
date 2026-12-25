@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { DocCrypto } from "../crypto/doc-crypto.js";
 import {
   indexCryptoFor,
@@ -24,6 +23,7 @@ import { AWAITING_REMOVAL, queueAttachmentCleanup } from "../blobs/attachment-cl
 import { cachedRefHeads, refText } from "../blobs/ref-windows.js";
 import { NO_VECTOR, tokenize } from "./embedder.js";
 import { fileWordSet, scoreWords, wordSetOfText, wordSetOfTokens, type WordSet } from "./search-score.js";
+import { breather } from "../util/breathe.js";
 import { columnSearch, type ColumnHit, type ColumnStats } from "./search-columns.js";
 
 /**
@@ -218,6 +218,13 @@ export async function indexOrphanedMarks(
  */
 export const WIKILINK_TITLE_MAX = 255;
 
+/**
+ * Links kept per note: far more than a person writes. A generated note past it
+ * keeps its first ones, or one note could fill the link table and the graph.
+ * Same number as the app's own index (`parse.rs MAX_LINKS`).
+ */
+export const WIKILINKS_MAX = 20_000;
+
 export function parseWikilinks(text: string): string[] {
   // `wikilinkTitles` (text/md-scan.ts) gives exactly the matches of
   // /\[\[([^\]|#\r\n]+)(?=\]\]|\||#)/g, in one pass: the regex backtracked
@@ -229,6 +236,7 @@ export function parseWikilinks(text: string): string[] {
     if (title && title.length <= WIKILINK_TITLE_MAX && !seen.has(title)) {
       seen.add(title);
       out.push(title);
+      if (out.length >= WIKILINKS_MAX) break;
     }
   }
   return out;
@@ -645,12 +653,38 @@ export interface NoteSearchHit {
 const SEARCH_BATCH = 2000;
 
 /**
- * Sealed rows scored between yields to the event loop. Opening a score blob is
- * synchronous work; a 14k-note vault searched 20 times a minute by one AI
- * client held the loop for seconds at a time and slowed every other request
- * on the server (2026-11-02). Same results, other requests answered between.
+ * A row whose words (or text) are larger than this is not sent with its batch:
+ * it is read alone when its turn comes. A batch is counted in rows, and a
+ * batch of very long rows used to be held all at once.
  */
-const SEARCH_YIELD_EVERY = 250;
+const SEARCH_INLINE_BYTES = 32 * 1024;
+const fits = (expr: string) => `CASE WHEN octet_length(${expr}) <= ${SEARCH_INLINE_BYTES} THEN ${expr} END`;
+const whole = (expr: string) => expr;
+
+/**
+ * What a row is scored from: its sealed word set, else its sealed text, else
+ * (a plaintext row only) its word set, else its text. A sealed row keeps its
+ * pre-keying copy until the null-out, and reading that for a result the sealed
+ * branch never uses made every search slow.
+ */
+function scoredFrom(t: string, text: string, size: typeof whole): string {
+  const plain = `${t}.search_enc IS NULL AND ${t}.search_score_enc IS NULL`;
+  return `CASE WHEN ${t}.search_score_enc IS NULL THEN ${size(`${t}.search_enc`)} END AS search_enc,
+          ${size(`${t}.search_score_enc`)} AS search_score_enc,
+          CASE WHEN ${plain} THEN ${size(`${t}.search_tokens`)} END AS search_tokens,
+          CASE WHEN ${plain} AND ${t}.search_tokens IS NULL AND ${size === whole ? "TRUE" : `octet_length(${t}.content) <= ${SEARCH_INLINE_BYTES}`}
+               THEN ${text} END AS plain_text`;
+}
+/** True for a row `scoredFrom(…, fits)` held back. */
+const heldBack = (t: string) =>
+  `COALESCE(octet_length(${t}.search_score_enc), octet_length(${t}.search_enc), octet_length(${t}.search_tokens), octet_length(${t}.content), 0) > ${SEARCH_INLINE_BYTES}`;
+interface ScoredFrom {
+  search_enc: Buffer | null;
+  search_score_enc: Buffer | null;
+  search_tokens: string | null;
+  plain_text: string | null;
+}
+const NOTE_TEXT = "coalesce(ni.title, '') || ' ' || ni.content";
 
 /**
  * How many `blob_text` rows one query may score.
@@ -923,29 +957,13 @@ async function searchPass(scope: PassScope, queries: PassQuery[]): Promise<NoteS
   /** Score the rows of `ids` (doc_id order), one `emit` per row per query. */
   /** `null` = every live note of the vault ({@link PassScope.everyLiveDoc}). */
   const scoreRows = async (ids: string[] | null, emit: (qi: number, docId: string, score: number) => void) => {
+    // Opening and matching rows is synchronous work: other requests run between.
+    const breathe = breather(1);
     let after = "";
     for (; ids === null || ids.length > 0; ) {
-      const { rows } = await db.query<{
-        doc_id: string;
-        search_tokens: string | null;
-        plain_text: string | null;
-        search_enc: Buffer | null;
-        search_score_enc: Buffer | null;
-        title: string | null;
-      }>(
-        // A sealed row with a score blob sends only that, never the body.
-        `SELECT ni.doc_id,
-                CASE WHEN ni.search_score_enc IS NULL THEN ni.search_enc END AS search_enc,
-                ni.search_score_enc,
-                ni.title,
-                -- The plaintext columns only for a plaintext row: a sealed row
-                -- keeps its pre-keying copy until the null-out, and scanning
-                -- that (hundreds of MB on a big vault) for a result the sealed
-                -- branch never reads made every search slow.
-                CASE WHEN ni.search_enc IS NULL AND ni.search_score_enc IS NULL THEN ni.search_tokens END AS search_tokens,
-                -- The text itself only for a plaintext row with no word set.
-                CASE WHEN ni.search_enc IS NULL AND ni.search_score_enc IS NULL AND ni.search_tokens IS NULL
-                     THEN coalesce(ni.title, '') || ' ' || ni.content END AS plain_text
+      const { rows } = await db.query<ScoredFrom & { doc_id: string; title: string | null; held_back: boolean }>(
+        `SELECT ni.doc_id, ni.title, ${heldBack("ni")} AS held_back,
+                ${scoredFrom("ni", NOTE_TEXT, fits)}
            FROM note_index ni
            JOIN notes n ON n.id = ni.doc_id AND n.deleted_at IS NULL
           WHERE ni.vault_id = $1
@@ -956,8 +974,16 @@ async function searchPass(scope: PassScope, queries: PassQuery[]): Promise<NoteS
         [scope.vaultId, ids, after, SEARCH_BATCH],
       );
       if (rows.length === 0) break;
-      for (const [i, r] of rows.entries()) {
-        if (i > 0 && i % SEARCH_YIELD_EVERY === 0) await yieldToEventLoop();
+      for (const r of rows) {
+        await breathe();
+        if (r.held_back) {
+          const { rows: one } = await db.query<ScoredFrom>(
+            `SELECT ${scoredFrom("ni", NOTE_TEXT, whole)} FROM note_index ni WHERE ni.doc_id = $1`,
+            [r.doc_id],
+          );
+          if (!one[0]) continue; // deleted meanwhile
+          Object.assign(r, one[0]);
+        }
         let words: WordSet | null = null;
         let searchEnc = r.search_enc;
         if (r.search_score_enc) {
@@ -977,6 +1003,8 @@ async function searchPass(scope: PassScope, queries: PassQuery[]): Promise<NoteS
         }
         if (!words) words = r.search_tokens !== null ? wordSetOfTokens(r.search_tokens) : wordSetOfText(r.plain_text ?? "");
         for (let qi = 0; qi < queries.length; qi++) emit(qi, r.doc_id, scoreWords(queries[qi].qTokens, words));
+        // Read alone, let go alone.
+        if (r.held_back) r.search_enc = r.search_score_enc = r.search_tokens = r.plain_text = null;
       }
       after = rows[rows.length - 1].doc_id;
       if (rows.length < SEARCH_BATCH) break;
@@ -1131,29 +1159,21 @@ function legacySubstringCount(qTokens: string[], text: string): number {
  */
 async function searchBlobText(scope: PassScope, queries: PassQuery[]): Promise<NoteSearchHit[][]> {
   const { db, crypto } = scope;
-  const fullRows = (only: string[] | null) => db.query<{
-    search_enc: Buffer | null;
-    search_score_enc: Buffer | null;
+  const fullRows = (only: string[] | null) => db.query<ScoredFrom & {
+    held_back: boolean;
     blob_id: string;
     doc_id: string | null;
     rel_path: string | null;
     filename: string | null;
-    search_tokens: string | null;
-    plain_text: string | null;
     current_path: string | null;
   }>(
-    // A sealed row with a score blob sends only that, never the text.
     `SELECT bt.blob_id,
-            CASE WHEN bt.search_score_enc IS NULL THEN bt.search_enc END AS search_enc,
-            bt.search_score_enc,
+            ${heldBack("bt")} AS held_back,
+            ${scoredFrom("bt", "bt.content", fits)},
             b.doc_id,
             b.rel_path,
             b.filename,
-            f.path AS current_path,
-            -- Plaintext columns only for a plaintext row (see the note query).
-            CASE WHEN bt.search_enc IS NULL AND bt.search_score_enc IS NULL THEN bt.search_tokens END AS search_tokens,
-            CASE WHEN bt.search_enc IS NULL AND bt.search_score_enc IS NULL AND bt.search_tokens IS NULL
-                 THEN bt.content END AS plain_text
+            f.path AS current_path
        FROM blob_text bt
        JOIN blobs b ON b.id = bt.blob_id AND b.status = 'ready'
        LEFT JOIN files f ON f.id = b.doc_id AND f.vault_id = b.vault_id
@@ -1190,7 +1210,15 @@ async function searchBlobText(scope: PassScope, queries: PassQuery[]): Promise<N
     } as NoteSearchHit;
   };
   /** A file's words (search-score.ts): its upload path's and its text's. */
-  const wordsOfFile = async (r: FileRow): Promise<WordSet> => {
+  const wordsOfFile = async (row: FileRow): Promise<WordSet> => {
+    let r = row;
+    if (row.held_back) {
+      const { rows: one } = await db.query<ScoredFrom>(
+        `SELECT ${scoredFrom("bt", "bt.content", whole)} FROM blob_text bt WHERE bt.blob_id = $1`,
+        [row.blob_id],
+      );
+      r = { ...row, ...(one[0] ?? {}) };
+    }
     let text: WordSet | null = null;
     let searchEnc = r.search_enc;
     if (r.search_score_enc) {
@@ -1212,7 +1240,9 @@ async function searchBlobText(scope: PassScope, queries: PassQuery[]): Promise<N
     if (!text) text = r.search_tokens !== null ? wordSetOfTokens(r.search_tokens) : wordSetOfText(r.plain_text ?? "");
     return fileWordSet(r.rel_path ?? "", text);
   };
+  const breathe = breather(1);
   const scoreFileRow = async (r: FileRow, emit: (qi: number, hit: NoteSearchHit) => void) => {
+    await breathe();
     const words = await wordsOfFile(r);
     for (let qi = 0; qi < queries.length; qi++) emit(qi, hitOf(r, scoreWords(queries[qi].qTokens, words)));
   };
@@ -1256,8 +1286,7 @@ async function searchBlobText(scope: PassScope, queries: PassQuery[]): Promise<N
 
   const scored: NoteSearchHit[][] = queries.map(() => []);
   const { rows } = await fullRows(null);
-  for (const [i, r] of rows.entries()) {
-    if (i > 0 && i % SEARCH_YIELD_EVERY === 0) await yieldToEventLoop();
+  for (const r of rows) {
     await scoreFileRow(r, (qi, hit) => scored[qi].push(hit));
   }
   return scored.map((s, qi) => s.sort((a, b) => b.score - a.score).slice(0, queries[qi].k));

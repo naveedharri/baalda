@@ -5,12 +5,13 @@ import { bodyLimit } from "hono/body-limit";
 import { parseState, seedRegistered } from "../../registry/seed-on-register.js";
 import { config } from "../../config.js";
 import { pool } from "../../db/pool.js";
+import { planEnforced } from "../../billing/plan.js";
+import { deleteFolderAs } from "../../registry/delete-folder.js";
 import { orgRole, vaultOrg } from "../../permissions/lookup.js";
 import { forListingPage, recentListingSet } from "../../permissions/set-builds.js";
 import {
   canCreateIn,
   canDeleteItem,
-  subtreeAllEditable,
   canRenameItem,
   RENAME_NOT_CREATOR_MESSAGE,
   canEditDoc,
@@ -42,8 +43,6 @@ import {
 } from "../../registry/batch-ops.js";
 import {
   TreeOpError,
-  deleteFolderCascade,
-  folderIsEmpty,
   findFolder,
   findNote,
   moveFolder,
@@ -293,6 +292,10 @@ async function loadAccessTreeRows(vaultId: string): Promise<{
  * rows, and is NEVER changed by a rename/move — only the path columns move, so a
  * note keeps one identity across devices (spec: "key by doc_id, never by path").
  */
+/** Note collections in one vault where plans apply. Two computers turning sync
+ *  on at the same moment can make a second one; nothing needs more. */
+const MAX_COLLECTIONS = 3;
+
 export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
   const registryRoutes = new Hono();
   // `c` is threaded in so the origin travels with the notification. It is a hint
@@ -328,6 +331,10 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
       [organizationId],
     );
     const isFirstVault = existing[0]?.n === "0";
+    // Notes and storage are counted per collection, and the apps make one.
+    if (planEnforced() && Number(existing[0]?.n ?? 0) >= MAX_COLLECTIONS) {
+      return c.json({ error: "This vault has all the collections it can have", code: "too_many_collections" }, 409);
+    }
 
     const id = randomUUID();
     // Vault keys: a vault created while the feature is on is encrypted from
@@ -645,14 +652,25 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
     // Only someone who could have written the content may vouch that there is
     // none: the same per-doc resolver every write path uses, with its inputs
     // memoised and prefetched for this request only (#263).
-    const editable: string[] = [];
-    const resolverCache = createResolverCache();
-    await resolverCache.prefetch(pool, ids);
-    await runPool(ids, config.backfillConcurrency, async (id) => {
-      if ((await effectivePermission(session.userId, id, pool, resolverCache)) === "edit") editable.push(id);
-    });
-    const confirmed = await confirmEmptyNotes(vaultId, editable);
-    return c.json({ confirmed });
+    const { rows } = await pool.query<{ id: string }>(
+      "SELECT id FROM notes WHERE vault_id = $1 AND id = ANY($2::text[]) AND deleted_at IS NULL",
+      [vaultId, ids],
+    );
+    const inVault = rows.map((r) => r.id);
+    const turn = await takeHeavyTurn(c, session.userId);
+    if (turn instanceof Response) return turn;
+    try {
+      const editable: string[] = [];
+      const resolverCache = createResolverCache();
+      await resolverCache.prefetch(pool, inVault);
+      await runPool(inVault, config.backfillConcurrency, async (id) => {
+        if ((await effectivePermission(session.userId, id, pool, resolverCache)) === "edit") editable.push(id);
+      });
+      const confirmed = await confirmEmptyNotes(vaultId, editable);
+      return c.json({ confirmed });
+    } finally {
+      turn?.();
+    }
   });
 
   registryRoutes.get("/vaults/:vaultId/upload-health", async (c) => {
@@ -1030,28 +1048,33 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
       if (await refusedForBilling(folderOrg)) return c.json(ACCOUNT_READ_ONLY_BODY, 402);
       return c.json({ error: "You cannot delete this folder" }, 403);
     }
-    const folderGate = folderOrg
-      ? await canDeleteItem(pool, { orgId: folderOrg, userId: session.userId, kind: "folder", id })
-      : ({ ok: false, code: "delete_not_creator" } as const);
-    if (!folderGate.ok) {
-      if (folderGate.code === "account_read_only") return c.json(ACCOUNT_READ_ONLY_BODY, 402);
-      return c.json(deleteRefusal(folderGate.code), 403);
-    }
     // `?ifEmpty=1`: a folder that vanished from a desktop's disk. Its notes and
     // files were deleted one by one first; anything still here (a teammate's
     // item that device cannot see, an upload that landed meanwhile) means the
     // folder is not the caller's to remove, so refuse rather than cascade.
     const ifEmpty = c.req.query("ifEmpty");
-    if ((ifEmpty === "1" || ifEmpty === "true") && !(await folderIsEmpty(pool, id))) {
-      return c.json({ error: "This folder is not empty", code: "folder_not_empty" }, 409);
+    const out = folderOrg
+      ? await deleteFolderAs({
+          orgId: folderOrg,
+          userId: session.userId,
+          folderId: id,
+          onlyIfEmpty: ifEmpty === "1" || ifEmpty === "true",
+        })
+      : ({ ok: false, code: "delete_not_creator" } as const);
+    if (!out.ok) {
+      if (out.code === "account_read_only") return c.json(ACCOUNT_READ_ONLY_BODY, 402);
+      if (out.code === "folder_not_empty") {
+        return c.json({ error: "This folder is not empty", code: "folder_not_empty" }, 409);
+      }
+      // Like deleting one note: everything the folder takes with it must be
+      // editable by the caller (a view-only or padlocked note is not theirs to
+      // remove by removing its folder).
+      if (out.code === "no_edit_permission") {
+        return c.json({ error: "Something in this folder is view-only for you", code: "no_edit_permission" }, 403);
+      }
+      return c.json(deleteRefusal(out.code), 403);
     }
-    // Like deleting one note: everything the folder takes with it must be
-    // editable by the caller (a view-only or padlocked note is not theirs to
-    // remove by removing its folder).
-    if (!(await subtreeAllEditable(pool, session.userId, id))) {
-      return c.json({ error: "Something in this folder is view-only for you", code: "no_edit_permission" }, 403);
-    }
-    const { deletedNoteIds } = await deleteFolderCascade(pool, id, session.userId);
+    const { deletedNoteIds } = out;
     // Their derived index rows go with them (see the single-note delete below)…
     await purgeNoteIndex(deletedNoteIds);
     purgeDeletedSoon(deletedNoteIds);

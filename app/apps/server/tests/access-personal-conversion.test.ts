@@ -164,6 +164,42 @@ describe("migration 101: team-wide access becomes each person's own", () => {
     });
   }
 
+  it("a Private note keeps its answer for people with a setting of their own on it, and when it was deleted", async () => {
+    const f = await fixture("edit");
+    const note = await seedNote(f.vault, null, "Private.md", f.people.owner);
+    await orgRow(f.org, "file", note, "denied", 5);
+    await userRow(f.org, "file", note, f.people.plain, "view");
+    await userRow(f.org, "file", note, f.people.early, "locked");
+    const gone = await seedNote(f.vault, null, "Gone.md", f.people.owner);
+    await orgRow(f.org, "file", gone, "denied", 5);
+    f.docs.push(note, gone);
+    const before = await picture(f);
+    const plainAt = (p: Awaited<ReturnType<typeof picture>>) => p.plain!.notes.slice(-2);
+    expect(plainAt(before)).toEqual(["view", "none"]);
+    await pool.query("UPDATE notes SET deleted_at = now() WHERE id = $1", [gone]);
+    await pool.query(CONVERT_SQL);
+    await pool.query("UPDATE notes SET deleted_at = NULL WHERE id = $1", [gone]);
+    expect(await picture(f)).toEqual(before);
+    // The level it replaced is logged.
+    const log = await pool.query(
+      "SELECT old_permission FROM access_personal_conversion_rows WHERE organization_id = $1 AND resource_id = $2 AND principal_id = $3 AND action = 'updated'",
+      [f.org, note, f.people.plain],
+    );
+    expect(log.rows[0]?.old_permission).toBe("view");
+  });
+
+  it("a padlock of someone's own never turns into edit", async () => {
+    for (const posture of ["edit", "view"] as const) {
+      const f = await fixture(posture);
+      // Joined when everything there was open to them, then locked on one note.
+      await userRow(f.org, "file", f.docs[0]!, f.people.opener, "locked");
+      const before = await picture(f);
+      expect(before.opener!.notes[0]).toBe("view");
+      await pool.query(CONVERT_SQL);
+      expect(await picture(f)).toEqual(before);
+    }
+  });
+
   it("a never-shared vault: owners and admins get Can edit everything, nobody else changes", async () => {
     const f = await fixture("never");
     const before = await picture(f);

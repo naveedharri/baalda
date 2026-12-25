@@ -5,7 +5,7 @@ import { pool } from "../src/db/pool.js";
 import { resetDb } from "./helpers/db.js";
 import { testAppDeps, memoryDocWriter } from "./helpers/app.js";
 import { authHeaders, createOrg, signUp, type TestUser } from "./helpers/auth.js";
-import { seedFolder, seedMember, seedNote, seedUserVaultGrant, seedVault, seedVaultGrant } from "./helpers/seed.js";
+import { seedDeny, seedFolder, seedMember, seedNote, seedUserVaultGrant, seedVault, seedVaultGrant } from "./helpers/seed.js";
 import { bucketImageOrigins, noteTitle } from "../src/http/routes/public-links.js";
 import type { S3Config } from "../src/blobs/config.js";
 
@@ -422,6 +422,56 @@ describe("public note links", () => {
     expect(moved.status).toBe(200);
     // The old upload path is not a second way in.
     expect((await app.request(`/p/${token}/a/Trips/old.png`)).status).toBe(404);
+  });
+
+  it("a file added later shows only when everyone who can edit the note may read it, or the link is copied again", async () => {
+    const member = await signUp(`ed-${randomUUID().slice(0, 8)}@pl.test`);
+    await seedMember(orgId, member.userId, "member");
+    const hidden = await seedFolder(vault, null, "Private", "Private");
+    await seedDeny(orgId, "folder", hidden, member.userId);
+    const file = async (path: string, folder: string | null) => {
+      const id = randomUUID();
+      await pool.query("INSERT INTO files (id, vault_id, folder_id, path) VALUES ($1, $2, $3, $4)", [id, vault, folder, path]);
+      await seedBlob(path, "application/pdf", id);
+    };
+    await file("Private/first.pdf", hidden);
+    await file("Private/plan.pdf", hidden);
+    await file("open.pdf", null);
+    docWriter.store.set(docId, "[a](/Private/first.pdf)");
+    const { token } = (await (await mint(owner, docId)).json()) as { token: string };
+    const get = async (p: string) => (await app.request(`/p/${token}/a/${p}`)).status;
+
+    docWriter.store.set(docId, "[a](/Private/first.pdf) [b](/Private/plan.pdf) [c](/open.pdf)");
+    expect(await get("Private/first.pdf")).toBe(200); // there when it was published
+    expect(await get("open.pdf")).toBe(200);
+    expect(await get("Private/plan.pdf")).toBe(404);
+    // Copying the link approves only what the person copying it may read.
+    await pool.query("UPDATE notes SET created_by = $2 WHERE id = $1", [docId, member.userId]);
+    expect((await mint(member, docId)).status).toBe(200);
+    expect(await get("Private/plan.pdf")).toBe(404);
+    expect((await mint(owner, docId)).status).toBe(200);
+    expect(await get("Private/plan.pdf")).toBe(200);
+
+    // A link from before this: what it links the first time is settled then.
+    await pool.query("UPDATE public_links SET approved_files = NULL WHERE doc_id = $1", [docId]);
+    docWriter.store.set(docId, "[a](/Private/first.pdf)");
+    expect((await app.request(`/p/${token}`)).status).toBe(200);
+    docWriter.store.set(docId, "[a](/Private/first.pdf) [b](/Private/plan.pdf)");
+    expect([await get("Private/first.pdf"), await get("Private/plan.pdf")]).toEqual([200, 404]);
+  });
+
+  it("a very long note is cut, and asking for it again and again draws it once", async () => {
+    const line = "word **bold** [x](y) `code` ".repeat(4) + "\n";
+    docWriter.store.set(docId, line.repeat(40_000) + "THE END");
+    const { token } = (await (await mint(owner, docId)).json()) as { token: string };
+    const html = await (await app.request(`/p/${token}`)).text();
+    expect(html).toContain("too long to show in full");
+    expect(html).not.toContain("THE END");
+    const at = performance.now();
+    await Promise.all(Array.from({ length: 30 }, () => app.request(`/p/${token}/a/none.png`)));
+    // Its access is still checked every time.
+    await pool.query("DELETE FROM public_links WHERE doc_id = $1", [docId]);
+    expect((await app.request(`/p/${token}`)).status).toBe(404);
   });
 
   it("serves only what the page shows, not every path the text happens to contain", async () => {

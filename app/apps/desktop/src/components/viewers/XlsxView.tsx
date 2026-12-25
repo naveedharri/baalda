@@ -105,6 +105,11 @@ export function XlsxView({ path, abs }: ViewerProps) {
           setAskSize(stat.size);
           return;
         }
+        // What it unpacks to is measured first: a small file can hold far more.
+        if (!(await ipc.officeFileViewable(path, epoch))) {
+          if (!cancelled) setError("This workbook is too big to show here.");
+          return;
+        }
         const [bytes, readXlsx] = await Promise.all([
           ipc.readBinaryFile(path, epoch),
           loadReader(),

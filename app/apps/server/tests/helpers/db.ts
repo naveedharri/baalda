@@ -1,11 +1,7 @@
 import { pool } from "../../src/db/pool.js";
 import { runMigrations } from "../../src/db/migrate.js";
 import { flushIndexQueue } from "../../src/index/indexer.js";
-import {
-  invitationRecipientThrottle,
-  invitationSenderThrottle,
-  verificationMailThrottle,
-} from "../../src/email/send-throttle.js";
+import { __clearMailThrottles } from "../../src/email/send-throttle.js";
 
 let migrated = false;
 
@@ -89,17 +85,60 @@ const TABLES = [
   '"user"',
 ];
 
+let reset: { lock: string; wipe: string } | null = null;
+
+/**
+ * Empties {@link TABLES} and every table that refers to them, as TRUNCATE …
+ * RESTART IDENTITY CASCADE does, without rebuilding a file per table and index
+ * for a handful of rows (most of a test's time was spent there). No row
+ * trigger runs, as with TRUNCATE.
+ */
+async function resetSql(): Promise<{ lock: string; wipe: string }> {
+  if (reset) return reset;
+  const names = TABLES.map((t) => t.replace(/"/g, ""));
+  const { rows } = await pool.query<{ name: string }>(
+    `WITH RECURSIVE t AS (
+       SELECT c.oid FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname = ANY($1)
+       UNION
+       SELECT f.conrelid FROM pg_constraint f JOIN t ON f.confrelid = t.oid WHERE f.contype = 'f')
+     SELECT DISTINCT oid::regclass::text AS name FROM t ORDER BY 1`,
+    [names],
+  );
+  const { rows: sequences } = await pool.query<{ name: string }>(
+    `SELECT s.oid::regclass::text AS name FROM pg_class s
+       JOIN pg_depend d ON d.objid = s.oid AND d.classid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')
+      WHERE s.relkind = 'S' AND d.refobjid = ANY($1::text[]::regclass[]::oid[])`,
+    [rows.map((r) => r.name)],
+  );
+  reset = {
+    lock: `LOCK TABLE ${rows.map((r) => r.name).join(", ")} IN ACCESS EXCLUSIVE MODE`,
+    wipe: [
+      "SET LOCAL session_replication_role = replica",
+      ...rows.map((r) => `DELETE FROM ${r.name}`),
+      ...sequences.map((s) => `ALTER SEQUENCE ${s.name} RESTART`),
+    ].join(";\n"),
+  };
+  return reset;
+}
+
 export async function resetDb(): Promise<void> {
   await ensureMigrated();
   // A previous test's background re-index (e.g. the 0 ms one a Trash restore
   // schedules) reads and writes several of these tables; truncating under it
   // deadlocks. Let it finish first.
   await flushIndexQueue();
-  await pool.query(`TRUNCATE ${TABLES.join(", ")} RESTART IDENTITY CASCADE`);
+  const sql = await resetSql();
+  const client = await pool.connect();
+  try {
+    await client.query(`BEGIN;\n${sql.lock};\n${sql.wipe};\nCOMMIT`);
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
   // Mail counters are per address; a fresh database reuses the same addresses.
-  verificationMailThrottle.clear();
-  invitationRecipientThrottle.clear();
-  invitationSenderThrottle.clear();
+  __clearMailThrottles();
 }
 
 export { pool };

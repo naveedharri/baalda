@@ -64,6 +64,8 @@ export interface FakeProvider extends BillingProvider {
   getResults: Map<string, SubscriptionSnapshot | null>;
   /** Scripted checkouts for `getCheckout`, by id (absent ⇒ 404 at Polar). */
   checkouts: Map<string, CheckoutSnapshot>;
+  /** The email on file per customer id, for `getCustomerEmail`. */
+  customerEmails: Map<string, string>;
   /** Every checkout id the success page asked about. */
   checkoutsFetched: string[];
   failCancel: Error | null;
@@ -114,6 +116,7 @@ export function makeFakeProvider(): FakeProvider {
     snapshot: makeSnapshot(),
     getResults: new Map(),
     checkouts: new Map(),
+    customerEmails: new Map(),
     checkoutsFetched: [],
     failCancel: null,
     failResume: null,
@@ -138,6 +141,7 @@ export function makeFakeProvider(): FakeProvider {
       this.snapshot = makeSnapshot();
       this.getResults = new Map();
       this.checkouts = new Map();
+      this.customerEmails = new Map();
       this.checkoutsFetched = [];
       this.failCancel = null;
       this.failResume = null;
@@ -160,6 +164,10 @@ export function makeFakeProvider(): FakeProvider {
 
     async getPortalUrl(args) {
       return { url: `https://polar.test/portal/${args.customerId}` };
+    },
+
+    async getCustomerEmail(customerId) {
+      return this.customerEmails.get(customerId) ?? null;
     },
 
     async cancelSubscription(id, mode) {

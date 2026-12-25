@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EditError, findAnchor, foldForMatch, planEdits, replacementOp } from "../src/mcp/service.js";
+import { EDIT_NOTE_MAX_EDITS, EDIT_NOTE_MAX_PLACES, EditError, findAnchor, foldForMatch, planEdits, replacementOp } from "../src/mcp/service.js";
 import { revisionOf } from "../src/mcp/doc-writer.js";
 import { parseEdits } from "../src/mcp/tools.js";
 
@@ -45,6 +45,30 @@ describe("planEdits", () => {
     );
     const ops = planEdits(note, [{ type: "replace", find: "- ", replace: "* ", all: true }]);
     expect(apply(note, ops)).toBe("# Title\n\n* one\n* two\n* three\n");
+  });
+
+  it("replaces many places in one go, and refuses more than a call may change", () => {
+    const many = "ab ".repeat(EDIT_NOTE_MAX_PLACES);
+    const edit = { type: "replace", find: "ab", replace: "x", all: true } as const;
+    const ops = planEdits(many, [edit]);
+    expect(ops).toHaveLength(EDIT_NOTE_MAX_PLACES);
+    const t = Date.now();
+    expect(() => planEdits("a".repeat(3_000_000), [{ ...edit, find: "a" }])).toThrow(/places in one call/);
+    expect(() => planEdits("a".repeat(3_000_000), [{ type: "delete", find: "a" }])).toThrow(/matches 3000000 times/);
+    expect(() => planEdits(many, [{ ...edit, replace: "y".repeat(5_000) }])).toThrow(/size ceiling/);
+    expect(Date.now() - t).toBeLessThan(2_000);
+  });
+
+  it("refuses too many edits, and more reading than one call may do", () => {
+    const edits = Array.from({ length: EDIT_NOTE_MAX_EDITS + 1 }, () => ({ type: "replace", find: "a b", replace: "a\u00a0b" }) as const);
+    expect(() => planEdits("a\u00a0b", edits)).toThrow(EditError);
+    expect(() => parseEdits(edits)).toThrow(/at most/);
+    expect(planEdits("a\u00a0b", edits.slice(1))).toHaveLength(EDIT_NOTE_MAX_EDITS);
+    const long = "word ".repeat(1_000_000) + "a\u00a0b";
+    expect(planEdits(long, edits.slice(0, 1))).toHaveLength(1);
+    const t = Date.now();
+    expect(() => planEdits(long, edits.slice(1))).toThrow(/fewer edits per call/);
+    expect(Date.now() - t).toBeLessThan(10_000);
   });
 
   it("a later edit sees the text as left by an earlier one", () => {

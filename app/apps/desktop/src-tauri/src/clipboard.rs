@@ -16,14 +16,26 @@ use std::sync::Mutex;
 use tauri::AppHandle;
 
 #[derive(Default)]
-pub struct ClipboardState(Mutex<Option<arboard::Clipboard>>);
+struct Board {
+    clipboard: Option<arboard::Clipboard>,
+    /// sha256 of the last secret written here, until it is cleared: the only
+    /// text the app may take off the clipboard again.
+    secret: Option<String>,
+}
+
+#[derive(Default)]
+pub struct ClipboardState(Mutex<Board>);
+
+fn opened(board: &mut Board) -> AppResult<&mut arboard::Clipboard> {
+    if board.clipboard.is_none() {
+        board.clipboard = Some(arboard::Clipboard::new().map_err(|e| AppError(e.to_string()))?);
+    }
+    Ok(board.clipboard.as_mut().expect("clipboard initialised above"))
+}
 
 fn write(state: &ClipboardState, text: &str, html: Option<&str>) -> AppResult<()> {
-    let mut slot = state.0.lock().unwrap_or_else(|e| e.into_inner());
-    if slot.is_none() {
-        *slot = Some(arboard::Clipboard::new().map_err(|e| AppError(e.to_string()))?);
-    }
-    let clipboard = slot.as_mut().expect("clipboard initialised above");
+    let mut board = state.0.lock().unwrap_or_else(|e| e.into_inner());
+    let clipboard = opened(&mut board)?;
     match html {
         Some(html) => clipboard.set_html(html, Some(text)),
         None => clipboard.set_text(text),
@@ -31,49 +43,90 @@ fn write(state: &ClipboardState, text: &str, html: Option<&str>) -> AppResult<()
     .map_err(|e| AppError(e.to_string()))
 }
 
-/// Put `text` (and optionally `html`, with `text` as its plain alternative) on
-/// the system clipboard. There is deliberately no read command.
-#[tauri::command]
-pub async fn clipboard_write(app: AppHandle, text: String, html: Option<String>) -> AppResult<()> {
-    use tauri::Manager;
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let handle = app.clone();
-    app.run_on_main_thread(move || {
-        let state = handle.state::<ClipboardState>();
-        let _ = tx.send(write(&state, &text, html.as_deref()));
-    })
-    .map_err(|e| AppError(e.to_string()))?;
-    rx.await.map_err(|_| AppError("clipboard write was dropped".into()))?
+/// Asks the system to keep what is written out of clipboard histories (and, on
+/// Windows, off the person's other computers).
+fn out_of_histories(set: arboard::Set<'_>) -> arboard::Set<'_> {
+    #[cfg(target_os = "macos")]
+    {
+        use arboard::SetExtApple;
+        set.exclude_from_history()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use arboard::SetExtWindows;
+        set.exclude_from_monitoring()
+            .exclude_from_cloud()
+            .exclude_from_history()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use arboard::SetExtLinux;
+        set.exclude_from_history()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    set
 }
 
-fn clear_if(state: &ClipboardState, expected_sha256: &str) -> AppResult<bool> {
-    let mut slot = state.0.lock().unwrap_or_else(|e| e.into_inner());
-    if slot.is_none() {
-        *slot = Some(arboard::Clipboard::new().map_err(|e| AppError(e.to_string()))?);
-    }
-    let clipboard = slot.as_mut().expect("clipboard initialised above");
+fn write_secret(state: &ClipboardState, text: &str) -> AppResult<()> {
+    let mut board = state.0.lock().unwrap_or_else(|e| e.into_inner());
+    out_of_histories(opened(&mut board)?.set())
+        .text(text)
+        .map_err(|e| AppError(e.to_string()))?;
+    board.secret = Some(crate::notefile::sha256_hex(text));
+    Ok(())
+}
+
+fn clear_secret(state: &ClipboardState) -> AppResult<bool> {
+    let mut board = state.0.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(secret) = board.secret.take() else {
+        return Ok(false);
+    };
+    let clipboard = opened(&mut board)?;
     // Not text (an image, a file, empty): someone copied something else since.
-    let Ok(current) = clipboard.get_text() else { return Ok(false) };
-    if crate::notefile::sha256_hex(&current) != expected_sha256.to_ascii_lowercase() {
+    let Ok(current) = clipboard.get_text() else {
+        return Ok(false);
+    };
+    if crate::notefile::sha256_hex(&current) != secret {
         return Ok(false);
     }
     clipboard.clear().map_err(|e| AppError(e.to_string()))?;
     Ok(true)
 }
 
-/// Clear the clipboard only if it still holds the text whose sha256 (hex) is
-/// `expected_sha256`: the timed wipe after copying a vault key. Answers only
-/// whether it cleared; the clipboard's contents never reach the webview, so
-/// this is still no read command. Main thread, like `clipboard_write`.
-#[tauri::command]
-pub async fn clipboard_clear_if(app: AppHandle, expected_sha256: String) -> AppResult<bool> {
+async fn on_main<T: Send + 'static>(
+    app: AppHandle,
+    work: impl FnOnce(&ClipboardState) -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
     use tauri::Manager;
     let (tx, rx) = tokio::sync::oneshot::channel();
     let handle = app.clone();
     app.run_on_main_thread(move || {
         let state = handle.state::<ClipboardState>();
-        let _ = tx.send(clear_if(&state, &expected_sha256));
+        let _ = tx.send(work(&state));
     })
     .map_err(|e| AppError(e.to_string()))?;
-    rx.await.map_err(|_| AppError("clipboard clear was dropped".into()))?
+    rx.await
+        .map_err(|_| AppError("clipboard work was dropped".into()))?
+}
+
+/// Put `text` (and optionally `html`, with `text` as its plain alternative) on
+/// the system clipboard. There is deliberately no read command.
+#[tauri::command]
+pub async fn clipboard_write(app: AppHandle, text: String, html: Option<String>) -> AppResult<()> {
+    on_main(app, move |state| write(state, &text, html.as_deref())).await
+}
+
+/// Put a secret (a token, a vault key's words) on the clipboard, out of its
+/// histories, and remember its hash for `clipboard_clear_secret`.
+#[tauri::command]
+pub async fn clipboard_write_secret(app: AppHandle, text: String) -> AppResult<()> {
+    on_main(app, move |state| write_secret(state, &text)).await
+}
+
+/// The timed wipe after copying a secret: clears the clipboard only while it
+/// still holds what `clipboard_write_secret` put there last. The page names
+/// nothing, so it cannot ask what the clipboard holds.
+#[tauri::command]
+pub async fn clipboard_clear_secret(app: AppHandle) -> AppResult<bool> {
+    on_main(app, clear_secret).await
 }

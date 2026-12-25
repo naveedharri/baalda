@@ -211,6 +211,22 @@ export function parseSkillFrontmatter(text: string): SkillMdResult {
 }
 
 /**
+ * A top-level line's key (quotes taken off) and everything after its colon,
+ * or null when it has none. One look along the line, however long it is.
+ */
+export function splitYamlKey(line: string): { key: string; after: string } | null {
+  const bare = (s: string) => s.replace(/^["']|["']$/g, "");
+  const quoted = /^(?:"[^"]*"|'[^']*')/.exec(line)?.[0];
+  if (quoted) {
+    const rest = line.slice(quoted.length).trimStart();
+    if (rest.startsWith(":")) return { key: bare(quoted), after: rest.slice(1) };
+  }
+  if (!/^[^\s#:]/.test(line)) return null;
+  const colon = line.indexOf(":");
+  return colon < 0 ? null : { key: bare(line.slice(0, colon).trimEnd()), after: line.slice(colon + 1) };
+}
+
+/**
  * The structural half of {@link parseSkillFrontmatter}: the frontmatter read,
  * and `name` / `description` as strings (null when absent or not a string),
  * without judging them. The draft editor's header shows a too-long or empty
@@ -237,11 +253,11 @@ export function readFrontmatterFields(
       current.block.push(line);
       continue;
     }
-    const m = /^("[^"]*"|'[^']*'|[^\s#:][^:]*?)\s*:(?:\s+(.*)|$)/.exec(line);
-    if (!m) return { reason: "bad_yaml" };
-    const key = m[1].replace(/^["']|["']$/g, "");
+    const m = splitYamlKey(line);
+    if (!m || (m.after !== "" && !/^\s/.test(m.after))) return { reason: "bad_yaml" };
+    const key = m.key;
     if (keys.has(key)) return { reason: "bad_yaml" };
-    current = { rest: m[2] ?? "", block: [] };
+    current = { rest: m.after.trimStart(), block: [] };
     keys.set(key, current);
   }
   for (const entry of keys.values()) {

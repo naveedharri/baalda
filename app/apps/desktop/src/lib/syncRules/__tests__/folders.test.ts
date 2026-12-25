@@ -25,5 +25,10 @@ describe("folder switches (#401)", () => {
       expect(isHiddenName(n, all), n).toBe(true);
     }
     expect(hasHiddenSegment("code/.git/config", all)).toBe(true);
+    // In every spelling a disk may answer to.
+    for (const n of [".Context", ".GIT", ".git.", ".context ", ".con\u200ctext"]) {
+      expect(isHiddenName(n, all), JSON.stringify(n)).toBe(true);
+    }
+    for (const n of [".gitignore", ".github", "context"]) expect(isFloorName(n), n).toBe(false);
   });
 });

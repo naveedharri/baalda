@@ -131,7 +131,8 @@ export async function docsForResource(
   const { rows } = await db.query<{ doc_id: string; vault_id: string }>(
     `WITH RECURSIVE subtree AS (
         SELECT id, vault_id FROM folders WHERE id = $1
-        UNION ALL
+        -- UNION, not UNION ALL: it ends even where folders form a loop.
+        UNION
         SELECT f.id, f.vault_id FROM folders f JOIN subtree s ON f.parent_id = s.id
      )
      SELECT n.id AS doc_id, n.vault_id FROM notes n

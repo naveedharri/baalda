@@ -17,7 +17,7 @@ import {
 import { testAppDeps } from "./helpers/app.js";
 import { appendUpdate, compact } from "../src/yjs/persistence.js";
 import { decodeBootstrapPage } from "../src/sync/bulk-protocol.js";
-import { createBootstrapSession, loadBootstrapPage } from "../src/yjs/bootstrap.js";
+import { createBootstrapSession, loadBootstrapPage, SESSIONS_KEPT, SHORT_SESSIONS_KEPT } from "../src/yjs/bootstrap.js";
 import { config } from "../src/config.js";
 import type { BootstrapSession } from "../src/http/routes/bulk-types.js";
 
@@ -248,6 +248,24 @@ describe("bootstrap download", () => {
     expect(ownerSession.docs).toBe(2);
   });
 
+  it("a page is packed by what the notes hold now, not when the download began", async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const id = await seedNote(vault, null, `g${i}.md`, owner.userId);
+      await writeDoc(id, "small");
+      ids.push(id);
+    }
+    const session = await startSession(owner);
+    for (const id of ids) {
+      await pool.query("DELETE FROM doc_updates WHERE doc_id = $1", [id]);
+      await writeDoc(id, "x".repeat(5000));
+    }
+    const { seen, pages } = await drain(owner, vault, session.sessionId, 11_000);
+    expect(seen.size).toBe(6);
+    for (const id of ids) expect(seen.get(id)!.text.length).toBe(5000);
+    expect(pages).toBeGreaterThanOrEqual(3);
+  });
+
   it("a doc larger than the byte budget ships ALONE rather than never", async () => {
     const small = await seedNote(vault, null, "a-small.md", owner.userId);
     const big = await seedNote(vault, null, "b-big.md", owner.userId);
@@ -326,6 +344,24 @@ describe("bootstrap download", () => {
     // …and the session is untouched: the next call succeeds.
     const { seen } = await drain(owner, vault, session.sessionId);
     expect(seen.size).toBe(1);
+  });
+
+  it("keeps a person's newest lists only, and short ones never push out a whole-vault one", async () => {
+    const old = config.batchMaxDocs;
+    (config as { batchMaxDocs: number }).batchMaxDocs = 1;
+    try {
+      for (const n of ["a", "b"]) await writeDoc(await seedNote(vault, null, `${n}.md`), n);
+      const first = await createBootstrapSession({ vaultId: vault, userId: owner.userId });
+      for (let i = 0; i < SHORT_SESSIONS_KEPT + 3; i++) await createBootstrapSession({ vaultId: vault, userId: owner.userId, only: ["none"] });
+      const count = async () =>
+        (await pool.query<{ big: boolean; n: number }>("SELECT doc_count > 1 AS big, count(*)::int AS n FROM bootstrap_sessions GROUP BY 1 ORDER BY 1")).rows;
+      expect(await count()).toEqual([{ big: false, n: SHORT_SESSIONS_KEPT }, { big: true, n: 1 }]);
+      for (let i = 0; i < SESSIONS_KEPT; i++) await createBootstrapSession({ vaultId: vault, userId: owner.userId });
+      expect((await count())[1]).toEqual({ big: true, n: SESSIONS_KEPT });
+      expect((await req(owner, "GET", `/api/vaults/${vault}/bootstrap/${first.sessionId}`)).status).toBe(410);
+    } finally {
+      (config as { batchMaxDocs: number }).batchMaxDocs = old;
+    }
   });
 
   it("sweeps expired sessions when a new one is created", async () => {

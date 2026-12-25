@@ -11,8 +11,7 @@ vi.mock("../../lib/vaultKeys/runtime", () => ({
   vaultKeysNudge: () => nudge(),
 }));
 vi.mock("../../lib/toast", () => ({ toast: vi.fn() }));
-vi.mock("../../lib/ipc", () => ({ readExternalFile: vi.fn() }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("../../lib/ipc", () => ({ readExternalFile: vi.fn(), pickFile: vi.fn() }));
 
 import { RestoreVaultKeyDialog } from "../RestoreVaultKeyDialog";
 

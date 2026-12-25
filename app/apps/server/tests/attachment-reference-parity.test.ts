@@ -299,9 +299,9 @@ describe("attachment rule = substring search, every way it is asked", () => {
          FROM note_index WHERE vault_id = $1`,
       [plain.vaultId],
     );
-    // Notes whose excerpt outgrows them (read in full) and notes far bigger
-    // than their excerpt (answered from it) are both in play.
-    expect(rows[0]!.bigger).toBeGreaterThan(0);
+    // No excerpt outgrows its note, and notes far longer than their excerpt
+    // (answered from it) are in play.
+    expect(rows[0]!.bigger).toBe(0);
     expect(rows[0]!.smaller).toBeGreaterThan(0);
     await checkLists("fresh", plain, ["member", "other", "owner"], [PATHS.length, 8, 9]);
     for (const [mode, u] of [["text", "member"], ["shadow", "other"]] as const) {

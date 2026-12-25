@@ -22,6 +22,10 @@ describe("Upgrade window with Plus", () => {
     expect(src).toContain('upgrade-tiers${plus ? " has-three" : ""}');
   });
 
+  it("opens on the monthly price, and on yearly only when there is no monthly one", () => {
+    expect(src).toContain('useState<"month" | "year">(yearly && !monthly ? "year" : "month")');
+  });
+
   it("marks Team as the most popular plan", () => {
     const team = src.slice(src.indexOf('aria-label="Team plan"'));
     expect(team.slice(0, 600)).toContain('<span className="upgrade-tier-badge">Most popular</span>');

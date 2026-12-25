@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { pool } from "../../db/pool.js";
 import { config } from "../../config.js";
 import { canEditDoc } from "../../permissions/http-gates.js";
-import { docStoredBytes, loadDocState, resetDocCrdt } from "../../yjs/persistence.js";
+import { docHistoryMark, DocMovedError, docStoredBytes, loadDocState, resetDocCrdt } from "../../yjs/persistence.js";
 import { orgRole } from "../../permissions/lookup.js";
 import { recordVersion } from "../../versions/capture.js";
 import * as Y from "yjs";
@@ -43,6 +43,9 @@ async function noteVaultId(docId: string): Promise<string | null> {
   );
   return rows[0]?.vault_id ?? null;
 }
+
+/** Times a reset reads the note again because someone's edit landed meanwhile. */
+const RESET_TRIES = 5;
 
 export function createRepairRoutes(deps: RepairRouteDeps): Hono {
   const routes = new Hono();
@@ -89,49 +92,61 @@ export function createRepairRoutes(deps: RepairRouteDeps): Hono {
       );
     }
 
-    const before = await docStoredBytes(docId);
-    // The text a reset replaces is always kept as a version first, stuck or
-    // not: a reset that changes the text is otherwise a way for any editor to
-    // wipe a teammate's note with nothing to bring it back. A doc too broken
-    // to read has no text to keep, and the reset is its only repair.
-    let current: string | null = null;
-    try {
-      const state = await loadDocState(docId);
-      const doc = new Y.Doc();
-      if (state) Y.applyUpdate(doc, state);
-      current = doc.getText("content").toString();
-      doc.destroy();
-    } catch (err) {
-      console.warn(`[repair] could not read note ${docId} before its reset:`, (err as Error).name);
-    }
-    if (before > capBytes && current && current !== content) {
-      await recordVersion({ vaultId, docId, content: current, cause: "pre-revert", authorId: session.userId });
-    }
-    // A doc under the cap is not stuck. Below the cap a reset keeps the text as
-    // it is (it is a history repair), unless an owner or admin asks.
-    if (before <= capBytes) {
-      if (current !== content) {
-        const { rows } = await pool.query<{ organization_id: string }>(
-          "SELECT organization_id FROM vaults WHERE id = $1",
-          [vaultId],
-        );
-        const role = rows[0] ? await orgRole(rows[0].organization_id, session.userId) : null;
-        if (role !== "owner" && role !== "admin") {
-          return c.json(
-            { error: "This note is not stuck; edit it instead.", code: "not_stuck", capBytes },
-            409,
+    for (let attempt = 1; ; attempt++) {
+      const before = await docStoredBytes(docId);
+      // Read, judged and replaced as one: a teammate's edit stored in between is
+      // never dropped with the old history; the note is read again instead.
+      const seen = await docHistoryMark(docId);
+      // The text a reset replaces is always kept as a version first, stuck or
+      // not: a reset that changes the text is otherwise a way for any editor to
+      // wipe a teammate's note with nothing to bring it back. A doc too broken
+      // to read has no text to keep, and the reset is its only repair.
+      let current: string | null = null;
+      try {
+        const state = await loadDocState(docId);
+        const doc = new Y.Doc();
+        if (state) Y.applyUpdate(doc, state);
+        current = doc.getText("content").toString();
+        doc.destroy();
+      } catch (err) {
+        console.warn(`[repair] could not read note ${docId} before its reset:`, (err as Error).name);
+      }
+      if (before > capBytes && current && current !== content) {
+        await recordVersion({ vaultId, docId, content: current, cause: "pre-revert", authorId: session.userId });
+      }
+      // A doc under the cap is not stuck. Below the cap a reset keeps the text as
+      // it is (it is a history repair), unless an owner or admin asks.
+      if (before <= capBytes) {
+        if (current !== content) {
+          const { rows } = await pool.query<{ organization_id: string }>(
+            "SELECT organization_id FROM vaults WHERE id = $1",
+            [vaultId],
           );
-        }
-        if (current) {
-          await recordVersion({ vaultId, docId, content: current, cause: "pre-revert", authorId: session.userId });
+          const role = rows[0] ? await orgRole(rows[0].organization_id, session.userId) : null;
+          if (role !== "owner" && role !== "admin") {
+            return c.json(
+              { error: "This note is not stuck; edit it instead.", code: "not_stuck", capBytes },
+              409,
+            );
+          }
+          if (current) {
+            await recordVersion({ vaultId, docId, content: current, cause: "pre-revert", authorId: session.userId });
+          }
         }
       }
+      let after: number;
+      try {
+        after = (await resetDocCrdt(docId, content, pool, seen)).bytes;
+      } catch (err) {
+        if (!(err instanceof DocMovedError)) throw err;
+        if (attempt < RESET_TRIES) continue;
+        return c.json({ error: "Someone is editing this note. Try again in a moment.", code: "note_changed" }, 409);
+      }
+      // Evict AFTER the write: a client that reconnects in between must find the
+      // new state, never the old cached doc.
+      await deps.evictDoc(vaultId, docId);
+      return c.json({ docId, bytesBefore: before, bytesAfter: after });
     }
-    const { bytes: after } = await resetDocCrdt(docId, content);
-    // Evict AFTER the write: a client that reconnects in between must find the
-    // new state, never the old cached doc.
-    await deps.evictDoc(vaultId, docId);
-    return c.json({ docId, bytesBefore: before, bytesAfter: after });
   });
 
   return routes;

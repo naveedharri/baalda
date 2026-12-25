@@ -29,6 +29,8 @@ export const RENDER_DELAY_MS = 300;
 
 /** Results kept. Small: a note with 50 distinct diagrams is not a thing. */
 const CACHE_LIMIT = 50;
+/** Heights kept: each is named by its diagram's whole source. */
+const HEIGHT_LIMIT = 200;
 
 type Listener = (r: DiagramResult) => void;
 
@@ -139,7 +141,10 @@ export function requestDiagram(
 
 /** Record a rendered diagram's measured height, for the next placeholder. */
 export function rememberHeight(key: string, px: number): void {
-  if (px > 0) heights.set(key, px);
+  if (px <= 0) return;
+  heights.delete(key);
+  heights.set(key, px);
+  while (heights.size > HEIGHT_LIMIT) heights.delete(heights.keys().next().value!);
 }
 
 /** The last measured height for this diagram, if we have ever drawn it. */

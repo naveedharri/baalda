@@ -2,7 +2,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import * as ipc from "../lib/ipc";
 import { MessageBody } from "../lib/messages/body";
 import { currentMessage, messageShown, resolveMessage, subscribeMessage } from "../lib/messages/center";
-import type { PreparedMessage } from "../lib/messages/select";
+import { fillPlaceholders, type PreparedMessage } from "../lib/messages/select";
 import { toast } from "../lib/toast";
 import { Banner, type BannerTone } from "./Banner";
 import { useNoticeSlot } from "./useNoticeSlot";
@@ -36,7 +36,7 @@ export function MessageBanner() {
         <>
           <span className="message-banner-text">
             <b>{banner.spec.title}</b>{" "}
-            <MessageBody text={banner.spec.body} onOpenLink={(url) => void ipc.openExternal(url).catch(() => {})} />
+            <MessageBody text={banner.spec.body} vars={banner.bodyVars} onOpenLink={(url) => void ipc.openExternal(url).catch(() => {})} />
           </span>
           <div className="banner-actions">
             {banner.actions.map((a, i) => (
@@ -62,7 +62,7 @@ function useMessageToast(m: PreparedMessage | null): void {
     if (!m) return;
     messageShown(m);
     const first = m.actions[0];
-    const text = `${m.spec.title} ${m.spec.body.replace(/\*\*/g, "").replace(/\s+/g, " ")}`.trim();
+    const text = `${m.spec.title} ${fillPlaceholders(m.spec.body.replace(/\*\*/g, ""), m.bodyVars).replace(/\s+/g, " ")}`.trim();
     toast(text, m.spec.tone === "warning" ? "error" : m.spec.tone === "success" ? "success" : "neutral", {
       ...(first ? { action: { label: first.label, run: () => void runMessageAction(m, first).catch(() => {}) } } : {}),
     });

@@ -9761,12 +9761,13 @@ export class SyncManager implements InboundHost {
             range: input.range,
             expectedSha256: input.expectedSha256,
             expectedSize: input.expectedSize,
+            serverUrl: api.getBaseUrl(),
           },
           epoch,
         ),
       putBytes: (input) => api.uploadBytesTo(input),
       downloadUrl: (blobId) => api.blobDownloadUrl(blobId, vaultId),
-      fetchToFile: (input) => ipc.downloadAttachment(input, epoch),
+      fetchToFile: (input) => ipc.downloadAttachment({ ...input, serverUrl: api.getBaseUrl() }, epoch),
       // ---- Tree binaries: the `files` row that carries their ACL ----------
       localFileIds: async () =>
         new Map((await ipc.listFileRows()).map((r) => [r.path, r.id])),
@@ -10247,11 +10248,26 @@ export class SyncManager implements InboundHost {
       if (!scope.isCurrent()) throw new Error("vault changed");
     }
     if (store.suppressedDoc() === docId) throw new Error("the note is open");
+    // A move, a rename or a removal may have gone by during the wait: another
+    // note can live at `relPath` now.
+    const stillThere = () => {
+      if (
+        !scope.isCurrent() ||
+        this.registry.pathForDocId(docId) !== relPath ||
+        this.registry.isBeingMoved?.(docId) ||
+        this.registry.isBeingRemoved?.(docId)
+      ) {
+        throw new Error("the note moved or went meanwhile");
+      }
+    };
+    stillThere();
     // `release` is AWAITED: a retiring bridge's last persist must not land
     // after the clear, or the fresh bridge would hydrate the stray ops again.
     await store.release(docId);
+    stillThere();
     store.drop(docId);
     await ipc.clearYjsDoc(docId, scope.vaultEpoch);
+    stillThere();
     // The file first, with the doc id: Rust records it as the disk base, so the
     // fresh bridge sees file == base and the next launch sees no drift.
     await ipc.writeNote(relPath, text, scope.vaultEpoch, docId);
@@ -10288,6 +10304,13 @@ export class SyncManager implements InboundHost {
 
   private applyPresence(awareness: Awareness): void {
     if (!this.presence) return;
+    // Invisible: nothing at all goes out for this note, the cursor included
+    // (with no local state, every later publish is a no-op).
+    if (this.status === "invisible") {
+      awareness.setLocalState(null);
+      return;
+    }
+    if (awareness.getLocalState() === null) awareness.setLocalState({});
     awareness.setLocalStateField(
       "user",
       presenceUser(this.presence.id, this.presence.name, this.status),

@@ -4,6 +4,7 @@
 // localStorage keyed by vault path, then by parent path → ordered child paths.
 
 import type { TreeNode } from "./ipc";
+import { ownValue } from "./ownKey";
 
 /** parentPath ("" = root) → the child paths under it, in the user's chosen order. */
 export type ItemOrder = Record<string, string[]>;
@@ -41,9 +42,10 @@ export function applyOrder(
   parentPath: string,
   order: ItemOrder,
 ): TreeNode[] {
-  const seq = order[parentPath];
+  // A folder may be called `constructor`: only what was saved counts.
+  const seq = ownValue(order, parentPath);
   let out = nodes;
-  if (seq && seq.length) {
+  if (Array.isArray(seq) && seq.length) {
     const rank = new Map(seq.map((p, i) => [p, i] as const));
     out = nodes
       .map((n, i) => ({ n, i }))

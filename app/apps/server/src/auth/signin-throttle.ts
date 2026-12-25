@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { pool } from "../db/pool.js";
+import { addressGroup } from "../http/client-address.js";
+import { callerAddress } from "../members/join-code-guard.js";
 import { KNOWN_SIGNIN_HEADER, knownSigninId, mintKnownSignin } from "./known-signin.js";
 
 /**
@@ -33,6 +35,28 @@ export function unlockBucket(userId: string): string {
 /** The throttle key of one known computer's attempts for this address. */
 export function knownBucket(email: string, id: string): string {
   return `known:${id}:${throttleKey(email)}`;
+}
+
+/**
+ * Where a reset for an address was just finished: sign-ins to it from there
+ * count on their own for a while, like a known computer's, so a stranger's
+ * wrong guesses can't keep out someone who just proved the address is theirs.
+ */
+const RESET_GRACE_MS = 60 * 60_000;
+const resetsFrom = new Map<string, number>();
+const resetKey = (email: string, address: string) => `${throttleKey(email)}\u0000${addressGroup(address)}`;
+
+export function noteResetFrom(email: string, headers: Headers | undefined, now = Date.now()): void {
+  const address = headers && callerAddress(headers);
+  if (!address) return;
+  for (const [k, until] of resetsFrom) if (until <= now) resetsFrom.delete(k);
+  resetsFrom.set(resetKey(email, address), now + RESET_GRACE_MS);
+}
+
+function resetBucket(email: string, headers: Headers, now = Date.now()): string | null {
+  const address = callerAddress(headers);
+  if (!address || (resetsFrom.get(resetKey(email, address)) ?? 0) <= now) return null;
+  return knownBucket(email, `reset-${createHash("sha256").update(addressGroup(address)).digest("hex").slice(0, 16)}`);
 }
 
 /** Seconds until the account may try again, or 0 when it is not locked. */
@@ -188,7 +212,7 @@ export async function throttledSignIn(
   // locked the shared one, never this. Its success leaves the shared bucket
   // alone, so the stranger stays locked out.
   const known = await knownSigninId(email, req.headers.get(KNOWN_SIGNIN_HEADER));
-  const bucket = known ? knownBucket(email, known) : email;
+  const bucket = known ? knownBucket(email, known) : (resetBucket(email, req.headers) ?? email);
   const out = await withPasswordSlot(bucket, async () => {
     const wait = await lockedForSeconds(bucket);
     if (wait > 0) return throttledResponse(wait);

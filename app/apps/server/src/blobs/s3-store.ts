@@ -33,10 +33,12 @@
  * bytes it liked under any hash it liked through the proxied path too. The
  * hash's job here is dedupe and addressing, not authentication.
  */
+import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import {
   AbortMultipartUploadCommand,
   CompleteMultipartUploadCommand,
+  CopyObjectCommand,
   CreateMultipartUploadCommand,
   DeleteObjectCommand,
   GetObjectCommand,
@@ -160,6 +162,39 @@ export class S3BlobStore implements BlobStore {
       }),
     );
     return { key: input.key, size: input.size };
+  }
+
+  get uploadTtlSeconds(): number {
+    return this.cfg.presignUploadTtlSeconds;
+  }
+
+  async copy(from: string, to: string): Promise<boolean> {
+    try {
+      await this.client.send(
+        new CopyObjectCommand({
+          Bucket: this.bucket,
+          Key: to,
+          CopySource: `${this.bucket}/${from.split("/").map(encodeURIComponent).join("/")}`,
+        }),
+      );
+      return true;
+    } catch (e) {
+      if (isMissing(e)) return false;
+      throw e;
+    }
+  }
+
+  async contentSha(key: string): Promise<string | null> {
+    try {
+      const res = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
+      if (!res.Body) return null;
+      const hash = createHash("sha256");
+      for await (const chunk of res.Body as Readable) hash.update(chunk as Buffer);
+      return hash.digest("hex");
+    } catch (e) {
+      if (isMissing(e)) return null;
+      throw e;
+    }
   }
 
   async get(key: string, opts: GetOptions = {}): Promise<GetResult> {
@@ -333,8 +368,13 @@ export class S3BlobStore implements BlobStore {
     partNumbers: number[],
     totalSize?: number,
   ): Promise<{ parts: PresignedPart[]; expiresAt: number }> {
-    if (totalSize === undefined) return this.signParts(key, uploadId, partNumbers, null, null);
-    return this.signParts(key, uploadId, partNumbers, totalSize, this.partSize(totalSize));
+    // Each part is signed once, however often the request names it.
+    const numbers = [...new Set(partNumbers)];
+    if (numbers.length > S3_MAX_PARTS) {
+      throw new BlobStoreError("invalid_parts", `an upload has at most ${S3_MAX_PARTS} parts`);
+    }
+    if (totalSize === undefined) return this.signParts(key, uploadId, numbers, null, null);
+    return this.signParts(key, uploadId, numbers, totalSize, this.partSize(totalSize));
   }
 
   /**
@@ -410,6 +450,8 @@ export class S3BlobStore implements BlobStore {
     // real thing back.
     const head = await this.head(key);
     if (!head) throw new BlobStoreError("not_found", `multipart completed but ${key} is not there`);
+    // Other uploads begun for this object hold parts nobody will ever assemble.
+    await this.abortMultipartsForKey(key).catch((e) => console.warn("[blobs] could not end other uploads:", e));
     return { key, size: head.size };
   }
 
@@ -427,13 +469,18 @@ export class S3BlobStore implements BlobStore {
     // Uploads are listed by key prefix; the key is exact, so `Prefix: key` can
     // only match this object (keys are `vaults/<vaultId>/<sha256>` — one sha is
     // never a prefix of another, they are all 64 chars).
-    const listed = await this.client.send(
-      new ListMultipartUploadsCommand({ Bucket: this.bucket, Prefix: key }),
-    );
-    for (const upload of listed.Uploads ?? []) {
-      if (upload.Key === key && upload.UploadId) {
-        await this.abortMultipart(key, upload.UploadId);
+    let from: { KeyMarker?: string; UploadIdMarker?: string } = {};
+    for (;;) {
+      const listed = await this.client.send(
+        new ListMultipartUploadsCommand({ Bucket: this.bucket, Prefix: key, ...from }),
+      );
+      for (const upload of listed.Uploads ?? []) {
+        if (upload.Key === key && upload.UploadId) {
+          await this.abortMultipart(key, upload.UploadId);
+        }
       }
+      if (!listed.IsTruncated || !listed.NextKeyMarker || listed.NextUploadIdMarker === from.UploadIdMarker) return;
+      from = { KeyMarker: listed.NextKeyMarker, UploadIdMarker: listed.NextUploadIdMarker };
     }
   }
 

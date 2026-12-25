@@ -26,6 +26,7 @@
 //
 // If any of those four ever stops being true, this file has to be revisited.
 
+import { dropComments } from "../sanitizeHtml";
 import { isDangerousUrl } from "../urlSafety";
 
 /** Tags that could execute or pull in code — dropped outright. */
@@ -33,9 +34,12 @@ const BLOCKED_TAGS = new Set([
   "SCRIPT", "IFRAME", "OBJECT", "EMBED", "LINK", "META", "BASE", "FORM",
   // SVG animation can set an attribute (an <a>'s href) after this pass.
   "ANIMATE", "SET", "ANIMATEMOTION", "ANIMATETRANSFORM", "DISCARD",
+  // Read as plain text by one HTML parser and as elements by another.
+  "NOSCRIPT", "NOEMBED", "NOFRAMES", "XMP", "PLAINTEXT", "TEMPLATE",
 ]);
 
 /** Attributes that make a click or submit navigate the app window. */
+const MATHML_NS = "http://www.w3.org/1998/Math/MathML";
 const NAVIGATING_ATTRS = new Set(["action", "formaction", "formtarget", "target", "ping"]);
 
 /**
@@ -48,6 +52,7 @@ const NAVIGATING_ATTRS = new Set(["action", "formaction", "formtarget", "target"
  */
 export function sanitizeMermaidSvg(svg: string): string {
   const parsed = new DOMParser().parseFromString(svg, "text/html");
+  dropComments(parsed);
   for (const el of Array.from(parsed.querySelectorAll("*"))) {
     // Uppercase so a foreign-content (SVG) `<script>`, whose `tagName` is
     // lowercase, is caught by the same blocklist as an HTML one.
@@ -61,6 +66,11 @@ export function sanitizeMermaidSvg(svg: string): string {
     for (const attr of Array.from(el.attributes)) {
       const name = attr.name.toLowerCase();
       if (name.startsWith("on") || NAVIGATING_ATTRS.has(name)) {
+        el.removeAttribute(attr.name);
+        continue;
+      }
+      // A formula's part is never a link.
+      if (el.namespaceURI === MATHML_NS && (name === "href" || name === "xlink:href")) {
         el.removeAttribute(attr.name);
         continue;
       }

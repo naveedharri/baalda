@@ -48,6 +48,7 @@ const ERROR_TEXT: Record<string, string> = {
   invalid_name: "Skill names use lowercase letters, digits and single hyphens.",
   skill_name_taken: "A skill with that name already exists.",
   skill_limit_reached: "This vault has the most skills it can hold (500).",
+  skill_storage_full: "This vault's skills take up all the room they have. Delete skills you no longer use.",
   ...CAP_RULE_TEXT,
   payload_too_large: "That skill is too large to upload.",
   invalid_path: "One of the file names can't be used.",

@@ -85,7 +85,9 @@ export async function vaultAccess(
     [vaultId, userId],
   );
   const row = org.rows[0];
-  if (!row) return null;
+  // Unknown vault, or somebody who isn't in it (resolver: a sharing row left
+  // behind by a removal gives nothing).
+  if (!row || row.role === null) return null;
   const personal = await personalVaultLevel(db, row.organization_id, userId);
   const base = { organizationId: row.organization_id, role: row.role, personal };
   if (personal !== null) {

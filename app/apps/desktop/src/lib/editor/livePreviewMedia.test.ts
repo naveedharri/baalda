@@ -17,14 +17,16 @@ import { describe, expect, it, vi } from "vitest";
 // Tauri, and a rejected stat must not be the reason a widget fails to render.
 vi.mock("../ipc", () => ({
   openExternal: vi.fn(),
+  isRealPdf: vi.fn(async (path: string) => path.endsWith("real.pdf")),
   fileStat: vi.fn(async () => ({ size: 4_200_000, modified: null })),
   readBinaryFile: vi.fn(async () => new TextEncoder().encode("a,b\n1,2\n")),
 }));
 
+import * as ipc from "../ipc";
 import { createEditorState } from "./index";
 import { setFocused } from "./reveal";
 
-function mount(doc: string): EditorView {
+function mount(doc: string, resolveAsset?: (src: string) => string): EditorView {
   const parent = document.createElement("div");
   document.body.appendChild(parent);
   return new EditorView({
@@ -32,6 +34,7 @@ function mount(doc: string): EditorView {
       doc,
       getTitles: () => [],
       onNavigate: () => {},
+      resolveAsset,
     } as never),
     parent,
   });
@@ -83,6 +86,19 @@ describe("live-preview embeds by format", () => {
     const pdf = mount("![spec](/attachments/x.pdf)\n");
     expect(pdf.contentDOM.querySelector(".cm-md-pdf")).not.toBeNull();
     pdf.destroy();
+  });
+
+  it("frames a PDF only when the file really is one, and never one on the web", async () => {
+    const asset = (src: string) => (/^https?:/.test(src) ? src : `asset://localhost/${encodeURIComponent(`/Vault${src}`)}`);
+    const view = mount("![a](/real.pdf)\n\n![b](/page.pdf)\n\n![c](https://example.com/real.pdf)\n", asset);
+    await new Promise((r) => setTimeout(r, 0));
+    const frames = [...view.contentDOM.querySelectorAll("iframe")];
+    expect(frames.map((f) => f.src)).toEqual([asset("/real.pdf")]);
+    const chips = [...view.contentDOM.querySelectorAll<HTMLElement>(".cm-md-file-chip")];
+    expect(chips.map((c) => c.querySelector(".cm-md-file-chip-name")?.textContent)).toEqual(["page.pdf", "real.pdf"]);
+    chips[1].click();
+    expect(ipc.openExternal).toHaveBeenCalledWith("https://example.com/real.pdf");
+    view.destroy();
   });
 
   it("gives an unknown extension the chip too — never a dead render", () => {

@@ -1106,7 +1106,7 @@ impl Index {
         // Any notes under a deleted folder (prefix delete).
         let prefix = format!("{rel}/");
         let victims: Vec<(String, i64)> = {
-            let mut stmt = tx.prepare("SELECT id, rowid FROM notes WHERE path LIKE ?1 || '%'")?;
+            let mut stmt = tx.prepare("SELECT id, rowid FROM notes WHERE substr(path, 1, length(?1)) = ?1")?;
             let rows = stmt.query_map(params![prefix], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
             })?;
@@ -1117,7 +1117,7 @@ impl Index {
             gone.push(id);
         }
         tx.execute(
-            "DELETE FROM folders WHERE id = ?1 OR path LIKE ?2 || '%'",
+            "DELETE FROM folders WHERE id = ?1 OR substr(path, 1, length(?2)) = ?2",
             params![rel, prefix],
         )?;
         Ok(gone)
@@ -1273,7 +1273,7 @@ impl Index {
             let prefix = format!("{rel}/");
             let victims: Vec<String> = {
                 let mut stmt =
-                    tx.prepare("SELECT id FROM files WHERE path = ?1 OR path LIKE ?2 || '%'")?;
+                    tx.prepare("SELECT id FROM files WHERE path = ?1 OR substr(path, 1, length(?2)) = ?2")?;
                 let rows = stmt.query_map(params![rel, prefix], |r| r.get::<_, String>(0))?;
                 rows.collect::<Result<Vec<_>, _>>()?
             };
@@ -1488,15 +1488,15 @@ impl Index {
         // each note's doc_id stable.
         let old_prefix = format!("{old_rel}/");
         let children: Vec<(String, String)> = {
-            let mut stmt = tx.prepare("SELECT id, path FROM notes WHERE path LIKE ?1 || '%'")?;
+            let mut stmt = tx.prepare("SELECT id, path FROM notes WHERE substr(path, 1, length(?1)) = ?1")?;
             let rows = stmt.query_map(params![old_prefix], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             })?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
         for (id, path) in children {
+            let Some(suffix) = path.strip_prefix(&old_prefix) else { continue };
             moved_notes = true;
-            let suffix = &path[old_prefix.len()..];
             let new_path = format!("{new_rel}/{suffix}");
             tx.execute(
                 "UPDATE notes SET path = ?1 WHERE id = ?2",
@@ -2455,12 +2455,19 @@ impl Index {
     /// fans out one IPC call per note (which didn't scale past a few hundred).
     /// `DISTINCT` collapses repeated `[[wikilinks]]` between the same pair.
     pub fn graph_edges(&self) -> AppResult<Vec<GraphEdge>> {
+        self.graph_edges_up_to(None)
+    }
+
+    /// The same, at most `limit` of them, so a caller can tell a vault with more
+    /// links than it wants to load without loading them.
+    pub fn graph_edges_up_to(&self, limit: Option<u32>) -> AppResult<Vec<GraphEdge>> {
         let mut stmt = self.conn.prepare(
             "SELECT DISTINCT src_note_id, dst_note_id
              FROM links
-             WHERE dst_note_id IS NOT NULL",
+             WHERE dst_note_id IS NOT NULL
+             LIMIT ?1",
         )?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map(params![limit.map_or(-1, i64::from)], |r| {
             Ok(GraphEdge {
                 source: r.get(0)?,
                 target: r.get(1)?,
@@ -6204,7 +6211,33 @@ mod tests {
         idx.conn.execute_batch("DELETE FROM links; PRAGMA user_version = 0;").unwrap();
         idx.rebuild(&v).unwrap();
         assert_eq!(idx.graph_edges().unwrap().len(), 1);
+        assert_eq!(idx.graph_edges_up_to(Some(0)).unwrap().len(), 0);
         let version: i64 = idx.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version, LINK_RULES_VERSION);
+    }
+
+    #[test]
+    fn renaming_or_removing_a_folder_leaves_similar_names_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let v = tmp.path().to_path_buf();
+        for dir in ["a_b", "axb", "p%"] {
+            std::fs::create_dir(v.join(dir)).unwrap();
+        }
+        for rel in ["a_b/n.md", "axb/m.md", "p%/q.md"] {
+            std::fs::write(v.join(rel), "text").unwrap();
+        }
+        let idx = Index::open(&v).unwrap();
+        idx.rebuild(&v).unwrap();
+        let paths = || -> Vec<String> {
+            let mut stmt = idx.conn.prepare("SELECT path FROM notes ORDER BY path").unwrap();
+            let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+            rows.collect::<Result<_, _>>().unwrap()
+        };
+        std::fs::rename(v.join("a_b"), v.join("c")).unwrap();
+        idx.rename_note(&v, &v.join("a_b"), &v.join("c")).unwrap();
+        assert_eq!(paths(), ["axb/m.md", "c/n.md", "p%/q.md"]);
+        std::fs::remove_dir_all(v.join("p%")).unwrap();
+        idx.remove_note(&v, &v.join("p%")).unwrap();
+        assert_eq!(paths(), ["axb/m.md", "c/n.md"]);
     }
 }

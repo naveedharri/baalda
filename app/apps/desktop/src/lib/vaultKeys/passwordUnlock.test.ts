@@ -197,4 +197,10 @@ describe("F wire shapes", () => {
       privWrappedPassword: "d3JhcA==",
     });
   });
+
+  it("never sends the password once the app moved to another server", async () => {
+    const { api } = serverWith(null, { unlockKey: toBase64(randomBytes(32)) });
+    expect(await sessionOf(api, keysWith(null)).unlockWithPassword("pw", () => false)).toBe("fallback");
+    expect(api.unlockAccountKey).not.toHaveBeenCalled();
+  });
 });

@@ -9,7 +9,8 @@ import { WORDMARK_INK_DATA_URI } from "../../brand-assets.js";
 import { FONT_FACE_CSS } from "../fonts.js";
 import { orgRole } from "../../permissions/lookup.js";
 import { ACCOUNT_READ_ONLY_BODY, refusedForBilling } from "../../permissions/http-gates.js";
-import { effectivePermission } from "../../permissions/resolver.js";
+import { createResolverCache, effectivePermission } from "../../permissions/resolver.js";
+import { Admission } from "../admission.js";
 import { getSession } from "../session.js";
 import { renderNoteHtml } from "../../render/note-html.js";
 import type { DocWriter } from "../../mcp/doc-writer.js";
@@ -44,7 +45,8 @@ import { s3Config, type S3Config } from "../../blobs/config.js";
  *
  * Access model: the token IS the capability. 24 random bytes (192 bits) of
  * base64url — entropy is the enumeration defense, so there is deliberately no
- * per-IP rate limiter here (managed deploys can add one at the reverse proxy).
+ * per-IP rate limiter here (managed deploys can add one at the reverse proxy);
+ * the work behind one link is bounded instead (`PAGE_TURNS`, `rendered`).
  * Creation/revocation uses the same authority as share management
  * (`shares.ts` canManage): vault owner/admin or the note's creator.
  *
@@ -103,8 +105,6 @@ async function liveNote(docId: string): Promise<NoteInfo | null> {
 }
 
 // ── Management API (session-gated) ──────────────────────────────────────────
-
-export const publicLinkApiRoutes = new Hono();
 
 /**
  * Same authority as `shares.ts` canManage for a file: org owner/admin or the
@@ -186,6 +186,9 @@ function readableToken(row: LinkRow, vaultId: string, vk: Buffer | null): string
   return null;
 }
 
+export function createPublicLinkApiRoutes(deps: PublicPageDeps): Hono {
+const publicLinkApiRoutes = new Hono();
+
 publicLinkApiRoutes.post("/notes/:docId/public-link", async (c) => {
   const session = await getSession(c);
   if (!session) return c.json({ error: "Authentication required" }, 401);
@@ -235,6 +238,14 @@ publicLinkApiRoutes.post("/notes/:docId/public-link", async (c) => {
   if (!row) return c.json({ error: "Unknown note" }, 404);
   const token = created ? fresh : readableToken(row, g.note.vaultId, vk);
   if (!token) return keyRequiredResponse(c, g.note.vaultId);
+  // Publishing (or copying the link again) approves the files the note links
+  // now, as far as this person may read them.
+  const full = await noteForToken(token);
+  if (full) {
+    await approveLinkedFiles(deps, full, token, session.userId).catch((err) =>
+      console.warn(`[public-links] could not settle the files of a link: ${(err as Error).message}`),
+    );
+  }
   return c.json(
     {
       id: row.id,
@@ -284,6 +295,9 @@ publicLinkApiRoutes.delete("/notes/:docId/public-link", async (c) => {
   // sync-visible ACL changed. The next GET /p/<token> simply misses.
   return c.json({ revoked: true });
 });
+
+return publicLinkApiRoutes;
+}
 
 // ── Public pages (no auth) ──────────────────────────────────────────────────
 
@@ -476,6 +490,8 @@ interface PublicNoteRow {
   allow_mac: Buffer | null;
   /** Who minted the link (null once that account is deleted). */
   created_by: string | null;
+  /** `files` ids this link may show (migration 133); null = not settled yet. */
+  approved_files: string[] | null;
 }
 
 /** Found by the token's sha256 (migration 076 backfilled every existing row). */
@@ -483,7 +499,7 @@ async function noteForToken(token: string): Promise<PublicNoteRow | null> {
   if (!TOKEN_RE.test(token)) return null;
   const { rows } = await pool.query<PublicNoteRow>(
     `SELECT pl.id, pl.doc_id, pl.vault_id, pl.org_id, n.title, n.rel_path,
-            pl.token_enc, pl.wrapped_vk, pl.wrap_generation, pl.allow_mac, pl.created_by
+            pl.token_enc, pl.wrapped_vk, pl.wrap_generation, pl.allow_mac, pl.created_by, pl.approved_files
        FROM public_links pl
        JOIN notes n ON n.id = pl.doc_id AND n.deleted_at IS NULL
       WHERE pl.token_hash = $1
@@ -564,17 +580,44 @@ async function storedPaths(vaultId: string, paths: string[]): Promise<Set<string
   return new Set(rows.map((r) => r.p));
 }
 
+/** A longer note is cut here: its page would be too heavy to read anyway. */
+const MAX_PAGE_CHARS = 2_000_000;
+const MAX_APPROVED_AT_ONCE = 200;
+
+interface Rendered {
+  bodyHtml: string;
+  assets: Set<string>;
+  until: number;
+}
+
+/**
+ * Pages that took a while to draw are kept for some times as long as that, so
+ * asking for one again and again takes only a small share of the server. An
+ * ordinary note draws in no time and is always drawn from its current text.
+ * Who may see the link is checked on every request, before this is read.
+ */
+const rendered = new Map<string, Rendered>();
+const KEEP_FROM_MS = 50;
+const KEEP_TIMES = 30;
+const KEEP_CHARS = 32_000_000;
+
+/** The work behind these routes takes turns: a few at once, two per link. */
+const PAGE_TURNS = () => new Admission(4, 1_000, 20_000, 2, 200);
+
 /**
  * The page body and the exact set of vault paths it links. Two passes: the
  * first learns every path a src could mean, one lookup says which hold a file,
  * the second picks those. The asset route serves only the second pass's set,
  * so the token reaches exactly what the page shows.
  */
-async function renderPublicNote(
-  row: PublicNoteRow,
-  token: string,
-  md: string,
-): Promise<{ bodyHtml: string; assets: Set<string> }> {
+async function renderPublicNote(row: PublicNoteRow, token: string, text: string): Promise<Rendered> {
+  const key = `${row.id}:${row.rel_path}`;
+  const hit = rendered.get(key);
+  if (hit && hit.until > performance.now()) return hit;
+  rendered.delete(key);
+  const long = text.length > MAX_PAGE_CHARS;
+  const md = long ? text.slice(0, text.lastIndexOf("\n", MAX_PAGE_CHARS) + 1 || MAX_PAGE_CHARS) : text;
+  let spent = -performance.now();
   const assetUrl = (rel: string) => `/p/${token}/a/${rel.split("/").map(encodeURIComponent).join("/")}`;
   const asked = new Set<string>();
   renderNoteHtml(md, {
@@ -585,13 +628,76 @@ async function renderPublicNote(
       return c[0] ?? null;
     },
   });
+  spent += performance.now();
   const stored = await storedPaths(row.vault_id, [...asked]);
+  spent -= performance.now();
   const out = renderNoteHtml(md, {
     assetUrl,
     notePath: row.rel_path,
     pickAsset: (c) => c.find((p) => stored.has(p)) ?? c[0] ?? null,
   });
-  return { bodyHtml: out.bodyHtml, assets: new Set(out.assets) };
+  spent += performance.now();
+  const page: Rendered = {
+    bodyHtml: long ? `${out.bodyHtml}<p><em>This note is too long to show in full here.</em></p>` : out.bodyHtml,
+    assets: new Set(out.assets),
+    until: performance.now() + Math.min(60_000, spent * KEEP_TIMES),
+  };
+  if (spent > KEEP_FROM_MS) {
+    rendered.set(key, page);
+    let chars = 0;
+    for (const [k, p] of [...rendered].reverse()) {
+      chars += p.bodyHtml.length;
+      if ((chars > KEEP_CHARS && k !== key) || p.until < performance.now()) rendered.delete(k);
+    }
+  }
+  return page;
+}
+
+/** Tree files among the paths the page links (an `attachments/` drop has no id of its own). */
+async function linkedFileIds(vaultId: string, paths: Set<string>): Promise<string[]> {
+  const { rows } = await pool.query<{ id: string }>(
+    "SELECT id FROM files WHERE vault_id = $1 AND path = ANY($2::text[])",
+    [vaultId, [...paths].slice(0, MAX_ASSET_LOOKUP)],
+  );
+  return rows.map((r) => r.id);
+}
+
+async function addApproved(row: PublicNoteRow, ids: string[]): Promise<void> {
+  await pool.query(
+    `UPDATE public_links
+        SET approved_files = ARRAY(SELECT DISTINCT x FROM unnest(COALESCE(approved_files, '{}') || $2::text[]) x)
+      WHERE id = $1`,
+    [row.id, ids],
+  );
+}
+
+/** Let the link show the files the note links now, those `userId` may read. */
+async function approveLinkedFiles(deps: PublicPageDeps, row: PublicNoteRow, token: string, userId: string): Promise<void> {
+  const md = (await viewMarkdown(deps, row, token))?.md;
+  const ids = md ? await linkedFileIds(row.vault_id, (await renderPublicNote(row, token, md)).assets) : [];
+  const readable: string[] = [];
+  const cache = createResolverCache();
+  for (const id of ids.slice(0, MAX_APPROVED_AT_ONCE)) {
+    if ((await effectivePermission(userId, id, pool, cache)) !== "none") readable.push(id);
+  }
+  await addApproved(row, readable);
+}
+
+/**
+ * May this link show a file added to the note after it was published? The text
+ * can be written by anyone who edits the note, so only a file every one of them
+ * may read: otherwise a person kept out of a folder could link its file here
+ * and read it on the page. Copying the link again approves the rest.
+ */
+async function everyEditorReads(row: PublicNoteRow, fileId: string): Promise<boolean> {
+  const { rows } = await pool.query<{ userId: string }>('SELECT "userId" FROM member WHERE "organizationId" = $1', [row.org_id]);
+  for (const { userId } of rows) {
+    if (userId === row.created_by) continue;
+    const cache = createResolverCache();
+    if ((await effectivePermission(userId, row.doc_id, pool, cache)) !== "edit") continue;
+    if ((await effectivePermission(userId, fileId, pool, cache)) === "none") return false;
+  }
+  return true;
 }
 
 /**
@@ -638,6 +744,16 @@ export function createPublicPageRoutes(deps: PublicPageDeps): Hono {
   const app = new Hono();
 
   const miss = (c: Context) => c.html(NOT_FOUND_HTML, 404, PAGE_HEADERS);
+  const turns = PAGE_TURNS();
+  const inTurn = async (c: Context, row: PublicNoteRow, work: () => Promise<Response | null>): Promise<Response | null> => {
+    const release = await turns.acquire({ key: row.id, signal: c.req.raw.signal });
+    if (!release) return c.text("Busy. Try again shortly", 503, { ...PAGE_HEADERS, "Retry-After": "5" });
+    try {
+      return await work();
+    } finally {
+      release();
+    }
+  };
 
   app.get("/p/:token", async (c) => {
     const token = c.req.param("token");
@@ -646,10 +762,16 @@ export function createPublicPageRoutes(deps: PublicPageDeps): Hono {
 
     // null = content never reached this server; render as empty, not a miss —
     // the link is real and the note exists.
-    const view = await viewMarkdown(deps, row, token);
-    if (!view) return miss(c);
-    const md = view.md ?? "";
-    const { bodyHtml } = await renderPublicNote(row, token, md);
+    let bodyHtml = "";
+    const stopped = await inTurn(c, row, async () => {
+      const view = await viewMarkdown(deps, row, token);
+      if (!view) return miss(c);
+      const page = await renderPublicNote(row, token, view.md ?? "");
+      if (row.approved_files === null) await addApproved(row, await linkedFileIds(row.vault_id, page.assets));
+      bodyHtml = page.bodyHtml;
+      return null;
+    });
+    if (stopped) return stopped;
     const title = noteTitle(row);
     // The private-link flow, one click away: /open/note bounces into the app,
     // where the viewer's own session and ACL decide what they see — the button
@@ -690,9 +812,18 @@ export function createPublicPageRoutes(deps: PublicPageDeps): Hono {
       return miss(c);
     }
 
-    const md = (await viewMarkdown(deps, row, token))?.md;
-    if (!md) return miss(c);
-    if (!(await renderPublicNote(row, token, md)).assets.has(relPath)) return miss(c);
+    const stopped = await inTurn(c, row, async () => {
+      const md = (await viewMarkdown(deps, row, token))?.md;
+      if (!md) return miss(c);
+      const { assets } = await renderPublicNote(row, token, md);
+      if (!assets.has(relPath)) return miss(c);
+      if (row.approved_files === null) {
+        row.approved_files = await linkedFileIds(row.vault_id, assets);
+        await addApproved(row, row.approved_files);
+      }
+      return null;
+    });
+    if (stopped) return stopped;
 
     const { rows } = await pool.query<{
       id: string;
@@ -727,6 +858,15 @@ export function createPublicPageRoutes(deps: PublicPageDeps): Hono {
     if (blob.doc_id) {
       if (!row.created_by) return miss(c);
       if ((await effectivePermission(row.created_by, blob.doc_id)) === "none") return miss(c);
+      if (!row.approved_files?.includes(blob.doc_id)) {
+        const fileId = blob.doc_id;
+        const refused = await inTurn(c, row, async () => {
+          if (!(await everyEditorReads(row, fileId))) return miss(c);
+          await addApproved(row, [fileId]);
+          return null;
+        });
+        if (refused) return refused;
+      }
     }
 
     // The stored mime is uploader-controlled, so it decides only HOW the bytes

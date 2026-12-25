@@ -16,6 +16,10 @@ export const MAX_SKILL_FILES = 1_000;
 export const MAX_SKILL_FILE_BYTES = 5 * 1024 * 1024;
 export const MAX_SKILL_BYTES = 25 * 1024 * 1024;
 export const MAX_SKILLS_PER_ORG = 500;
+/** What all of a vault's skills hold together: every draft and every version. */
+export const MAX_SKILL_BYTES_PER_ORG = 2 * 1024 * 1024 * 1024;
+/** Files in all of a vault's drafts together. */
+export const MAX_SKILL_FILES_PER_ORG = 50_000;
 export const MAX_NOTES_CHARS = 2_000;
 export const MAX_DESCRIPTION_CHARS = 1_024;
 /**
@@ -39,6 +43,11 @@ export const SKILL_TOO_LARGE = {
   error: "skill_too_large",
   limit: MAX_SKILL_BYTES,
   message: "A skill can be at most 25 MB in total.",
+} as const;
+
+export const SKILLS_FULL = {
+  error: "skill_storage_full",
+  message: "This vault's skills take up all the room they have. Delete skills you no longer use.",
 } as const;
 
 export const SKILL_MD = "SKILL.md";
@@ -179,6 +188,9 @@ export function checkSkillCaps(files: ReadonlyArray<{ size: number }>): void {
   if (total > MAX_SKILL_BYTES) throw new SkillError(413, { ...SKILL_TOO_LARGE });
 }
 
+/** Longest frontmatter a SKILL.md may have, its two `---` lines included. */
+export const MAX_FRONTMATTER_CHARS = 16 * 1024;
+
 export type FrontmatterResult =
   | { ok: true; name: unknown; description: string }
   | { ok: false; reason: "no_frontmatter" | "bad_yaml" | "name_mismatch" | "description" };
@@ -189,7 +201,10 @@ export type FrontmatterResult =
  * `expectedName`, `name` must equal it. Other keys are ignored.
  */
 export function parseSkillFrontmatter(text: string, expectedName?: string): FrontmatterResult {
-  const lines = text.replace(/^﻿/, "").split(/\r?\n/);
+  // Only this much is looked at: a skill's own fields are a few lines, and
+  // reading YAML takes longer than its length alone.
+  const lines = text.slice(0, MAX_FRONTMATTER_CHARS).replace(/^﻿/, "").split(/\r?\n/);
+  if (text.length > MAX_FRONTMATTER_CHARS) lines.pop(); // cut mid-line
   if (lines[0] !== "---") return { ok: false, reason: "no_frontmatter" };
   const end = lines.indexOf("---", 1);
   if (end < 0) return { ok: false, reason: "no_frontmatter" };

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { noteTokenSeen } from "../../mcp/token-seen.js";
 import { Hono } from "hono";
 import { pool } from "../../db/pool.js";
 import { config } from "../../config.js";
@@ -14,8 +15,10 @@ import {
   createMcpToken,
   listMcpConnectors,
   listMcpTokens,
+  readExpiryDays,
   revokeMcpToken,
   verifyMcpToken,
+  TooManyTokensError,
 } from "../../mcp/tokens.js";
 import { TOOLS, MANAGER_ONLY_TOOLS, TOOLS_BY_NAME } from "../../mcp/tools.js";
 import { mcpBuckets, rateLimitKey, toolCallCost } from "../../mcp/rate-limit.js";
@@ -285,8 +288,9 @@ export function createMcpRoutes(deps: McpDeps): Hono {
     }
 
     // A turn among the heavy requests, taken only now: the token is verified,
-    // the body read and the rate limit paid (http/admission.ts).
-    const turn = await takeHeavyTurn(c, rateLimitKey(auth));
+    // the body read and the rate limit paid (http/admission.ts). Counted per
+    // person, so more tokens don't mean more turns.
+    const turn = await takeHeavyTurn(c, auth.userId);
     if (turn instanceof Response) return turn;
     const responses = [];
     let toolCalls = 0;
@@ -341,7 +345,9 @@ export function createMcpRoutes(deps: McpDeps): Hono {
     if (!(await orgRole(org, session.userId))) {
       return c.json({ error: "Not a member of this vault" }, 403);
     }
-    const body = (await c.req.json().catch(() => ({}))) as { name?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as { name?: unknown; expiresInDays?: unknown };
+    const expiresInDays = readExpiryDays(body.expiresInDays);
+    if (expiresInDays === undefined) return c.json({ error: "Choose an end date between 1 day and 10 years", code: "invalid_expiry" }, 400);
     const name =
       typeof body.name === "string" && body.name.trim() ? body.name.trim() : "MCP token";
     // A key the app presents (X-Baalda-VK) is still wrapped under the new
@@ -361,9 +367,14 @@ export function createMcpRoutes(deps: McpDeps): Hono {
       name,
       pool,
       vaultKeys,
+      expiresInDays,
     );
+    await noteTokenSeen(row.id, session);
     // The plaintext token is returned exactly once.
     return c.json({ token, ...row }, 201);
+    } catch (err) {
+      if (err instanceof TooManyTokensError) return c.json({ error: err.message, code: err.code, message: err.message }, 409);
+      throw err;
     } finally {
       for (const k of vaultKeys) k.key.fill(0);
     }
@@ -377,7 +388,10 @@ export function createMcpRoutes(deps: McpDeps): Hono {
     if (!org || !(await orgRole(org, session.userId))) return c.json({ error: "Token not found" }, 404);
     const found = await readTokenSecret(c.req.param("id"), session.userId, org);
     c.header("Cache-Control", "no-store");
-    if ("token" in found) return c.json({ token: found.token });
+    if ("token" in found) {
+      await noteTokenSeen(c.req.param("id"), session);
+      return c.json({ token: found.token });
+    }
     if (found.missing === "token") return c.json({ error: "Token not found" }, 404);
     return c.json({ error: "not_kept", code: "not_kept", message: "This token can't be shown again" }, 409);
   });

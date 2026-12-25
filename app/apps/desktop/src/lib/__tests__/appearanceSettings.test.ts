@@ -69,7 +69,7 @@ describe("migrateStoredAppearance", () => {
       migrateStoredAppearance({
         theme: "dark",
         autoColors: true, // default → inherit
-        contentWidth: "full", // default → inherit
+        contentWidth: 120, // default → inherit
         textSize: 18,
         lineNumbers: false, // default → inherit
         properties: "source",

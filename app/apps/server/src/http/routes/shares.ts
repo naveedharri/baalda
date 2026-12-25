@@ -1,3 +1,4 @@
+import { takeHeavyTurn } from "../admission.js";
 import { withAuditActor } from "../../audit/access.js";
 import { randomUUID } from "node:crypto";
 import { isAccountReadOnly } from "../../billing/lapse.js";
@@ -32,6 +33,7 @@ import { getSession } from "../session.js";
 import {
   clearRaiseMarks,
   AccessManagementError,
+  holdMembers,
   applyBulkAccess,
   DEFAULT_ACCESS_FIXED_MESSAGE,
   canManageMemberAccess,
@@ -302,8 +304,8 @@ export function createShareRoutes(deps: ShareDeps): Hono {
    * Shared by both summary routes: the people must be members, and every root
    * must be manageable by the actor and inside this organization. An owner or
    * admin may manage anything the index holds (the same answer `canManage`
-   * gives them), so that check costs no query per root; anything else — a
-   * creator, or an id the index does not know — goes through `canManage`.
+   * gives them), so that check costs no query per root; an id the index does
+   * not know goes through `canManage`.
    */
   async function prepareSummary(
     actorUserId: string,
@@ -320,17 +322,18 @@ export function createShareRoutes(deps: ShareDeps): Hono {
     if (userIds.length === 0 || userIds.length > 100) {
       return { ok: false, status: 400, body: { error: "invalid_request", message: "Invalid access summary scope" } };
     }
-    const [index, actorRole] = await Promise.all([
-      loadAccessIndex(pool, orgId),
-      orgRole(orgId, actorUserId),
-    ]);
-    const actorManages = actorRole === "owner" || actorRole === "admin";
+    // Who is asking first: the index is the whole vault's structure.
+    const actorRole = await orgRole(orgId, actorUserId);
+    if (actorRole !== "owner" && actorRole !== "admin") {
+      return { ok: false, status: 403, body: { error: "Not allowed to manage shares here" } };
+    }
+    const index = await loadAccessIndex(pool, orgId);
     const checked = new Set<string>();
     for (const resource of resources) {
       const key = `${resource.resourceType}\u0000${resource.resourceId}`;
       if (checked.has(key)) continue;
       checked.add(key);
-      if (actorManages && indexHoldsResource(index, resource)) continue;
+      if (indexHoldsResource(index, resource)) continue;
       const gate = await canManage(actorUserId, resource.resourceType, resource.resourceId);
       if (!gate.ok) return { ok: false, status: (gate.status ?? 403) as 403 | 404, body: { error: gate.error ?? "Not allowed" } };
       if (gate.organizationId !== orgId) return { ok: false, status: 400, body: { error: "Resource is outside this vault" } };
@@ -362,17 +365,23 @@ export function createShareRoutes(deps: ShareDeps): Hono {
     if (resources.length === 0 || resources.length > 10_000 || !resources.every(validSummaryResource)) {
       return c.json({ error: "invalid_request", message: "Invalid access summary scope" }, 400);
     }
-    const prepared = await prepareSummary(session.userId, orgId, resources, body.userIds);
-    if (!prepared.ok) return c.json(prepared.body, prepared.status);
-    const [mode] = await summarizeAccess({
-      db: pool,
-      index: prepared.index,
-      cache: createResolverCache(),
-      groups: [resources],
-      userIds: prepared.userIds,
-      roles: prepared.roles,
-    });
-    return c.json({ mode });
+    const turn = await takeHeavyTurn(c, session.userId);
+    if (turn instanceof Response) return turn;
+    try {
+      const prepared = await prepareSummary(session.userId, orgId, resources, body.userIds);
+      if (!prepared.ok) return c.json(prepared.body, prepared.status);
+      const [mode] = await summarizeAccess({
+        db: pool,
+        index: prepared.index,
+        cache: createResolverCache(),
+        groups: [resources],
+        userIds: prepared.userIds,
+        roles: prepared.roles,
+      });
+      return c.json({ mode });
+    } finally {
+      turn?.();
+    }
   });
 
   /** Many summaries in one request — one per Access panel row. They share the
@@ -393,17 +402,23 @@ export function createShareRoutes(deps: ShareDeps): Hono {
       return c.json({ error: "invalid_request", message: "groups and userIds are required" }, 400);
     }
     const typed = groups as SummaryResource[][];
-    const prepared = await prepareSummary(session.userId, orgId, typed.flat(), body.userIds);
-    if (!prepared.ok) return c.json(prepared.body, prepared.status);
-    const modes = await summarizeAccess({
-      db: pool,
-      index: prepared.index,
-      cache: createResolverCache(),
-      groups: typed,
-      userIds: prepared.userIds,
-      roles: prepared.roles,
-    });
-    return c.json({ modes });
+    const turn = await takeHeavyTurn(c, session.userId);
+    if (turn instanceof Response) return turn;
+    try {
+      const prepared = await prepareSummary(session.userId, orgId, typed.flat(), body.userIds);
+      if (!prepared.ok) return c.json(prepared.body, prepared.status);
+      const modes = await summarizeAccess({
+        db: pool,
+        index: prepared.index,
+        cache: createResolverCache(),
+        groups: typed,
+        userIds: prepared.userIds,
+        roles: prepared.roles,
+      });
+      return c.json({ modes });
+    } finally {
+      turn?.();
+    }
   });
 
   // Create or update a share (upsert on the unique resource+principal key).
@@ -520,8 +535,9 @@ export function createShareRoutes(deps: ShareDeps): Hono {
       }
     }
 
-    const { rows } = await withAuditActor(session.userId, async (client) => {
+    const written = await withAuditActor(session.userId, async (client) => {
       const id = randomUUID();
+      if (principalType === "user") await holdMembers(client, gate.organizationId!, [principalId]);
       const accessRevision = await nextAccessRevision(client, gate.organizationId!);
       const { rows } = await client.query<{ id: string }>(
         `INSERT INTO shares
@@ -562,7 +578,13 @@ export function createShareRoutes(deps: ShareDeps): Hono {
       }
 
       return { rows };
+    }).catch((err: unknown) => {
+      // They were taken out of the vault at the same moment.
+      if (err instanceof AccessManagementError && err.code === "member_not_found") return null;
+      throw err;
     });
+    if (!written) return c.json({ error: "not_a_member", message: "That person is not a member of this vault" }, 400);
+    const { rows } = written;
 
     // Any downgrade to read-only must reach live editors immediately — force
     // reconnect so open sessions come back with fresh (now read-only) sync

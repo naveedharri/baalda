@@ -616,10 +616,18 @@ function splitScope(key: string): [string, string] {
  * every failure (wrong password, throttle, server without F) leaves one-click
  * approval in charge and never blocks the sign-in.
  */
-export async function vaultKeysPasswordUnlock(userId: string, password: string): Promise<PasswordUnlockResult | "error"> {
+export async function vaultKeysPasswordUnlock(
+  /** The server this password is for: it is never sent to another one. */
+  server: string,
+  userId: string,
+  password: string,
+): Promise<PasswordUnlockResult | "error"> {
+  const same = (url: string) => url.trim().replace(/\/+$/, "");
+  const stillThere = () => same(api.getBaseUrl()) === same(server);
+  if (!stillThere()) return "fallback";
   try {
     const c = sessionFor(userId);
-    const result = await c.session.unlockWithPassword(password);
+    const result = await c.session.unlockWithPassword(password, stillThere);
     if (result === "unlocked" && c.vaultId) vaultKeysNudge();
     return result;
   } catch (e) {

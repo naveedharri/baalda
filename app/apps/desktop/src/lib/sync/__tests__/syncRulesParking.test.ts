@@ -480,6 +480,30 @@ describe("sync rules park, never delete (#401)", () => {
     expect(destructiveCalls(ctx.api)).toMatchObject({ createNote: 0, materialize: 0, deleteFile: 0, deletePath: 0 });
   });
 
+  it.each([".tool/settings.md", "projects/node_modules/x.md", `${CODE}/settings.json`])(
+    "a teammate's move to %s leaves the note where it is, still synced",
+    async (target) => {
+      const ctx = await syncedVault();
+      await applyRules(ctx, new SyncRuleSet("code/\n.*\nnode_modules/\n", undefined, { hidden: true, build: true }));
+      ctx.state.notes = [
+        { id: "d1", rel_path: target },
+        { id: "d2", rel_path: `${CODE}/README.md` },
+      ];
+      vi.mocked(ipc.renamePath).mockClear();
+      await ctx.reg.pull();
+      await ctx.reg.pull();
+      expect(ipc.renamePath).not.toHaveBeenCalled();
+      expect(ctx.disk.notes.get("projects/app/context.md")).toBe("d1");
+      expect(ctx.reg.getMapping("projects/app/context.md")?.docId).toBe("d1");
+      expect(vi.mocked(ctx.api.createNote).mock.calls).toEqual([]);
+      expect(destructiveCalls(ctx.api)).toMatchObject({ createNote: 0, createFolder: 0, materialize: 0, deleteFile: 0, deletePath: 0 });
+      // Moved back out: an ordinary move again.
+      ctx.state.notes[0].rel_path = "projects/app/back.md";
+      await ctx.reg.pull();
+      expect(ctx.disk.notes.get("projects/app/back.md")).toBe("d1");
+    },
+  );
+
   it("a device that never had the hidden notes never downloads them", async () => {
     const disk = new FakeDisk();
     disk.rules = RULE;
@@ -588,5 +612,22 @@ describe("sync rules park, never delete (#401)", () => {
     expect(back.map((b) => b.id)).toEqual(["b1"]);
     expect(reg.getFileId("docs/a.pdf")).toBe("file-1");
     expect(reg.frozenFilePaths()).toEqual([]);
+  });
+
+  it("No access removes a frozen file too, once the server confirms it", async () => {
+    const ctx = await syncedVault();
+    ctx.reg.setFileId("docs/a.pdf", "file-1");
+    ctx.reg.confirmFileBytes("docs/a.pdf");
+    ctx.reg.setSyncRules(RULE);
+    ctx.reg.filterBlobListing([{ id: "b1", sha256: "s", relPath: `${CODE}/a.pdf`, docId: "file-1" }]);
+    ctx.reg.setInboundHost({ ...host(), revocationAuthority: () => true } as InboundHost);
+    const api = ctx.api as unknown as { accessCheck: (v: string, ids: string[]) => Promise<string[]> };
+    api.accessCheck = vi.fn(async () => []);
+    await ctx.reg.pull();
+    expect(ctx.reg.frozenFilePaths()).toEqual(["docs/a.pdf"]);
+    api.accessCheck = vi.fn(async (_v: string, ids: string[]) => ids.filter((id) => id === "file-1"));
+    await ctx.reg.pull();
+    expect(ipc.deleteFilesBatch).toHaveBeenCalledWith([{ path: "docs/a.pdf", docId: null }], null, { allowExcluded: true });
+    expect(ctx.reg.frozenFilePaths()).toEqual([]);
   });
 });

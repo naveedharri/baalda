@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/http/app.js";
 import { pool } from "../src/db/pool.js";
 import { recordVersion } from "../src/versions/capture.js";
-import { assessNote, type VersionText } from "../src/versions/recovery.js";
+import { assessNote, assessStoredNote, type VersionText } from "../src/versions/recovery.js";
 import { parseCsv } from "../src/scripts/recover-notes.js";
 import { recordingAppDeps, type RecordingAppDeps } from "./helpers/app.js";
 import { signUp, type TestUser } from "./helpers/auth.js";
@@ -46,6 +46,31 @@ describe("assessNote", () => {
     expect(assessNote(GOOD, [v(1, GOOD)])).toBeNull();
     expect(assessNote(GOOD.slice(0, 300), [v(1, GOOD)])).toBeNull(); // trimmed, not wiped
     expect(assessNote("", [])).toBeNull();
+  });
+
+  it("judges stored versions the same way, one at a time, and opens none for a healthy note", async () => {
+    let seed = 11;
+    const r = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const parts = ["word ", ",,,,,,", ",,,,,,,,", "::::::", "😀😀😀😀😀😀", "\n", "Owner: Sam\n", "a longer line of text here\n", "------"];
+    const text = () => Array.from({ length: r(30) }, () => parts[r(parts.length)]).join("");
+    const seen = { shrunk: 0, repeated: 0, none: 0, unopened: 0 };
+    for (let i = 0; i < 3_000; i++) {
+      const versions = Array.from({ length: r(5) }, (_, n) => v(n + 1, text()));
+      const current = r(4) === 0 ? (versions[0]?.content ?? "") : text();
+      let opened = 0;
+      const got = await assessStoredNote(
+        current,
+        versions.map((x) => ({ id: x.id, createdAt: x.createdAt, bytes: Buffer.byteLength(x.content) })),
+        async (id) => (opened++, versions.find((x) => x.id === id)!.content),
+      );
+      expect(got).toEqual(assessNote(current, versions));
+      seen[got?.kind ?? "none"]++;
+      if (opened === 0 && versions.length > 0) seen.unopened++;
+    }
+    for (const n of Object.values(seen)) expect(n).toBeGreaterThan(20);
+    await assessStoredNote(GOOD, [{ id: 1, createdAt: "", bytes: GOOD.length }], async () => {
+      throw new Error("opened");
+    });
   });
 });
 

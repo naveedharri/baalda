@@ -26,7 +26,7 @@ export async function mintedByLiveCredential(origin: TokenOrigin, db: Queryable 
     if (rows.length === 0) return false;
   }
   if (origin.tid) {
-    const { rows } = await db.query("SELECT 1 FROM mcp_tokens WHERE id = $1", [origin.tid]);
+    const { rows } = await db.query("SELECT 1 FROM mcp_tokens WHERE id = $1 AND (expires_at IS NULL OR expires_at > now())", [origin.tid]);
     if (rows.length === 0) return false;
   }
   return true;

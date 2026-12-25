@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { SECRET_SETTINGS, SecretFileError, readSecretFiles } from "../src/secret-files.js";
+import { SECRET_SETTINGS, SecretFileError, dropEmptySettings, readSecretFiles } from "../src/secret-files.js";
 
 // Secrets from files (#445): X_FILE fills X before anything reads it.
 
@@ -15,6 +15,17 @@ const put = (name: string, text: string) => {
   return p;
 };
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+it("a blank setting is not set, so its default applies", async () => {
+  const env: Record<string, string | undefined> = { A: "", B: "  ", C: "x", D: "0" };
+  dropEmptySettings(env);
+  expect(env).toEqual({ C: "x", D: "0" });
+  for (const name of ["VAULT_SYNC_PATH", "FREE_PEOPLE", "SIGNUP_EMAIL_DOMAINS"]) vi.stubEnv(name, "");
+  vi.resetModules();
+  const { config } = await import("../src/config.js");
+  expect([config.vaultSyncPath, config.freePeople, config.signupEmailDomains]).toEqual(["/vault-sync", 2, null]);
+  vi.unstubAllEnvs();
+});
 
 describe("readSecretFiles", () => {
   it("uses the file's contents, without the line endings at its end", () => {

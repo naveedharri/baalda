@@ -49,6 +49,7 @@ vi.mock("../vaultKeys/runtime", () => ({
 }));
 vi.mock("../../store", () => ({ useStore: h.store }));
 
+import { fillPlaceholders } from "./select";
 import { KEY_PROMPT_ID, SETTLE_MS } from "./firstSyncKeyPrompt";
 import { keyPromptOwed, oweKeyPrompt } from "../vaultKeys/keyPromptOwed";
 
@@ -129,7 +130,7 @@ describe("built-in save-your-key popup after the first sync", () => {
     await settle();
     const m = currentMessage();
     expect(m?.spec.id).toBe(KEY_PROMPT_ID);
-    expect(m?.spec.body).toContain("Team Notes");
+    expect(fillPlaceholders(m!.spec.body, m!.bodyVars)).toContain("Team Notes");
     expect(m?.actions.map((a) => a.kind)).toEqual(["save-vault-key", "open-settings", "done"]);
     messageShown(m!);
     expect(keyPromptOwed("v1")).toBe(false);

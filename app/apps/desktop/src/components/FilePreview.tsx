@@ -19,13 +19,14 @@
 // failures (bad bytes, size cap, missing codec); `ViewerErrorBoundary` catches
 // what nothing foresaw, including a lazy chunk that fails to load.
 
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import * as ipc from "../lib/ipc";
 import { openImageLightbox } from "../lib/imageLightbox";
 import { clampZoom, zoomIn, zoomKeyAction, zoomOut } from "../lib/imageZoom";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { useStore } from "../store";
 import { viewerFor, type ViewerKind } from "../lib/formats";
+import { canFramePdf } from "../lib/pdfFrame";
 import { HtmlView } from "./HtmlView";
 import { RemoteDashboardView } from "./RemoteDashboardView";
 import { FileCard } from "./viewers/FileCard";
@@ -59,15 +60,29 @@ function NativeView({ path, abs, src, kind }: ViewerProps & { kind: "image" | "p
   // fit to the pane (the CSS max-width/height), larger scrolls the body.
   const [zoom, setZoom] = useState(1);
   const name = path.split("/").pop() ?? path;
+  // Only a real PDF goes in the frame (lib/pdfFrame.ts).
+  const [isPdf, setIsPdf] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (kind !== "pdf") return;
+    let live = true;
+    setIsPdf(null);
+    void canFramePdf(src).then((ok) => live && setIsPdf(ok));
+    return () => {
+      live = false;
+    };
+  }, [kind, src]);
 
   if (failed) {
     return <FileCard path={path} abs={abs} reason={`Couldn't load ${name}.`} />;
+  }
+  if (kind === "pdf" && isPdf === false) {
+    return <FileCard path={path} abs={abs} reason="This file isn't a PDF, even though its name says so." />;
   }
   if (kind === "pdf") {
     return (
       <div className="file-preview file-preview-pdf" data-viewer="pdf">
         <div className="file-preview-body">
-          <iframe className="file-preview-frame" src={src} title={name} />
+          {isPdf && <iframe className="file-preview-frame" src={src} title={name} />}
         </div>
       </div>
     );

@@ -954,15 +954,18 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "0.1.130"
+version = "0.1.131"
 dependencies = [
  "arboard",
  "baalda-core",
  "base64 0.22.1",
+ "block2",
  "keyring",
  "libc",
  "log",
  "notify",
+ "objc2",
+ "objc2-app-kit",
  "objc2-foundation",
  "objc2-web-kit",
  "once_cell",

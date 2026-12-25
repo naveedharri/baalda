@@ -56,7 +56,7 @@ static WIKILINK_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\[\[([^\]\n]+)\]\]")
 // optional "title". Images (`![…](…)`) are excluded by the caller, which checks
 // the byte before the match (the `regex` crate has no lookbehind).
 static MDLINK_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r#"\[([^\]\n]*)\]\(\s*(<[^>\n]+>|[^)\s]+)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)"#).unwrap()
+    Regex::new(r#"\[([^\]\n]*)\]\(\s*(<[^<>\n]+>|[^<)\s][^)\s]*)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)"#).unwrap()
 });
 
 // A URL scheme (`https:`, `mailto:`, `baalda:`) or a Windows drive: not a note
@@ -146,6 +146,8 @@ fn literal_mask(text: &str) -> Vec<bool> {
     let mut mask = vec![false; bytes.len()];
     let mut fence: Option<(u8, usize)> = None;
     let mut offset = 0;
+    // Where masked lines start, in order.
+    let mut masked_lines: Vec<usize> = Vec::new();
     for line in text.split_inclusive('\n') {
         let trimmed = line.trim_start_matches(' ');
         let indent = line.len() - trimmed.len();
@@ -163,8 +165,22 @@ fn literal_mask(text: &str) -> Vec<bool> {
         } else if line.starts_with("    ") || line.starts_with('\t') {
             mask[offset..offset + line.len()].fill(true);
         }
+        if mask.get(offset).copied().unwrap_or(false) {
+            masked_lines.push(offset);
+        }
         offset += line.len();
     }
+    // Every run of backticks once, by length: the closing run of an opener is
+    // looked up, never searched for again from each opener.
+    let mut runs: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+    let mut at = 0;
+    while let Some(n) = bytes[at..].iter().position(|b| *b == b'`') {
+        let start = at + n;
+        let len = bytes[start..].iter().take_while(|b| **b == b'`').count();
+        runs.entry(len).or_default().push(start);
+        at = start + len;
+    }
+    let first_from = |list: &[usize], from: usize| list.get(list.partition_point(|s| *s < from)).copied();
     let mut i = 0;
     while i < bytes.len() {
         if mask[i] {
@@ -190,20 +206,13 @@ fn literal_mask(text: &str) -> Vec<bool> {
             continue;
         }
         let run = bytes[i..].iter().take_while(|b| **b == b'`').count();
-        let mut j = i + run;
-        let mut end = None;
-        while j < bytes.len() && !mask[j] {
-            if bytes[j] != b'`' {
-                j += 1;
-                continue;
-            }
-            let closing = bytes[j..].iter().take_while(|b| **b == b'`').count();
-            if closing == run {
-                end = Some(j + closing);
-                break;
-            }
-            j += closing;
-        }
+        // The next run of the same length, unless a masked line comes first.
+        let stop = first_from(&masked_lines, i + run).unwrap_or(bytes.len());
+        let end = runs
+            .get(&run)
+            .and_then(|list| first_from(list, i + run))
+            .filter(|start| *start < stop)
+            .map(|start| start + run);
         if let Some(end) = end {
             mask[i..end].fill(true);
             i = end;
@@ -252,14 +261,89 @@ pub fn split_frontmatter(content: &str) -> (Option<&str>, &str) {
 /// reports a block this cap silences, and must read the cap rather than repeat
 /// the number.
 pub const MAX_FRONTMATTER_BYTES: usize = 64 * 1024;
-/// Max YAML anchor/alias sigils (`&`/`*`) tolerated before we refuse to parse.
-/// serde_yaml (unsafe-libyaml) materializes every alias into an owned Value
-/// with no expansion limit, so nested anchors/aliases are a billion-laughs DoS
-/// (a few KB → billions of nodes → OOM/crash). Legitimate frontmatter uses no
-/// anchors, so a small cap here defeats the bomb while leaving real notes
-/// untouched; even at the cap, alias doubling stays bounded to a few thousand
-/// nodes.
+/// Max YAML anchor/alias sigils (`&`/`*`) tolerated before we refuse to parse:
+/// legitimate frontmatter uses none, or a few.
 const MAX_FRONTMATTER_SIGILS: usize = 32;
+/// What frontmatter may grow to once its aliases are written out. An alias
+/// repeats whatever it names, so the size of the text alone bounds nothing.
+/// Above what a block of [`MAX_FRONTMATTER_BYTES`] without aliases can hold.
+const MAX_FRONTMATTER_COST: usize = 2 * MAX_FRONTMATTER_BYTES;
+
+/// Reads a YAML value as `serde_json::Value` does, counting one per value plus
+/// its text, and stops at the budget instead of building the rest.
+struct Budgeted<'a>(&'a std::cell::Cell<usize>);
+
+impl Budgeted<'_> {
+    fn spend<E: serde::de::Error>(&self, n: usize) -> Result<(), E> {
+        match self.0.get().checked_sub(n) {
+            Some(left) => {
+                self.0.set(left);
+                Ok(())
+            }
+            None => Err(E::custom("frontmatter is too large")),
+        }
+    }
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for Budgeted<'_> {
+    type Value = serde_json::Value;
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        self.spend(1)?;
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for Budgeted<'_> {
+    type Value = serde_json::Value;
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a frontmatter value")
+    }
+    fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+        Ok(v.into())
+    }
+    fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+        Ok(v.into())
+    }
+    fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+        Ok(v.into())
+    }
+    fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E> {
+        Ok(v.into())
+    }
+    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+        self.spend(v.len())?;
+        Ok(v.into())
+    }
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(serde_json::Value::Null)
+    }
+    fn visit_none<E>(self) -> Result<Self::Value, E> {
+        Ok(serde_json::Value::Null)
+    }
+    fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_any(self)
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut out = Vec::new();
+        while let Some(v) = seq.next_element_seed(Budgeted(self.0))? {
+            out.push(v);
+        }
+        Ok(out.into())
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut out = serde_json::Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            self.spend(key.len())?;
+            out.insert(key, map.next_value_seed(Budgeted(self.0))?);
+        }
+        Ok(out.into())
+    }
+}
+
+/// Links and tags kept per note. Far more than a person writes; a generated
+/// note past it keeps its first ones and stays searchable.
+const MAX_LINKS: usize = 20_000;
+const MAX_TAGS: usize = 1_000;
 
 /// Convert parsed YAML frontmatter into a compact JSON string.
 fn frontmatter_to_json(yaml: &str) -> Option<(String, serde_json::Value)> {
@@ -274,7 +358,12 @@ fn frontmatter_to_json(yaml: &str) -> Option<(String, serde_json::Value)> {
     if sigils > MAX_FRONTMATTER_SIGILS {
         return None;
     }
-    match serde_yaml::from_str::<serde_json::Value>(yaml) {
+    let budget = std::cell::Cell::new(MAX_FRONTMATTER_COST);
+    let parsed = serde::de::DeserializeSeed::deserialize(
+        Budgeted(&budget),
+        serde_yaml::Deserializer::from_str(yaml),
+    );
+    match parsed {
         Ok(v) if !v.is_null() => serde_json::to_string(&v).ok().map(|s| (s, v)),
         _ => None,
     }
@@ -347,7 +436,7 @@ pub fn parse_note(content: &str, stem: &str) -> ParsedNote {
     for cap in TAG_RE.captures_iter(body) {
         tag_set.insert(cap[1].to_string());
     }
-    let tags: Vec<String> = tag_set.into_iter().collect();
+    let tags: Vec<String> = tag_set.into_iter().take(MAX_TAGS).collect();
 
     // Wiki-links — positions are offsets into the *full* content.
     let offset = content.len() - body.len();
@@ -401,6 +490,7 @@ pub fn parse_note(content: &str, stem: &str) -> ParsedNote {
         });
     }
     links.sort_by_key(|l| l.position);
+    links.truncate(MAX_LINKS);
 
     let title = derive_title(fm_val.as_ref(), body, stem);
 
@@ -691,5 +781,46 @@ mod tests {
         assert_eq!(stored_target("company.md", &link("../../out.md")), "out.md");
         let wiki = ParsedLink { target: "Name".into(), raw: "Name".into(), position: 0, relative: false };
         assert_eq!(stored_target("a/company.md", &wiki), "Name");
+    }
+
+    #[test]
+    fn long_generated_notes_parse_in_time_with_their_length() {
+        let started = std::time::Instant::now();
+        // Openers of every length with no closing run, and unclosed link ends.
+        let ticks: String = (1..1500).map(|n| format!("{} ", "`".repeat(n))).collect();
+        parse_note(&ticks, "t");
+        parse_note(&"[](<".repeat(60_000), "t");
+        parse_note(&"` ".repeat(200_000), "t");
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn code_spans_close_on_a_run_of_the_same_length() {
+        let links = |s: &str| parse_note(s, "t").links.into_iter().map(|l| l.target).collect::<Vec<_>>();
+        assert_eq!(links("`[[a]]` [[b]] ``[[c]] ` [[d]]`` [[e]]"), ["b", "e"]);
+        assert_eq!(links("``[[a]]` [[b]]"), ["a", "b"]);
+        // A masked line between the two runs ends the search.
+        assert_eq!(links("`[[a]]\n    code `\n[[b]]`"), ["a", "b"]);
+        assert_eq!(links("[x](<a b.md>) [y](c.md) [z](<d.md)"), ["a b.md", "c.md"]);
+    }
+
+    #[test]
+    fn frontmatter_aliases_work_but_never_multiply_without_end() {
+        let fm = |yaml: &str| parse_note(&format!("---\n{yaml}\n---\nbody"), "t").frontmatter_json;
+        assert_eq!(fm("a: &x [1, 2]\nb: *x").as_deref(), Some(r#"{"a":[1,2],"b":[1,2]}"#));
+        assert_eq!(fm("a: 1\nb: true\nc:\nd: 1.5\ne: hi").as_deref(), Some(r#"{"a":1,"b":true,"c":null,"d":1.5,"e":"hi"}"#));
+        let mut bomb = format!("l0: &l0 [{}]\n", vec!["1"; 20_000].join(","));
+        for i in 1..=8 {
+            bomb += &format!("l{i}: &l{i} [*l{p}, *l{p}, *l{p}]\n", p = i - 1);
+        }
+        let started = std::time::Instant::now();
+        assert_eq!(fm(&bomb), None);
+        assert!(started.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn a_generated_note_keeps_a_bounded_number_of_links() {
+        let note = parse_note(&"[[a]] ".repeat(MAX_LINKS + 10), "t");
+        assert_eq!(note.links.len(), MAX_LINKS);
     }
 }
