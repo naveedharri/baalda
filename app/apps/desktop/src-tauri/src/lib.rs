@@ -26,6 +26,7 @@ pub mod text_export;
 pub use baalda_core::notefile;
 pub mod oauth;
 pub use baalda_core::parse;
+mod lost_release;
 mod nav_guard;
 mod page_wake;
 mod relaunch;
@@ -209,6 +210,8 @@ pub fn run() {
                 if app.get_webview_window("main").is_some() { "created" } else { "missing" }
             );
             agent_runner::warm_detection(app.handle());
+            #[cfg(target_os = "macos")]
+            lost_release::install();
             // Updater is desktop-only; register it here so mobile builds skip it.
             #[cfg(desktop)]
             app.handle()
