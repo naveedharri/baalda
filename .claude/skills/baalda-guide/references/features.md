@@ -471,6 +471,6 @@ use their own name.
 ## Roadmap (Planned, not shipped)
 
 From `docs/STATUS.md` Phase 4: rich WYSIWYG editing, vector/hybrid search, AI as a live CRDT
-peer, end-to-end encryption, single sign-on beyond Google and Microsoft (Okta, Keycloak and other
+peer, end-to-end encryption, single sign-on beyond Google and Microsoft (ChatGPT only on a server whose operator has a client from OpenAI; Okta, Keycloak and other
 OIDC providers), Microsoft group-based access and automatic removal of people a company disables, iOS. Also not built: comments and mentions,
 plugins, Office file import.

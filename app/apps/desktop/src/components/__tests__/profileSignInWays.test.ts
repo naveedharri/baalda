@@ -58,15 +58,16 @@ it("lists every way in, in plain words", async () => {
 });
 
 it("shows each way with its own logo", async () => {
-  ways.next = ["google", "microsoft", "credential", "github"];
+  ways.next = ["chatgpt", "google", "microsoft", "credential", "github"];
   useStore.setState({ session: session("u7") } as never);
   await act(async () => root.render(createElement(ProfileTab)));
-  expect(shown().map((s) => s.label)).toEqual(["Password", "Google", "Microsoft"]);
+  expect(shown().map((s) => s.label)).toEqual(["Password", "Google", "Microsoft", "ChatGPT"]);
   const fills = [...row()!.querySelectorAll(".profile-signin-way svg")].map((svg) =>
     [...svg.querySelectorAll("path")].map((p) => p.getAttribute("fill")).filter(Boolean).join(" "),
   );
   expect(fills[1]).toContain("#4285F4"); // Google's blue
   expect(fills[2]).toBe("#F25022 #7FBA00 #00A4EF #FFB900"); // Microsoft's four squares
+  expect(fills[3]).toBe("currentColor"); // one mark, in the text colour (dark mode too)
 });
 
 it("shows nothing when the server can't say (no guessing)", async () => {

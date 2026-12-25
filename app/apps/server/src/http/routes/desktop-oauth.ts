@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
-import { auth, googleEnabled, microsoftEnabled } from "../../auth/auth.js";
+import { auth, chatgptEnabled, googleEnabled, microsoftEnabled } from "../../auth/auth.js";
 import { loopbackTarget } from "../../auth/loopback.js";
 import { config } from "../../config.js";
 import { emailEnabled } from "../../email/mailer.js";
@@ -32,8 +32,8 @@ export const desktopOauthRoutes = new Hono();
 /**
  * Which sign-in methods this server offers. Email+password sign-in is always
  * on; `passwordSignUp` is off under DISABLE_PASSWORD_SIGNUP; `signUpDomains`
- * lists SIGNUP_EMAIL_DOMAINS (null = any address). Google and
- * Microsoft are on only when the server has their OAuth creds. The desktop uses
+ * lists SIGNUP_EMAIL_DOMAINS (null = any address). Google,
+ * Microsoft and ChatGPT are on only when the server has their OAuth creds. The desktop uses
  * this to decide which "Continue with …" buttons and tabs to render.
  *
  * `passwordReset` / `invitationEmail` (issue #99) are both simply "can this
@@ -50,6 +50,7 @@ desktopOauthRoutes.get("/auth-methods", (c) => {
     signUpDomains: config.signupEmailDomains,
     google: googleEnabled,
     microsoft: microsoftEnabled,
+    chatgpt: chatgptEnabled,
     passwordReset: email,
     invitationEmail: email,
     // Email on AND an operator inbox (BUG_REPORT_EMAIL) — the desktop shows
@@ -77,6 +78,20 @@ export const FRESH_SIGN_IN_MS = 10 * 60_000;
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!);
 
+/** The "Continue with …" sign-ins this server offers, by the id the app sends. */
+const OFFERED: Record<string, { on: boolean; label: string }> = {
+  google: { on: googleEnabled, label: "Google" },
+  microsoft: { on: microsoftEnabled, label: "Microsoft" },
+  chatgpt: { on: chatgptEnabled, label: "ChatGPT" },
+};
+
+function offeredSignIns(): string {
+  const on = Object.values(OFFERED).filter((p) => p.on);
+  return on.length === 0
+    ? "a <em>Continue with…</em> button"
+    : on.map((p) => `<em>Continue with ${p.label}</em>`).join(" or ");
+}
+
 function confirmPage(target: URL, email: string, handle: string | null = null): string {
   return `<!doctype html><html><head><meta charset="utf-8"><title>Sign in to Baalda</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -84,7 +99,7 @@ function confirmPage(target: URL, email: string, handle: string | null = null): 
 button{font:inherit;padding:.6rem 1.2rem;border-radius:8px;border:0;background:#222;color:#fff;cursor:pointer}</style></head>
 <body><h1>Sign in to the Baalda app?</h1>
 <p>A program on this computer asks to sign in as <strong>${esc(email)}</strong>.</p>
-<p>Continue only if you just clicked <em>Continue with Google</em> or <em>Continue with Microsoft</em> in the Baalda app. If you did not, close this page.</p>
+<p>Continue only if you just clicked ${offeredSignIns()} in the Baalda app. If you did not, close this page.</p>
 <form method="post" action="/api/desktop-auth/finish">
 <input type="hidden" name="redirect" value="${esc(target.toString())}">${handle ? `
 <input type="hidden" name="handle" value="${esc(handle)}">` : ""}
@@ -136,7 +151,7 @@ desktopOauthRoutes.get("/desktop-auth/begin", async (c) => {
   const target = loopbackTarget(c.req.query("redirect") ?? "");
   if (!target) return c.text("Invalid redirect target", 400);
   const provider = c.req.query("provider");
-  if (!((provider === "google" && googleEnabled) || (provider === "microsoft" && microsoftEnabled))) {
+  if (!provider || !Object.hasOwn(OFFERED, provider) || !OFFERED[provider]!.on) {
     return c.text("Unknown sign-in provider", 400);
   }
   const finish = `${config.betterAuthUrl}/api/desktop-auth/finish?redirect=${encodeURIComponent(target.toString())}`;

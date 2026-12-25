@@ -28,6 +28,7 @@ import { isValidProfileImage } from "./profile-image.js";
 import { cleanName, isValidName } from "./names.js";
 import { EMAIL_DOMAIN_NOT_ALLOWED, emailDomainAllowed } from "./signup-domains.js";
 import { microsoftUserFields, type MicrosoftClaims } from "./microsoft-profile.js";
+import { chatgptSignIn } from "./chatgpt-provider.js";
 import { hasExpiryNotice } from "../invitations/expiries.js";
 import { invitationActivityChanged } from "../invitations/sweep.js";
 import { applyAdminStart, applyInvitationAccess, applyNewMemberDefault, invitationHadChoice, storeInvitationChoice } from "../members/invitation-access.js";
@@ -117,11 +118,15 @@ export function buildSocialProviders(cfg: SocialConfig) {
 const socialProviders = buildSocialProviders(config);
 export const googleEnabled = Boolean(socialProviders.google);
 export const microsoftEnabled = Boolean(socialProviders.microsoft);
-const anySocial = googleEnabled || microsoftEnabled;
+/** On with a client id alone: OpenAI also registers clients without a secret.
+ *  Added as a plugin below, since Better Auth has no built-in provider. */
+export const chatgptEnabled = Boolean(config.chatgptClientId);
+const anyBuiltInSocial = googleEnabled || microsoftEnabled;
+const anySocial = anyBuiltInSocial || chatgptEnabled;
 
 if (config.disablePasswordSignup && !anySocial) {
   console.warn(
-    "[auth] DISABLE_PASSWORD_SIGNUP is on but neither Google nor Microsoft sign-in is set up: nobody new can create an account.",
+    "[auth] DISABLE_PASSWORD_SIGNUP is on but no other sign-in (Google, Microsoft, ChatGPT) is set up: nobody new can create an account.",
   );
 }
 
@@ -273,7 +278,7 @@ export const auth = betterAuth({
         },
       }
     : {}),
-  ...(anySocial ? { socialProviders } : {}),
+  ...(anyBuiltInSocial ? { socialProviders } : {}),
   account: {
     // Identity is the email: signing in with Google links to an existing
     // email+password account with the same address (and vice-versa) instead of
@@ -284,6 +289,8 @@ export const auth = betterAuth({
     // endpoint anyone can make their own tenant and put someone else's address
     // on a user there. It links only when its `emailVerified` is true, which
     // auth/microsoft-profile.ts decides from what Microsoft actually vouches for.
+    // ChatGPT is not either: it links on a verified address and is refused
+    // without one (auth/chatgpt-provider.ts).
     accountLinking: {
       enabled: true,
       trustedProviders: ["google"],
@@ -409,6 +416,9 @@ export const auth = betterAuth({
     // First, so everything after it meets the same adapter.
     hashedSessions(),
     bearer(),
+    ...(config.chatgptClientId
+      ? [chatgptSignIn({ clientId: config.chatgptClientId, clientSecret: config.chatgptClientSecret })]
+      : []),
     organization({
       creatorRole: "owner",
       invitationExpiresIn: config.invitationExpiresInSeconds, // INVITATION_EXPIRES_HOURS, default 7 days

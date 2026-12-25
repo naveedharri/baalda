@@ -243,6 +243,7 @@ export interface AuthMethods {
   signUpDomains: string[] | null;
   google: boolean;
   microsoft: boolean;
+  chatgpt: boolean;
   /** Server can send a "choose a new password" email. */
   passwordReset: boolean;
   /** Server delivers invitations by email (otherwise the admin shares a link). */
@@ -252,7 +253,7 @@ export interface AuthMethods {
 }
 
 /** The "Continue with …" sign-ins the desktop knows how to run. */
-export type SocialProvider = "google" | "microsoft";
+export type SocialProvider = "google" | "microsoft" | "chatgpt";
 
 /** Optional app details attached to a bug report; the server keeps only these keys. */
 export interface BugReportDetails {
@@ -2709,6 +2710,7 @@ export class ApiClient {
             : null,
         google: !!data.google,
         microsoft: !!data.microsoft,
+        chatgpt: !!data.chatgpt,
         passwordReset: !!data.passwordReset,
         invitationEmail: !!data.invitationEmail,
         bugReport: !!data.bugReport,
@@ -2726,6 +2728,7 @@ export class ApiClient {
         signUpDomains: null,
         google: false,
         microsoft: false,
+        chatgpt: false,
         passwordReset: false,
         invitationEmail: false,
         bugReport: false,

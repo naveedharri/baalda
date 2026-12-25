@@ -29,6 +29,9 @@ describe("signInErrorCopy", () => {
     expect(noPasswordHint(["Google", "Microsoft"])).toBe(
       "Signed up with Google or Microsoft? Use that button, or reset your password.",
     );
+    expect(noPasswordHint(["Google", "Microsoft", "ChatGPT"])).toBe(
+      "Signed up with Google, Microsoft or ChatGPT? Use that button, or reset your password.",
+    );
   });
 
   it("never shows the hint when no Google or Microsoft sign-in is offered", () => {
@@ -53,6 +56,9 @@ describe("socialSignInErrorMessage", () => {
     );
     expect(socialSignInErrorMessage("Sign-in failed: email_not_found", "Microsoft")).toBe(
       "Microsoft didn't share your email address. Ask your IT team, or sign in another way.",
+    );
+    expect(socialSignInErrorMessage("Sign-in failed: email_not_found", "ChatGPT")).toBe(
+      "ChatGPT didn't share a confirmed email address. Confirm your email in ChatGPT, or sign in another way.",
     );
     expect(socialSignInErrorMessage("Sign-in failed: access_denied", "Google")).toMatch(/cancelled/);
   });
