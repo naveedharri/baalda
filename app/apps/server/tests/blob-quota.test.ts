@@ -285,10 +285,10 @@ describe("attachment allowance of vaults made before the Free limit", () => {
     expect(body.limitBytes).toBe(had + extra);
   });
 
-  it("a new version at an attachment's path replaces the older one, so the limit stays true", async () => {
-    process.env.POLAR_ACCESS_TOKEN = "test-token";
+  it("versions of one attachment are all kept, and past the first new one each counts in full", async () => {
+    await occupy(LIMIT_BYTES - PNG.byteLength - 1);
     const rel = `attachments/${randomUUID()}.png`;
-    for (let i = 0; i < 3; i++) {
+    for (const [i, status] of [201, 201, 402].entries()) {
       const body = Buffer.concat([PNG, Buffer.from([i])]);
       const res = await app.fetch(
         new Request(`http://local/api/vaults/${vaultId}/blobs`, {
@@ -297,13 +297,13 @@ describe("attachment allowance of vaults made before the Free limit", () => {
           body,
         }),
       );
-      expect(res.status).toBe(201);
+      expect(res.status).toBe(status);
     }
     const { rows } = await pool.query<{ size: string }>(
       "SELECT size FROM blobs WHERE vault_id = $1 AND rel_path = $2 AND status = 'ready'",
       [vaultId, rel],
     );
-    expect(rows.map((r) => Number(r.size))).toEqual([PNG.byteLength + 1]);
+    expect(rows).toHaveLength(2);
   });
 
   it("a new version of an attachment the server holds is never held back", async () => {
