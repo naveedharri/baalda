@@ -204,7 +204,7 @@ describe("per-note versions", () => {
     });
     capture.touch(vault, docId, user.userId);
     // The stamp is fire-and-forget inside touch(); let it land.
-    await new Promise((r) => setTimeout(r, 100));
+    await capture.drain();
     capture.stop();
 
     const { rows } = await pool.query<{ last_edited_by: string; last_edited_at: Date | null }>(
@@ -236,23 +236,31 @@ describe("per-note versions", () => {
       stampGapMs: 300,
     });
     const stampedAt = async (): Promise<{ updated: number; edited: number }> => {
-      const { rows } = await pool.query<{ updated_at: Date; last_edited_at: Date }>(
+      const { rows } = await pool.query<{ updated_at: Date; last_edited_at: Date | null }>(
         "SELECT updated_at, last_edited_at FROM notes WHERE id = $1",
         [docId],
       );
-      return { updated: rows[0].updated_at.getTime(), edited: rows[0].last_edited_at.getTime() };
+      return { updated: rows[0].updated_at.getTime(), edited: rows[0].last_edited_at?.getTime() ?? 0 };
+    };
+    // The stamp is fire-and-forget: wait for the row itself, not for a fixed
+    // time a busy machine can overrun.
+    const stampedAfter = async (before: number) => {
+      for (const end = Date.now() + 10_000; ; ) {
+        const at = await stampedAt();
+        if (at.edited > before || Date.now() > end) return at;
+        await new Promise((r) => setTimeout(r, 20));
+      }
     };
 
     capture.touch(vault, docId, user.userId);
-    await new Promise((r) => setTimeout(r, 100)); // the stamp is fire-and-forget
-    const first = await stampedAt();
-    expect(rec.registryBroadcasts).toHaveLength(1);
+    const first = await stampedAfter(0);
+    expect(first.edited).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(rec.registryBroadcasts).toHaveLength(1), 5_000);
 
     capture.touch(vault, docId, user.userId); // same editor, well inside the 60 s window
-    await new Promise((r) => setTimeout(r, 450)); // …written when the gap ends
+    const second = await stampedAfter(first.edited); // …written when the gap ends
     capture.stop();
 
-    const second = await stampedAt();
     expect(second.updated).toBeGreaterThan(first.updated);
     expect(second.edited).toBeGreaterThan(first.edited);
     expect(rec.registryBroadcasts).toHaveLength(1); // …and still only one fan-out

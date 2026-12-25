@@ -8,6 +8,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
+- **Continue with ChatGPT.** A server with a sign-in client from OpenAI can offer it beside Google and Microsoft.
+  It shares only your name and email, never your conversations. The button stays hidden everywhere else.
 - **The Baalda command line (beta, #435).** `baalda` keeps a vault in sync with a folder on a computer with no
   screen, such as a server: for AI agents, backups and team folders. Sign in as yourself with a short code you
   allow in the app or a browser, or use an agent's token. It syncs both ways by default, or keeps a read-only copy

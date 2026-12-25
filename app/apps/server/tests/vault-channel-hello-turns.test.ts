@@ -205,6 +205,9 @@ describe("hello turns", () => {
       ch.handleConnection(next as never);
       stuck.hello();
       next.hello();
+      // The turn's clock starts before the answer is asked for. Wait for that
+      // first: moving time earlier than it would leave the clock short.
+      while (calls === 0) await new Promise((r) => setImmediate(r));
       await vi.advanceTimersByTimeAsync(HELLO_TURN_MAX_MS - 1000);
       expect(next.ready()).toBe(false);
       await vi.advanceTimersByTimeAsync(2000);

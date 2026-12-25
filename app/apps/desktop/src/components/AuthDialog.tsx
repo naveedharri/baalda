@@ -37,12 +37,13 @@ import appIcon from "../assets/brand/app-icon.png";
 import { AsyncButton } from "./AsyncButton";
 import { serverFailureMessage } from "./serverFailureMessage";
 import { Spinner } from "./Spinner";
-import { GoogleGlyph, MicrosoftGlyph } from "./SignInGlyphs";
+import { ChatGptGlyph, GoogleGlyph, MicrosoftGlyph } from "./SignInGlyphs";
 
 /** The "Continue with …" buttons, in the order the card shows them. */
 const SOCIAL_SIGN_INS: { id: SocialProvider; label: SocialLabel; Glyph: typeof GoogleGlyph }[] = [
   { id: "google", label: "Google", Glyph: GoogleGlyph },
   { id: "microsoft", label: "Microsoft", Glyph: MicrosoftGlyph },
+  { id: "chatgpt", label: "ChatGPT", Glyph: ChatGptGlyph },
 ];
 
 const G = {
@@ -453,6 +454,7 @@ export function AuthDialog({
         setSocialOffered([
           ...(m.google ? (["google"] as const) : []),
           ...(m.microsoft ? (["microsoft"] as const) : []),
+          ...(m.chatgpt ? (["chatgpt"] as const) : []),
         ]);
         setPasswordSignUp(m.passwordSignUp !== false);
         setSignUpDomains(m.signUpDomains);
@@ -892,6 +894,8 @@ export function AuthDialog({
                       onClick={() => void socialSignIn(id, label)}
                       disabled={busy || socialBusy != null}
                       aria-busy={socialBusy === id}
+                      // OpenAI asks every Sign in with ChatGPT button to carry this.
+                      data-oai-siwc-button={id === "chatgpt" ? "" : undefined}
                     >
                       <Glyph />
                       <span>{socialBusy === id ? "Waiting for your browser…" : `Continue with ${label}`}</span>

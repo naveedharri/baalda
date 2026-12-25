@@ -142,10 +142,11 @@ build Linux in a container — and update the `if:` on the Linux deps step to ma
 
 ## Who can release
 
-The `release` job runs in the GitHub environment named `release`. Give that environment a required reviewer
-(Settings → Environments → release), and every release waits until that person presses **Review deployments →
-Approve** on the run. Leave "Prevent self-review" off if you approve your own releases, and limit the
-environment to the `main` branch and `v*` tags. Without a reviewer set, the job runs at once.
+The `approve` job runs in the GitHub environment named `release`, and every build and the npm publish wait for
+it. Give that environment a required reviewer (Settings → Environments → release), and every release waits until
+that person presses **Review deployments → Approve** on the run, once for all systems. Leave "Prevent
+self-review" off if you approve your own releases, and limit the environment to the `main` branch and `v*`
+tags. Without a reviewer set, the job runs at once.
 
 ## Staging
 

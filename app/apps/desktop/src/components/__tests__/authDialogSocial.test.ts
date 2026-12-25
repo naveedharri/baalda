@@ -63,6 +63,21 @@ it("shows only the sign-ins the server offers, Google before Microsoft", async (
   expect(buttons().filter((t) => t.startsWith("Continue with"))).toEqual(["Continue with Microsoft"]);
 });
 
+it("Continue with ChatGPT comes last, and runs the ChatGPT flow", async () => {
+  methods.current = { emailPassword: true, passwordSignUp: true, google: true, microsoft: true, chatgpt: true };
+  signInWithProvider.mockResolvedValue(undefined);
+  await render();
+  expect(buttons().filter((t) => t.startsWith("Continue with"))).toEqual([
+    "Continue with Google",
+    "Continue with Microsoft",
+    "Continue with ChatGPT",
+  ]);
+  const tagged = [...document.body.querySelectorAll("[data-oai-siwc-button]")].map((b) => b.textContent?.trim());
+  expect(tagged).toEqual(["Continue with ChatGPT"]);
+  await act(async () => button("Continue with ChatGPT")!.click());
+  expect(signInWithProvider).toHaveBeenCalledWith("chatgpt");
+});
+
 it("Continue with Microsoft runs the Microsoft flow", async () => {
   methods.current = { emailPassword: true, passwordSignUp: true, google: true, microsoft: true };
   signInWithProvider.mockResolvedValue(undefined);

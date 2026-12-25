@@ -569,17 +569,11 @@ export function createApp(given: AppDeps): Hono {
   );
   // RFC 9728 §3.1 path-suffixed form for the MCP endpoint: a client that knows
   // the resource as <origin>/api/mcp asks here first (production saw it 404).
-  // Same metadata, with `resource` naming that exact URL as §3.3 requires.
-  app.get("/.well-known/oauth-protected-resource/api/mcp", async (c) => {
-    const res = await oAuthProtectedResourceMetadata(auth)(c.req.raw);
-    if (!res.ok) return res;
-    const body = (await res.json()) as Record<string, unknown>;
-    const resource = typeof body.resource === "string" ? body.resource : new URL(c.req.url).origin;
-    return new Response(JSON.stringify({ ...body, resource: `${resource.replace(/\/+$/, "")}/api/mcp` }), {
-      status: res.status,
-      headers: res.headers,
-    });
-  });
+  // The same document: its `resource` already names the MCP endpoint
+  // (auth.ts), the exact URL §3.3 requires.
+  app.get("/.well-known/oauth-protected-resource/api/mcp", (c) =>
+    oAuthProtectedResourceMetadata(auth)(c.req.raw),
+  );
   // Clients following the older MCP discovery treat the MCP URL as the issuer
   // and insert its path (RFC 8414 §3.1). Our issuer is the origin, so this is
   // the same document as the bare one.

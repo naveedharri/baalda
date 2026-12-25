@@ -8,6 +8,7 @@ const LABELS: ReadonlyArray<readonly [id: string, label: string]> = [
   ["credential", "Password"],
   ["google", "Google"],
   ["microsoft", "Microsoft"],
+  ["chatgpt", "ChatGPT"],
 ];
 
 export interface SignInMethod {

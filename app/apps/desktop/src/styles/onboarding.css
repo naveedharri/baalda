@@ -224,6 +224,8 @@ html[data-theme="dark"] .ad-addr svg { color: #a597ff; }
 /* Continue with Google, Microsoft */
 .ad-socials { display: flex; flex-direction: column; gap: 8px; margin-top: 18px; }
 .ad-socials .ad-google { margin-top: 0; }
+/* As wide as "Continue with Microsoft", so the logos and the names line up. */
+.ad-google:not(:only-child) > span:first-of-type { min-width: 11.75em; text-align: left; }
 
 /* Behind the onboarding pop-ups */
 .ob-backdrop {

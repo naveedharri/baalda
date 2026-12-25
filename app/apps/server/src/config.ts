@@ -190,6 +190,12 @@ export const config = {
    *  one company's tenant id (a GUID), which also lets that company's members
    *  link onto existing accounts with the same address (auth/microsoft-profile.ts). */
   microsoftTenantId: optional("MICROSOFT_TENANT_ID") ?? "common",
+  // ---- ChatGPT sign-in ----
+  /** The client OpenAI approved for this server. Unset ⇒ ChatGPT sign-in is off
+   *  and the desktop hides the button. The secret stays unset for a client
+   *  OpenAI registered as public. */
+  chatgptClientId: optional("CHATGPT_CLIENT_ID"),
+  chatgptClientSecret: optional("CHATGPT_CLIENT_SECRET"),
   /** `DISABLE_PASSWORD_SIGNUP=true` ⇒ no new email+password accounts: new
    *  people join with Google or Microsoft. Existing passwords keep working
    *  (sign-in, reset, the Baalda password that unlocks vaults). */

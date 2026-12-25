@@ -135,11 +135,22 @@ jobs:
 
           say true "Version $prev → $version — releasing v$version"
 
-  release:
+  # The whole release waits here once, for the approval set on this environment
+  # in the repository's settings (docs/RELEASE.md, "Who can release"). Everything
+  # that builds or publishes needs this job, so nothing starts before it.
+  approve:
+    name: Approve the release
     needs: gate
-    # A release waits here for the approval set on this environment in the
-    # repository's settings (docs/RELEASE.md, "Who can release").
+    if: ${{ needs.gate.outputs.release == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     environment: release
+    permissions: {}
+    steps:
+      - run: echo approved
+
+  release:
+    needs: [gate, approve]
     if: ${{ needs.gate.outputs.release == 'true' && !inputs.only_cli }}
     permissions:
       contents: write
@@ -404,7 +415,7 @@ jobs:
   # server's minimum version follows the desktop release, so a command line
   # published before its desktop release would be refused or let in wrongly.
   cli:
-    needs: [gate, release]
+    needs: [gate, approve, release]
     if: needs.gate.outputs.release == 'true'
     # npm trusts this file (release.yml) for the @baalda/cli packages.
     permissions:
@@ -417,17 +428,8 @@ jobs:
   # The same step by itself (Run workflow → only_cli), for when a desktop build
   # is held up. A version npm already has is skipped, so the release's own cli
   # job finds nothing left to publish.
-  approve-cli-only:
-    needs: gate
-    if: ${{ needs.gate.outputs.release == 'true' && inputs.only_cli }}
-    runs-on: ubuntu-latest
-    environment: release
-    permissions: {}
-    steps:
-      - run: echo approved
-
   cli-only:
-    needs: [gate, approve-cli-only]
+    needs: [gate, approve]
     if: ${{ needs.gate.outputs.release == 'true' && inputs.only_cli }}
     permissions:
       contents: read

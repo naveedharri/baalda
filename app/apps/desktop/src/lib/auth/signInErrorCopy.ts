@@ -1,7 +1,7 @@
 /**
  * What the sign-in form's error box says. The server answers "Invalid email or
- * password" for a wrong password AND for an account created through Google or
- * Microsoft (which has no password at all) and gives no signal telling them
+ * password" for a wrong password AND for an account created through Google,
+ * Microsoft or ChatGPT (which has no password at all) and gives no signal telling them
  * apart, so that hint is held back until it can plausibly be the cause: such a
  * sign-in is offered on this server and the same email has failed at least
  * twice.
@@ -14,12 +14,12 @@ export interface SignInErrorCopy {
 const INVALID_CREDENTIALS = /invalid email or password/i;
 
 /** The button labels, in the order the sign-in card shows them. */
-export type SocialLabel = "Google" | "Microsoft";
+export type SocialLabel = "Google" | "Microsoft" | "ChatGPT";
 
 /** "Signed up with Google? …", naming only the sign-ins this server offers. */
 export function noPasswordHint(labels: readonly SocialLabel[]): string | null {
   if (labels.length === 0) return null;
-  const names = labels.join(" or ");
+  const names = labels.length < 3 ? labels.join(" or ") : `${labels.slice(0, -1).join(", ")} or ${labels[labels.length - 1]}`;
   const button = labels.length === 1 ? `Continue with ${labels[0]}` : "that button";
   return `Signed up with ${names}? Use ${button}, or reset your password.`;
 }
@@ -60,6 +60,10 @@ export function socialSignInErrorMessage(
     case "signup_disabled":
       return "New accounts are turned off here. Ask the person who runs your Baalda.";
     case "email_not_found":
+      // OpenAI's address is used only once it is confirmed there.
+      if (label === "ChatGPT") {
+        return "ChatGPT didn't share a confirmed email address. Confirm your email in ChatGPT, or sign in another way.";
+      }
       return `${label} didn't share your email address. Ask your IT team, or sign in another way.`;
     case "access_denied":
       return "Sign-in was cancelled in the browser. Try again when you're ready.";

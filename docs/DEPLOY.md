@@ -376,6 +376,7 @@ confirm `/health` and a real sync round-trip, then promote.
 | `COMPACTION_THRESHOLD` | no | `50` | Number of pending CRDT updates before the server compacts into a snapshot. |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | no | unset | Turns on **Continue with Google** ([Sign in with Google or Microsoft](#sign-in-with-google-or-microsoft)). |
 | `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` | no | unset | Turns on **Continue with Microsoft** (same section). |
+| `CHATGPT_CLIENT_ID` / `CHATGPT_CLIENT_SECRET` | no | unset | Turns on **Continue with ChatGPT** (same section). OpenAI gives out the client on request; leave the secret unset for a public client. |
 | `MICROSOFT_TENANT_ID` | no | `common` | Which Microsoft accounts may sign in: `common` (work and personal), `organizations` (work only), `consumers` (personal only), or your company's tenant id to let only your own staff in. |
 | `DISABLE_PASSWORD_SIGNUP` | no | `false` | `true`: no new email+password accounts; new people use Google or Microsoft. Existing passwords keep working. |
 | `SIGNUP_EMAIL_DOMAINS` | no | unset | Comma-separated email domains (`example.com,example.org`). Only addresses at these domains may create an account, by password, Google or Microsoft. Existing accounts keep signing in. ([Only your company's people](#only-your-companys-people)) |
@@ -758,6 +759,14 @@ company. Otherwise sign-in is refused with "This email already has a Baalda
 account". A Microsoft account in someone else's organization could carry any
 address, so it must never be allowed to take over an account. New people simply
 get an account.
+
+**ChatGPT:** OpenAI gives sign-in clients to approved apps only. Ask for one on
+their [client ID page](https://developers.openai.com/siwc/request-client-id), and
+register the redirect URI `https://<your-server>/api/auth/callback/chatgpt`. Then
+set `CHATGPT_CLIENT_ID`, and `CHATGPT_CLIENT_SECRET` if OpenAI gave you a secret.
+Baalda asks only for the person's name and email, never their conversations.
+Someone whose email OpenAI has not confirmed can't sign in this way; a confirmed
+one lands in the Baalda account that already has that email, or gets a new one.
 
 **Only Google or Microsoft for new people:** set `DISABLE_PASSWORD_SIGNUP=true`.
 The app then hides **Sign up**, and invitations are accepted through the
