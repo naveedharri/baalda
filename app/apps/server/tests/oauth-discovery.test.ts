@@ -24,9 +24,9 @@ describe("MCP OAuth discovery", () => {
     expect(suffixed.status).toBe(200);
     expect(suffixed.headers.get("content-type")).toContain("application/json");
     const body = (await suffixed.json()) as { resource: string; authorization_servers: string[] };
-    // RFC 9728 §3.3: `resource` names the URL the suffix was taken from.
-    expect(body.resource).toBe(`${bareBody.resource.replace(/\/+$/, "")}/api/mcp`);
-    expect(body.authorization_servers).toEqual(bareBody.authorization_servers);
+    // RFC 9728 §3.3: `resource` names the MCP endpoint itself, once.
+    expect(new URL(body.resource).pathname).toBe("/api/mcp");
+    expect(body).toEqual(bareBody);
   });
 
   it("serves the same authorization-server metadata at the /api/mcp-suffixed path", async () => {
