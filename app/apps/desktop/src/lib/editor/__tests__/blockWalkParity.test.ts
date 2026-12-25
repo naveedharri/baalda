@@ -177,6 +177,22 @@ function actualBlockWidgets(state: EditorState): Array<[number, number, string]>
   return out.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
 }
 
+/** The state after an edit at its very end, holding the whole parse. Its first
+ *  parses are time-boxed and a busy machine may leave the end unparsed; the
+ *  fields read the tree on an edit, so take one whose tree reached the end. */
+function wholeState(state: EditorState): EditorState {
+  let edited = state;
+  for (let i = 0; i < 20; i++) {
+    let base = edited.update({}).state;
+    ensureSyntaxTree(base, base.doc.length, 5000);
+    base = base.update({}).state;
+    edited = base.update({ changes: { from: base.doc.length, insert: " " } }).state;
+    if (syntaxTree(edited).length === edited.doc.length) break;
+  }
+  expect(syntaxTree(edited).length).toBe(edited.doc.length);
+  return edited;
+}
+
 const SEEDS = [1, 42, 20261211];
 
 describe("block walks skip inline-only blocks without changing results", () => {
@@ -222,17 +238,7 @@ describe("block walks skip inline-only blocks without changing results", () => {
         expect(tables).toBeGreaterThan(0);
         // And on a state holding the whole parse (a no-op update takes it in; the
         // field recomputes on an edit, and one at the very end reuses the rest).
-        // The edit's own parse is time-boxed too: a busy machine may leave its end
-        // unparsed, so take an edit whose tree reached the end (a few tries).
-        let edited = state;
-        for (let i = 0; i < 5; i++) {
-          let base = edited.update({}).state;
-          ensureSyntaxTree(base, base.doc.length, 5000);
-          base = base.update({}).state;
-          edited = base.update({ changes: { from: base.doc.length, insert: " " } }).state;
-          if (syntaxTree(edited).length === edited.doc.length) break;
-        }
-        expect(syntaxTree(edited).length).toBe(edited.doc.length);
+        const edited = wholeState(state);
         const editedRef = spans(referenceTableRanges(edited), edited.doc.length);
         expect(editedRef).toHaveLength(tables);
         expect(spans(edited.field(tableAtomicRanges[0] as never) as RangeSet<RangeValue>, edited.doc.length)).toEqual(editedRef);
@@ -274,17 +280,10 @@ describe("block walks skip inline-only blocks without changing results", () => {
       return out.sort();
     };
     for (const seed of SEEDS) {
-      // Small documents: the editor gives its parse 100 ms, and a busy machine
-      // must not turn that budget into a difference between the two builds.
       for (const part of [0, 1, 2, 3]) {
         const doc = EXTRA + corpus(seed * 7 + part, 10, part % 2 === 0);
         const at = part;
-        const build = () => {
-          const s = createEditorState({ doc, getTitles: () => [], onNavigate: () => {} } as never);
-          // Only compare fully parsed states.
-          expect(ensureSyntaxTree(s, doc.length, 5000)!.length).toBe(doc.length);
-          return s;
-        };
+        const build = () => wholeState(makeState(doc)); // only whole parses compare
         const now = everything(build());
         const spy = vi.spyOn(INLINE_ONLY_BLOCKS as Set<string>, "has").mockReturnValue(false);
         const before = everything(build());

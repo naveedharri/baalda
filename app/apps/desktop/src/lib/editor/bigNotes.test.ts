@@ -4,7 +4,8 @@
 // takes work in line with its length and draws only inside its own box.
 import { EditorView } from "@codemirror/view";
 import { describe, expect, it, vi } from "vitest";
-import { computeDiff } from "../bridge/diff";
+import { commonOverlap, computeDiff } from "../bridge/diff";
+import { diff_match_patch } from "diff-match-patch";
 import { embedMarkdown } from "../formats";
 import { plainColor } from "../presence/plainColor";
 import { EmbedArrivalFetcher } from "../sync/embedArrival";
@@ -127,6 +128,24 @@ describe("work done for a note", () => {
     expect(diff.filter(([op]) => op !== -1).map(([, t]) => t).join("")).toBe(next);
     expect(diff.filter(([op]) => op !== 1).map(([, t]) => t).join("")).toBe(old);
   }, 60_000);
+
+  it("the overlap of two texts is what trying every length gives", () => {
+    let seed = 7;
+    const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+    const lib = diff_match_patch.prototype as unknown as { diff_commonOverlap_(a: string, b: string): number };
+    let found = 0;
+    for (let round = 0; round < 20_000; round++) {
+      const letters = 1 + rnd(3);
+      const text = () => Array.from({ length: rnd(14) }, () => "ab😀"[rnd(letters)]).join("");
+      const [a, b] = [text(), text()];
+      let want = 0;
+      for (let n = 1; n <= Math.min(a.length, b.length); n++) if (a.endsWith(b.slice(0, n))) want = n;
+      expect(commonOverlap(a, b), JSON.stringify([a, b])).toBe(want);
+      expect(lib.diff_commonOverlap_(a, b)).toBe(want);
+      if (want) found++;
+    }
+    expect(found).toBeGreaterThan(1_000);
+  });
 
   it("a note naming very many attachments asks the disk for a few at a time", async () => {
     let now = 0;
