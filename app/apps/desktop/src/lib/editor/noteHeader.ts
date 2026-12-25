@@ -169,6 +169,32 @@ class PropertiesWidget extends ReactWidget {
   }
 }
 
+/**
+ * One empty line's worth of space under the panel, for a note whose text starts
+ * on the very next line. Display only: the note's text is not changed. A click
+ * on it lands in the first line, like a click on an empty line would.
+ */
+class BodyGapWidget extends WidgetType {
+  eq(): boolean {
+    return true;
+  }
+
+  toDOM(): HTMLElement {
+    const host = document.createElement("div");
+    host.className = "cm-note-body-gap";
+    host.setAttribute("aria-hidden", "true");
+    return host;
+  }
+
+  get estimatedHeight(): number {
+    return 28;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
 /** The "Invalid properties" banner over YAML we refuse to rewrite. */
 class InvalidWidget extends WidgetType {
   eq(): boolean {
@@ -223,6 +249,12 @@ function build(state: EditorState, opts: NoteHeaderOptions): DecorationSet {
           block: true,
         }).range(fm.from, fm.to),
       );
+      const first = fm.closeLine < state.doc.lines ? state.doc.line(fm.closeLine + 1) : null;
+      if (first && first.text.trim() !== "") {
+        decos.push(
+          Decoration.widget({ widget: new BodyGapWidget(), block: true, side: -1 }).range(first.from),
+        );
+      }
     } else if (presentation === "collapsed") {
       // No widget: the lines collapse out of the layout entirely.
       decos.push(Decoration.replace({ block: true }).range(fm.from, fm.to));

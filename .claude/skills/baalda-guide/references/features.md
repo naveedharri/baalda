@@ -91,7 +91,7 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   list item. Enter continues the list you are in and renumbers as you go.
 - **Content width** (Settings → Appearance) sets how wide the text runs before it wraps: drag the
   slider between a narrow column and a comfortable one, or all the way to the end for the full
-  window. A live preview shows the shape as you drag, and the setting is per-device. **Line
+  window. It starts at 120 characters. A live preview shows the shape as you drag, and the setting is per-device. **Line
   numbers** live in the same place, off by default. Faint guides mark each level of a nested list.
 - **Zoom** makes the whole app bigger: ⌘ + / ⌘ − (Ctrl on Windows and Linux) in 10% steps from the normal
   size (100%) up to 150%; ⌘0 goes back to 100%. Ctrl + mouse wheel also works on Windows and Linux.

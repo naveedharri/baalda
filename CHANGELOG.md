@@ -80,6 +80,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   level, also set in Account Settings → Appearance → Zoom.
 
 ### Changed
+- **Notes start at a width of 120 characters** instead of the full window. A width you or your vault chose stays.
 - **New sign-in card.** It says why it is open (turning on sync, joining a vault, accepting an invitation), shows the
   vault it is about, and keeps the self-hosted server one click away. The top bar is flat, with a line under it.
 
@@ -93,6 +94,10 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - **Performance, reliability and security improvements** across the app, the server and the command line.
 
 ### Fixed
+- **Things react to the mouse again after you come back to the app (Mac).** Sometimes nothing lit up under the
+  mouse until it was clicked. The app now notices this and puts it right.
+- **The window can be moved by its top while a pop-up is open.**
+- **The same space under the properties in every note**, also when the text starts on the very next line.
 - **Edits saved at the same moment (#471).** The server no longer drops an edit that is saved while it is tidying
   up that note's history, and a device that connects again is always sent it.
 - **Exporting a vault, folder or note to the place it is already in makes a copy beside it.** It used to empty the

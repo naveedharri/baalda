@@ -317,13 +317,12 @@ export type EditorMeasure = number | "full";
  *  the start of the next line, which is where every typographic rule of thumb
  *  (and Obsidian's own default) lands. It is what a corrupted numeric value
  *  falls back to and what a device that had the old "Readable line length"
- *  switch ON keeps; a device that has never chosen starts at FULL width
- *  (`EDITOR_MEASURE_UNSET`) — a centred 88ch column in a window sized to the
- *  screen read as wasted space, and the people who want the narrow column
- *  know where the slider is. */
+ *  switch ON keeps; a device that has never chosen starts at the widest column
+ *  (`EDITOR_MEASURE_UNSET`): 88 read as wasted space on a large screen, and
+ *  the full window made lines too long to follow. */
 export const EDITOR_MEASURE_DEFAULT = 88;
 /** What a device with no stored choice gets. */
-export const EDITOR_MEASURE_UNSET: EditorMeasure = "full";
+export const EDITOR_MEASURE_UNSET: EditorMeasure = 120;
 /** Below ~60ch prose starts to hyphenate badly; above ~120ch the measure has
  *  already stopped being readable and "full" is the honest choice. */
 export const EDITOR_MEASURE_MIN = 60;
@@ -376,6 +375,16 @@ export function readEditorMeasure(): EditorMeasure {
   } catch {
     return EDITOR_MEASURE_UNSET;
   }
+}
+
+/**
+ * The app's own default width on this device. The default was the full window
+ * once, and a person who had picked "full" was then stored as not having
+ * chosen (`migrateStoredAppearance`); the old key still says they did, so they
+ * keep it. A vault's setting still comes before this.
+ */
+export function defaultContentWidth(): EditorMeasure {
+  return readEditorMeasure() === "full" ? "full" : EDITOR_MEASURE_UNSET;
 }
 
 export function writeEditorMeasure(measure: EditorMeasure): void {

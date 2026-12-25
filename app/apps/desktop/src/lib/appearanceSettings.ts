@@ -50,7 +50,7 @@ export const APPEARANCE_KEYS: readonly AppearanceKey[] = [
 export const APPEARANCE_DEFAULTS: ResolvedAppearance = {
   theme: "system",
   autoColors: true,
-  contentWidth: "full",
+  contentWidth: 120,
   textSize: 16,
   lineNumbers: false,
   properties: "visible",

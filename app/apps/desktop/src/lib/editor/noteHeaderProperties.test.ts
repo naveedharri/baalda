@@ -179,3 +179,30 @@ describe("the Properties panel", () => {
     view.destroy();
   });
 });
+
+describe("one empty line between the properties and the text", () => {
+  const gap = (view: EditorView) => view.dom.querySelector(".cm-note-body-gap");
+  it("text on the very next line gets the space, and the note is not changed", () => {
+    const doc = "---\nstatus: draft\n---\n# Title\n\ntext";
+    const view = mount(doc);
+    expect(panel(view)!.nextElementSibling).toBe(gap(view));
+    expect(view.state.doc.toString()).toBe(doc);
+    // An empty line typed there takes its place.
+    view.dispatch({ changes: { from: doc.indexOf("# Title"), insert: "\n" } });
+    expect(gap(view)).toBeNull();
+    view.destroy();
+  });
+  it("not when the note has the empty line, has no text, or shows its properties as text", () => {
+    for (const [doc, mode] of [
+      ["---\na: 1\n---\n\n# Title", "visible"],
+      ["---\na: 1\n---", "visible"],
+      ["---\na: 1\n---\n", "visible"],
+      ["---\na: 1\n---\n# Title", "source"],
+      ["---\na: 1\n---\n# Title", "hidden"],
+    ] as const) {
+      const view = mount(doc, mode);
+      expect(gap(view), doc + mode).toBeNull();
+      view.destroy();
+    }
+  });
+});

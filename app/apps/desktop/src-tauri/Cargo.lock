@@ -963,6 +963,7 @@ dependencies = [
  "libc",
  "log",
  "notify",
+ "objc2-app-kit",
  "objc2-foundation",
  "objc2-web-kit",
  "once_cell",

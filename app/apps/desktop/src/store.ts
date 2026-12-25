@@ -62,6 +62,7 @@ import { authManager } from "./lib/auth/authManager";
 import { forgetServerRequirement } from "./lib/updater";
 import {
   effectiveAppearance,
+  APPEARANCE_DEFAULTS,
   APPEARANCE_KEYS,
   withAppearance,
   type AppearanceKey,
@@ -96,6 +97,7 @@ import {
   writeAppearanceOverrides,
   readAutomaticItemColors,
   readMentionSound,
+  defaultContentWidth,
   readEditorMeasure,
   readEditorFontSize,
   writeEditorFontSize,
@@ -4267,7 +4269,10 @@ export const useStore = create<AppStore>((set, get) => ({
     // Only the OPEN vault's defaults apply: a theme set by a vault you left
     // must not follow you into a local vault or a different team.
     const orgId = st.vault && st.syncEnabled ? (st.session?.activeOrganizationId ?? null) : null;
-    const eff = effectiveAppearance(st.appearanceOverrides, orgId ? st.vaultAppearance[orgId] : null);
+    const eff = effectiveAppearance(st.appearanceOverrides, orgId ? st.vaultAppearance[orgId] : null, {
+      ...APPEARANCE_DEFAULTS,
+      contentWidth: defaultContentWidth(),
+    });
     applyEditorFontSize(eff.textSize);
     applyEffectiveTheme(eff.theme);
     const patch = {

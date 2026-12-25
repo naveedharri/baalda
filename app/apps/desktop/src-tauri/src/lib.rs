@@ -27,6 +27,7 @@ pub use baalda_core::notefile;
 pub mod oauth;
 pub use baalda_core::parse;
 mod nav_guard;
+mod page_wake;
 mod relaunch;
 pub mod skills_sync;
 mod state;
@@ -298,6 +299,7 @@ pub fn run() {
             start_video::start_video_native,
             start_video::show_start_video,
             start_video::close_start_video,
+            page_wake::wake_page,
             clipboard::clipboard_write,
             clipboard::clipboard_write_secret,
             clipboard::clipboard_clear_secret,

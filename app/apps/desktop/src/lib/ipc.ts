@@ -25,6 +25,12 @@ export const setWebviewZoom = async (scale: number): Promise<void> => getCurrent
 export const focusPageWebview = async (): Promise<void> => getCurrentWebview().setFocus();
 /** Whether this window is the one the keyboard goes to. */
 export const windowIsFocused = async (): Promise<boolean> => getCurrentWindow().isFocused();
+/** Bring this window to the front; only ever after the person pressed in it. */
+export const focusThisWindow = async (): Promise<void> => getCurrentWindow().setFocus();
+/** Tell the page again that its window is the active one (macOS; lib/pageFocus.ts). */
+export const wakePage = (): Promise<void> => invoke("wake_page");
+/** Move the window with the mouse button that is down now (lib/backdropDrag.ts). */
+export const startWindowDrag = async (): Promise<void> => getCurrentWindow().startDragging();
 /** Called with true/false as this window gains or loses the keyboard. */
 export const onWindowFocusChanged = (cb: (focused: boolean) => void): Promise<UnlistenFn> =>
   getCurrentWindow().onFocusChanged(({ payload }) => cb(payload));

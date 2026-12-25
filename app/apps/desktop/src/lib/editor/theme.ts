@@ -938,6 +938,8 @@ export const editorThemeSpec: Record<string, Record<string, string>> = {
     paddingBottom: "var(--sp-3)",
     borderBottom: "1px solid var(--border)",
   },
+  // Exactly one empty line (`BodyGapWidget` in noteHeader.ts).
+  ".cm-note-body-gap": { height: "calc(var(--lh-body) * 1em)" },
   ".prop-row": {
     display: "flex",
     alignItems: "center",
