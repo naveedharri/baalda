@@ -93,6 +93,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - **Performance, reliability and security improvements** across the app, the server and the command line.
 
 ### Fixed
+- **Edits saved at the same moment (#471).** The server no longer drops an edit that is saved while it is tidying
+  up that note's history, and a device that connects again is always sent it.
 - **Exporting a vault, folder or note to the place it is already in makes a copy beside it.** It used to empty the
   original. Importing or exporting a folder into itself no longer goes on without end, and big files import without
   using much memory.
