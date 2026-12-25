@@ -76,8 +76,9 @@ const CREATE: Hints = { readOnlyHint: false, destructiveHint: false, idempotentH
 const EDIT: Hints = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
 /** Replaces the whole body (can drop existing text); the same body twice is a no-op. */
 const REPLACE: Hints = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
-/** Changes a location only; the same move twice lands in the same place. */
-const MOVE: Hints = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+/** Replaces the old name or place, and a new folder can change who sees the
+ *  item, so an AI app may ask first; the same move twice lands in the same place. */
+const MOVE: Hints = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
 /** Removes content for good: there is no trash. */
 const DELETE: Hints = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
 /** Can narrow or remove people's access; re-applying the same mode is a no-op. */
@@ -92,6 +93,8 @@ export interface McpTool {
    * treat a tool without readOnlyHint/destructiveHint as unclassified.
    */
   annotations: McpToolAnnotations;
+  /** Still answers a client that knows it, but no longer listed. */
+  unlisted?: true;
   handler: (ctx: McpContext, args: Args) => Promise<unknown>;
 }
 
@@ -287,7 +290,7 @@ export const TOOLS: McpTool[] = [
     name: "whoami",
     annotations: { title: "Who am I", ...READ },
     description:
-      "Who this connection acts for: the person (or agent account), the vault, their role (owner, admin or member) and the rules the server applies to them. Call it first to know what you may change.",
+      "Who this connection acts for: the person (or agent account), the vault, their role (owner, admin or member) and the rules the server applies to them. Use it to see what you may change.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     handler: (ctx) => whoami(ctx),
   },
@@ -295,12 +298,13 @@ export const TOOLS: McpTool[] = [
     name: "get_access_default",
     annotations: { title: "Get access default for new members", ...READ },
     description:
-      "Get what future members initially see when they join this vault. Since 2026-11-25 this is always private (Only what's shared): new members get what is shared with them and what their access groups open. Owner/admin only.",
+      "Get what new members see when they join this vault. This is always private: they see only what is shared with them or with their access groups. Owner/admin only.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     handler: (ctx) => getAccessDefaultTool(ctx),
   },
   {
     name: "set_access_default",
+    unlisted: true,
     annotations: { title: "Set access default for new members", ...ACCESS },
     description:
       "Kept for older clients: new members always start on Only what's shared, so only private is accepted (anything else is refused with join_default_fixed). To give new members access, use an access group that takes new members automatically. Owner/admin only.",
@@ -672,7 +676,7 @@ export const TOOLS: McpTool[] = [
     name: "delete_file",
     annotations: { title: "Delete file", ...DELETE },
     description:
-      "Delete a non-note file (pdf, image, office document, csv...) by its id from list_attachments. Removes it for everyone; teammates' stale copies are set aside rather than re-uploaded.",
+      "Delete a non-note file (pdf, image, office document, csv...) by its id from list_attachments. Removes it for everyone in the vault, teammates' copies included. There is no trash, so this can't be undone from here. Ask the person first.",
     inputSchema: {
       type: "object",
       properties: { fileId: S("File id (the docId list_attachments reports)") },
@@ -750,7 +754,7 @@ export const TOOLS: McpTool[] = [
     name: "delete_folder",
     annotations: { title: "Delete folder", ...DELETE },
     description:
-      "Delete a folder. By default only an empty one — pass recursive to delete its contents with it.",
+      "Delete a folder. By default only an empty one; pass recursive to delete its contents with it, for everyone in the vault and with no trash. Ask the person first.",
     inputSchema: {
       type: "object",
       properties: {

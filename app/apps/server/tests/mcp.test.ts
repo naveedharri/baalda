@@ -218,7 +218,6 @@ describe("MCP server", () => {
         "delete_note",
         "search_notes",
         "get_access_default",
-        "set_access_default",
         "list_resource_access",
         "manage_access",
       ]),

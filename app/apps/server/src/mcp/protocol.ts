@@ -110,7 +110,7 @@ export async function handleMcpMessage(
 
     case "tools/list":
       return ok(msg.id, {
-        tools: TOOLS.map((t) => ({
+        tools: TOOLS.filter((t) => !t.unlisted).map((t) => ({
           name: t.name,
           title: t.annotations.title,
           description: t.description,

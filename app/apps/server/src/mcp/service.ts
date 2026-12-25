@@ -1,4 +1,4 @@
-import { withNoteQuota, noteLimitMessage } from "../billing/note-quota.js";
+import { withNoteQuota } from "../billing/note-quota.js";
 import { RegisterBusyError } from "../registry/register-turns.js";
 import { createHash, randomUUID } from "node:crypto";
 import { config } from "../config.js";
@@ -19,7 +19,6 @@ import {
   RENAME_NOT_CREATOR_MESSAGE,
   billingReadOnly,
   ACCOUNT_READ_ONLY,
-  ACCOUNT_READ_ONLY_MESSAGE,
 } from "../permissions/http-gates.js";
 import {
   TreeOpError,
@@ -169,11 +168,16 @@ async function indexWithCallKey(docId: string, crypto: DocCrypto | undefined): P
   }
 }
 
+// What an AI tool is told, and only that: AI app directories don't allow an
+// answer that names or sells a plan. The app itself says what to do.
+const VAULT_READ_ONLY_MESSAGE = "This vault is read-only at the moment. Its owner can see why in the Baalda app.";
+const VAULT_FULL_MESSAGE = "This vault can't take more notes at the moment. Its owner can see why in the Baalda app.";
+
 /** A write refusal: `account_read_only` when the vault's billing account has
  *  lapsed, else the caller's ordinary message. */
 async function writeRefusal(orgId: string, message: string, code?: string): Promise<McpToolError> {
   try {
-    if (await billingReadOnly(orgId)) return new McpToolError(ACCOUNT_READ_ONLY_MESSAGE, ACCOUNT_READ_ONLY.code);
+    if (await billingReadOnly(orgId)) return new McpToolError(VAULT_READ_ONLY_MESSAGE, ACCOUNT_READ_ONLY.code);
   } catch { /* fall through to the ordinary refusal */ }
   return new McpToolError(message, code);
 }
@@ -1113,7 +1117,7 @@ export async function createNote(
 
   const docId = randomUUID();
   await withNoteQuota(input.vaultId, pool, async (db, remaining, cap) => {
-    if (remaining !== null && remaining <= 0) throw new McpToolError(noteLimitMessage(cap), "note_limit_reached");
+    if (remaining !== null && remaining <= 0) throw new McpToolError(VAULT_FULL_MESSAGE, "note_limit_reached");
     await db.query(
     `INSERT INTO notes (id, vault_id, folder_id, title, rel_path, doc_id, created_by)
      VALUES ($1, $2, $3, $4, $5, $1, $6)`,
@@ -1647,7 +1651,7 @@ export async function deleteFileTool(ctx: McpContext, fileId: string) {
   if (out.status === "gone" || out.status === "not_member") {
     throw notFound("file", fileId);
   }
-  if (out.status === "account_read_only") throw new McpToolError(ACCOUNT_READ_ONLY_MESSAGE, ACCOUNT_READ_ONLY.code);
+  if (out.status === "account_read_only") throw new McpToolError(VAULT_READ_ONLY_MESSAGE, ACCOUNT_READ_ONLY.code);
   if (out.status === "forbidden") throw await writeRefusal(ctx.auth.organizationId, "You do not have edit access to this file", "no_access");
   if (out.status === "not_creator") {
     throw new McpToolError(
