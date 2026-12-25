@@ -944,7 +944,11 @@ function staleBase(c: Context, current: BlobRow) {
  * content keeps its bytes.
  */
 export async function retireSupersededDocBlobs(docId: string | null, keepBlobId: string): Promise<void> {
-  if (!docId) return retireSupersededPathBlobs(keepBlobId);
+  // An embedded attachment (no file id) keeps every version: apps send one
+  // whenever its content is missing from the listing, so dropping the version
+  // another computer holds made the two send theirs in turn for good. Each
+  // version counts against the storage limit instead (`overStorage`).
+  if (!docId) return;
   // Two uploads finishing together each mark their row ready, then each retire
   // "every row but mine": the first deleted the second's row, the second the
   // first's, and the file was left with NO version. A third device then saw a
@@ -977,51 +981,6 @@ export async function retireSupersededDocBlobs(docId: string | null, keepBlobId:
     // Never fail an upload that has already landed over housekeeping — a stale
     // sibling is a duplicate listing, not lost content.
     console.warn(`[blobs] could not retire superseded rows for file ${docId}:`, err);
-  } finally {
-    client?.release();
-  }
-}
-
-/**
- * The same for an embedded attachment (no file id): a new version at the same
- * path replaces the older one. The storage limit lets such a version through
- * counting only what it grows by (`checkStorageQuota`), which is true only if
- * the older one goes; kept, each new content under one name added its full
- * size uncounted. Same one-at-a-time rule as above, so two uploads finishing
- * together always leave exactly one.
- */
-async function retireSupersededPathBlobs(keepBlobId: string): Promise<void> {
-  let client: PoolClient | null = null;
-  try {
-    const { rows } = await pool.query<{ vault_id: string; rel_path: string | null }>(
-      "SELECT vault_id, rel_path FROM blobs WHERE id = $1 AND doc_id IS NULL AND status = 'ready'",
-      [keepBlobId],
-    );
-    const kept = rows[0];
-    if (!kept?.rel_path || !safeAttachmentRelPath(kept.rel_path)) return;
-    client = await pool.connect();
-    await client.query("BEGIN");
-    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
-      `blob-retire-path:${kept.vault_id}:${kept.rel_path}`,
-    ]);
-    const { rowCount } = await client.query(
-      `DELETE FROM blobs
-        WHERE vault_id = $1 AND rel_path = $2 AND doc_id IS NULL AND status = 'ready'
-          AND id <> COALESCE(
-            (SELECT id FROM blobs WHERE id = $3 AND doc_id IS NULL AND status = 'ready'),
-            (SELECT id FROM blobs WHERE vault_id = $1 AND rel_path = $2 AND doc_id IS NULL AND status = 'ready'
-              ORDER BY updated_at DESC, id DESC LIMIT 1)
-          )`,
-      [kept.vault_id, kept.rel_path, keepBlobId],
-    );
-    await client.query("COMMIT");
-    if (rowCount) {
-      blobsDeleted();
-      console.info(`[blobs] retired ${rowCount} superseded attachment row(s)`);
-    }
-  } catch (err) {
-    await client?.query("ROLLBACK").catch(() => {});
-    console.warn("[blobs] could not retire superseded attachment rows:", err);
   } finally {
     client?.release();
   }
@@ -1303,8 +1262,11 @@ async function overStorage(
     // Only what it GROWS by counts: a version no bigger than the one held
     // always goes through, but an empty placeholder can't be filled later for
     // free (that let any number of full-size files past the limit).
-    const { rows: held } = await db.query<{ size: string | null; unfinished: number }>(
+    // An embedded attachment keeps its older versions, so only its first new
+    // version goes by growth; from then on each counts in full.
+    const { rows: held } = await db.query<{ size: string | null; versions: number; unfinished: number }>(
       `SELECT max(size) FILTER (WHERE status = 'ready') AS size,
+              count(*) FILTER (WHERE status = 'ready')::int AS versions,
               count(*) FILTER (WHERE status = 'pending')::int AS unfinished
          FROM blobs
         WHERE vault_id = $1
@@ -1315,7 +1277,7 @@ async function overStorage(
     );
     // Versions begun and never finished hold bytes too: past a few of them the
     // next one is counted like any other file.
-    if (held[0]?.size != null && held[0].unfinished <= FREE_PENDING_VERSIONS) {
+    if (held[0]?.size != null && held[0].unfinished <= FREE_PENDING_VERSIONS && (docId || held[0].versions === 1)) {
       const growth = addedBytes - Number(held[0].size);
       if (growth <= 0) return null;
       addedBytes = growth;

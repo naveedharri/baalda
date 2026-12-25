@@ -96,6 +96,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - **Performance, reliability and security improvements** across the app, the server and the command line.
 
 ### Fixed
+- **Two computers with different versions of the same attachment no longer keep sending theirs over and over.**
 - **Things keep reacting to the mouse after you resize the window or come back to the app (Mac).** Sometimes
   nothing lit up under the mouse until it was clicked. The app now notices this and puts it right.
 - **The window can be moved by its top while a pop-up is open.**

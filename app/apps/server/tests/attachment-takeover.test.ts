@@ -104,7 +104,8 @@ describe("attachments other people's notes use", () => {
     const held = await upload(owner, png("real"), path);
     await uses(myNote, path);
     const next = await upload(member, png("better"), path);
-    expect(await row(held)).toBeUndefined();
+    // The older version stays: another computer may still hold it.
+    expect((await row(held)).status).toBe("ready");
     expect(await row(next)).toMatchObject({ rel_path: path, status: "ready" });
     expect((await call(member, "DELETE", `/blobs/${next}?force=1`)).status).toBe(204);
   });
