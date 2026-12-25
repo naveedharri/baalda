@@ -83,6 +83,8 @@ ${FONT_FACE_CSS}
   }
   .ghost:hover { box-shadow: inset 0 0 0 1px rgba(3,3,2,0.35); }
   .ghost + .ghost { margin-top: 10px; }
+  /* As wide as "Continue with Microsoft", so the logos and the names line up. */
+  .with { min-width: 11.75em; text-align: left; }
   .divider { display:flex; align-items:center; gap:12px; color: var(--faint); font-size:12px; margin: 18px 0; }
   .divider::before, .divider::after { content:""; height:1px; flex:1; background: var(--line); }
   .err { background: #fdf0f0; border:1px solid #f4cccc; color:#a32020;
