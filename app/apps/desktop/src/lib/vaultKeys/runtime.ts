@@ -491,6 +491,11 @@ async function runOnce(): Promise<void> {
   if (isServerHeldVault(vaultId)) {
     // The server holds this vault's key: no prompts, no approvals.
     noteVaultKeyState(vaultId, SERVER_HELD_STATE);
+    // Once the server stops listing `vault-keys` it holds every vault's key
+    // for good: no app waits for one, so there is nobody to look for. A list
+    // that could not be read keeps looking.
+    const features = await knownFeatures().catch(() => null);
+    if (features?.has(SERVER_KEYS_FEATURE) && !features.has("vault-keys")) return;
     // A key this computer still keeps is still given, quietly, to teammates
     // whose older app waits for one, here and in its other vaults.
     if (await c.session.holdsVaultKey(vaultId).catch(() => false)) {
