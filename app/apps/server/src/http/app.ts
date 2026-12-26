@@ -416,6 +416,16 @@ export function createApp(given: AppDeps): Hono {
     add("Referrer-Policy", "same-origin");
     // An app's own server, never a page for search engines.
     add("X-Robots-Tag", "noindex");
+    // None of this server's pages — the public note page, the sign-in and
+    // account pages, the OAuth consent page — use the camera, microphone,
+    // location, payment or USB, so switch those powerful features off: an
+    // injected or embedded fragment has nothing to reach for. Media playback,
+    // fullscreen and the rest are left alone (the public note page plays audio
+    // and video).
+    add(
+      "Permissions-Policy",
+      "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=(), interest-cohort=()",
+    );
     if (!c.req.path.startsWith("/p/")) add("X-Frame-Options", "DENY");
     // Tell a browser to keep talking to this host over HTTPS, so a public note
     // page or an account page can't be served or stripped back to plain HTTP by

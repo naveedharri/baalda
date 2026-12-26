@@ -18,6 +18,9 @@ describe("security headers", () => {
       expect(res.headers.get("x-frame-options"), path).toBe("DENY");
       expect(res.headers.get("x-robots-tag"), path).toBe("noindex");
       expect(res.headers.get("referrer-policy"), path).toBe("same-origin");
+      // Powerful features this server's pages never use are switched off.
+      expect(res.headers.get("permissions-policy"), path).toContain("camera=()");
+      expect(res.headers.get("permissions-policy"), path).toContain("microphone=()");
     }
   });
 
@@ -26,6 +29,12 @@ describe("security headers", () => {
     expect(res.headers.get("referrer-policy")).toBe("no-referrer");
     expect(res.headers.get("x-frame-options")).toBeNull();
     expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    // The note page carries Permissions-Policy too, but must keep media playing:
+    // the deny-list never names autoplay or fullscreen.
+    const pp = res.headers.get("permissions-policy") ?? "";
+    expect(pp).toContain("geolocation=()");
+    expect(pp).not.toContain("autoplay");
+    expect(pp).not.toContain("fullscreen");
   });
 
   it("asserts HTTPS to the browser only when the request arrived over TLS", async () => {
