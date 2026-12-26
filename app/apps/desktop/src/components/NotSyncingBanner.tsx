@@ -9,10 +9,10 @@ import type { SyncStatus } from "../lib/sync/syncManager";
  * These are the *silent divergence* states, where the app
  * looks and behaves exactly like a healthy one — the vault opens, notes render,
  * edits are accepted — while nothing leaves the device. A vault that is merely
- * offline or reconnecting is NOT here; it resolves itself, and the corner pill
- * already says so.
+ * offline or reconnecting is NOT here, an app opened with no internet included:
+ * it resolves itself, and the corner pill already says so.
  */
-export type NotSyncingReason = "signed-out" | "server-unreachable" | "no-access" | "vault-no-access" | "other-app";
+export type NotSyncingReason = "signed-out" | "no-access" | "vault-no-access" | "other-app";
 
 /**
  * Should the "not syncing" banner be up, and for which reason?
@@ -67,7 +67,7 @@ export function notSyncingReason(args: {
   if (folderIsSynced !== true) return null;
   if (args.takenByOtherApp) return "other-app";
   if (authStatus === "unknown") return null;
-  if (authStatus !== "signed-in" || !hasSession) return args.authOffline ? "server-unreachable" : "signed-out";
+  if (authStatus !== "signed-in" || !hasSession) return args.authOffline ? null : "signed-out";
   if (args.vaultSyncStatus === "no-access") return "vault-no-access";
   if (noteOpen && syncStatus === "no-access") return "no-access";
   return null;
@@ -90,7 +90,6 @@ export function notSyncingReason(args: {
 export function NotSyncingBannerView({
   reason,
   onSignIn,
-  onRetry,
   otherAppHost,
 }: {
   reason: NotSyncingReason | null;
@@ -98,8 +97,6 @@ export function NotSyncingBannerView({
   otherAppHost?: string | null;
   /** Opens the app's sign-in card. Only rendered for the signed-out reason. */
   onSignIn: () => void;
-  /** Checks the saved login again now. Only for the server-unreachable reason. */
-  onRetry?: () => void;
 }) {
   return (
     <Banner show={reason != null} className="not-syncing-banner" role="alert">
@@ -117,21 +114,11 @@ export function NotSyncingBannerView({
               : "You no longer have access to this note"}
           </strong>: changes here are not syncing.
         </span>
-      ) : reason === "server-unreachable" ? (
-        <span>
-          <strong>Can't reach the server</strong>. Your changes stay on this device and
-          sync once it's back.
-        </span>
       ) : (
         <span>
           <strong>Signed out</strong>. Your changes are not syncing. Edits stay on this
           device until you sign in.
         </span>
-      )}
-      {reason === "server-unreachable" && onRetry && (
-        <div className="banner-actions">
-          <button onClick={onRetry}>Try again</button>
-        </div>
       )}
       {reason === "signed-out" && (
         <div className="banner-actions">

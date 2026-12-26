@@ -96,6 +96,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - **Performance, reliability and security improvements** across the app, the server and the command line.
 
 ### Fixed
+- **Opening Baalda with no internet.** Your account stays, marked Offline, instead of "Local only" and a sign-in
+  button; notes open at once, no banner asks you to try again, and syncing starts by itself when you are back online.
 - **Two computers with different versions of the same attachment no longer keep sending theirs over and over.**
 - **Things keep reacting to the mouse after you resize the window or come back to the app (Mac).** Sometimes
   nothing lit up under the mouse until it was clicked. The app now notices this and puts it right.

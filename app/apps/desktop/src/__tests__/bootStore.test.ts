@@ -50,6 +50,8 @@ const authManager = vi.hoisted(() => ({
   signUp: vi.fn(async () => {}),
   signOut: vi.fn(async () => {}),
   getServerUrl: () => "http://localhost:3010",
+  waitingForServer: false,
+  checkingSavedLogin: false,
 }));
 
 const attachmentEntitlement = vi.hoisted(() => ({
@@ -196,8 +198,11 @@ beforeEach(() => {
     openNote: null,
     openingNotePath: null,
     openFolderIsSynced: null,
+    authOffline: false,
     tree: null,
   });
+  authManager.waitingForServer = false;
+  authManager.checkingSavedLogin = false;
 });
 
 describe("remembering memberships", () => {
@@ -772,6 +777,55 @@ describe("openNoteByPath — the gate that keeps a first click safe", () => {
     await useStore.getState().openNoteByPath("a.md");
 
     expect(useStore.getState().openNote?.path).toBe("a.md");
+  });
+
+  it("opens at once while the launch is still waiting for the server", async () => {
+    // A bad connection: the saved login is unanswered, for a minute if need be.
+    useStore.getState().setVault(vault());
+    useStore.setState({ openFolderIsSynced: true });
+    authManager.checkingSavedLogin = true;
+    const opening = useStore.getState().openNoteByPath("a.md");
+    await flush();
+    expect(useStore.getState().openNote).toBeNull();
+
+    useStore.getState().noteLaunchOffline();
+    await opening;
+    expect(useStore.getState().openNote?.path).toBe("a.md");
+    // Only shown as offline: who is signed in is still for the server to say.
+    expect(useStore.getState()).toMatchObject({ authOffline: true, authStatus: "unknown", session: null });
+
+    // Every later click too, not one wait each.
+    await useStore.getState().openNoteByPath("b.md");
+    expect(useStore.getState().openNote?.path).toBe("b.md");
+  });
+
+  it("a launch with no saved login, or one already answered, is not called offline", () => {
+    useStore.getState().noteLaunchOffline();
+    expect(useStore.getState().authOffline).toBe(false);
+    authManager.checkingSavedLogin = true;
+    useStore.setState({ session: session(), authStatus: "signed-in" });
+    useStore.getState().noteLaunchOffline();
+    expect(useStore.getState().authOffline).toBe(false);
+  });
+
+  it("a slow answer that says signed in ends the offline state", async () => {
+    authManager.checkingSavedLogin = true;
+    useStore.getState().noteLaunchOffline();
+    expect(useStore.getState().authOffline).toBe(true);
+    await useStore.getState().initAuth({ session: Promise.resolve(session()) as never });
+    expect(useStore.getState()).toMatchObject({ authOffline: false, authStatus: "signed-in" });
+  });
+
+  it("asks again only once the launch check has ended", async () => {
+    authManager.waitingForServer = true;
+    useStore.getState().noteLaunchOffline();
+    authManager.init.mockClear();
+    useStore.getState().retryAuth();
+    expect(authManager.init).not.toHaveBeenCalled();
+    useStore.setState({ authStatus: "signed-out" });
+    useStore.getState().retryAuth();
+    expect(authManager.init).toHaveBeenCalledTimes(1);
+    await useStore.getState().signOut().catch(() => {});
   });
 });
 

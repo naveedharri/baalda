@@ -373,8 +373,15 @@ interface AppStore {
   /** Signed out only because the server could not be reached at launch: a
    *  saved login is kept and retried (`scheduleAuthRetry`). */
   authOffline: boolean;
-  /** Retry the session check now (the not-syncing banner's Try again). */
+  /** Ask the server about the saved login again now (network back, window focused). */
   retryAuth: () => void;
+  /**
+   * The launch has a saved login the server hasn't confirmed: it can't be
+   * reached, or is slow to answer. Shows the account as offline and releases
+   * the note-open gate (each click used to wait on it, as long as the check
+   * took). `authStatus` stays "unknown" and no sync starts; `initAuth` decides.
+   */
+  noteLaunchOffline: () => void;
   /**
    * A flow needs the sign-in dialog on screen NOW. Three of them:
    *   - "note-link": a shared link arrived while signed out, and the link is
@@ -2198,6 +2205,7 @@ function signedOutLanding(closeVault: boolean) {
   return {
     session: null,
     authStatus: "signed-out" as const,
+    authOffline: false,
     authPrompt: null,
     invitePrompt: null,
     inviteConfirm: null,
@@ -2415,6 +2423,9 @@ function scheduleAuthRetry(get: () => AppStore): void {
   }, delay);
 }
 
+/** A launch whose saved login the server hasn't confirmed by now reads as offline. */
+export const LAUNCH_OFFLINE_AFTER_MS = 2_000;
+
 /** How long registry-change signals after the first share one refresh. */
 export const REGISTRY_REFRESH_GAP_MS = 250;
 /**
@@ -2522,8 +2533,15 @@ export const useStore = create<AppStore>((set, get) => ({
   serverUrl: authManager.getServerUrl(),
   authError: null,
   authOffline: false,
+  noteLaunchOffline: () => {
+    if (get().authStatus !== "unknown" || get().session) return;
+    if (!authManager.waitingForServer && !authManager.checkingSavedLogin) return;
+    set({ authOffline: true });
+    resolveSyncGate();
+  },
   retryAuth: () => {
-    if (!authManager.waitingForServer || get().authStatus === "signed-in") return;
+    // "unknown" = the launch check is still out, and `initAuth` lands it.
+    if (!authManager.waitingForServer || get().authStatus !== "signed-out") return;
     clearAuthRetry();
     void get().initAuth();
   },
@@ -3898,7 +3916,7 @@ export const useStore = create<AppStore>((set, get) => ({
         await passwordUnlockBounded(server, session.user.id, password);
         if (authManager.getServerUrl() !== server) throw new Error(SERVER_CHANGED_MESSAGE);
       }
-      set({ session, authStatus: session ? "signed-in" : "signed-out" });
+      set({ session, authStatus: session ? "signed-in" : "signed-out", authOffline: false });
       if (session) {
         await get().refreshVault();
         await get().refreshBillingConfig();
@@ -3936,7 +3954,7 @@ export const useStore = create<AppStore>((set, get) => ({
     // must NOT flash a late error. See AuthDialog.socialSignIn.
     await authManager.signInWithProvider(provider);
     const session = await authManager.currentSession();
-    set({ session, authStatus: session ? "signed-in" : "signed-out" });
+    set({ session, authStatus: session ? "signed-in" : "signed-out", authOffline: false });
     if (session) {
       await get().refreshVault();
       await get().refreshBillingConfig();
@@ -3974,7 +3992,7 @@ export const useStore = create<AppStore>((set, get) => ({
         await passwordUnlockBounded(server, session.user.id, password);
         if (authManager.getServerUrl() !== server) throw new Error(SERVER_CHANGED_MESSAGE);
       }
-      set({ session, authStatus: session ? "signed-in" : "signed-out" });
+      set({ session, authStatus: session ? "signed-in" : "signed-out", authOffline: false });
       if (session) {
         await get().refreshVault();
         await get().refreshBillingConfig();
@@ -4081,7 +4099,7 @@ export const useStore = create<AppStore>((set, get) => ({
     // cannot supply, because it only silences the REPORT.
     leaveVaultSync();
     console.warn("[auth] server refused the session — signing out locally");
-    set({ session: null, authStatus: "signed-out", syncEnabled: false });
+    set({ session: null, authStatus: "signed-out", authOffline: false, syncEnabled: false });
     // No note will ever get a provider now, so nothing may wait on one.
     resolveSyncGate();
     // Then land where a sign-out lands (another computer signed this one out,
@@ -4169,7 +4187,9 @@ export const useStore = create<AppStore>((set, get) => ({
         serverUrl: authManager.getServerUrl(),
         session,
         authStatus: session ? "signed-in" : "signed-out",
+        authOffline: !session && authManager.waitingForServer,
       });
+      if (!session && authManager.waitingForServer) scheduleAuthRetry(get);
       if (session) {
         await get().refreshVault();
         await get().refreshBillingConfig();
@@ -5489,6 +5509,8 @@ export const useStore = create<AppStore>((set, get) => ({
     // so without this a new local vault kept the previous vault's answer and
     // every note open waited out the sync gate.
     armSyncGate();
+    // Opened while the server can't be reached: no sync is coming to wait for.
+    if (get().authOffline && !get().session) resolveSyncGate();
     // Decided before the folder was made (`createVaultWithStart`), so the new
     // vault appears with its start pop-up, never its empty page first. With no
     // answer ready it is asked once the vault is open, as before.

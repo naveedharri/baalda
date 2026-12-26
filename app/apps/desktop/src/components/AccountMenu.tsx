@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSyncedFolder } from "../lib/syncedFolder";
 import * as ipc from "../lib/ipc";
 import { requestTurnOnSyncAfterAuth, useStore } from "../store";
@@ -246,6 +246,11 @@ export function AccountMenu() {
   // Signed out only because the launch could not reach the server: the saved
   // login is kept and retried, so "signed out" would be the wrong word.
   const authOffline = useStore((s) => s.authOffline);
+  // The account that login belongs to, so the bar still names its person.
+  const offlineAccount = useMemo(
+    () => (authOffline ? authManager.savedAccount() : null),
+    [authOffline, serverUrl],
+  );
   const vaultPath = vault?.path ?? null;
   useEffect(() => {
     // Runs while PENDING too (the peek is ~60 bytes and answers the question
@@ -337,6 +342,7 @@ export function AccountMenu() {
     //
     // While auth is PENDING this same bar renders, minus every claim about sync
     // state: the name only, until the restore says who is signed in.
+    const offlineLabel = offlineAccount && (offlineAccount.name || offlineAccount.email);
     return (
       <div className="account-menu" ref={rootRef}>
         <LocalVaultSyncRow
@@ -351,10 +357,14 @@ export function AccountMenu() {
         <button
           className="identity-bar"
           onClick={() => {
-            if (!authPending) setAuthOpen(true);
+            // Still signed in, only out of reach: ask the server again.
+            if (offlineAccount) useStore.getState().retryAuth();
+            else if (!authPending) setAuthOpen(true);
           }}
           title={
-            vault
+            offlineAccount
+              ? `${offlineLabel} · Offline. Your changes are saved on this computer and sync when you're back online.`
+              : vault
               ? authPending
                 ? vault.name
                 : openFolderSynced
@@ -367,25 +377,34 @@ export function AccountMenu() {
                 : "Sign in to sync & collaborate"
           }
         >
-          <span className="identity-avatar signed-out" aria-hidden="true">
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-              <circle cx="12" cy="7" r="4" />
-            </svg>
-          </span>
+          {offlineAccount ? (
+            <span className="identity-avatar-wrap">
+              <LazyAvatar label={offlineLabel!} image={offlineAccount.image} userId={offlineAccount.id} />
+              <span className="presence-light offline" aria-label="Offline" />
+            </span>
+          ) : (
+            <span className="identity-avatar signed-out" aria-hidden="true">
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                <circle cx="12" cy="7" r="4" />
+              </svg>
+            </span>
+          )}
           <span className="identity-meta">
             <span className="identity-line1">
-              {vault?.name ?? (authPending ? "" : "Sign in")}
+              {offlineLabel ?? vault?.name ?? (authPending ? "" : "Sign in")}
             </span>
             <span className="identity-line2">
-              {authPending
+              {offlineAccount
+                ? "Offline"
+                : authPending
                 ? // The restore is still deciding. Anything here would be a
                   // guess, and the wrong guess ("Local · not synced" on a synced
                   // vault) is the one that alarms people.
