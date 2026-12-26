@@ -277,15 +277,23 @@ export async function stampLastEdited(
 }
 
 /** {@link stampLastEdited} for many notes one person just wrote: the ids that were stamped. */
-async function stampManyLastEdited(docIds: string[], userId: string, db: Queryable): Promise<Set<string>> {
+export async function stampManyLastEdited(docIds: string[], userId: string, db: Queryable): Promise<Set<string>> {
+  // Never waits while it holds rows: a rename or a delete of the same notes locks
+  // them in its own order, and each could end up waiting for the other. Notes
+  // someone holds right now are left out here and stamped one at a time.
   const { rows } = await db.query<{ id: string }>(
     `UPDATE notes
         SET last_edited_by = $2, last_edited_at = now(), updated_at = now()
-      WHERE id = ANY($1::text[]) AND deleted_at IS NULL
+      WHERE id IN (SELECT id FROM notes WHERE id = ANY($1::text[]) AND deleted_at IS NULL
+                      FOR NO KEY UPDATE SKIP LOCKED)
       RETURNING id`,
     [docIds, userId],
   );
-  return new Set(rows.map((r) => r.id));
+  const stamped = new Set(rows.map((r) => r.id));
+  for (const id of docIds) {
+    if (!stamped.has(id) && (await stampLastEdited(id, userId, db))) stamped.add(id);
+  }
+  return stamped;
 }
 
 export interface VersionCaptureDeps {

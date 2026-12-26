@@ -6,10 +6,11 @@ import { pool } from "../src/db/pool.js";
 import { appendUpdate, compact, loadDocState } from "../src/yjs/persistence.js";
 import { applyDocPushBatch, setDocBatchRuntime, type DocApplyItem } from "../src/sync/doc-batch.js";
 import { formatDocName } from "../src/sync/doc-name.js";
+import { stampManyLastEdited } from "../src/versions/capture.js";
 import { makeVkCheck } from "../src/crypto/vk-check.js";
 import type { DocCrypto } from "../src/crypto/doc-crypto.js";
 import { resetDb } from "./helpers/db.js";
-import { seedNote, seedOrg, seedVault } from "./helpers/seed.js";
+import { seedNote, seedOrg, seedUser, seedVault } from "./helpers/seed.js";
 
 /**
  * The first content of a batch of new notes goes in with ONE statement
@@ -172,6 +173,28 @@ describe("new notes written together", () => {
     expect(failed).toBe(1);
     expect(res.every((r) => r.outcome === "applied")).toBe(true);
     for (const i of items) expect(await rowsOf(i.docId)).toHaveLength(1);
+  });
+
+  it("stamping many notes never gets in the way of a rename or delete holding some of them", async () => {
+    const [a, b, c] = (await fresh(3)).map((i) => i.docId);
+    const who = await seedUser(`stamps-${Date.now()}@example.com`);
+    const other = await pool.connect();
+    try {
+      await other.query("BEGIN");
+      await other.query("UPDATE notes SET updated_at = now() WHERE id = $1", [b]);
+      const stamps = stampManyLastEdited([a, b, c], who, pool);
+      stamps.catch(() => {});
+      await new Promise((r) => setTimeout(r, 150));
+      // The other one goes on to the notes around it: neither may wait on the other.
+      await other.query("UPDATE notes SET updated_at = now() WHERE id = ANY($1::text[])", [[a, c]]);
+      await other.query("COMMIT");
+      expect([...(await stamps)].sort()).toEqual([a, b, c].sort());
+    } finally {
+      await other.query("ROLLBACK").catch(() => {});
+      other.release();
+    }
+    const { rows } = await pool.query("SELECT count(*)::int AS n FROM notes WHERE id = ANY($1) AND last_edited_at IS NOT NULL", [[a, b, c]]);
+    expect(rows[0].n).toBe(3);
   });
 
   it("a note read while it is being compacted is never short", async () => {
