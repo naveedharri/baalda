@@ -902,6 +902,8 @@ export class SyncManager implements InboundHost {
    * size, whether one is owed immediately.
    */
   private vaultEngineLiveOnly = false;
+  /** `enable` has judged {@link bulkNeeded} for the running channel. */
+  private bulkSettled = false;
   /** Locally-changed MAPPED notes awaiting a content push (docId → relPath):
    *  the watcher saw an external writer (an AI, another editor) change their
    *  .md on disk. Drained by {@link runLocalChangePush}, debounced so a burst
@@ -7541,11 +7543,15 @@ export class SyncManager implements InboundHost {
       // whole backfill.
       // Not for a collection this pass made and filled: everything in it came
       // from here, with its text, so there is nothing to download or send.
+      await this.docStore?.whenReady?.();
+      if (!scope.isCurrent()) return { ok: false, reason: "vault changed", scope };
+      const needsBulk = this.bulkNeeded();
+      this.bulkSettled = true;
       const allSent = collectionIsNew && registry.mappedNotes().every((n) => registry.isPushed(n.docId));
       if (allSent) {
         this.newCollectionUntil = Date.now() + NEW_COLLECTION_MS;
         void this.materializeDeferred();
-      } else if (useBulkPath(registry.mappedNotes().length)) {
+      } else if (needsBulk) {
         this.bulkRun = this.runBulkEngine(scope).catch((e) => {
           console.warn("[sync] bulk sync failed", e);
         });
@@ -7554,10 +7560,9 @@ export class SyncManager implements InboundHost {
         // the pull's), but never leave deferred notes without a file.
         void this.materializeDeferred();
       }
-      if (!useBulkPath(registry.mappedNotes().length) && this.vaultEngineLiveOnly) {
-        // The prime window sized the channel from the LOCAL doc map and put it
-        // in live-only mode; the reconcile then found a vault below the
-        // threshold. Nothing is going to page it down over HTTP, so give the
+      if (!needsBulk && this.vaultEngineLiveOnly) {
+        // The channel was put in live-only mode before what this vault still
+        // needs was known. Nothing is going to page it down over HTTP, so give the
         // channel its backfill back — otherwise the content would arrive from
         // nowhere at all.
         this.restoreChannelBackfill();
@@ -7866,6 +7871,26 @@ export class SyncManager implements InboundHost {
       console.warn("[sync] materializing deferred placeholders failed", e);
       return false;
     }
+  }
+
+  /**
+   * Is there enough to move for the bulk engine (paged download, batched push)?
+   *
+   * What counts is what this device does NOT have yet (no stored state) or has
+   * not sent, never the size of the vault. Sized by the vault, every launch of
+   * an up-to-date one ran an empty download, connected a second time to end it,
+   * and that second connection asked for every listing again.
+   */
+  private bulkNeeded(): boolean {
+    const registry = this.registry;
+    const mapped = registry.mappedNotes();
+    if (!useBulkPath(mapped.length)) return false;
+    if ((registry.pendingFromBootstrapCount?.() ?? 0) > 0) return true;
+    if (registry.bootstrapResume?.()) return true;
+    const held = new Set(this.docStore?.knownDocs?.() ?? []);
+    let owed = 0;
+    for (const n of mapped) if (!held.has(n.docId) || !registry.isPushed(n.docId)) owed++;
+    return useBulkPath(owed);
   }
 
   private async runBulkEngine(scope: VaultScope): Promise<void> {
@@ -9290,6 +9315,7 @@ export class SyncManager implements InboundHost {
     // flag is off and the channel behaves exactly as it always has.
     const liveOnly = useBulkPath(this.registry.allDocIds().length);
     this.vaultEngineLiveOnly = liveOnly;
+    this.bulkSettled = false;
     // A note opened during the PRIME window already owns a provider for its doc.
     // `openDoc` suppressed it on the store that existed then — which was null —
     // and a fresh store suppresses nothing, so without this the background feed
@@ -9508,6 +9534,15 @@ export class SyncManager implements InboundHost {
         }
       },
       liveOnly,
+      // Known only once the store has read what this device holds. A vault
+      // opened again usually holds all of it: an ordinary channel then, whose
+      // one hello brings what changed while the app was away.
+      confirmLiveOnly: () => {
+        if (this.docStore !== store) return this.vaultEngineLiveOnly;
+        const wanted = this.bulkPhase || (!this.bulkSettled && this.bulkNeeded());
+        this.vaultEngineLiveOnly = wanted;
+        return wanted;
+      },
       // The tree binaries this device holds. Not in the manifest — a binary has
       // no CRDT and so no state vector — but announced all the same, because
       // `ready.revoked` can only name what we say we hold, and a `.pdf` set to

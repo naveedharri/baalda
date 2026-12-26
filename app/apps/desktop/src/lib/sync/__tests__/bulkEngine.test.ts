@@ -199,6 +199,7 @@ const storeHooks = vi.hoisted(() => ({
   promoted: [] as string[],
   dropped: [] as string[],
   applied: [] as string[],
+  known: [] as string[],
 }));
 vi.mock("../vaultDocStore", () => ({
   createIpcManifestStore: () => ({ load: async () => [], save: async () => {} }),
@@ -213,7 +214,7 @@ vi.mock("../vaultDocStore", () => ({
     constructor(_opts: VaultDocStoreOptions) {}
     async whenReady() {}
     knownDocs() {
-      return [];
+      return storeHooks.known;
     }
     async promote(docId: string) {
       storeHooks.promoted.push(docId);
@@ -357,6 +358,7 @@ beforeEach(() => {
   storeHooks.promoted = [];
   storeHooks.dropped = [];
   storeHooks.applied = [];
+  storeHooks.known = [];
   docSyncHooks.connected = [];
 });
 
@@ -432,6 +434,36 @@ describe("at or above the threshold", () => {
     expect(new Set(docSyncHooks.connected)).toEqual(
       new Set(fakeRegistry.notes.map((n) => n.docId)),
     );
+  });
+});
+
+describe("a vault this computer already holds", () => {
+  const holding = async (missing: number, unsent = 0) => {
+    fakeRegistry.notes = notes(60);
+    const held = fakeRegistry.notes.slice(missing).map((n) => n.docId);
+    fakeRegistry.pushedSet = new Set(held.slice(unsent));
+    storeHooks.known = held;
+    const sm = new SyncManager();
+    await enable(sm);
+    return engineHooks.opts?.confirmLiveOnly?.();
+  };
+
+  it("opens on one ordinary connection: no empty download, no second hello for it", async () => {
+    expect(await holding(0)).toBe(false);
+    expect(api.createBootstrapSession).not.toHaveBeenCalled();
+  });
+
+  it("a handful missing still comes over the channel; many are downloaded in bulk", async () => {
+    await holding(24);
+    expect(api.createBootstrapSession).not.toHaveBeenCalled();
+    vi.clearAllMocks();
+    await holding(25);
+    expect(api.createBootstrapSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("many notes held but never sent go up in bulk", async () => {
+    await holding(0, 25);
+    expect(api.createBootstrapSession).toHaveBeenCalledTimes(1);
   });
 });
 

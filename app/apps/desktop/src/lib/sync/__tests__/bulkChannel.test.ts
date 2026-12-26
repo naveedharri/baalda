@@ -84,6 +84,29 @@ describe("hello.mode", () => {
     engine.stop();
   });
 
+  it.each([[true, "live-only"], [false, undefined]])(
+    "asks once, with the manifest read, whether the download is still wanted (%s)",
+    async (wanted, mode) => {
+      const sock = fakeSocket();
+      const confirmLiveOnly = vi.fn(() => wanted);
+      const engine = new VaultSyncEngine({
+        api: fakeApi(),
+        vaultId: "v1",
+        sink: fakeSink(),
+        liveOnly: true,
+        confirmLiveOnly,
+        wsFactory: () => sock.ws,
+      });
+      engine.start();
+      await flush();
+      sock.ws.onopen?.({});
+      await flush();
+      expect(confirmLiveOnly).toHaveBeenCalledTimes(1);
+      expect(sock.hellos()[0].mode).toBe(mode);
+      engine.stop();
+    },
+  );
+
   it("is dropped by `reconnect({liveOnly:false})`, which re-handshakes", async () => {
     const sockets = [fakeSocket(), fakeSocket()];
     let n = 0;

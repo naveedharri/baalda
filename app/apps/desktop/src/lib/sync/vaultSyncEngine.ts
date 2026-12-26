@@ -270,6 +270,14 @@ export interface VaultSyncEngineOptions {
    * which point the manifest is complete and the resulting backfill is ~0.
    */
   liveOnly?: boolean;
+  /**
+   * Asked once, when the sink's manifest has loaded and before the first
+   * socket: does the download {@link liveOnly} makes room for still have
+   * anything to bring? Only then is it known what this device already holds.
+   * False = an ordinary channel from the first hello, whose backfill is only
+   * what changed while the app was away.
+   */
+  confirmLiveOnly?: () => boolean;
   /** Backoff bounds (ms). */
   reconnect?: { baseMs?: number; maxMs?: number };
   /** Queued inbound bytes past which the engine applies backpressure (default
@@ -453,6 +461,7 @@ export class VaultSyncEngine {
   private inboundDone = 0;
   /** Ask for a live-only channel in the next `hello` (see the option). */
   private liveOnly = false;
+  private confirmLiveOnly: (() => boolean) | undefined;
   /** True from `hello` until the server's `ready`, which terminates the backfill
    *  it follows (server: "`ready` can never overtake the backfill it
    *  terminates"). This flag is the live/backfill boundary. */
@@ -499,6 +508,7 @@ export class VaultSyncEngine {
     this.wsFactory =
       opts.wsFactory ?? ((url) => new WebSocket(url) as unknown as WebSocketLike);
     this.liveOnly = opts.liveOnly === true;
+    this.confirmLiveOnly = opts.confirmLiveOnly;
     this.baseMs = opts.reconnect?.baseMs ?? 150;
     this.maxMs = opts.reconnect?.maxMs ?? 15_000;
     this.random = opts.random ?? Math.random;
@@ -577,7 +587,10 @@ export class VaultSyncEngine {
    * machinery) rather than opening a second socket: one WS per vault.
    */
   reconnect(opts: { liveOnly?: boolean } = {}): void {
-    if (opts.liveOnly !== undefined) this.liveOnly = opts.liveOnly;
+    if (opts.liveOnly !== undefined) {
+      this.liveOnly = opts.liveOnly;
+      this.confirmLiveOnly = undefined; // the caller decided
+    }
     this.refresh();
   }
 
@@ -674,6 +687,10 @@ export class VaultSyncEngine {
   }
 
   private openSocket(): void {
+    if (this.confirmLiveOnly) {
+      if (this.liveOnly) this.liveOnly = this.confirmLiveOnly();
+      this.confirmLiveOnly = undefined;
+    }
     // Mint the vault token NOW, alongside the TCP/TLS/upgrade handshake instead
     // of after it. Nothing about the mint depends on the socket existing, so
     // doing them in sequence (which is what waiting until `onopen` meant) made
