@@ -19,6 +19,7 @@ import type {
 import { parseVaultAppearanceSettings, type VaultAppearanceSettings } from "./appearanceSettings";
 import type { SeedResultFields } from "./sync/seedRegister";
 import { rememberAgent, rememberAvatarImage, rememberMemberNames } from "./avatarIdentity";
+import { RequestBatcher, type BatchAnswer } from "./requestBatcher";
 import { parseHealth, type ServerHealth } from "./serverFeatures";
 import { CLIENT_OUTDATED_CODE, CLIENT_VERSION, CLIENT_VERSION_PARAM } from "./clientVersion";
 import { APP_CHANNEL, APP_SCHEME } from "./deepLinkScheme";
@@ -1828,6 +1829,13 @@ export interface AccountKeysBody {
   privWrappedRecovery?: string;
 }
 
+/** One small file step: declare an upload, finish one, or ask where to fetch. */
+type BlobStep = { op: "intent"; body: unknown } | { op: "complete"; id: string; body: unknown } | { op: "url"; id: string };
+/** Steps in one `blobs/batch` request (server `BLOB_BATCH_MAX`). */
+const BLOB_BATCH_MAX = 50;
+/** Batches on their way at once: one travels while the next one fills. */
+const BLOB_BATCHES_IN_FLIGHT = 2;
+
 export class ApiClient {
   private baseUrl: string;
   private token: string | null;
@@ -1850,6 +1858,13 @@ export class ApiClient {
    *  A plain 404 means the server predates the route, so the session stops
    *  asking; a JSON 404 is about one blob and changes nothing here. */
   private blobTextSupported: boolean | null = null;
+
+  /**
+   * Small file steps that travel together (server feature `blob-batch`), one
+   * batcher per vault. Turned on by the sync layer once `/health` lists the
+   * feature; belongs to ONE server like the memos above.
+   */
+  private blobBatchers: Map<string, RequestBatcher<BlobStep>> | null = null;
 
   constructor(opts: ApiClientOptions = {}) {
     this.baseUrl = stripTrailingSlash(opts.baseUrl ?? DEFAULT_SERVER_URL);
@@ -1886,8 +1901,57 @@ export class ApiClient {
       this.blobIntentSupported = null;
       this.blobUrlSupported = null;
       this.blobTextSupported = null;
+      this.blobBatchers = null;
     }
     this.baseUrl = next;
+  }
+
+  /** The server at the current address takes `blobs/batch`. */
+  useBlobBatches(on: boolean): void {
+    if (on) this.blobBatchers ??= new Map();
+    else this.blobBatchers = null;
+  }
+
+  /**
+   * One file step through the vault's batch, as the Response the single request
+   * would have got. Null = send it on its own (no such route here).
+   */
+  private async batchedStep(vaultId: string | null | undefined, step: BlobStep): Promise<Response | null> {
+    const batchers = this.blobBatchers;
+    if (!batchers || !vaultId) return null;
+    let batcher = batchers.get(vaultId);
+    if (!batcher) {
+      batcher = new RequestBatcher<BlobStep>({
+        max: BLOB_BATCH_MAX,
+        inFlight: BLOB_BATCHES_IN_FLIGHT,
+        send: async (requests) => {
+          // Asked on a server this client has since left.
+          if (this.blobBatchers !== batchers) throw new Error("the server was changed");
+          try {
+            const { data } = await this.request<{ results: BatchAnswer[] }>(
+              "POST",
+              `/api/vaults/${encodeURIComponent(vaultId)}/blobs/batch`,
+              { body: { requests } },
+            );
+            return data.results;
+          } catch (e) {
+            if (!(e instanceof ApiError)) throw e;
+            if (e.status === 404 || e.status === 405 || e.status === 413) {
+              // An older server after all, or steps too big to go together.
+              if (e.status !== 413 && this.blobBatchers === batchers) this.blobBatchers = null;
+              return null;
+            }
+            // Refused as a whole (signed out, busy): that is each one's answer.
+            return requests.map(() => ({ status: e.status, body: e.body ?? null }));
+          }
+        },
+      });
+      batchers.set(vaultId, batcher);
+    }
+    const answer = await batcher.ask(step);
+    if (!answer) return null;
+    const { status, body } = answer;
+    return new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
   }
   getToken(): string | null {
     return this.token;
@@ -2434,6 +2498,8 @@ export class ApiClient {
       /** The keyed vault this request belongs to when the path does not say
        *  (MCP token mint, a note's public link): carries `X-Baalda-VK`. */
       vaultScope?: string | null;
+      /** Another way to the same answer (a batch); null = send it as usual. */
+      via?: () => Promise<Response | null>;
     } = {},
   ): Promise<{ data: T; authToken: string | null; status: number; knownSignin?: string | null }> {
     const gen = this.serverGen;
@@ -2484,12 +2550,14 @@ export class ApiClient {
     // The timer covers the BODY too: a server that sends headers and then
     // stalls mid-body otherwise hangs the caller exactly as if it never answered.
     try {
-      res = await this.fetchImpl(url.toString(), {
-        method,
-        headers,
-        body: bodyInit,
-        ...(controller ? { signal: controller.signal } : {}),
-      });
+      res =
+        (await opts.via?.()) ??
+        (await this.fetchImpl(url.toString(), {
+          method,
+          headers,
+          body: bodyInit,
+          ...(controller ? { signal: controller.signal } : {}),
+        }));
       text = await res.text();
     } finally {
       if (timer) clearTimeout(timer);
@@ -5132,7 +5200,7 @@ export class ApiClient {
       const { data } = await this.request<BlobIntent>(
         "POST",
         `/api/vaults/${encodeURIComponent(vaultId)}/blobs/intent`,
-        { body: meta },
+        { body: meta, via: () => this.batchedStep(vaultId, { op: "intent", body: meta }) },
       );
       this.blobIntentSupported = true;
       return data;
@@ -5152,10 +5220,17 @@ export class ApiClient {
   async completeBlob(
     completeUrl: string,
     body: BlobCompleteBody = {},
+    /** A small file's vault: its answer comes quickly, so it may share a batch. */
+    batchVaultId?: string | null,
   ): Promise<BlobMeta & { file?: OneStepFileRow }> {
+    const id = batchVaultId && this.isOwnOrigin(completeUrl) ? /\/api\/blobs\/([^/?#]+)\/complete$/.exec(completeUrl)?.[1] : null;
     return (
-      (await this.requestAbsolute<BlobMeta & { file?: OneStepFileRow }>("POST", completeUrl, body)) ??
-      ({} as BlobMeta)
+      (await this.requestAbsolute<BlobMeta & { file?: OneStepFileRow }>(
+        "POST",
+        completeUrl,
+        body,
+        id ? () => this.batchedStep(batchVaultId, { op: "complete", id: decodeURIComponent(id), body }) : undefined,
+      )) ?? ({} as BlobMeta)
     );
   }
 
@@ -5191,7 +5266,7 @@ export class ApiClient {
       const { data } = await this.request<BlobDownloadTarget>(
         "GET",
         `/api/blobs/${encodeURIComponent(blobId)}/url`,
-        { vaultScope: vaultId },
+        { vaultScope: vaultId, via: () => this.batchedStep(vaultId, { op: "url", id: blobId }) },
       );
       this.blobUrlSupported = true;
       // Not `direct`: the bytes come from this server's own route, which a keyed
@@ -5312,6 +5387,8 @@ export class ApiClient {
     method: string,
     url: string,
     body: unknown,
+    /** See {@link request}'s `via`. */
+    via?: () => Promise<Response | null>,
   ): Promise<T | null> {
     const headers: Record<string, string> = {
       Accept: "application/json",
@@ -5329,7 +5406,7 @@ export class ApiClient {
       Object.assign(headers, this.vaultKeyHeaders(pathOf(url)));
     }
     const target = own ? withClientVersion(url) : url;
-    const res = await this.fetchImpl(target, { method, headers, body: JSON.stringify(body) });
+    const res = (await via?.()) ?? (await this.fetchImpl(target, { method, headers, body: JSON.stringify(body) }));
     const text = await res.text();
     let parsed: unknown = undefined;
     if (text) {

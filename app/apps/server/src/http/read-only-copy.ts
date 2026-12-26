@@ -30,6 +30,9 @@ export const READ_ONLY_POSTS: ReadonlySet<string> = new Set([
   "POST /api/sync-token",
   "POST /api/vaults/:vaultId/bootstrap",
   "POST /api/vaults/:vaultId/access-check",
+  // Its download addresses only read; the steps that write are refused on
+  // their own routes, which each one goes through.
+  "POST /api/vaults/:vaultId/blobs/batch",
   "POST /api/orgs/membership-check",
   // Asks whether the server holds the vault's key (no key is sent).
   "POST /api/vaults/:vaultId/keys/deposit",

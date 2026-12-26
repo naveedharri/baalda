@@ -65,7 +65,7 @@ import { viewingDocId } from "../presence/viewingDocId";
 import { statusToWire, type ActivityStatus } from "../prefs";
 import { toast } from "../toast";
 import { renameRefusedMessage } from "../renameGate";
-import { AttachmentSync, findEmbedReferences, routesToAttachmentSync } from "./attachments";
+import { AttachmentSync, BATCHED_TRANSFER_LANES, findEmbedReferences, routesToAttachmentSync } from "./attachments";
 import { applySkippingUnsafe } from "./windowsPaths";
 import { EmbedArrivalFetcher } from "./embedArrival";
 import { BinaryDeleteQueue } from "./binaryDeletes";
@@ -80,6 +80,7 @@ import { decodeBootstrapPage } from "./bootstrapCodec";
 import { SEED_BATCH_MAX_ITEMS } from "./seedRegister";
 import {
   BOOTSTRAP_ONLY,
+  BLOB_BATCH,
   FILES_WITH_BYTES,
   EMPTY_FILES,
   FOLDER_DELETE_IF_EMPTY,
@@ -9745,8 +9746,14 @@ export class SyncManager implements InboundHost {
           ...(input.register ? { register: input.register } : {}),
         }),
       // A one-step upload's complete names the `files` row it created.
-      completeUpload: (completeUrl, body) =>
-        api.completeBlob(completeUrl, body).then((r) => ({ file: r?.file })),
+      completeUpload: (completeUrl, body, small) =>
+        api.completeBlob(completeUrl, body, small ? vaultId : null).then((r) => ({ file: r?.file })),
+      // Many small files at once where the server takes their steps together.
+      transferLanes: async () => {
+        const batches = (await this.serverFeatures()).has(BLOB_BATCH);
+        api.useBlobBatches(batches);
+        return batches ? BATCHED_TRANSFER_LANES : null;
+      },
       // One-step file upload (`files-with-bytes`), from the cached `/health`.
       filesWithBytes: async () => (await this.serverFeatures()).has(FILES_WITH_BYTES),
       emptyFiles: async () => (await this.serverFeatures()).has(EMPTY_FILES),

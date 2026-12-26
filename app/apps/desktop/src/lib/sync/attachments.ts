@@ -885,6 +885,18 @@ const EXPIRED_PRESIGN: readonly number[] = [401, 403];
 const BINARY_CONCURRENCY = 6;
 
 /**
+ * The same, on a server that takes the steps around the bytes many at a time
+ * (`blob-batch`). A lane then waits mostly for its turn in a batch, not for a
+ * connection of its own, and the bytes go through Rust, outside the webview's
+ * six connections per host. {@link BYTES_IN_FLIGHT_BUDGET} still bounds memory.
+ */
+export const BATCHED_TRANSFER_LANES = 24;
+
+/** A file this small finishes quickly on the server, so its last step may share
+ *  a request with others'; a big one would hold their answers up. */
+const SMALL_FILE_BYTES = 4 * 1024 * 1024;
+
+/**
  * How many outstanding transfer bytes we allow across the whole mirror.
  *
  * 32 MiB, Syncthing's `pullerMaxPendingKiB` default — the most-cited precedent
@@ -1156,7 +1168,11 @@ export interface AttachmentSyncDeps {
   completeUpload?: (
     completeUrl: string,
     body: BlobCompleteBody,
+    /** A small file: its answer may travel with others'. */
+    small?: boolean,
   ) => Promise<{ file?: OneStepFileRow } | void>;
+  /** How many files may move at once here; null = the ordinary number. */
+  transferLanes?: () => Promise<number | null>;
   /**
    * Does the server advertise `files-with-bytes` (one-step file upload)? A NEW
    * tree binary then registers its `files` row through the blob intent's
@@ -2344,6 +2360,8 @@ export class AttachmentSync {
     // checkpoint. Downloads are skipped too, exactly as before.
     let aborted: string | null = null;
     const bytes = new BytesInFlight(BYTES_IN_FLIGHT_BUDGET);
+    const lanes = await this.lanes();
+    if (!this.current()) return { uploaded: 0, downloaded: 0 };
     await runProbeFirst(
       smallestFirst(toUpload),
       async (a) => {
@@ -2519,7 +2537,7 @@ export class AttachmentSync {
         }
       },
       {
-        concurrency: BINARY_CONCURRENCY,
+        concurrency: lanes,
         // Re-checked per file: a big vault is hundreds of awaits, and every one
         // of them is a chance for the user to switch vaults. Continuing would
         // upload the NEW vault's files into the OLD vault's blob store.
@@ -2611,7 +2629,7 @@ export class AttachmentSync {
           this.deps.onDownloadSettled?.("failed");
         }
       },
-      { concurrency: BINARY_CONCURRENCY, shouldStop: () => !this.current() },
+      { concurrency: lanes, shouldStop: () => !this.current() },
     );
     // The server's version of a file this disk holds a different one of (see
     // `planBinarySync`). After the plain downloads, through the same budget.
@@ -3028,7 +3046,8 @@ export class AttachmentSync {
           loadBytes,
         });
       await put();
-      bindOneStep((await this.completeUpload(completeUrl, () => ({}), put))?.file);
+      const small = a.size != null && a.size <= SMALL_FILE_BYTES;
+      bindOneStep((await this.completeUpload(completeUrl, () => ({}), put, small))?.file);
       this.setBase(docId, a.sha256);
       return true;
     }
@@ -3191,16 +3210,23 @@ export class AttachmentSync {
     completeUrl: string,
     body: () => BlobCompleteBody,
     retryPut: () => Promise<unknown>,
+    small = false,
   ): Promise<{ file?: OneStepFileRow } | void> {
     const complete = this.deps.completeUpload;
     if (!complete) throw new Error("no way to complete an upload");
     try {
-      return await complete(completeUrl, body());
+      return await complete(completeUrl, body(), small);
     } catch (e) {
       if (errCode(e) !== "upload_incomplete") throw e;
       await retryPut();
-      return await complete(completeUrl, body());
+      return await complete(completeUrl, body(), small);
     }
+  }
+
+  /** How many files move at once on this server (see {@link BATCHED_TRANSFER_LANES}). */
+  private async lanes(): Promise<number> {
+    if (!this.rustTransport || !this.deps.putFile || !this.deps.fetchToFile) return BINARY_CONCURRENCY;
+    return (await this.deps.transferLanes?.().catch(() => null)) ?? BINARY_CONCURRENCY;
   }
 
   /** Does this server take 0-byte files (`empty-files`)? Unknown ⇒ false. */

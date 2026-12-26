@@ -115,6 +115,8 @@ export const BOOTSTRAP_ONLY = "bootstrap-only";
 export const FILES_WITH_BYTES = "files-with-bytes";
 /** A blob intent takes `size: 0`: empty tree files sync like any other. */
 export const EMPTY_FILES = "empty-files";
+/** Small file steps (intent, complete, download address) sent many at a time. */
+export const BLOB_BATCH = "blob-batch";
 /** Client-held vault keys (W3): `/api/vaults/:id/keys/*`, `/api/me/keys`,
  *  `X-Baalda-VK`. Absent ⇒ every vault-key step is a no-op. */
 export const VAULT_KEYS = "vault-keys";

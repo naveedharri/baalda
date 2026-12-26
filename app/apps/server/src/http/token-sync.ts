@@ -95,6 +95,8 @@ export const TOKEN_ROUTES: Readonly<Record<string, VaultFrom>> = {
   "GET /api/vaults/:vaultId/blobs": path("vaultId"),
   "POST /api/vaults/:vaultId/blobs": path("vaultId"),
   "POST /api/vaults/:vaultId/blobs/intent": path("vaultId"),
+  // Each step in it is checked again on its own route.
+  "POST /api/vaults/:vaultId/blobs/batch": path("vaultId"),
   "PUT /api/vaults/:vaultId/blobs/:blobId/text": path("vaultId"),
 
   "GET /api/blobs/:id": { kind: "row", table: "blob", from: "path", key: "id" },

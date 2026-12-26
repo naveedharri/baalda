@@ -48,6 +48,7 @@ import { openLinkRoutes, publicBaseUrl } from "./routes/open-link.js";
 import { esc } from "./pages.js";
 import { createPublicLinkApiRoutes, createPublicPageRoutes } from "./routes/public-links.js";
 import { ACCESS_BOARD_FEATURE } from "../permissions/access-board.js";
+import { BLOB_BATCH_FEATURE, createBlobBatchRoutes } from "./routes/blob-batch.js";
 import { blobRoutes, EMPTY_FILES_FEATURE, FILES_WITH_BYTES_FEATURE, setBlobRegistryNotifier } from "./routes/blobs.js";
 import { setAttachmentCleanupNotifier } from "../blobs/attachment-cleanup.js";
 import { setBlobRefsNotifier } from "../blobs/refs.js";
@@ -481,6 +482,8 @@ export function createApp(given: AppDeps): Hono {
         FILES_WITH_BYTES_FEATURE,
         // `intent` takes 0-byte files (routes/blobs.ts).
         EMPTY_FILES_FEATURE,
+        // Small file steps sent together (routes/blob-batch.ts).
+        BLOB_BATCH_FEATURE,
         ACCESS_BOARD_FEATURE,
         // Access groups (migration 097, `routes/groups.ts`).
         ACCESS_GROUPS_FEATURE,
@@ -846,6 +849,7 @@ export function createApp(given: AppDeps): Hono {
   );
   setBlobRefsNotifier(deps.onRegistryChanged ? (vaultId) => deps.onRegistryChanged?.(vaultId, null) : null);
   app.route("/api", blobRoutes);
+  app.route("/api", createBlobBatchRoutes({ dispatch: (req, env) => app.fetch(req, env as never) }));
   app.route(
     "/api",
     createVersionRoutes({
