@@ -13,7 +13,7 @@ import {
   preloadParents,
   registerCtx,
   registerFile,
-  registerFolder,
+  registerFolderLevel,
   registerNotes,
   type RegisterCtx,
 } from "../../registry/batch-ops.js";
@@ -296,9 +296,27 @@ export function createBulkRoutes(deps: BulkDeps = {}): Hono {
         .filter((f): f is NonNullable<typeof f> => !!f)
         .map((f) => f.id);
       await ctx.resolverCache.preloadFolders(ctx.db, ctx.vaultId, existingParents);
-      for (const item of ordered) {
-        try {
-          const out = await registerFolder(ctx, { path: item.path, name: item.name, color: item.color });
+      // One level at a time, so every parent is stored before its children ask.
+      for (let from = 0; from < ordered.length; ) {
+        const depth = pathDepth(ordered[from].path);
+        let to = from;
+        while (to < ordered.length && pathDepth(ordered[to].path) === depth) to++;
+        const level = ordered.slice(from, to);
+        from = to;
+        const outcomes = await registerFolderLevel(ctx, level);
+        level.forEach((item, i) => {
+          const out = outcomes[i];
+          if (out.status === "threw") {
+            // Per item. One bad path must not cost the other 499 their pass.
+            results[item.index] = {
+              path: item.path,
+              id: null,
+              status: "error",
+              code: null,
+              error: out.error instanceof Error ? out.error.message : String(out.error),
+            };
+            return;
+          }
           if (out.status === "error") {
             results[item.index] = {
               path: item.path,
@@ -307,7 +325,7 @@ export function createBulkRoutes(deps: BulkDeps = {}): Hono {
               code: out.code,
               error: out.message,
             };
-            continue;
+            return;
           }
           wrote ||= out.wrote;
           results[item.index] = {
@@ -317,16 +335,7 @@ export function createBulkRoutes(deps: BulkDeps = {}): Hono {
             code: null,
             error: null,
           };
-        } catch (err) {
-          // Per item. One bad path must not cost the other 499 their pass.
-          results[item.index] = {
-            path: item.path,
-            id: null,
-            status: "error",
-            code: null,
-            error: err instanceof Error ? err.message : String(err),
-          };
-        }
+        });
       }
     });
     if (wrote) changed(c, auth.vaultId);

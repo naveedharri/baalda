@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import pg from "pg";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/http/app.js";
 import { pool } from "../src/db/pool.js";
@@ -102,6 +103,69 @@ describe("folders + files batch registration", () => {
     const { body } = await folderBatch([{ path: "projects", name: "projects" }]);
     expect(body.results[0].status).toBe("adopted");
     expect(body.results[0].path).toBe("Projects");
+  });
+
+  it("writes a whole level in one statement, however wide", async () => {
+    const seen: string[] = [];
+    const realQuery = pg.Client.prototype.query as (...a: unknown[]) => unknown;
+    pg.Client.prototype.query = function (this: pg.Client, ...args: unknown[]) {
+      const text = typeof args[0] === "string" ? args[0] : (args[0] as { text?: string })?.text ?? "";
+      if (text.includes("INSERT INTO folders")) seen.push(text);
+      return realQuery.apply(this, args);
+    } as typeof pg.Client.prototype.query;
+    try {
+      const items = ["w", ...Array.from({ length: 40 }, (_, i) => `w/${i}`), ...Array.from({ length: 40 }, (_, i) => `w/${i}/x`)].map(
+        (path) => ({ path, name: path.split("/").pop() }),
+      );
+      const { body } = await folderBatch(items);
+      expect(body.results.every((r) => r.status === "created")).toBe(true);
+    } finally {
+      pg.Client.prototype.query = realQuery as typeof pg.Client.prototype.query;
+    }
+    expect(seen).toHaveLength(3);
+  });
+
+  it("a path named twice in one batch is one folder: the second adopts the first", async () => {
+    const { body } = await folderBatch([
+      { path: "Twice", name: "Twice" },
+      { path: "twice", name: "twice" },
+      { path: "Twice/in", name: "in" },
+      { path: "TWICE/IN", name: "IN" },
+    ]);
+    expect(body.results.map((r) => [r.path, r.status])).toEqual([
+      ["Twice", "created"],
+      ["Twice", "adopted"],
+      ["Twice/in", "created"],
+      ["Twice/in", "adopted"],
+    ]);
+    expect(new Set(body.results.map((r) => r.id)).size).toBe(2);
+  });
+
+  it("one folder the database refuses costs only itself", async () => {
+    // Stands in for anything the write can fail on (another device took a path in
+    // the meantime): nothing of the level is stored, and each folder goes by itself.
+    await pool.query(
+      `CREATE FUNCTION test_refuse_folder() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN IF NEW.name = 'refused' THEN RAISE EXCEPTION 'refused by the test'; END IF; RETURN NEW; END $$`,
+    );
+    await pool.query(
+      "CREATE TRIGGER test_refuse_folder BEFORE INSERT ON folders FOR EACH ROW EXECUTE FUNCTION test_refuse_folder()",
+    );
+    try {
+      const { body } = await folderBatch([
+        { path: "one", name: "one" },
+        { path: "refused", name: "refused" },
+        { path: "two", name: "two" },
+        { path: "two/kid", name: "kid" },
+      ]);
+      expect(body.results.map((r) => r.status)).toEqual(["created", "error", "created", "created"]);
+      expect(body.results[1].error).toContain("refused by the test");
+      const { rows } = await pool.query("SELECT path FROM folders WHERE vault_id = $1 ORDER BY path", [vault]);
+      expect(rows.map((r) => r.path)).toEqual(["one", "two", "two/kid"]);
+    } finally {
+      await pool.query("DROP TRIGGER test_refuse_folder ON folders");
+      await pool.query("DROP FUNCTION test_refuse_folder()");
+    }
   });
 
   it("reports an unresolvable parent per item and keeps the rest", async () => {
