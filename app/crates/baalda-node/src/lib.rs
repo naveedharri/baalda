@@ -102,6 +102,7 @@ struct ADeleteFilesBatch {
     items: Vec<baalda_core::cmd::InboundRemoval>,
     expected_epoch: Option<u64>,
     allow_excluded: Option<bool>,
+    defer_links: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -515,7 +516,7 @@ async fn dispatch(
         "clear_yjs_doc" => blocking(move || { let a: AClearYjsDoc = args(&json)?; cmd::clear_yjs_doc(&inner, a.doc_id, a.expected_epoch).and_then(json_out) }).await,
         "content_evidence" => blocking(move || { let a: AContentEvidence = args(&json)?; cmd::content_evidence(&inner, a.doc_ids, a.expected_epoch).and_then(json_out) }).await,
         "delete_file" => blocking(move || { let a: ADeleteFile = args(&json)?; cmd::delete_file(&inner, a.path, a.expected_epoch).and_then(json_out) }).await,
-        "delete_files_batch" => blocking(move || { let a: ADeleteFilesBatch = args(&json)?; cmd::delete_files_batch(&inner, a.items, a.expected_epoch, a.allow_excluded).and_then(json_out) }).await,
+        "delete_files_batch" => blocking(move || { let a: ADeleteFilesBatch = args(&json)?; cmd::delete_files_batch(&inner, a.items, a.expected_epoch, a.allow_excluded, a.defer_links).and_then(json_out) }).await,
         "delete_folder_if_empty" => blocking(move || { let a: ADeleteFolderIfEmpty = args(&json)?; cmd::delete_folder_if_empty(&inner, a.path, a.expected_epoch, a.allow_excluded).and_then(json_out) }).await,
         "delete_path" => blocking(move || { let a: ADeletePath = args(&json)?; cmd::delete_path(&inner, a.path, a.expected_epoch, a.defer_links).and_then(json_out) }).await,
         "download_attachment" => { let a: ADownloadAttachment = args(&json)?; cmd::download_attachment(&inner, a.url, a.rel_path, a.headers, a.expected_sha256, a.tree, a.expected_epoch, a.server_url, a.only_over).await.and_then(json_out) }

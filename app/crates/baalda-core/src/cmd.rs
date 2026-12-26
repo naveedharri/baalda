@@ -221,6 +221,7 @@ pub fn remove_inbound_files(
     index: &Mutex<Index>,
     items: Vec<InboundRemoval>,
     allow_excluded: bool,
+    defer_links: bool,
     check_epoch: impl Fn() -> AppResult<()>,
 ) -> AppResult<Vec<InboundRemovalOutcome>> {
     if items.len() > 64 {
@@ -249,11 +250,12 @@ pub fn remove_inbound_files(
             error: result.err().map(|e| e.to_string()),
         });
     }
-    // One index transaction and one backlink resolution pass per batch,
-    // rather than rescanning the link index after every removed file.
+    // One index transaction and at most one backlink resolution pass per batch,
+    // rather than rescanning the link index after every removed file. A caller
+    // with many batches defers the pass and flushes once at its end.
     let guard = index.lock().unwrap();
     let paths: Vec<PathBuf> = removed.iter().map(|(path, _)| path.clone()).collect();
-    let failures = guard.remove_notes(&vault, &paths)?;
+    let failures = guard.remove_notes_opts(&vault, &paths, defer_links)?;
     for (abs, doc_id) in removed {
         let result = if let Some((_, error)) = failures.iter().find(|(path, _)| *path == abs) {
             Err(error.to_string())
@@ -897,9 +899,10 @@ pub fn delete_files_batch(
     items: Vec<InboundRemoval>,
     expected_epoch: Option<u64>,
     allow_excluded: Option<bool>,
+    defer_links: Option<bool>,
 ) -> AppResult<Vec<InboundRemovalOutcome>> {
     let (vault, index) = require_vault_at(inner, expected_epoch)?;
-    remove_inbound_files(&vault, &index, items, allow_excluded.unwrap_or(false), || {
+    remove_inbound_files(&vault, &index, items, allow_excluded.unwrap_or(false), defer_links.unwrap_or(false), || {
         require_vault_at(inner, expected_epoch).map(|_| ())
     })
 }

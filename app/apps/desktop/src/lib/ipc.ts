@@ -653,9 +653,11 @@ export const deleteFilesBatch = (
   expectedEpoch?: VaultEpoch,
   /** Only for a confirmed revocation of rule-hidden team files
    *  (`registry.revokeParked`): Rust otherwise refuses an excluded path. */
-  opts?: { allowExcluded?: boolean },
+  /** `deferLinks`: one of many batches; the caller ends with {@link flushDeferredLinks}. */
+  opts?: { allowExcluded?: boolean; deferLinks?: boolean },
 ) => invoke<Array<{ path: string; error: string | null }>>("delete_files_batch", {
   items,
+  deferLinks: opts?.deferLinks ?? null,
   expectedEpoch: expectedEpoch ?? null,
   allowExcluded: opts?.allowExcluded ?? null,
 });
