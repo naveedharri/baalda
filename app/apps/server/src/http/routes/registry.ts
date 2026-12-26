@@ -57,6 +57,7 @@ import {
   tombstoneFile,
 } from "../../registry/tree-ops.js";
 import { getSession } from "../session.js";
+import { wantsReadOnly } from "../read-only-copy.js";
 import { docCryptoOf, refuseKeyIncapableClient, requireVaultKey } from "../../crypto/transport.js";
 import { vaultKeysEnabled } from "../../crypto/config.js";
 import type { DocCrypto } from "../../crypto/doc-crypto.js";
@@ -616,12 +617,20 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
     // three reads, so the pool below runs almost entirely in memory. An id it
     // cannot vouch for is resolved live, exactly as before.
     const none: string[] = [];
+    // `editable: true` also names the ids the caller may edit: an app about to
+    // send many changed notes asked for a socket token per note to learn it. A
+    // read-only copy edits nothing, like the token it would have been given.
+    const wantsEditable = (body as { editable?: unknown }).editable === true;
+    const mayEdit = wantsEditable && !wantsReadOnly(c);
+    const edit: string[] = [];
     const resolverCache = createResolverCache();
     await resolverCache.prefetch(pool, inVault);
     await runPool(inVault, config.backfillConcurrency, async (id) => {
-      if ((await effectivePermission(session.userId, id, pool, resolverCache)) === "none") none.push(id);
+      const permission = await effectivePermission(session.userId, id, pool, resolverCache);
+      if (permission === "none") none.push(id);
+      else if (permission === "edit" && mayEdit) edit.push(id);
     });
-    return c.json({ none });
+    return c.json(wantsEditable ? { none, edit } : { none });
     } finally {
       turn?.();
     }

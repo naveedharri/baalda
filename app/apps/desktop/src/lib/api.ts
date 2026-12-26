@@ -3848,6 +3848,19 @@ export class ApiClient {
   }
 
   /**
+   * Which of these notes this person may edit, asked in one request. Null when
+   * the server predates the question (`edit` is then absent from its answer).
+   */
+  async editableDocs(vaultId: string, docIds: string[]): Promise<Set<string> | null> {
+    const { data } = await this.request<{ edit?: string[] }>(
+      "POST",
+      `/api/vaults/${encodeURIComponent(vaultId)}/access-check`,
+      { body: { docIds, editable: true }, timeoutMs: ACCESS_CHECK_TIMEOUT_MS },
+    );
+    return Array.isArray(data.edit) ? new Set(data.edit) : null;
+  }
+
+  /**
    * Tell the server these notes are genuinely empty here — empty file AND empty
    * local CRDT (#257) — so a contentless note WITHOUT that marker can be counted
    * as an upload that never arrived. Informational only: the server stamps a

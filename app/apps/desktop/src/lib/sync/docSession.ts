@@ -2317,6 +2317,10 @@ export class SyncManager implements InboundHost {
         const token = await api.syncToken(docId);
         return !token.readOnly && token.permission === "edit";
       },
+      canEditMany: (docIds) => {
+        const vaultId = this.registry.vaultId;
+        return vaultId ? api.editableDocs(vaultId, docIds) : Promise.resolve(null);
+      },
       docText: (docId) => this.localText(docId),
       fileText: (relPath) => ipc.readNote(relPath, scope.vaultEpoch),
       recordBase: (docId, sha256) => ipc.setDiskBase(docId, sha256, scope.vaultEpoch),
