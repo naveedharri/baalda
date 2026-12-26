@@ -9995,6 +9995,7 @@ export class SyncManager implements InboundHost {
       // Extracted text: Rust already pulled the words out for local search, so
       // the server gets a copy as ranking fuel rather than re-parsing the file.
       fileText: (relPath) => ipc.getFileText(relPath),
+      textsHeld: (blobIds) => api.blobTextsHeld(vaultId, blobIds),
       uploadText: (input) =>
         api.uploadBlobText(vaultId, input.blobId, {
           chars: input.chars,

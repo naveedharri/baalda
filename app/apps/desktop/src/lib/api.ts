@@ -1858,6 +1858,8 @@ export class ApiClient {
    *  A plain 404 means the server predates the route, so the session stops
    *  asking; a JSON 404 is about one blob and changes nothing here. */
   private blobTextSupported: boolean | null = null;
+  /** False once this server answered that it has no `blobs/texts` route. */
+  private blobTextsHeldSupported: boolean | null = null;
 
   /**
    * Small file steps that travel together (server feature `blob-batch`), one
@@ -1901,6 +1903,7 @@ export class ApiClient {
       this.blobIntentSupported = null;
       this.blobUrlSupported = null;
       this.blobTextSupported = null;
+      this.blobTextsHeldSupported = null;
       this.blobBatchers = null;
     }
     this.baseUrl = next;
@@ -5296,6 +5299,26 @@ export class ApiClient {
   /** Whether this server is known to accept extracted text (null = unasked). */
   supportsBlobText(): boolean | null {
     return this.blobTextSupported;
+  }
+
+  /**
+   * Which of these blobs' text the server already holds, and how long it is
+   * (characters). An id it leaves out is one to send. Null: a server without
+   * the route (remembered for the session), so everything is sent as before.
+   */
+  async blobTextsHeld(vaultId: string, ids: string[]): Promise<Map<string, number> | null> {
+    if (this.blobTextsHeldSupported === false) return null;
+    try {
+      const { data } = await this.request<{ texts?: Record<string, number> }>(
+        "POST",
+        `/api/vaults/${encodeURIComponent(vaultId)}/blobs/texts`,
+        { body: { ids } },
+      );
+      return new Map(Object.entries(data.texts ?? {}));
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) this.blobTextsHeldSupported = false;
+      return null;
+    }
   }
 
   /**

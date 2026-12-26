@@ -1000,6 +1000,9 @@ export const EMBED_REFUSAL_RETRY_MS = 60_000;
 /** How long a `files-indexed` burst collects before the text pass runs. */
 const TEXT_DEBOUNCE_MS = 800;
 
+/** Files asked about in one "do you have their text?" (server `BLOB_TEXTS_MAX`). */
+const TEXTS_ASKED_AT_ONCE = 500;
+
 /**
  * The server rejects extracted text over 1 MB (413). Characters are not bytes,
  * so this cap is the cheap half: slice at a million characters — never inside a
@@ -1390,6 +1393,9 @@ export interface AttachmentSyncDeps {
   fileText?: (
     relPath: string,
   ) => Promise<{ sha256: string; status: string; chars: number; text: string } | null>;
+  /** Which of these blobs' text the server already holds, by its length in
+   *  characters. Null: this server cannot say. */
+  textsHeld?: (blobIds: string[]) => Promise<Map<string, number> | null>;
   /** Hand that text to the server as ranking fuel for team search. */
   uploadText?: (input: {
     blobId: string;
@@ -1547,6 +1553,9 @@ export class AttachmentSync {
   /** sha256 → the blob the server holds for it. Rebuilt from each listing and
    *  extended by each upload, so the text pass can name a blob by content. */
   private readonly blobIdBySha = new Map<string, string>();
+  /** Path → the blob the server lists there. Only for asking about many texts at
+   *  once without reading each one first; what is sent is decided by content. */
+  private readonly blobIdByPath = new Map<string, string>();
   /** sha256 → the upload currently moving THOSE bytes. The claim that keeps
    *  same-content dedupe working now that the lanes race — see {@link uploadOne}. */
   private readonly uploadBySha = new Map<string, Promise<void>>();
@@ -2128,7 +2137,11 @@ export class AttachmentSync {
     // What the server holds, by content — the text pass names a blob this way,
     // and a file that was uploaded by ANOTHER device (so never passes through
     // `uploadOne` here) is only ever knowable from the listing.
-    for (const b of server) if (b.sha256) this.blobIdBySha.set(b.sha256, b.id);
+    this.blobIdByPath.clear();
+    for (const b of server) {
+      if (b.sha256) this.blobIdBySha.set(b.sha256, b.id);
+      if (b.relPath) this.blobIdByPath.set(pathKey(b.relPath), b.id);
+    }
     // Rebuilt per pass, never accumulated: an adoption decided against a disk
     // two passes old would move a row onto a path that has since changed again.
     this.localPathKeys = new Set(local.map((a) => pathKey(a.relPath)));
@@ -3757,7 +3770,10 @@ export class AttachmentSync {
 
   /** Remember which blob holds these bytes, and offer its text. */
   private noteBlob(sha256: string, blobId: string, relPath: string): void {
-    if (sha256 && blobId) this.blobIdBySha.set(sha256, blobId);
+    if (sha256 && blobId) {
+      this.blobIdBySha.set(sha256, blobId);
+      this.blobIdByPath.set(pathKey(relPath), blobId);
+    }
     // A file the index extracted BEFORE it was ever uploaded gets no second
     // `files-indexed` event, so the upload is the other trigger.
     this.scheduleText([relPath]);
@@ -3788,6 +3804,24 @@ export class AttachmentSync {
     }, TEXT_DEBOUNCE_MS);
   }
 
+  /**
+   * The texts the server already holds among these files, by blob id. Every
+   * member's computer extracts the same words from a file it receives, and each
+   * used to send them again. Unanswered: empty, and all are sent as before.
+   */
+  private async textsHeld(paths: string[]): Promise<Map<string, number>> {
+    const held = new Map<string, number>();
+    const ask = this.deps.textsHeld;
+    if (!ask) return held;
+    const ids = [...new Set(paths.flatMap((p) => this.blobIdByPath.get(pathKey(p)) ?? []))];
+    for (let i = 0; i < ids.length && this.current(); i += TEXTS_ASKED_AT_ONCE) {
+      const some = await ask(ids.slice(i, i + TEXTS_ASKED_AT_ONCE)).catch(() => null);
+      if (!some) break;
+      for (const [id, chars] of some) held.set(id, chars);
+    }
+    return held;
+  }
+
   /** Send the extracted text for every queued path whose blob we can name. */
   private async drainText(): Promise<void> {
     const paths = [...this.pendingText];
@@ -3814,6 +3848,8 @@ export class AttachmentSync {
       }
       if (!this.current()) return;
     }
+    const held = this.deps.textsHeld ? await this.textsHeld(sendable) : new Map<string, number>();
+    if (!this.current()) return;
     await runProbeFirst(
       sendable,
       async (relPath) => {
@@ -3834,6 +3870,12 @@ export class AttachmentSync {
         if (this.textDone.has(blobId)) return;
         if (this.refusals.has(textRefusalKey(blobId))) return;
         const content = capText(text.text);
+        // The server has it, from whoever extracted it first. (Another length is
+        // another extraction, an improved one perhaps: that is sent.)
+        if (held.get(blobId) === content.length) {
+          this.textDone.add(blobId);
+          return;
+        }
         // Claimed BEFORE the send, not after: text describes BYTES, and two
         // paths holding the same bytes are now in flight at the same time. The
         // claim is given back below for a failure worth retrying.
