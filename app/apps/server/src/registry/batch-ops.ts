@@ -588,6 +588,22 @@ export async function prefetchNotes(ctx: RegisterCtx, relPaths: string[]): Promi
   await prefetchFolders(ctx, relPaths.map(dirname));
 }
 
+/**
+ * Load what the create gate reads for every parent folder of `paths` at once
+ * (`ResolverCache.preloadFolders`). Asked folder by folder, a batch spread over
+ * many folders held its vault's registration turn for one round of reads per
+ * folder. The verdict stays `canCreateIn`'s own. Call it after the folder cache
+ * is filled; a parent it doesn't hold is resolved live, as before.
+ */
+export async function preloadParents(ctx: RegisterCtx, paths: string[]): Promise<void> {
+  const ids = new Set<string>();
+  for (const p of paths) {
+    const parent = ctx.cache.folders.get(pathKey(dirname(p)));
+    if (parent) ids.add(parent.id);
+  }
+  if (ids.size > 0) await ctx.resolverCache.preloadFolders(ctx.db, ctx.vaultId, [...ids]);
+}
+
 export interface NoteInput {
   relPath: string;
   docId?: string;
@@ -665,6 +681,11 @@ async function registerNotesWithinQuota(ctx: RegisterCtx, inputs: NoteInput[], r
   const known = new Set<string>();
 
   await prefetchNotes(ctx, inputs.map((i) => i.relPath));
+  // Only the folders something new goes into: an adopted note asks no create gate.
+  await preloadParents(
+    ctx,
+    inputs.map((i) => i.relPath).filter((p) => p !== "" && !ctx.cache.notes.get(pathKey(p))),
+  );
 
   // The frozen-root latch asks "does a row with this id already exist?" for
   // root-bound items only. One `= ANY` read for the batch instead of one probe

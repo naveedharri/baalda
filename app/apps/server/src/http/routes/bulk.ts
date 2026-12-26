@@ -10,6 +10,7 @@ import {
   pathDepth,
   prefetchFiles,
   prefetchFolders,
+  preloadParents,
   registerCtx,
   registerFile,
   registerFolder,
@@ -617,6 +618,10 @@ export function createBulkRoutes(deps: BulkDeps = {}): Hono {
       await prefetchFiles(
         ctx,
         parsed.map((i) => i.relPath),
+      );
+      await preloadParents(
+        ctx,
+        parsed.map((i) => i.relPath).filter((p) => p !== "" && !ctx.cache.files.get(pathKey(p))),
       );
       for (const item of parsed) {
         if (item.relPath === "") continue;
