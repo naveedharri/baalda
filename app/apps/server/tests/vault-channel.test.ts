@@ -137,6 +137,44 @@ describe("VaultChannel relay (spec 05 §3.1)", () => {
     ws.close();
   });
 
+  it.each([
+    ["its own untouched notes: named", "me", false, true],
+    ["its own notes, one edited since: not named", "me", true, false],
+    ["a teammate's notes: not named", "them", false, false],
+  ])("a client whose readable set grows by %s", async (_name, origin, edited, named) => {
+    let readable = new Set(["old"]);
+    const pubsub = new InMemoryPubSub();
+    pubsubs.push(pubsub);
+    const asked: string[][] = [];
+    const channel = new VaultChannel({
+      pubsub,
+      verifyToken: async () => ({ userId: "u1", vaultId: "v1" }),
+      listReadableDocs: async () => readable,
+      loadDiff: (async () => null) as VaultChannelDeps["loadDiff"],
+      listEmpty: noEmpty,
+      anyEdited: async (ids) => {
+        asked.push(ids);
+        return edited;
+      },
+      registryCoalesceMs: 0,
+    });
+    const ws = new FakeWs();
+    channel.handleConnection(ws as never);
+    ws.emit(
+      "message",
+      Buffer.from(JSON.stringify({ t: "hello", token: "good", manifest: {}, caps: ["bulk-regrant"], origin: "me" })),
+      false,
+    );
+    await waitFor(() => ws.controls().some((c) => c.t === "ready"));
+    const added = Array.from({ length: 30 }, (_, i) => `new-${i}`);
+    readable = new Set(["old", ...added]);
+    await channel.publishRegistryChanged("v1", origin);
+    await waitFor(() => ws.controls().some((c) => c.t === "bootstrap"));
+    expect(ws.controls().find((c) => c.t === "bootstrap")).toEqual(named ? { t: "bootstrap", docIds: added } : { t: "bootstrap" });
+    expect(asked).toEqual(origin === "me" ? [added] : []);
+    ws.close();
+  });
+
   it("delivers all cold revocations in bounded frames before ready, including notes without CRDT", async () => {
     const { channel } = channelWith(() => new Set(["readable"]));
     const ws = new FakeWs();

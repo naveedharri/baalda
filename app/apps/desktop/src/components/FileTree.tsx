@@ -781,14 +781,17 @@ export function FileTree() {
     // Shared with the single-item delete below. It used to be a hand-copied loop
     // that removed the files but never told the server, so every deleted note
     // came back as an empty file on the next registry pull.
+    const { registry } = syncManager;
+    registry.noteAskedDeletes(paths);
     const { deleted, failed } = await deletePaths(paths, {
       // Pinned to the vault this bulk delete was asked for: every lap after the
       // first runs past an await, and a delete that landed in the vault the user
       // switched to would destroy a same-named file they never selected.
       epoch: store.vault?.epoch,
-      deleteDisk: (p, epoch) => ipc.deletePath(p, epoch),
+      deleteDisk: (p, epoch, many) => ipc.deletePath(p, epoch, { deferLinks: many }),
+      afterDisk: (epoch) => ipc.flushDeferredLinks(epoch ?? undefined),
       unregister: (p) => syncManager.registry.deletePath(p),
-      // Taken only above the bulk threshold (see `mutatePaths`): 30 selected
+      // Taken for more than one path (see `mutatePaths`): 30 selected
       // notes become ONE request instead of 30, each of which used to re-resolve
       // the permission algebra and broadcast a `registry-changed` that every
       // teammate's app re-pulled the whole vault on. Folders stay on their own
@@ -801,6 +804,7 @@ export function FileTree() {
         })),
       onProgress: (done, total) => setBulkProgress({ done, total }),
     });
+    registry.forgetAskedDeletes(failed.map((f) => f.path));
     // A refused delete (offline, or no permission on the server) leaves the item
     // in place everywhere — silence here is what used to read as "it came back".
     if (failed.length > 0 && failed.every((f) => isNotCreatorReason(f.reason))) {
@@ -1809,11 +1813,14 @@ export function FileTree() {
     // Same helper as `bulkDelete`, including the epoch pin this call was missing:
     // an unpinned delete that lands after a vault switch destroys a same-named
     // file in a vault the user wasn't even looking at.
+    const { registry } = syncManager;
+    registry.noteAskedDeletes([node.data.path]);
     const { deleted, failed } = await deletePaths([node.data.path], {
       epoch: store.vault?.epoch,
       deleteDisk: (p, epoch) => ipc.deletePath(p, epoch),
       unregister: (p) => syncManager.registry.deletePath(p),
     });
+    registry.forgetAskedDeletes(failed.map((f) => f.path));
     if (failed.length > 0 && isNotCreatorReason(failed[0].reason)) {
       toast(NOT_CREATOR_MESSAGE, "error");
     } else if (failed.length > 0) {

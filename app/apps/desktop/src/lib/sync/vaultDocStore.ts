@@ -873,6 +873,19 @@ export class VaultDocStore implements DocUpdateSink {
     this.rememberSv(docId, sv);
   }
 
+  /**
+   * The bulk download just stored the server's copy of this doc straight in
+   * SQLite, its state vector included (`apply_bootstrap_batch`). Without this the
+   * connection that follows the download claimed to hold none of it, and the
+   * server sent every note a second time. Only fills a gap: an entry already
+   * here is newer (a live update merged on top), and a doc whose access just
+   * went must not be claimed again.
+   */
+  noteStored(docId: string, sv: Uint8Array): void {
+    if (this.destroyed || this.hot.has(docId) || this.dropped.has(docId)) return;
+    if (!this.svCache.has(docId)) this.svCache.set(docId, sv);
+  }
+
   private rememberSv(docId: string, sv: Uint8Array): void {
     this.svCache.set(docId, sv);
     if (this.destroyed) return;

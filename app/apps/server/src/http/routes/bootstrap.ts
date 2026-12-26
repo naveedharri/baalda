@@ -112,6 +112,7 @@ bootstrapRoutes.get("/vaults/:vaultId/bootstrap/:sessionId", async (c) => {
       userId: auth.userId,
       cursor,
       maxBytes,
+      signal: c.req.raw.signal,
       crypto: docCryptoOf(auth.vaultId, vkr),
     });
     c.header("Content-Type", BOOTSTRAP_CONTENT_TYPE);

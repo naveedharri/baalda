@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/http/app.js";
 import { pool } from "../src/db/pool.js";
 import { resetDb } from "./helpers/db.js";
@@ -70,6 +70,42 @@ describe("skill access", () => {
   afterEach(() => setSkillsChangedPublisher(null));
   afterAll(async () => {
     await pool.end();
+  });
+
+  it("a version's file list is read once; a new version and lost access still show at once", async () => {
+    const id = await publishedSkill("kept-list");
+    let reads = 0;
+    const real = pool.query.bind(pool);
+    const spy = vi.spyOn(pool, "query").mockImplementation(((...a: unknown[]) => {
+      if (typeof a[0] === "string" && a[0].includes("FROM skill_version_files")) reads++;
+      return (real as (...x: unknown[]) => unknown)(...a);
+    }) as never);
+    try {
+      const first = await manifestFor(sara);
+      expect(first).toMatchObject([{ skillId: id, version: 1, files: [{ path: "SKILL.md" }] }]);
+      expect(await manifestFor(sara)).toEqual(first);
+      expect(await manifestFor(owner)).toMatchObject([{ files: [{ path: "SKILL.md" }] }]);
+      expect(reads).toBe(1);
+
+      // A second version is another id: its own files, read once.
+      const draft = (await json(req(admin, "GET", `/orgs/${orgId}/skills/${id}/draft`))).body;
+      const put = await json(
+        req(admin, "PATCH", `/orgs/${orgId}/skills/${id}/draft`, {
+          upsert: [{ path: "extra.md", contentBase64: b64("more") }],
+          baseRevision: draft.revision,
+        }),
+      );
+      const pub = await json(req(admin, "POST", `/orgs/${orgId}/skills/${id}/publish`, { baseRevision: put.body.revision }));
+      expect(pub.status).toBeLessThan(300);
+      expect(await manifestFor(sara)).toMatchObject([{ version: 2, files: [{ path: "SKILL.md" }, { path: "extra.md" }] }]);
+      expect(await manifestFor(sara)).toHaveLength(1);
+      expect(reads).toBe(2);
+
+      await setAccess(id, { everyone: "none" });
+      expect(await manifestFor(sara)).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("a new skill reaches everyone, and says so", async () => {

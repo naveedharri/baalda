@@ -126,6 +126,22 @@ describe("docs batch push", () => {
     expect(await contentOf(b)).toBe("hello b");
   });
 
+  it("answers each item in its own place, and takes one note's own items in order", async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 12; i++) ids.push(await seedNote(vault, null, `n${i}.md`, owner.userId));
+    const { before, after } = beforeAndAfterDelete();
+    const { body } = await push(owner, [
+      { docId: ids[0], update: after, expectEmpty: true },
+      ...ids.slice(1).map((docId, i) => ({ docId, update: updateFor(`text ${i}`) })),
+      // Only a conflict because the first item for this note went in before it.
+      { docId: ids[0], update: before, expectEmpty: true },
+    ]);
+    expect(body.results.map((r) => r.docId)).toEqual([...ids, ids[0]]);
+    expect(body.results.map((r) => r.status)).toEqual([...ids.map(() => "applied"), "conflict"]);
+    for (let i = 1; i < ids.length; i++) expect(await contentOf(ids[i])).toBe(`text ${i - 1}`);
+    expect(await contentOf(ids[0])).toBe("ac");
+  });
+
   it("an identical re-send is `skipped` and appends NO new doc_updates row", async () => {
     const a = await seedNote(vault, null, "a.md", owner.userId);
     const update = updateFor("same bytes");

@@ -196,6 +196,34 @@ describe("POST /api/vaults/:vaultId/access-check", () => {
     expect((await res.json()) as { none: string[] }).toEqual({ none: [sharedNote] });
   });
 
+  it("with `editable`, names what the caller may edit: the answer their socket token gives", async () => {
+    const mine = await seedNote(vault, folder, "Docs/Mine.md", member.userId);
+    const lent = await seedNote(vault, null, "Lent.md", owner.userId);
+    await seedShare(orgId, "file", lent, member.userId, "edit");
+    const ids = [ownerNote, sharedNote, mine, lent, "no-such-doc"];
+    const res = await post(member, `/api/vaults/${vault}/access-check`, { docIds: ids, editable: true });
+    const answer = (await res.json()) as { none: string[]; edit: string[] };
+    expect(answer.none).toEqual([ownerNote]);
+    const byToken: string[] = [];
+    for (const docId of ids) {
+      const token = await post(member, "/api/sync-token", { docId });
+      const body = (await token.json()) as { readOnly?: boolean; permission?: string };
+      if (token.status === 200 && !body.readOnly && body.permission === "edit") byToken.push(docId);
+    }
+    expect(byToken).toContain(lent);
+    expect([...answer.edit].sort()).toEqual(byToken.sort());
+
+    // A read-only copy edits nothing.
+    const mirror = await app.fetch(
+      new Request(`http://local/api/vaults/${vault}/access-check`, {
+        method: "POST",
+        headers: { ...authHeaders(member), "x-baalda-read-only": "1" },
+        body: JSON.stringify({ docIds: ids, editable: true }),
+      }),
+    );
+    expect(((await mirror.json()) as { edit: string[] }).edit).toEqual([]);
+  });
+
   it("refuses a non-member and an unknown vault", async () => {
     const stranger = await signUp("stranger@access-check.test");
     await createOrg(stranger, "Other Co", "other-co-access-check");

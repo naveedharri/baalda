@@ -63,6 +63,7 @@ const fakeRegistry = vi.hoisted(() => {
     setProgressSink: vi.fn(),
     setMapListener: vi.fn(),
     setNoteMetaListener: vi.fn(),
+    applyNoteEdits: vi.fn(),
     setColorListener: vi.fn(),
     setFailureListener: vi.fn(),
     setInboundHost: vi.fn(),
@@ -822,6 +823,46 @@ describe("SyncManager — ready.empty is the authority", () => {
     sm.disable();
   });
 
+  it("never downloads its own new notes again, and still downloads anything else", async () => {
+    vi.useFakeTimers();
+    const sm = new SyncManager();
+    await enable(sm);
+    engineHooks.settled = true;
+    engineHooks.opts!.onInboundIdle?.();
+    await flush();
+    const inside = sm as unknown as {
+      runBulkEngine(scope: unknown): Promise<void>;
+      createdDocs: Set<string>;
+      creatingDocs: Set<string>;
+      ownGrantChecks: number;
+    };
+    const bulk = vi.spyOn(inside, "runBulkEngine").mockResolvedValue();
+    const refreshes = engineHooks.refreshes;
+    fakeRegistry.pull.mockClear();
+
+    // All sent from here, one of them not answered for yet when the frame lands.
+    inside.createdDocs.add("a");
+    inside.creatingDocs.add("b");
+    engineHooks.opts!.onBootstrapRequired?.(["a", "b"]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(inside.ownGrantChecks).toBe(1); // still waiting for that answer
+    inside.creatingDocs.delete("b");
+    inside.createdDocs.add("b");
+    await vi.advanceTimersByTimeAsync(5_000);
+    await flush();
+    expect(inside.ownGrantChecks).toBe(0);
+    expect(bulk).not.toHaveBeenCalled();
+    expect(fakeRegistry.pull).not.toHaveBeenCalled();
+    expect(engineHooks.refreshes).toBe(refreshes);
+
+    // One of them is not ours: the whole download, as always.
+    engineHooks.opts!.onBootstrapRequired?.(["a", "b", "theirs"]);
+    await vi.advanceTimersByTimeAsync(500);
+    await flush();
+    expect(bulk).toHaveBeenCalledTimes(1);
+    sm.disable();
+  });
+
   it("keeps download progress alive while a paused connection is draining content", async () => {
     vi.useFakeTimers();
     fakeRegistry.mappedNotes.mockReturnValue([{ docId: "a", relPath: "A.md" }]);
@@ -1167,6 +1208,22 @@ describe("SyncManager — a burst of registry frames is ONE pull", () => {
     expect(fakeRegistry.pull).toHaveBeenCalled();
     // …and a handful of times, not once per frame.
     expect(fakeRegistry.pull.mock.calls.length).toBeLessThanOrEqual(6);
+  });
+
+  it("a frame that brings its \"edited by\" lines asks for no listing at all", async () => {
+    vi.useFakeTimers();
+    const sm = new SyncManager();
+    await enable(sm);
+    fakeRegistry.pull.mockClear();
+    const edits = [{ docId: "d1", userId: "u1", name: "Ada", at: "2026-01-01T00:00:00.000Z" }];
+    engineHooks.opts!.onRegistryChanged?.(true, edits);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(fakeRegistry.applyNoteEdits).toHaveBeenCalledWith(edits);
+    expect(fakeRegistry.pull).not.toHaveBeenCalled();
+    // An older server's bare frame still lists.
+    engineHooks.opts!.onRegistryChanged?.(true);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(fakeRegistry.pull).toHaveBeenCalledTimes(1);
   });
 });
 

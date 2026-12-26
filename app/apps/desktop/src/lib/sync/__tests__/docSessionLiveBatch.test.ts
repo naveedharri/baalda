@@ -613,6 +613,59 @@ describe("a live import — the local-change drain", () => {
     vi.useRealTimers();
   });
 
+  it("sends one outside edit at once, gathers saves that keep coming, and never waits for ever", async () => {
+    vi.useFakeTimers();
+    const sm = new SyncManager();
+    await liveVault(sm);
+    await vi.advanceTimersByTimeAsync(6_000);
+    await flush();
+    connects.order.length = 0;
+    const [n] = notes(1, "solo");
+    fakeRegistry.notes = [...fakeRegistry.notes, n];
+    fakeRegistry.pushedSet.add(n.docId);
+    storeHooks.withContent.add(n.docId);
+    storeHooks.ingestChanges.add(n.docId);
+    const sent = () => connects.order.filter((d) => d === n.docId).length;
+    const save = () => sm.handleLocalFilesChanged([{ path: n.relPath, kind: "modified" as const }]);
+    const pass = async (ms: number) => {
+      for (let t = 0; t < ms; t += 50) {
+        await vi.advanceTimersByTimeAsync(50);
+        await flush();
+      }
+    };
+
+    save();
+    await pass(200);
+    expect(sent()).toBe(1);
+
+    // Straight after: this one gathers with whatever follows it.
+    save();
+    await pass(400);
+    save();
+    await pass(400);
+    expect(sent()).toBe(1);
+    await pass(600);
+    expect(sent()).toBe(2);
+
+    // A program saving every half second used to be sent only once it stopped.
+    for (let i = 0; i < 10; i++) {
+      save();
+      await pass(500);
+    }
+    expect(sent()).toBeGreaterThanOrEqual(3);
+
+    // Files on the move: the full wait, since a file may turn out another note's.
+    await pass(6_000);
+    const before = sent();
+    sm.handleLocalFilesChanged([{ path: "somewhere", kind: "tree" as const }]);
+    save();
+    await pass(400);
+    expect(sent()).toBe(before);
+    await pass(600);
+    expect(sent()).toBe(before + 1);
+    vi.useRealTimers();
+  });
+
   it("costs nothing at all when the change was our own egest echoing back", async () => {
     // Most local-change events are exactly that. The per-doc path settled them
     // without a socket; the batch path must settle them without a REQUEST too,

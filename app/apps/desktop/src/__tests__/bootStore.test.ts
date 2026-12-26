@@ -221,6 +221,59 @@ describe("remembering memberships", () => {
   });
 });
 
+describe("a new synced vault does not wait for what only the panels need", () => {
+  it("starts sync as soon as the vault exists, not after the session is read again", async () => {
+    const held = gate();
+    api.setActiveOrganization.mockImplementationOnce(async () => {
+      await held.waited;
+    });
+    (api as Record<string, unknown>).createOrganization = vi.fn(async () => ({ id: "org-new", name: "a" }));
+    useStore.setState({ session: session(null), vault: vault() });
+    const on = useStore.getState().turnOnSyncForCurrentVault("a");
+    await vi.waitFor(() => expect(sync.enable).toHaveBeenCalledTimes(1));
+    expect((sync.enable.mock.calls[0]![0] as { activeOrganizationId: string }).activeOrganizationId).toBe("org-new");
+    expect(useStore.getState().syncEnabled).toBe(true);
+    authManager.currentSession.mockResolvedValueOnce(session("org-new"));
+    held.open();
+    await on;
+    expect(useStore.getState().session?.activeOrganizationId).toBe("org-new");
+  });
+
+  it("a refused 'this is my open vault' neither stops sync nor points the session elsewhere", async () => {
+    api.setActiveOrganization.mockRejectedValueOnce(new Error("busy"));
+    (api as Record<string, unknown>).createOrganization = vi.fn(async () => ({ id: "org-new", name: "a" }));
+    useStore.setState({ session: session(null), vault: vault() });
+    await useStore.getState().turnOnSyncForCurrentVault("a");
+    expect(useStore.getState().syncEnabled).toBe(true);
+    expect(useStore.getState().session?.activeOrganizationId).toBe("org-new");
+  });
+
+  it("opens a vault with no folder here while people and plan are still loading", async () => {
+    const held = gate();
+    api.listMembers.mockImplementationOnce(async () => {
+      await held.waited;
+      return [];
+    });
+    const apply = vi.fn(async () => {});
+    const original = useStore.getState().applyVaultFolder;
+    useStore.setState({
+      session: session("org-b"),
+      organizations: [{ id: ORG, name: "A" }] as never,
+      applyVaultFolder: apply as never,
+    });
+    try {
+      void useStore.getState().setActiveOrganization(ORG).catch(() => {});
+      await vi.waitFor(() =>
+        expect(apply.mock.calls.length + (useStore.getState().pendingVaultFolder ? 1 : 0)).toBeGreaterThan(0),
+      );
+      expect(useStore.getState().session?.activeOrganizationId).toBe(ORG);
+    } finally {
+      held.open();
+      useStore.setState({ applyVaultFolder: original, pendingVaultFolder: null });
+    }
+  });
+});
+
 describe("access overlay refresh ordering", () => {
   it("does not let an older read-only response replace a newer Shared response", async () => {
     sync.registry.vaultId = "v1";
@@ -795,7 +848,36 @@ describe("signUp — a brand-new account is pushed to naming its first vault", (
   });
 });
 
+// Taken before any test puts a stand-in in its place.
+const originalTurnOn = useStore.getState().turnOnSyncForCurrentVault;
+
 describe("turnOnSyncNow — one click, with feedback", () => {
+  it("a click shows at once, and the first request waits for nothing but the folder's own stamp", async () => {
+    const real = originalTurnOn;
+    const held = gate();
+    let asked = 0;
+    (api as Record<string, unknown>).createOrganization = vi.fn(async () => {
+      asked = performance.now();
+      await held.waited;
+      throw new Error("stop here");
+    });
+    useStore.setState({
+      vault: vault(),
+      organizations: [],
+      turningOnSync: false,
+      turnOnSyncForCurrentVault: real,
+      session: { user: { id: "u-1", name: "A", email: "a@example.com" }, activeOrganizationId: null },
+    } as never);
+    const clicked = performance.now();
+    const run = useStore.getState().turnOnSyncNow("a");
+    // Same tick as the click: every "Turn on sync" button reads this.
+    expect(useStore.getState().turningOnSync).toBe(true);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(asked).toBeGreaterThanOrEqual(clicked);
+    held.open();
+    expect(await run).toBe(false);
+  });
+
   it("opens the upgrade dialog on a vault limit and settles the busy flag", async () => {
     const refused = new ApiError(402, "vault_limit_reached", { code: "vault_limit_reached", limit: 1 });
     useStore.setState({

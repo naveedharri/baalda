@@ -10,7 +10,7 @@ import { softDeleteSet } from "../trash/retention.js";
  *
  * These two entry points used to implement the same moves separately, which is
  * how they drifted: only one of them guarded re-parenting, only one of them
- * disconnected live editors, and each had its own copy of the LIKE-escaping.
+ * disconnected live editors, and each had its own copy of the path matching.
  * Anything that must be true of a move regardless of *who* asked for it lives
  * here — data integrity (no cycles, no cross-vault parents, no path collisions)
  * and the path-prefix rewrites.
@@ -226,11 +226,29 @@ export async function resolveFolderParent(
   return { folderId: byPath.id, relPath: joinPath(byPath.path, basename(path)) };
 }
 
-/** Escape SQL LIKE metacharacters (\ % _) so a value is matched literally under
- *  `LIKE … ESCAPE '\'`. Single home: a folder named `100%_done` must not widen a
- *  subtree rewrite or a cascade delete into unrelated notes. */
-export function likeEscape(s: string): string {
-  return s.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+/**
+ * SQL: `column` is a path inside the folder at `path` (a parameter such as `$2`).
+ * In byte order everything inside `P` sits between `P/` and `P0`, "0" being the
+ * character after "/", so the `(vault_id, … COLLATE "C")` indexes hold exactly those
+ * rows side by side. A `LIKE 'P/%'` cannot use them: it read the whole vault to find
+ * one folder. Being a comparison, no character in a folder's name is special.
+ */
+export function insidePath(column: string, path: string): string {
+  return `(${column} COLLATE "C" >= ${path}::text || '/' AND ${column} COLLATE "C" < ${path}::text || '0')`;
+}
+
+/**
+ * SQL: the ids of everything a folder delete covers in `table`, for a statement that
+ * defines `subtree` (the folder and every folder below it). By folder id OR by path:
+ * the two can disagree on old rows, and either alone would leave some behind. Three
+ * separate lookups, since one condition with ORs reads the whole vault.
+ */
+export function folderItemIds(table: "notes" | "files", vault: string, path: string): string {
+  const column = table === "notes" ? "rel_path" : "path";
+  const from = `SELECT id FROM ${table} WHERE vault_id = ${vault}${table === "notes" ? " AND deleted_at IS NULL" : ""}`;
+  return `${from} AND folder_id IN (SELECT id FROM subtree)
+          UNION ${from} AND ${column} COLLATE "C" = ${path}::text
+          UNION ${from} AND ${insidePath(column, path)}`;
 }
 
 /** A move/rename was refused for an integrity reason (not permissions). */
@@ -262,27 +280,26 @@ export async function rewriteDescendantPaths(
   // Counted in characters, as Postgres does: `.length` counts an emoji twice,
   // which cut one letter off everything inside a folder named with one.
   const from = [...oldPath].length + 1;
-  // $3 is the LIKE prefix with %/_ escaped so a folder path containing SQL
-  // wildcards cannot match (and rewrite) unrelated notes/folders. The substring
-  // offset ($4) is the true prefix length, unaffected by escaping.
-  const prefix = likeEscape(oldPath);
   await db.query(
     `UPDATE folders
         SET path = $2 || substring(path FROM $4::int)
-      WHERE vault_id = $1 AND path LIKE $3 || '/%' ESCAPE '\\'`,
-    [vaultId, newPath, prefix, from],
+      WHERE vault_id = $1 AND ${insidePath("path", "$3")}`,
+    [vaultId, newPath, oldPath, from],
   );
   await db.query(
     `UPDATE notes
         SET rel_path = $2 || substring(rel_path FROM $4::int), updated_at = now()
-      WHERE vault_id = $1 AND rel_path LIKE $3 || '/%' ESCAPE '\\'`,
-    [vaultId, newPath, prefix, from],
+      WHERE vault_id = $1 AND ${insidePath("rel_path", "$3")}
+        -- Said out loud so each half finds its own index: live notes by path,
+        -- deleted ones by being deleted.
+        AND (deleted_at IS NULL OR deleted_at IS NOT NULL)`,
+    [vaultId, newPath, oldPath, from],
   );
   await db.query(
     `UPDATE files
         SET path = $2 || substring(path FROM $4::int)
-      WHERE vault_id = $1 AND path LIKE $3 || '/%' ESCAPE '\\'`,
-    [vaultId, newPath, prefix, from],
+      WHERE vault_id = $1 AND ${insidePath("path", "$3")}`,
+    [vaultId, newPath, oldPath, from],
   );
   // Only the blobs that ARE those files. An `attachments/…` drop lives outside
   // the tree by definition (`blobs/refs.ts` will not even index a path that
@@ -291,8 +308,8 @@ export async function rewriteDescendantPaths(
     `UPDATE blobs
         SET rel_path = $2 || substring(rel_path FROM $4::int), updated_at = now()
       WHERE vault_id = $1 AND doc_id IS NOT NULL
-        AND rel_path LIKE $3 || '/%' ESCAPE '\\'`,
-    [vaultId, newPath, prefix, from],
+        AND ${insidePath("rel_path", "$3")}`,
+    [vaultId, newPath, oldPath, from],
   );
   // Shared folder pins follow the same move as the tree, including descendant
   // pins. This runs under the structural operation's existing authorization
@@ -787,8 +804,8 @@ export async function deleteFolderCascade(
   const folder = await findFolder(db, folderId);
   if (!folder) throw new TreeOpError("Unknown folder");
 
-  // $2 is an exact path match; $3 is the LIKE prefix with %/_ escaped so a folder
-  // path containing wildcards cannot widen the soft-delete beyond its subtree.
+  // The ids find the rows; the same rule is then asked of each row itself, so a
+  // note moved out of the folder while this waited for its row is not deleted.
   // RETURNING id gives us exactly the cascade's victims.
   const { rows: cascaded } = await db.query<{ id: string }>(
     `WITH RECURSIVE subtree AS (
@@ -796,15 +813,12 @@ export async function deleteFolderCascade(
         UNION
         SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
      )
-     UPDATE notes SET ${softDeleteSet("$5")}
-      WHERE vault_id = $4 AND deleted_at IS NULL
-        AND (
-          folder_id IN (SELECT id FROM subtree)
-          OR rel_path = $2
-          OR rel_path LIKE $3 || '/%' ESCAPE '\\'
-        )
+     UPDATE notes SET ${softDeleteSet("$4")}
+      WHERE vault_id = $3 AND deleted_at IS NULL
+        AND id IN (${folderItemIds("notes", "$3", "$2")})
+        AND (folder_id IN (SELECT id FROM subtree) OR rel_path = $2 OR ${insidePath("rel_path", "$2")})
       RETURNING id`,
-    [folderId, folder.path, likeEscape(folder.path), folder.vault_id, deletedBy],
+    [folderId, folder.path, folder.vault_id, deletedBy],
   );
   // Tombstone EVERY folder in the subtree before the cascade removes the rows.
   // Notes soft-delete and therefore announce their own deletion; folders were
@@ -838,14 +852,8 @@ export async function deleteFolderCascade(
         UNION
         SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
      )
-     SELECT id FROM files
-      WHERE vault_id = $4
-        AND (
-          folder_id IN (SELECT id FROM subtree)
-          OR path = $2
-          OR path LIKE $3 || '/%' ESCAPE '\\'
-        )`,
-    [folderId, folder.path, likeEscape(folder.path), folder.vault_id],
+     ${folderItemIds("files", "$3", "$2")}`,
+    [folderId, folder.path, folder.vault_id],
   );
   const deletedFileIds = files.map((f) => f.id);
   if (deletedFileIds.length > 0) {

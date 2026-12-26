@@ -106,7 +106,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - **Exporting a vault, folder or note to the place it is already in makes a copy beside it.** It used to empty the
   original. Importing or exporting a folder into itself no longer goes on without end, and big files import without
   using much memory.
-- **Turning on sync is faster**, most of all for a small vault.
+- **Baalda is faster**, most of all with many notes or files: turning on sync, joining a vault, opening one, adding or
+  deleting many items, small files, search, and changes made by other programs.
+- **Files deleted in the app stay deleted**, also when they were a large part of the vault.
 - **New notes keep their name and text** when they are renamed, moved, deleted or edited in the first seconds after
   they are made, also on teammates' computers.
 - **A deleted note stays deleted.** A note, folder or file deleted or renamed on disk at the same moment a teammate's

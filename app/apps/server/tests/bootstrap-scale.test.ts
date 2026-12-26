@@ -116,7 +116,9 @@ describe("bootstrap at 5,000 docs", () => {
 
     expect(seen.size).toBe(DOCS);
     // 5 statements a page — session check, keyset read, snapshots, updates,
-    // paths — no matter how many docs the page carried.
+    // paths — no matter how many docs the page carried. When the last page came
+    // out full, one more finds nothing and stops after the first two.
+    if (perPageQueries.at(-1) === 2) perPageQueries.pop();
     expect(new Set(perPageQueries)).toEqual(new Set([5]));
     expect(pages).toBeLessThanOrEqual(Math.ceil(DOCS / config.bootstrapMaxPageDocs) + 4);
 

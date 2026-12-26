@@ -6,6 +6,7 @@ import * as Y from "yjs";
 import type pg from "pg";
 import { pool as defaultPool } from "../db/pool.js";
 import { config } from "../config.js";
+import { Admission } from "../http/admission.js";
 import { listReadableDocsInVault } from "../permissions/vault-docs.js";
 import type { BootstrapSession } from "../http/routes/bulk-types.js";
 import { encodeBootstrapPage, encodedDocBytes, type BootstrapDoc } from "../sync/bulk-protocol.js";
@@ -65,23 +66,22 @@ export class BootstrapBusyError extends Error {
  * (the Dockerfile's NODE_OPTIONS) that has to be bounded by something other than
  * how many people happen to join at once.
  *
- * Refusal rather than queueing: a client that waits in a server-side queue holds
- * a socket and a pool slot for it, and its own retry timer is a better place to
- * wait than our heap. 503 + `Retry-After` is backpressure the client can obey.
+ * Past it a page waits its turn, in order. A waiting request holds a socket and
+ * nothing else (no pool client, no page), and a page takes a moment to build,
+ * so a team joining together takes turns instead of each app sitting out a
+ * retry timer. One person holds at most two turns. Only a wait past
+ * {@link PAGE_WAIT_MS} is refused: 503 + `Retry-After`.
  */
-let inFlight = 0;
+const PAGE_WAIT_MS = 15_000;
+export const pageTurns = new Admission(config.bootstrapConcurrency, 2_000, PAGE_WAIT_MS, 2, 20);
 
-export function bootstrapInFlight(): number {
-  return inFlight;
-}
-
-async function withBootstrapSlot<T>(fn: () => Promise<T>): Promise<T> {
-  if (inFlight >= config.bootstrapConcurrency) throw new BootstrapBusyError(2);
-  inFlight++;
+async function withBootstrapSlot<T>(key: string, signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> {
+  const release = await pageTurns.acquire({ key, signal });
+  if (!release) throw new BootstrapBusyError(2);
   try {
     return await fn();
   } finally {
-    inFlight--;
+    release();
   }
 }
 
@@ -229,6 +229,8 @@ export interface LoadPageInput {
   /** Exclusive: the last seq the client stored. 0 (or absent) starts at the top. */
   cursor: number;
   maxBytes?: number;
+  /** The caller hung up: a page still waiting its turn leaves the line. */
+  signal?: AbortSignal;
   db?: pg.Pool;
   /** W3: this request's verified vault key; sealed rows need it (else key_required). */
   crypto?: DocCrypto;
@@ -237,7 +239,7 @@ export interface LoadPageInput {
 }
 
 export async function loadBootstrapPage(input: LoadPageInput): Promise<BootstrapPageResult> {
-  return withBootstrapSlot(() => loadPageLocked(input));
+  return withBootstrapSlot(input.userId, input.signal, () => loadPageLocked(input));
 }
 
 async function loadPageLocked(input: LoadPageInput): Promise<BootstrapPageResult> {

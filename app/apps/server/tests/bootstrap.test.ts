@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import * as Y from "yjs";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/http/app.js";
 import { pool } from "../src/db/pool.js";
 import { resetDb } from "./helpers/db.js";
@@ -17,7 +17,7 @@ import {
 import { testAppDeps } from "./helpers/app.js";
 import { appendUpdate, compact } from "../src/yjs/persistence.js";
 import { decodeBootstrapPage } from "../src/sync/bulk-protocol.js";
-import { createBootstrapSession, loadBootstrapPage, SESSIONS_KEPT, SHORT_SESSIONS_KEPT } from "../src/yjs/bootstrap.js";
+import { createBootstrapSession, loadBootstrapPage, pageTurns, SESSIONS_KEPT, SHORT_SESSIONS_KEPT } from "../src/yjs/bootstrap.js";
 import { config } from "../src/config.js";
 import type { BootstrapSession } from "../src/http/routes/bulk-types.js";
 
@@ -325,21 +325,33 @@ describe("bootstrap download", () => {
     expect(res.status).toBe(410);
   });
 
-  it("answers 503 bootstrap_busy with a Retry-After when the gate is full", async () => {
+  it("a page past the limit waits its turn, and is refused only when none comes", async () => {
     const id = await seedNote(vault, null, "a.md", owner.userId);
     await writeDoc(id, "A");
     const session = await startSession(owner);
-    // The gate is a process-wide counter; squeezing it to zero is the
-    // deterministic way to exercise the refusal a real overload produces.
-    const original = config.bootstrapConcurrency;
-    Object.defineProperty(config, "bootstrapConcurrency", { value: 0, configurable: true });
+    // Everyone else's pages hold every turn.
+    const held = await Promise.all(
+      Array.from({ length: config.bootstrapConcurrency }, (_, i) => pageTurns.acquire({ key: `other-${i}` })),
+    );
+    let answered = false;
+    const waiting = req(owner, "GET", `/api/vaults/${vault}/bootstrap/${session.sessionId}?cursor=0`).then((r) => {
+      answered = true;
+      return r;
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    expect(answered).toBe(false);
+    held[0]!();
+    expect((await waiting).status).toBe(200);
+
+    const none = vi.spyOn(pageTurns, "acquire").mockResolvedValueOnce(null);
     try {
       const res = await req(owner, "GET", `/api/vaults/${vault}/bootstrap/${session.sessionId}?cursor=0`);
       expect(res.status).toBe(503);
       expect(res.headers.get("Retry-After")).toBeTruthy();
       expect((await res.json()).code).toBe("bootstrap_busy");
     } finally {
-      Object.defineProperty(config, "bootstrapConcurrency", { value: original, configurable: true });
+      none.mockRestore();
+      for (const release of held) release!();
     }
     // …and the session is untouched: the next call succeeds.
     const { seen } = await drain(owner, vault, session.sessionId);

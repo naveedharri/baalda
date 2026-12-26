@@ -54,8 +54,9 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
   return out;
 }
 
-/** Notes handed to one drain. */
-export const CLOSED_EDIT_CHUNK = 50;
+/** Notes handed to one drain. The batch push below it opens a few notes at a
+ *  time and bounds what it packs, so this only bounds the queue. */
+export const CLOSED_EDIT_CHUNK = 400;
 
 export interface DiskDrift {
   docId: string;
@@ -84,6 +85,9 @@ export interface ClosedAppEditsDeps {
   readOnlyPaths?: () => Promise<(relPath: string) => boolean>;
   /** The server's per-doc answer: may this user edit it? A throw counts as no. */
   canEdit: (docId: string) => Promise<boolean>;
+  /** The same answer for many notes in one request: the ids this user may edit.
+   *  Null or a throw = not answered, and {@link canEdit} is asked per note. */
+  canEditMany?: (docIds: string[]) => Promise<ReadonlySet<string> | null>;
   /** The local CRDT text, or null when this device holds no CRDT for it. */
   docText: (docId: string) => Promise<string | null>;
   /** The file's current text, or null when it cannot be read. */
@@ -205,6 +209,10 @@ export async function runClosedAppEdits(deps: ClosedAppEditsDeps): Promise<Close
     // Re-check the open note per chunk: the user may have opened one meanwhile.
     const open = deps.openDocId();
     const candidates = push.slice(i, i + size).filter((n) => n.docId !== open);
+    const asked = candidates.filter((n) => !lockedPath(n.relPath)).map((n) => n.docId);
+    const editableIds =
+      deps.canEditMany && asked.length > 1 ? await deps.canEditMany(asked).catch(() => null) : null;
+    if (!deps.isCurrent()) break;
     const verdicts = await mapLimit(
       candidates,
       CHECK_CONCURRENCY,
@@ -212,7 +220,7 @@ export async function runClosedAppEdits(deps: ClosedAppEditsDeps): Promise<Close
         let editable = false;
         if (!lockedPath(n.relPath)) {
           try {
-            editable = await deps.canEdit(n.docId);
+            editable = editableIds ? editableIds.has(n.docId) : await deps.canEdit(n.docId);
           } catch {
             editable = false;
           }

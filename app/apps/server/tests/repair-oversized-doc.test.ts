@@ -9,6 +9,8 @@ import { recordingAppDeps, type RecordingAppDeps } from "./helpers/app.js";
 import { signUp, type TestUser } from "./helpers/auth.js";
 import { resetDb } from "./helpers/db.js";
 import { seedMember, seedNote, seedOrg, seedShare, seedVault } from "./helpers/seed.js";
+import { makeVkCheck } from "../src/crypto/vk-check.js";
+import { randomBytes } from "node:crypto";
 
 /**
  * Repairing a doc that has grown past `MAX_NOTE_MB`.
@@ -187,6 +189,32 @@ describe("oversized-doc repair", () => {
       [docId],
     );
     expect(rows).toContainEqual({ cause: "pre-revert", content: "x".repeat(200_000) });
+  });
+
+  it("returns a clear 409, not a 500, when the vault is encrypted and no key is presented", async () => {
+    // resetLocked fails closed on a keyed vault (no sealed-reset path yet). That
+    // refusal must surface as a terminal 409, never escape as an unhandled 500.
+    vi.stubEnv("BAALDA_VAULT_KEYS", "on");
+    try {
+      const user = await signUp("reset-keyed@t.com");
+      const org = await seedOrg("Acme", "acme-keyed");
+      await seedMember(org, user.userId, "owner");
+      const vault = await seedVault(org);
+      const docId = await seedNote(vault, null, "keyed.md", user.userId);
+      await seedDocContent(docId, "x".repeat(200_000));
+      // Mark the vault keyed; the request presents no key, so the write refuses.
+      const vk = randomBytes(32);
+      await pool.query("UPDATE vaults SET vk_check = $2, key_generation = 1 WHERE id = $1", [vault, makeVkCheck(vk, vault)]);
+
+      const res = await api(user, `/api/notes/${docId}/reset-crdt`, {
+        method: "POST",
+        body: JSON.stringify({ content: "# Recovered\n" }),
+      });
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { code?: string }).code).toBe("reset_unavailable");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("EVICTS the doc, not merely disconnecting it", async () => {

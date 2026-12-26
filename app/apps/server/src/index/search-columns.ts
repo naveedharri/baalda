@@ -34,6 +34,7 @@ import type { DocCrypto } from "../crypto/doc-crypto.js";
 import { AWAITING_REMOVAL } from "../blobs/attachment-cleanup.js";
 import { openBlobScoreRow, openBlobTextRow, openScoreRow, openSearchRow, type SealedScoreRow } from "./sealed-index.js";
 import { breather } from "../util/breathe.js";
+import { SealedHeads, type SealedHead } from "./sealed-heads.js";
 import { fileWordSet, rankScore, wordSetOfText, wordSetOfTokens, type WordSet } from "./search-score.js";
 
 /** Notes (`note_index`) or files (`blob_text`). */
@@ -730,9 +731,13 @@ export interface ColumnStats {
   own: number;
   checked: number;
   widened: number;
+  /** Segment vocabularies read from the database (the rest were kept). */
+  headsRead?: number;
   /** Milliseconds per step, in order. */
   laps?: Record<string, number>;
 }
+
+const heads = new SealedHeads();
 
 interface Seg {
   no: number;
@@ -835,11 +840,13 @@ export async function columnSearch(opts: {
     //    exactly as the row scan computes it (search-score.ts; 0 = no query word
     //    inside any of its words). Only the scores are kept, so what a search
     //    holds does not grow with how many words its query is found in.
-    const { rows: sizes } = await x.query<{ seg_no: number; bytes: number }>(
-      `SELECT seg_no, octet_length(head_enc)::int AS bytes
+    const startedAt = Date.now();
+    const { rows: sizes } = await x.query<{ seg_no: number; bytes: number; version: string }>(
+      `SELECT seg_no, octet_length(head_enc)::int AS bytes, xmin::text AS version
          FROM search_col_segments WHERE vault_id = $1 AND kind = $3 AND generation = $2 ORDER BY seg_no`,
       [c.vaultId, c.generation, kind],
     );
+    const versionOf = new Map(sizes.map((s) => [s.seg_no, s.version]));
     const groups: number[][] = [];
     let groupBytes = Infinity;
     for (const s of sizes) {
@@ -865,11 +872,30 @@ export async function columnSearch(opts: {
     let partCount = 0;
     try {
       for (const group of groups) {
-        const { rows } = await x.query<{ seg_no: number; docs: number; ids: string | null; head_enc: Buffer }>(
-          `SELECT seg_no, docs, CASE WHEN $3::boolean THEN ids END AS ids, head_enc
-             FROM search_col_segments WHERE vault_id = $1 AND kind = $4 AND generation = $2 AND seg_no = ANY($5::int[]) ORDER BY seg_no`,
-          [c.vaultId, c.generation, readable !== null, kind, group],
-        );
+        // Kept from an earlier search where the row is still the same one.
+        const kept = new Map<number, SealedHead>();
+        for (const no of group) {
+          const hit = heads.get(SealedHeads.key(c.vaultId, kind, no), versionOf.get(no)!);
+          if (hit) kept.set(no, hit);
+        }
+        const missing = group.filter((no) => !kept.has(no));
+        if (missing.length > 0) {
+          const { rows: read } = await x.query<{ seg_no: number; docs: number; ids: string; head_enc: Buffer }>(
+            `SELECT seg_no, docs, ids, head_enc
+               FROM search_col_segments WHERE vault_id = $1 AND kind = $3 AND generation = $2 AND seg_no = ANY($4::int[])`,
+            [c.vaultId, c.generation, kind, missing],
+          );
+          for (const r of read) {
+            const value = { docs: r.docs, ids: r.ids, head: r.head_enc };
+            kept.set(r.seg_no, value);
+            heads.put(SealedHeads.key(c.vaultId, kind, r.seg_no), versionOf.get(r.seg_no)!, value, startedAt);
+          }
+        }
+        if (opts.stats) opts.stats.headsRead = (opts.stats.headsRead ?? 0) + missing.length;
+        const rows = group.flatMap((no) => {
+          const s = kept.get(no);
+          return s ? [{ seg_no: no, docs: s.docs, ids: readable === null ? null : s.ids, head_enc: s.head }] : [];
+        });
         // need[qi] = posting block -> per word of it, bits: first the query words
         // it contains, then (after `wordsOf[qi]` words) the query words it IS.
         const open: Map<number, { head: Head; need: Array<Map<number, Uint32Array>>; masks: Uint32Array[] }> = new Map();

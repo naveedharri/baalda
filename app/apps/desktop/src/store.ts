@@ -1313,6 +1313,8 @@ async function findExistingVaultFolder(orgId: string): Promise<string | null> {
 async function lookForVaultFolder(
   orgId: string,
 ): Promise<{ here: string | null; other: { path: string; server: string } | null }> {
+  // Asked beside the look at this computer's folders, not after it.
+  const listed = (async () => authManager.api.listVaults())().catch(() => null); // offline: the stamps still work
   const [recents, rootDirs] = await Promise.all([
     ipc
       .getRecentVaults()
@@ -1330,15 +1332,9 @@ async function lookForVaultFolder(
   );
   // The vault's collection ids, so folders whose config predates the
   // `organizationId` stamp (pre-rediscovery installs) are still recognized.
-  let collectionIds: ReadonlySet<string> = new Set<string>();
-  try {
-    const vaults = await authManager.api.listVaults();
-    collectionIds = new Set(
-      vaults.filter((v) => vaultOrgId(v) === orgId).map((v) => v.id),
-    );
-  } catch {
-    // Offline / server error — the stamped (pass-1) match still works.
-  }
+  const collectionIds: ReadonlySet<string> = new Set(
+    ((await listed) ?? []).filter((v) => vaultOrgId(v) === orgId).map((v) => v.id),
+  );
   const server = authManager.getServerUrl();
   const elsewhere = (c: { path: string; stamp: ipc.VaultStamp | null }) =>
     otherServerOf(c.path, server, c.stamp?.serverUrl);
@@ -4586,16 +4582,23 @@ export const useStore = create<AppStore>((set, get) => ({
     // itself can't go stale: the org was created FOR `vault.path`.
     rememberOrgVault(org.id, vault.path);
     if (stale()) return;
-    await authManager.api.setActiveOrganization(org.id);
-    if (stale()) return;
-    const session = await authManager.currentSession();
-    if (stale()) return;
-    set({ session });
+    // Sync starts now. Everything it asks names the vault itself; which vault
+    // the server has down as this session's active one only matters to a few
+    // settings pages, so that is told to the server beside it.
+    const prior = get().session;
+    if (prior) set({ session: { ...prior, activeOrganizationId: org.id } });
     rememberLastVault(org.id);
+    const activated = authManager.api
+      .setActiveOrganization(org.id)
+      .then(() => authManager.currentSession())
+      .then((confirmed) => {
+        if (!stale() && confirmed?.activeOrganizationId === org.id) set({ session: confirmed });
+      })
+      .catch((e) => console.warn("[vault] couldn't mark the new vault as the open one", e));
     // The vault list and its people are screen data: sync doesn't wait for them.
     const listed = get().refreshVault();
     await get().enableSyncForVault();
-    await listed;
+    await Promise.all([listed, activated]);
     if (stale()) return;
     await get().refreshOrgBilling();
   },
@@ -4776,15 +4779,22 @@ export const useStore = create<AppStore>((set, get) => ({
 
       await activation;
       if (superseded()) return;
-      const session = await authManager.currentSession();
+      // Named on the local session, as above; the server's copy follows.
+      const here = get().session;
+      if (here) set({ session: { ...here, activeOrganizationId: organizationId } });
+      const confirming = authManager.currentSession().then((confirmed) => {
+        if (!superseded() && confirmed) set({ session: confirmed });
+      });
+      if (here) confirming.catch((e) => console.warn("[vault] couldn't re-read the session", e));
+      else await confirming;
       if (superseded()) return;
-      set({ session });
 
-      await get().refreshVault();
+      // Only the vault's name is needed below. People, invitations and plan are
+      // for the panels: waiting for them kept the old vault on screen.
+      if (get().organizations.some((o) => o.id === organizationId)) void get().refreshVault();
+      else await get().refreshVault({ rosterInBackground: true });
       if (superseded()) return;
-      // Seat usage + plan are per-vault, so refresh on every switch.
-      await get().refreshOrgBilling();
-      if (superseded()) return;
+      void get().refreshOrgBilling();
 
       // No local folder opened above. Do NOT reuse the folder that's currently
       // open — rediscover this vault's existing folder, or mint one.

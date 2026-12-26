@@ -12,7 +12,7 @@
  * live rather than two places for it to disagree.
  */
 
-import { BULK_THRESHOLD_DOCS, IPC_CONCURRENCY, runPool } from "../sync/pool";
+import { IPC_CONCURRENCY, runPool } from "../sync/pool";
 
 /**
  * How many local `deletePath` IPC calls run at once, WITHIN one depth level.
@@ -37,17 +37,19 @@ export interface DeletePathsDeps {
   /** Vault epoch to pin every call to, so a vault switch mid-loop can't land a
    *  delete in the wrong vault at the same relative path. */
   epoch: number | null | undefined;
-  /** Remove the path from disk (recursively, for a folder). */
-  deleteDisk(path: string, epoch: number | null | undefined): Promise<void>;
+  /** Remove the path from disk (recursively, for a folder). `many`: one of a
+   *  run that ends with {@link afterDisk}, so work owed per run can wait. */
+  deleteDisk(path: string, epoch: number | null | undefined, many: boolean): Promise<void>;
+  /** The end of a run of `deleteDisk(…, many)`: the one link pass it owes. */
+  afterDisk?(epoch: number | null | undefined): Promise<unknown>;
   /** Drop the server row(s) for the path. A no-op for unregistered paths. */
   unregister(path: string): Promise<void>;
   /**
    * The BATCHED twin of {@link unregister}: the same drop, for many paths, in
    * one round trip per chunk (`registry.deletePaths`).
    *
-   * Optional, and only taken above {@link BULK_THRESHOLD_DOCS} — a caller that
-   * omits it keeps the per-path loop, and a small selection keeps it too. It
-   * answers PER PATH rather than throwing, because a batch has N verdicts: the
+   * Optional, and only taken for more than one path — a caller that omits it
+   * keeps the per-path loop. It answers PER PATH rather than throwing, because a batch has N verdicts: the
    * server-first rule is applied to each one separately, so a note the server
    * refused keeps its file while its neighbours lose theirs.
    *
@@ -66,7 +68,8 @@ export interface DeletePathsResult {
 /**
  * Delete each path on the server and then locally.
  *
- * Deepest-first, so a folder's children are gone before the folder itself.
+ * A folder picked together with things inside it is asked for once; only when
+ * it is refused are the things inside asked for themselves.
  *
  * SERVER FIRST, and that order is the whole point — it is the self-healing one:
  *
@@ -82,7 +85,7 @@ export interface DeletePathsResult {
  * The old disk-first ordering predates inbound deletion; with tombstones on
  * both notes and folders, server-first is strictly safer.
  *
- * A selection of {@link BULK_THRESHOLD_DOCS} paths or more takes the batched
+ * A selection of two paths or more takes the batched
  * route when the caller supplied one ({@link DeletePathsDeps.unregisterMany}):
  * ONE request per 200 notes instead of one per note, then the disk removals
  * pooled WITHIN each depth level and strictly deepest-level-first between them
@@ -95,11 +98,54 @@ export async function deletePaths(
   paths: string[],
   deps: DeletePathsDeps,
 ): Promise<DeletePathsResult> {
+  const chosen = new Set(paths);
+  const inside = (path: string, folders: ReadonlySet<string>): boolean => {
+    for (let at = path.lastIndexOf("/"); at > 0; at = path.lastIndexOf("/", at - 1)) {
+      if (folders.has(path.slice(0, at))) return true;
+    }
+    return false;
+  };
+  const nested = paths.filter((p) => inside(p, chosen));
+  if (nested.length === 0) return deleteEach(paths, deps);
+
+  // A folder takes everything in it along, on the server and on disk, so what
+  // was picked inside it needs no request of its own.
+  const total = paths.length;
+  let done = 0;
+  const count = (n: number) => {
+    for (let i = 0; i < n; i++) deps.onProgress?.(++done, total);
+  };
+  const tops = await deleteEach(
+    paths.filter((p) => !inside(p, chosen)),
+    { ...deps, onProgress: () => count(1) },
+  );
+  const gone = new Set(tops.deleted);
+  const went = nested.filter((p) => inside(p, gone));
+  count(went.length);
+  // Its folder stays (something in it is not this person's to delete): the
+  // ones they picked are still asked for, one by one.
+  const left = nested.filter((p) => !inside(p, gone));
+  const rest: DeletePathsResult =
+    left.length > 0
+      ? await deletePaths(left, { ...deps, onProgress: () => count(1) })
+      : { deleted: [], failed: [] };
+  return {
+    deleted: [...tops.deleted, ...went, ...rest.deleted],
+    failed: [...tops.failed, ...rest.failed],
+  };
+}
+
+/** {@link deletePaths} for picks of which none sits inside another. */
+async function deleteEach(
+  paths: string[],
+  deps: DeletePathsDeps,
+): Promise<DeletePathsResult> {
   const ordered = [...paths].sort((a, b) => b.split("/").length - a.split("/").length);
-  if (deps.unregisterMany && ordered.length >= BULK_THRESHOLD_DOCS) {
+  if (deps.unregisterMany && ordered.length > 1) {
     return deleteManyPaths(ordered, deps);
   }
   const result: DeletePathsResult = { deleted: [], failed: [] };
+  const many = !!deps.afterDisk && ordered.length > 1;
   let done = 0;
   for (const path of ordered) {
     try {
@@ -113,7 +159,7 @@ export async function deletePaths(
       continue;
     }
     try {
-      await deps.deleteDisk(path, deps.epoch);
+      await deps.deleteDisk(path, deps.epoch, many);
     } catch (e) {
       // The server side is already done (tombstoned), so the next inbound pull
       // cleans this file up — recorded for honesty, not for retry.
@@ -124,6 +170,7 @@ export async function deletePaths(
     result.deleted.push(path);
     deps.onProgress?.(++done, ordered.length);
   }
+  if (many) await endOfRun(deps);
   return result;
 }
 
@@ -177,12 +224,13 @@ async function deleteManyPaths(
   }
 
   // Disk, deepest LEVEL first; pooled within a level only.
+  const many = !!deps.afterDisk && cleared.length > 1;
   for (const level of byDepthDeepestFirst(cleared)) {
     await runPool(
       level,
       async (path) => {
         try {
-          await deps.deleteDisk(path, deps.epoch);
+          await deps.deleteDisk(path, deps.epoch, many);
         } catch (e) {
           // The server side is already tombstoned, so the next inbound pull
           // cleans this file up — recorded for honesty, not for retry.
@@ -196,7 +244,18 @@ async function deleteManyPaths(
       { concurrency: DISK_DELETE_CONCURRENCY },
     );
   }
+  if (many) await endOfRun(deps);
   return result;
+}
+
+/** What is owed stays owed (the next save or launch pays it), so a failure
+ *  here never makes a delete that worked read as failed. */
+async function endOfRun(deps: DeletePathsDeps): Promise<void> {
+  try {
+    await deps.afterDisk?.(deps.epoch);
+  } catch (e) {
+    console.warn("[vault] the link pass after a delete failed; it runs again later", e);
+  }
 }
 
 /** `paths` grouped by segment count, deepest group first. */

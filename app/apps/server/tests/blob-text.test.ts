@@ -332,3 +332,71 @@ describe("blobs bound to a files doc", () => {
     expect(rows).toHaveLength(1);
   });
 });
+
+describe("POST /vaults/:vaultId/blobs/texts (does the server have these files' words already?)", () => {
+  let owner: TestUser;
+  let org: string;
+  let vault: string;
+  const ask = async (token: string | null, v: string, ids: unknown) => {
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (token) headers.authorization = `Bearer ${token}`;
+    const res = await app.fetch(
+      new Request(`http://local/api/vaults/${v}/blobs/texts`, { method: "POST", headers, body: JSON.stringify({ ids }) }),
+    );
+    return { status: res.status, texts: ((await res.json()) as { texts?: Record<string, number> }).texts };
+  };
+  /** A file of the tree with bytes, and its words when given. */
+  const fileWith = async (relPath: string, content: string | null, folderId: string | null = null) => {
+    const docId = await seedFile(vault, folderId, relPath);
+    const b = await uploadBlob(owner.token, vault, new TextEncoder().encode(relPath), `attachments/${randomUUID()}.bin`);
+    await pool.query("UPDATE blobs SET doc_id = $2, rel_path = $3 WHERE id = $1", [b.id, docId, relPath]);
+    if (content !== null) {
+      const res = await putText(owner.token, vault, b.id, { chars: content.length, content, source: "client", sha256: b.sha256 });
+      expect(res.status).toBe(204);
+    }
+    return b.id;
+  };
+
+  beforeEach(async () => {
+    await resetDb();
+    owner = await signUp(`owner+${randomUUID()}@texts.test`);
+    org = await seedOrg("Texts Co", `texts-${randomUUID().slice(0, 8)}`);
+    await seedMember(org, owner.userId, "owner");
+    await seedVaultGrant(org, "edit");
+    vault = await seedVault(org);
+  });
+
+  it("names the files whose words it holds, with their length, and no others", async () => {
+    const held = await fileWith("a.docx", "quarterly revenue");
+    const missing = await fileWith("b.docx", null);
+    expect(await ask(owner.token, vault, [held, missing, "no-such-id"])).toEqual({ status: 200, texts: { [held]: 17 } });
+  });
+
+  it("never names a file the caller may not read, one of another vault, or an attachment drop", async () => {
+    const folder = await seedFolder(vault, null, "Closed", "Closed");
+    const closed = await fileWith("Closed/c.docx", "secret words", folder);
+    const open = await fileWith("open.docx", "open words");
+    const drop = await uploadBlob(owner.token, vault, new Uint8Array([9]), "attachments/x.pdf");
+    await putText(owner.token, vault, drop.id, { chars: 4, content: "drop", source: "client", sha256: drop.sha256 });
+    const member = await signUp(`m+${randomUUID()}@texts.test`);
+    await seedMember(org, member.userId, "member");
+    // Shared with everyone, but not this folder.
+    await pool.query(
+      `INSERT INTO shares (id, org_id, resource_type, resource_id, principal_type, principal_id, permission)
+       VALUES ($1, $2, 'folder', $3, 'org', $2, 'denied')`,
+      [randomUUID(), org, folder],
+    );
+    expect((await ask(member.token, vault, [closed, open, drop.id])).texts).toEqual({ [open]: 10 });
+    const other = await seedVault(org, "Other");
+    expect((await ask(owner.token, other, [open])).texts).toEqual({});
+  });
+
+  it("refuses strangers, a missing session and a list that is not one", async () => {
+    const stranger = await signUp(`s+${randomUUID()}@texts.test`);
+    expect((await ask(stranger.token, vault, [])).status).toBe(403);
+    expect((await ask(null, vault, [])).status).toBe(401);
+    expect((await ask(owner.token, vault, "x")).status).toBe(400);
+    expect((await ask(owner.token, vault, [1])).status).toBe(400);
+    expect((await ask(owner.token, vault, Array.from({ length: 501 }, () => "x"))).status).toBe(400);
+  });
+});

@@ -65,7 +65,7 @@ import { viewingDocId } from "../presence/viewingDocId";
 import { statusToWire, type ActivityStatus } from "../prefs";
 import { toast } from "../toast";
 import { renameRefusedMessage } from "../renameGate";
-import { AttachmentSync, findEmbedReferences, routesToAttachmentSync } from "./attachments";
+import { AttachmentSync, BATCHED_TRANSFER_LANES, findEmbedReferences, routesToAttachmentSync } from "./attachments";
 import { applySkippingUnsafe } from "./windowsPaths";
 import { EmbedArrivalFetcher } from "./embedArrival";
 import { BinaryDeleteQueue } from "./binaryDeletes";
@@ -80,6 +80,7 @@ import { decodeBootstrapPage } from "./bootstrapCodec";
 import { SEED_BATCH_MAX_ITEMS } from "./seedRegister";
 import {
   BOOTSTRAP_ONLY,
+  BLOB_BATCH,
   FILES_WITH_BYTES,
   EMPTY_FILES,
   FOLDER_DELETE_IF_EMPTY,
@@ -194,6 +195,18 @@ const PRESENCE_REPUSH_MS = 150;
  * enough that a single saved file is on the server within ~a second.
  */
 const LOCAL_CHANGE_DEBOUNCE_MS = 800;
+/**
+ * The same wait for a plain edit after a quiet spell: nothing is there to
+ * gather, so it goes as soon as the save has settled (the watcher's own 150 ms,
+ * then this: what the open note waits too). See `externalEditDelay`.
+ */
+const LOCAL_EDIT_SETTLE_MS = 150;
+/** More queued notes than this is a burst, which gathers. */
+const LOCAL_EDIT_BURST = 5;
+/** A program that never stops saving is still sent this often. */
+const LOCAL_CHANGE_MAX_WAIT_MS = 3_000;
+/** How long after a file or folder came, went or moved every edit gathers. */
+const LOCAL_STRUCTURE_QUIET_MS = 5_000;
 /** How long an HTTP merge waits for a busy content run before handing over (#406). */
 const MERGE_PUSH_WAIT_MS = 60_000;
 /** How long a merge lets a run that is already sending finish before it starts. */
@@ -889,6 +902,8 @@ export class SyncManager implements InboundHost {
    * size, whether one is owed immediately.
    */
   private vaultEngineLiveOnly = false;
+  /** `enable` has judged {@link bulkNeeded} for the running channel. */
+  private bulkSettled = false;
   /** Locally-changed MAPPED notes awaiting a content push (docId → relPath):
    *  the watcher saw an external writer (an AI, another editor) change their
    *  .md on disk. Drained by {@link runLocalChangePush}, debounced so a burst
@@ -909,6 +924,11 @@ export class SyncManager implements InboundHost {
   /** The editor's lock view, supplied by the store (#284). */
   private readOnlyPathCheck?: () => Promise<(relPath: string) => boolean>;
   private localChangeTimer: ReturnType<typeof setTimeout> | null = null;
+  /** When the queue last went from empty to not, last ran, and when the disk
+   *  last changed in shape (`externalEditDelay`). */
+  private localQueuedAt = 0;
+  private localDrainRanAt = 0;
+  private structureChangedAt = 0;
   /**
    * Disk deletes seen by the watcher, awaiting {@link DISK_DELETE_GRACE_MS}
    * (docId → the path that vanished). Drained by {@link drainDiskDeletes}.
@@ -2190,7 +2210,7 @@ export class SyncManager implements InboundHost {
     if (this.contentRunInFlight()) out.push("sending notes");
     if (this.accessRetryTimer) out.push("access check due");
     if (this.attachments?.isBusy()) out.push("files");
-    if (this.bulkPhase || this.bulkDownloadPending || this.enableReconciling) out.push("first download");
+    if (this.bulkPhase || this.bulkDownloadPending || this.enableReconciling || this.ownGrantChecks) out.push("first download");
     if (this.deferredArrivalFlush.armed()) out.push("arrivals due");
     if (this.deleteDecision) out.push(`held deletes ${this.deleteDecision.length}`);
     if (this.closedEditsRunning || (this.isLive() && !this.closedEditsScanned && !this.rootMissing)) {
@@ -2296,6 +2316,10 @@ export class SyncManager implements InboundHost {
       canEdit: async (docId) => {
         const token = await api.syncToken(docId);
         return !token.readOnly && token.permission === "edit";
+      },
+      canEditMany: (docIds) => {
+        const vaultId = this.registry.vaultId;
+        return vaultId ? api.editableDocs(vaultId, docIds) : Promise.resolve(null);
       },
       docText: (docId) => this.localText(docId),
       fileText: (relPath) => ipc.readNote(relPath, scope.vaultEpoch),
@@ -2897,6 +2921,9 @@ export class SyncManager implements InboundHost {
     // would earn a `notes` row the moment anything downstream stopped checking.
     changes = changes.filter((c) => !routesToAttachmentSync(c.path));
     if (changes.length === 0) return;
+    if (changes.some((c) => c.kind !== "modified" || !this.registry.getMapping(c.path))) {
+      this.structureChangedAt = Date.now();
+    }
     changes = this.holdForSwapCheck(scope, changes);
     if (changes.length === 0) return;
     // ONE registry pull for the whole batch, however many items ask for it. The
@@ -3055,12 +3082,13 @@ export class SyncManager implements InboundHost {
       this.permanentFailures.delete(mapping.docId);
       this.retryBackoff.clear(mapping.docId);
       this.invalidatedFailures.delete(mapping.docId);
+      if (this.localChanges.size === 0) this.localQueuedAt = Date.now();
       this.localChanges.set(mapping.docId, relPath);
       this.note("info", "push-queued", "Changed on disk while closed. Checking it against the server", {
         docId: mapping.docId,
         path: relPath,
       });
-      this.armLocalChangeDrain(scope, LOCAL_CHANGE_DEBOUNCE_MS);
+      this.armLocalChangeDrain(scope, this.externalEditDelay());
       // A doc resident in the hot tier has a LIVE bridge, and its next egest (a
       // remote update landing) would overwrite the file's new bytes before the
       // drain runs — merge them into the doc NOW. A genuine merge goes into the
@@ -4948,6 +4976,25 @@ export class SyncManager implements InboundHost {
     this.handleLocalFilesChanged([{ path: relPath, kind, unchanged }]);
   }
 
+  /**
+   * How long an edit made outside the app waits before it is sent. One edit
+   * after a quiet spell goes at once; saves that keep coming gather, up to
+   * {@link LOCAL_CHANGE_MAX_WAIT_MS}. While files or folders are moving around,
+   * the full wait stays: a note's file may be about to turn out another's.
+   */
+  private externalEditDelay(): number {
+    const now = Date.now();
+    if (
+      this.localChanges.size <= LOCAL_EDIT_BURST &&
+      now - this.localDrainRanAt >= LOCAL_CHANGE_DEBOUNCE_MS &&
+      now - this.structureChangedAt >= LOCAL_STRUCTURE_QUIET_MS &&
+      now - this.localQueuedAt < LOCAL_CHANGE_DEBOUNCE_MS
+    ) {
+      return LOCAL_EDIT_SETTLE_MS;
+    }
+    return Math.min(LOCAL_CHANGE_DEBOUNCE_MS, Math.max(0, this.localQueuedAt + LOCAL_CHANGE_MAX_WAIT_MS - now));
+  }
+
   private armLocalChangeDrain(scope: VaultScope, delayMs: number): void {
     if (this.localChangeTimer) clearTimeout(this.localChangeTimer);
     this.localChangeTimer = setTimeout(() => {
@@ -5013,6 +5060,7 @@ export class SyncManager implements InboundHost {
     for (const n of notes) this.localChanges.delete(n.docId);
     if (this.localChanges.size > 0) this.armLocalChangeDrain(scope, LOCAL_CHANGE_RETRY_MS);
     if (notes.length === 0) return;
+    this.localDrainRanAt = Date.now();
 
     // This run emptied `localChanges` up front, so every note it did not manage
     // to confirm is now owned by nobody: a doc that is already `isPushed` is not
@@ -5834,6 +5882,8 @@ export class SyncManager implements InboundHost {
     // later returns as Read-only. Recovery copies remain in `.context/trash`
     // and are surfaced by the vault checks; the sync failure itself is stale.
     this.localChanges.delete(docId);
+    this.creatingDocs.delete(docId);
+    this.createdDocs.delete(docId);
     this.divergedDocs.delete(docId);
     this.serverEmpty.delete(docId);
     this.serverBehind.delete(docId);
@@ -6408,6 +6458,33 @@ export class SyncManager implements InboundHost {
   private sentSeeds = new Map<string, NoteSeedState[]>();
   /** When a doc's create was last sent: its updates wait until it is settled. */
   private seedSentAt = new Map<string, number>();
+  /** Docs whose create is on its way with its text (`buildNoteState`). */
+  private creatingDocs = new Set<string>();
+  /** Docs whose text this session put on the server itself, answered for. */
+  private createdDocs = new Set<string>();
+  /** `bootstrap` frames still being looked at (`allCreatedHere`). */
+  private ownGrantChecks = 0;
+
+  /**
+   * Did this session create every one of these docs? Asked of the notes the
+   * server names after a batch of ours made them readable: the frame can come
+   * before the answer to the create, so those still on their way are waited for.
+   */
+  private async allCreatedHere(docIds: string[], scope: VaultScope): Promise<boolean> {
+    const until = Date.now() + SEED_HOLD_MS;
+    const known = (id: string) => this.createdDocs.has(id) || this.creatingDocs.has(id);
+    this.ownGrantChecks++;
+    try {
+      while (docIds.every(known)) {
+        if (docIds.every((id) => this.createdDocs.has(id))) return true;
+        if (Date.now() >= until || !scope.isCurrent()) return false;
+        await sleepMs(100);
+      }
+      return false;
+    } finally {
+      this.ownGrantChecks--;
+    }
+  }
 
   /** The server has answered for `docId`: let the updates that waited in. */
   private seedSettled(docId: string): void {
@@ -6491,6 +6568,7 @@ export class SyncManager implements InboundHost {
     });
     try {
       const text = bridge.serialize();
+      this.creatingDocs.add(docId);
       if (text.length > 0) {
         return {
           state: Y.encodeStateAsUpdate(bridge.doc),
@@ -6544,6 +6622,8 @@ export class SyncManager implements InboundHost {
           // server holds this state; loading it into a bridge here would egest
           // the file straight back and cancel the user's delete. Settle only.
           this.registry.markPushed(docId);
+          this.creatingDocs.delete(docId);
+          this.createdDocs.add(docId);
           const gone = sv ?? (() => { try { return Y.encodeStateVectorFromUpdate(seed.state); } catch { return null; } })();
           if (gone) this.registry.recordAck?.(docId, gone);
           // Its watcher removal arrived before the note was mapped and was
@@ -6612,6 +6692,8 @@ export class SyncManager implements InboundHost {
       }
     }
     this.registry.markPushed(docId);
+    this.creatingDocs.delete(docId);
+    this.createdDocs.add(docId);
     let ack = sv;
     if (!ack) {
       try {
@@ -6697,6 +6779,7 @@ export class SyncManager implements InboundHost {
     // same file while the winner's merge does.
     for (const l of loserIds) if (!docIds.includes(l)) this.pendingLoserRelease.add(l);
     for (const d of docIds) {
+      this.creatingDocs.delete(d); // the server's text is somebody else's
       if (!this.permanentFailures.has(d)) this.pendingMerge.add(d);
     }
     void this.runHttpMerge(scope).catch((e) => console.warn("[sync] HTTP merge failed", e));
@@ -7308,6 +7391,7 @@ export class SyncManager implements InboundHost {
       if (await registry.primeLocal(vault.orgId)) {
         if (!scope.isCurrent()) return { ok: false, reason: "vault changed", scope };
         this.primed = true;
+        registry.askEarly?.();
         // Sidebar badges + `store.docIdByPath`, immediately.
         this.publishRegistryMap();
         hooks?.onPrimed?.();
@@ -7464,11 +7548,15 @@ export class SyncManager implements InboundHost {
       // whole backfill.
       // Not for a collection this pass made and filled: everything in it came
       // from here, with its text, so there is nothing to download or send.
+      await this.docStore?.whenReady?.();
+      if (!scope.isCurrent()) return { ok: false, reason: "vault changed", scope };
+      const needsBulk = this.bulkNeeded();
+      this.bulkSettled = true;
       const allSent = collectionIsNew && registry.mappedNotes().every((n) => registry.isPushed(n.docId));
       if (allSent) {
         this.newCollectionUntil = Date.now() + NEW_COLLECTION_MS;
         void this.materializeDeferred();
-      } else if (useBulkPath(registry.mappedNotes().length)) {
+      } else if (needsBulk) {
         this.bulkRun = this.runBulkEngine(scope).catch((e) => {
           console.warn("[sync] bulk sync failed", e);
         });
@@ -7477,10 +7565,9 @@ export class SyncManager implements InboundHost {
         // the pull's), but never leave deferred notes without a file.
         void this.materializeDeferred();
       }
-      if (!useBulkPath(registry.mappedNotes().length) && this.vaultEngineLiveOnly) {
-        // The prime window sized the channel from the LOCAL doc map and put it
-        // in live-only mode; the reconcile then found a vault below the
-        // threshold. Nothing is going to page it down over HTTP, so give the
+      if (!needsBulk && this.vaultEngineLiveOnly) {
+        // The channel was put in live-only mode before what this vault still
+        // needs was known. Nothing is going to page it down over HTTP, so give the
         // channel its backfill back — otherwise the content would arrive from
         // nowhere at all.
         this.restoreChannelBackfill();
@@ -7791,6 +7878,26 @@ export class SyncManager implements InboundHost {
     }
   }
 
+  /**
+   * Is there enough to move for the bulk engine (paged download, batched push)?
+   *
+   * What counts is what this device does NOT have yet (no stored state) or has
+   * not sent, never the size of the vault. Sized by the vault, every launch of
+   * an up-to-date one ran an empty download, connected a second time to end it,
+   * and that second connection asked for every listing again.
+   */
+  private bulkNeeded(): boolean {
+    const registry = this.registry;
+    const mapped = registry.mappedNotes();
+    if (!useBulkPath(mapped.length)) return false;
+    if ((registry.pendingFromBootstrapCount?.() ?? 0) > 0) return true;
+    if (registry.bootstrapResume?.()) return true;
+    const held = new Set(this.docStore?.knownDocs?.() ?? []);
+    let owed = 0;
+    for (const n of mapped) if (!held.has(n.docId) || !registry.isPushed(n.docId)) owed++;
+    return useBulkPath(owed);
+  }
+
   private async runBulkEngine(scope: VaultScope): Promise<void> {
     const registry = this.registry;
     const vaultId = registry.vaultId;
@@ -7902,7 +8009,10 @@ export class SyncManager implements InboundHost {
           this.serverEmpty.delete(docId);
           this.serverBehind.delete(docId);
         },
-        markAcked: (docId, sv) => registry.recordAck?.(docId, sv),
+        markAcked: (docId, sv) => {
+          registry.recordAck?.(docId, sv);
+          store.noteStored?.(docId, sv);
+        },
         markMaterialized: (relPath) => registry.markMaterialized(relPath),
         loadResume: () => registry.bootstrapResume(),
         saveResume: (state) => registry.setBootstrapResume(state),
@@ -8776,6 +8886,8 @@ export class SyncManager implements InboundHost {
     this.mergedSinceSend.clear();
     this.sentSeeds.clear();
     this.seedSentAt.clear();
+    this.creatingDocs.clear();
+    this.createdDocs.clear();
     // Scoped to the vault like everything else here: another vault's empty-doc
     // list would put ITS doc ids at the head of this vault's upload queue.
     this.serverEmpty.clear();
@@ -9211,6 +9323,7 @@ export class SyncManager implements InboundHost {
     // flag is off and the channel behaves exactly as it always has.
     const liveOnly = useBulkPath(this.registry.allDocIds().length);
     this.vaultEngineLiveOnly = liveOnly;
+    this.bulkSettled = false;
     // A note opened during the PRIME window already owns a provider for its doc.
     // `openDoc` suppressed it on the store that existed then — which was null —
     // and a fresh store suppresses nothing, so without this the background feed
@@ -9262,7 +9375,11 @@ export class SyncManager implements InboundHost {
       api,
       vaultId,
       sink: store,
-      onBootstrapRequired: () => {
+      onBootstrapRequired: async (docIds) => {
+        if (!scope.isCurrent()) return;
+        // The server saw the notes this app just added, nobody has edited them
+        // since, and all of them were sent from here: nothing to download.
+        if (docIds && (await this.allCreatedHere(docIds, scope))) return;
         if (!scope.isCurrent()) return;
         // The server saw many notes become readable at once: the ones this
         // computer has just put into its own new vault. All of them are here.
@@ -9344,7 +9461,12 @@ export class SyncManager implements InboundHost {
       // A `meta` frame is only "last edited by" stamps (#262) and takes the
       // throttled path; anything structural pulls now, and may have moved the
       // Trash too (every soft delete is a structural change).
-      onRegistryChanged: (meta) => {
+      onRegistryChanged: (meta, edits) => {
+        if (meta && edits) {
+          // The stamps came with the frame: nothing to list.
+          if (scope.isCurrent()) this.registry.applyNoteEdits(edits);
+          return;
+        }
         if (meta) {
           this.handleRegistryMetaChanged();
           return;
@@ -9425,6 +9547,15 @@ export class SyncManager implements InboundHost {
         }
       },
       liveOnly,
+      // Known only once the store has read what this device holds. A vault
+      // opened again usually holds all of it: an ordinary channel then, whose
+      // one hello brings what changed while the app was away.
+      confirmLiveOnly: () => {
+        if (this.docStore !== store) return this.vaultEngineLiveOnly;
+        const wanted = this.bulkPhase || (!this.bulkSettled && this.bulkNeeded());
+        this.vaultEngineLiveOnly = wanted;
+        return wanted;
+      },
       // The tree binaries this device holds. Not in the manifest — a binary has
       // no CRDT and so no state vector — but announced all the same, because
       // `ready.revoked` can only name what we say we hold, and a `.pdf` set to
@@ -9610,6 +9741,7 @@ export class SyncManager implements InboundHost {
       fileId: (relPath) => registry.getFileId(relPath),
       isOwnRemoval: (relPath) => registry.isOwnRemoval(relPath),
       isOwnMoveSource: (relPath) => registry.isOwnMoveSource(relPath),
+      askedToDelete: (relPath) => registry.askedToDelete(relPath),
       forgetStalePath: (relPath) => registry.forgetStaleFilePath(relPath),
       // The mirror caches ids per path too, and consults that cache BEFORE the
       // registry. Forgetting only the registry's copy left the dead id live for
@@ -9745,8 +9877,14 @@ export class SyncManager implements InboundHost {
           ...(input.register ? { register: input.register } : {}),
         }),
       // A one-step upload's complete names the `files` row it created.
-      completeUpload: (completeUrl, body) =>
-        api.completeBlob(completeUrl, body).then((r) => ({ file: r?.file })),
+      completeUpload: (completeUrl, body, small) =>
+        api.completeBlob(completeUrl, body, small ? vaultId : null).then((r) => ({ file: r?.file })),
+      // Many small files at once where the server takes their steps together.
+      transferLanes: async () => {
+        const batches = (await this.serverFeatures()).has(BLOB_BATCH);
+        api.useBlobBatches(batches);
+        return batches ? BATCHED_TRANSFER_LANES : null;
+      },
       // One-step file upload (`files-with-bytes`), from the cached `/health`.
       filesWithBytes: async () => (await this.serverFeatures()).has(FILES_WITH_BYTES),
       emptyFiles: async () => (await this.serverFeatures()).has(EMPTY_FILES),
@@ -9857,6 +9995,7 @@ export class SyncManager implements InboundHost {
       // Extracted text: Rust already pulled the words out for local search, so
       // the server gets a copy as ranking fuel rather than re-parsing the file.
       fileText: (relPath) => ipc.getFileText(relPath),
+      textsHeld: (blobIds) => api.blobTextsHeld(vaultId, blobIds),
       uploadText: (input) =>
         api.uploadBlobText(vaultId, input.blobId, {
           chars: input.chars,

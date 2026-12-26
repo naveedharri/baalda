@@ -741,6 +741,34 @@ describe("extracted text upload", () => {
     expect(lockReads).toHaveLength(1);
   });
 
+  it("asks once what the server already has, and sends only the rest", async () => {
+    // Every member's computer extracts the same words from a file it receives,
+    // and each one used to send them again.
+    const asked: string[][] = [];
+    const vault = (held: Map<string, number> | null) =>
+      makeVault([{ relPath: "A/a.docx" }, { relPath: "A/b.docx" }, { relPath: "A/c.docx" }], {
+        textsHeld: async (ids) => {
+          asked.push(ids);
+          return held;
+        },
+      });
+    const settle = async (v: ReturnType<typeof makeVault>) => {
+      await v.sync.reconcile();
+      await v.fire();
+      await vi.waitFor(() => expect(asked).toHaveLength(1));
+      await new Promise((r) => setTimeout(r, 5));
+      return v.log.texts.map((t) => t.blobId);
+    };
+    // "a" is there; "b" with another length, so another extraction; "c" is not.
+    const some = vault(new Map([["blob-for-A/a.docx", 5], ["blob-for-A/b.docx", 4]]));
+    expect(await settle(some)).toEqual(["blob-for-A/b.docx", "blob-for-A/c.docx"]);
+    expect(asked[0].sort()).toEqual(["blob-for-A/a.docx", "blob-for-A/b.docx", "blob-for-A/c.docx"]);
+
+    // A server that cannot say: everything, as before.
+    asked.length = 0;
+    expect(await settle(vault(null))).toHaveLength(3);
+  });
+
   it("sends as before when the lock view cannot answer", async () => {
     const { sync, log, fire } = makeVault([{ relPath: "View/a.docx" }], {
       readOnlyPaths: async () => {
