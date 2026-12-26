@@ -8,6 +8,22 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 // migrations live at apps/server/migrations (sibling of src/)
 const MIGRATIONS_DIR = join(__dirname, "..", "..", "migrations");
 
+/**
+ * First line of a migration whose statements run one by one outside a
+ * transaction (`CREATE INDEX CONCURRENTLY` refuses one). Such a file can stop
+ * half way, so every statement in it must be safe to run again.
+ */
+const NO_TRANSACTION = "-- no-transaction";
+
+/** The statements of a no-transaction file: each ends with `;` at a line's end. */
+export function splitStatements(sql: string): string[] {
+  return sql
+    .replace(/^\s*--.*$/gm, "")
+    .split(/;[ \t]*$/m)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 export async function runMigrations(
   connectionString: string = config.databaseUrl,
 ): Promise<string[]> {
@@ -27,7 +43,18 @@ export async function runMigrations(
     // the same migrations, so queueing and then finding them all done is exactly
     // right. Released by `client.end()` in the `finally` even if a migration
     // throws.
-    await client.query("SELECT pg_advisory_lock(hashtextextended($1, 0))", ["baalda-migrations"]);
+    //
+    // Asked again rather than waited for inside Postgres: building an index
+    // CONCURRENTLY waits for every running statement, a migrator queued on this
+    // lock included, and the two would hold each other up.
+    for (;;) {
+      const { rows } = await client.query<{ ok: boolean }>(
+        "SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS ok",
+        ["baalda-migrations"],
+      );
+      if (rows[0]?.ok) break;
+      await new Promise((r) => setTimeout(r, 500));
+    }
     await client.query(`
       CREATE TABLE IF NOT EXISTS _migrations (
         name TEXT PRIMARY KEY,
@@ -47,6 +74,19 @@ export async function runMigrations(
     for (const file of files) {
       if (done.has(file)) continue;
       const sql = await readFile(join(MIGRATIONS_DIR, file), "utf8");
+      if (sql.startsWith(NO_TRANSACTION)) {
+        try {
+          for (const statement of splitStatements(sql)) await client.query(statement);
+          await client.query("INSERT INTO _migrations (name) VALUES ($1)", [file]);
+          applied.push(file);
+        } catch (err) {
+          throw new Error(`Migration ${file} failed: ${(err as Error).message}`, { cause: err });
+        } finally {
+          // Its SETs were for its own statements.
+          await client.query("RESET ALL").catch(() => {});
+        }
+        continue;
+      }
       await client.query("BEGIN");
       try {
         await client.query(sql);

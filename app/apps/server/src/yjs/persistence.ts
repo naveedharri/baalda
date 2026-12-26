@@ -368,11 +368,11 @@ export async function freshStateVectors(
   const { rows } = await db.query<{ doc_id: string; state_vector: Buffer }>(
     `SELECT v.doc_id, v.state_vector
        FROM doc_state_vectors v
+      CROSS JOIN LATERAL (SELECT max(u.id) AS top, count(*) AS n
+                            FROM doc_updates u WHERE u.doc_id = v.doc_id) log
       WHERE v.doc_id = ANY($1::text[])
-        AND v.upto_update_id IS NOT DISTINCT FROM
-              (SELECT max(u.id) FROM doc_updates u WHERE u.doc_id = v.doc_id)
-        AND (v.upto_count IS NULL OR v.upto_count =
-              (SELECT count(*) FROM doc_updates u WHERE u.doc_id = v.doc_id))
+        AND v.upto_update_id IS NOT DISTINCT FROM log.top
+        AND (v.upto_count IS NULL OR v.upto_count = log.n)
         AND NOT EXISTS (SELECT 1 FROM doc_snapshots s
                          WHERE s.doc_id = v.doc_id AND s.updated_at > v.updated_at)`,
     [docIds],

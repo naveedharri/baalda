@@ -120,7 +120,7 @@ const TOPUP_WINDOW_CACHE_MS = 60_000;
  * (`hocuspocus.ts onChange`, `doc-batch.ts applyDetached`) append the update
  * BEFORE they report the edit, so the one row is this write. Route-agnostic: a
  * seed through the live socket counts exactly like a bulk `expectEmpty` seed.
- * One indexed probe (`doc_updates_doc_id_idx`, `doc_snapshots` pk).
+ * One indexed probe (`doc_updates_doc_stamp_idx`, `doc_snapshots` pk).
  */
 export async function isFirstContent(docId: string, db: Queryable = defaultPool): Promise<boolean> {
   const { rows } = await db.query<{ updates: number; snap: boolean }>(
