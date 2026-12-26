@@ -21,6 +21,7 @@ import {
   type ResolverCache,
   raiseMarksFor,
 } from "./resolver.js";
+import { folderItemIds } from "../registry/tree-ops.js";
 import { listReadableDocsInVault, readsWholeVault, vaultAccess } from "./vault-docs.js";
 import { isAccountReadOnly } from "../billing/lapse.js";
 import { REF_WINDOW_CHARS, scheduleRefWindowRefresh } from "../blobs/ref-windows.js";
@@ -1220,22 +1221,21 @@ export async function canDeleteItem(
      SELECT (
           EXISTS (SELECT 1 FROM folders
                    WHERE id IN (SELECT id FROM subtree)
-                     AND created_by IS DISTINCT FROM $5)
+                     AND created_by IS DISTINCT FROM $4)
        OR EXISTS (SELECT 1 FROM notes
-                   WHERE vault_id = $4 AND deleted_at IS NULL
-                     AND (folder_id IN (SELECT id FROM subtree)
-                          OR rel_path = $2 OR rel_path LIKE $3 || '/%' ESCAPE '\\')
-                     AND created_by IS DISTINCT FROM $5)
+                   WHERE id IN (${folderItemIds("notes", "$3", "$2")})
+                     AND created_by IS DISTINCT FROM $4)
        OR EXISTS (SELECT 1 FROM files
-                   WHERE vault_id = $4
-                     AND (folder_id IN (SELECT id FROM subtree)
-                          OR path = $2 OR path LIKE $3 || '/%' ESCAPE '\\')
-                     AND created_by IS DISTINCT FROM $5)
+                   WHERE id IN (${folderItemIds("files", "$3", "$2")})
+                     AND created_by IS DISTINCT FROM $4)
      ) AS foreign`,
-    [input.id, folder.path, likeEscape(folder.path), folder.vault_id, input.userId],
+    [input.id, folder.path, folder.vault_id, input.userId],
   );
   return rows[0]?.foreign ? { ok: false, code: "folder_has_others_items" } : { ok: true };
 }
+
+/** Items whose access facts {@link subtreeAllEditable} reads at once. */
+const SUBTREE_CHECK_CHUNK = 1000;
 
 /**
  * Can `userId` edit every note and file a folder delete would remove? Deleting
@@ -1257,18 +1257,20 @@ export async function subtreeAllEditable(db: Queryable, userId: string, folderId
         UNION
         SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
      )
-     SELECT id FROM notes
-      WHERE vault_id = $4 AND deleted_at IS NULL
-        AND (folder_id IN (SELECT id FROM subtree) OR rel_path = $2 OR rel_path LIKE $3 || '/%' ESCAPE '\\')
+     (${folderItemIds("notes", "$3", "$2")})
      UNION ALL
-     SELECT id FROM files
-      WHERE vault_id = $4
-        AND (folder_id IN (SELECT id FROM subtree) OR path = $2 OR path LIKE $3 || '/%' ESCAPE '\\')`,
-    [folderId, folder.path, likeEscape(folder.path), folder.vault_id],
+     (${folderItemIds("files", "$3", "$2")})`,
+    [folderId, folder.path, folder.vault_id],
   );
+  // The facts for many items are read together: one by one, a big folder's delete
+  // asked several questions per note while it held the folder's rows locked.
   const cache = createResolverCache();
-  for (const { id } of rows) {
-    if ((await effectivePermission(userId, id, db, cache)) !== "edit") return false;
+  for (let i = 0; i < rows.length; i += SUBTREE_CHECK_CHUNK) {
+    const slice = rows.slice(i, i + SUBTREE_CHECK_CHUNK).map((row) => row.id);
+    await cache.prefetch(db, slice);
+    for (const id of slice) {
+      if ((await effectivePermission(userId, id, db, cache)) !== "edit") return false;
+    }
   }
   return true;
 }
