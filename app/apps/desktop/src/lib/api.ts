@@ -2554,7 +2554,7 @@ export class ApiClient {
     // stalls mid-body otherwise hangs the caller exactly as if it never answered.
     try {
       res =
-        (await opts.via?.()) ??
+        (opts.via ? await opts.via() : null) ??
         (await this.fetchImpl(url.toString(), {
           method,
           headers,
@@ -5442,7 +5442,7 @@ export class ApiClient {
       Object.assign(headers, this.vaultKeyHeaders(pathOf(url)));
     }
     const target = own ? withClientVersion(url) : url;
-    const res = (await via?.()) ?? (await this.fetchImpl(target, { method, headers, body: JSON.stringify(body) }));
+    const res = (via ? await via() : null) ?? (await this.fetchImpl(target, { method, headers, body: JSON.stringify(body) }));
     const text = await res.text();
     let parsed: unknown = undefined;
     if (text) {
