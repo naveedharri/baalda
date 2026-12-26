@@ -9086,16 +9086,29 @@ export class VaultRegistry {
     answer: () => NoteDeleteOutcome[],
   ): Promise<NoteDeleteOutcome[]> {
     const notes: Array<{ path: string; docId: string }> = [];
+    // One folder is one cascading request already — see the doc comment. Two
+    // of the same depth can't hold one another, so those go side by side.
+    const folders = new Map<number, string[]>();
     for (const path of unique) {
-      if (this.folderByPath.has(path)) {
-        // One folder is one cascading request already — see the doc comment.
-        try {
-          await this.deletePath(path);
-        } catch (e) {
-          fail(path, e);
-        }
-        continue;
-      }
+      if (!this.folderByPath.has(path)) continue;
+      const depth = path.split("/").length;
+      folders.set(depth, [...(folders.get(depth) ?? []), path]);
+    }
+    for (const depth of [...folders.keys()].sort((a, b) => b - a)) {
+      await runPool(
+        folders.get(depth)!,
+        async (path) => {
+          try {
+            await this.deletePath(path);
+          } catch (e) {
+            fail(path, e);
+          }
+        },
+        { concurrency: REGISTRY_CONCURRENCY },
+      );
+    }
+    for (const path of unique) {
+      if (folders.get(path.split("/").length)?.includes(path)) continue;
       const mapping = this.byPath.get(path);
       if (mapping) notes.push({ path, docId: mapping.docId });
     }

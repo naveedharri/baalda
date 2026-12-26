@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import { deletePaths, type UnregisterOutcome } from "../mutatePaths";
-import { BULK_THRESHOLD_DOCS } from "../../sync/pool";
 
 /**
  * The sidebar had two hand-copied delete paths. The single-item one told the
@@ -159,12 +158,32 @@ describe("deletePaths — bulk selections", () => {
     expect(d.deleteDisk).toHaveBeenCalledTimes(30);
   });
 
-  it("keeps the per-path call just below the threshold", async () => {
-    const d = bulkDeps();
-    await deletePaths(notes(BULK_THRESHOLD_DOCS - 1), d.all);
+  it("sends two picks as one batch, and a single one on its own", async () => {
+    const two = bulkDeps();
+    await deletePaths(notes(2), two.all);
+    expect(two.unregisterMany).toHaveBeenCalledTimes(1);
+    expect(two.unregister).not.toHaveBeenCalled();
 
-    expect(d.unregisterMany).not.toHaveBeenCalled();
-    expect(d.unregister).toHaveBeenCalledTimes(BULK_THRESHOLD_DOCS - 1);
+    const one = bulkDeps();
+    await deletePaths(notes(1), one.all);
+    expect(one.unregisterMany).not.toHaveBeenCalled();
+    expect(one.unregister).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends a run of many with one link pass, whose failure fails no delete", async () => {
+    const afterDisk = vi.fn(async () => {
+      throw new Error("busy");
+    });
+    const d = bulkDeps({ afterDisk });
+    const res = await deletePaths(notes(30), d.all);
+    expect(d.deleteDisk.mock.calls.every((c) => c[2] === true)).toBe(true);
+    expect(afterDisk).toHaveBeenCalledTimes(1);
+    expect(res.deleted).toHaveLength(30);
+
+    const one = bulkDeps({ afterDisk: vi.fn(async () => undefined) });
+    await deletePaths(notes(1), one.all);
+    expect(one.deleteDisk.mock.calls[0][2]).toBe(false);
+    expect(one.all.afterDisk).not.toHaveBeenCalled();
   });
 
   it("hands folders and notes to the SAME call — the registry keeps folders single", async () => {

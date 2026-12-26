@@ -119,6 +119,7 @@ struct ADeleteFolderIfEmpty {
 struct ADeletePath {
     path: String,
     expected_epoch: Option<u64>,
+    defer_links: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -516,7 +517,7 @@ async fn dispatch(
         "delete_file" => blocking(move || { let a: ADeleteFile = args(&json)?; cmd::delete_file(&inner, a.path, a.expected_epoch).and_then(json_out) }).await,
         "delete_files_batch" => blocking(move || { let a: ADeleteFilesBatch = args(&json)?; cmd::delete_files_batch(&inner, a.items, a.expected_epoch, a.allow_excluded).and_then(json_out) }).await,
         "delete_folder_if_empty" => blocking(move || { let a: ADeleteFolderIfEmpty = args(&json)?; cmd::delete_folder_if_empty(&inner, a.path, a.expected_epoch, a.allow_excluded).and_then(json_out) }).await,
-        "delete_path" => blocking(move || { let a: ADeletePath = args(&json)?; cmd::delete_path(&inner, a.path, a.expected_epoch).and_then(json_out) }).await,
+        "delete_path" => blocking(move || { let a: ADeletePath = args(&json)?; cmd::delete_path(&inner, a.path, a.expected_epoch, a.defer_links).and_then(json_out) }).await,
         "download_attachment" => { let a: ADownloadAttachment = args(&json)?; cmd::download_attachment(&inner, a.url, a.rel_path, a.headers, a.expected_sha256, a.tree, a.expected_epoch, a.server_url, a.only_over).await.and_then(json_out) }
         "ensure_folder" => blocking(move || { let a: AEnsureFolder = args(&json)?; cmd::ensure_folder(&inner, a.path, a.expected_epoch).and_then(json_out) }).await,
         "excluded_hashes" => blocking(move || { let a: AExcludedHashes = args(&json)?; cmd::excluded_hashes(&inner, a.paths, a.expected_epoch).and_then(json_out) }).await,

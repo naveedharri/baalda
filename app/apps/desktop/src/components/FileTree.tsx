@@ -787,9 +787,10 @@ export function FileTree() {
       // first runs past an await, and a delete that landed in the vault the user
       // switched to would destroy a same-named file they never selected.
       epoch: store.vault?.epoch,
-      deleteDisk: (p, epoch) => ipc.deletePath(p, epoch),
+      deleteDisk: (p, epoch, many) => ipc.deletePath(p, epoch, { deferLinks: many }),
+      afterDisk: (epoch) => ipc.flushDeferredLinks(epoch ?? undefined),
       unregister: (p) => syncManager.registry.deletePath(p),
-      // Taken only above the bulk threshold (see `mutatePaths`): 30 selected
+      // Taken for more than one path (see `mutatePaths`): 30 selected
       // notes become ONE request instead of 30, each of which used to re-resolve
       // the permission algebra and broadcast a `registry-changed` that every
       // teammate's app re-pulled the whole vault on. Folders stay on their own

@@ -627,8 +627,9 @@ export const copyToTrash = (path: string, stamp: string, expectedEpoch?: VaultEp
  */
 export const trashNote = (path: string, stamp: string, expectedEpoch?: VaultEpoch) =>
   invoke<string>("trash_note", { path, stamp, expectedEpoch: expectedEpoch ?? null });
-export const deletePath = (path: string, expectedEpoch?: VaultEpoch) =>
-  invoke<void>("delete_path", { path, expectedEpoch: expectedEpoch ?? null });
+/** `deferLinks`: one of many deletes; the caller ends with {@link flushDeferredLinks}. */
+export const deletePath = (path: string, expectedEpoch?: VaultEpoch, opts?: { deferLinks?: boolean }) =>
+  invoke<void>("delete_path", { path, expectedEpoch: expectedEpoch ?? null, deferLinks: opts?.deferLinks ?? null });
 
 /**
  * Delete a single FILE, refusing a directory.
