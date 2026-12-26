@@ -2447,7 +2447,9 @@ blobRoutes.get("/vaults/:vaultId/blobs", async (c) => {
        FROM blobs b
        LEFT JOIN files f ON f.id = b.doc_id AND f.vault_id = b.vault_id
       WHERE b.vault_id = $1 AND b.status = 'ready'
-      ORDER BY 5`,
+      -- Byte order, and the same order every time: sorting by language rules cost
+      -- several times the rest of the listing, and no reader needs it.
+      ORDER BY COALESCE(f.path, b.rel_path) COLLATE "C", b.created_at, b.id`,
     [vaultId],
   );
   // Private-by-default: a scoped member only sees blobs referenced by notes

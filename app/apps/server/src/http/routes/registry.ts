@@ -881,7 +881,7 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
       return c.json({ files, nextAfter });
     }
     const { rows } = await pool.query(
-      `${SELECT}${onlyFiles ? " AND id = ANY($2::text[])" : ""} ORDER BY path`,
+      `${SELECT}${onlyFiles ? " AND id = ANY($2::text[])" : ""} ORDER BY path COLLATE "C"`,
       onlyFiles ? [vaultId, onlyFiles] : [vaultId],
     );
     return c.json({ files: rows.filter((f) => readable.has(f.id)) });
@@ -1270,7 +1270,7 @@ export function createRegistryRoutes(deps: RegistryDeps = {}): Hono {
     } else {
       notes = (
         await pool.query(
-          `${SELECT}${onlyNotes ? " AND n.id = ANY($2::text[])" : ""} ORDER BY n.rel_path`,
+          `${SELECT}${onlyNotes ? " AND n.id = ANY($2::text[])" : ""} ORDER BY n.rel_path COLLATE "C"`,
           onlyNotes ? [vaultId, onlyNotes] : [vaultId],
         )
       ).rows.filter((n) => readable.has(n.id));
