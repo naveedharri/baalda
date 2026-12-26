@@ -13,12 +13,23 @@ afterAll(async () => {
   await pool.end();
 });
 
-/** The plan when a sequential scan is not on offer (test tables are tiny). */
-async function plan(sql: string): Promise<string> {
+/**
+ * The plan when `index` is the only choice besides the table's own keys. Which index
+ * wins on a tiny table is chance; that this one CAN answer the question is not.
+ */
+async function plan(index: string, sql: string): Promise<string> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
     await client.query("SET LOCAL enable_seqscan = off");
+    const { rows: others } = await client.query<{ name: string }>(
+      `SELECT o.indexrelid::regclass::text AS name FROM pg_index o
+        WHERE o.indrelid = (SELECT indrelid FROM pg_index WHERE indexrelid = $1::regclass)
+          AND o.indexrelid <> $1::regclass
+          AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = o.indexrelid)`,
+      [index],
+    );
+    if (others.length > 0) await client.query(`DROP INDEX ${others.map((o) => o.name).join(", ")}`);
     const { rows } = await client.query<{ "QUERY PLAN": string }>(`EXPLAIN ${sql}`);
     return rows.map((r) => r["QUERY PLAN"]).join("\n");
   } finally {
@@ -43,9 +54,10 @@ describe("leftover and lookup indexes", () => {
     ["note_texts_plain_idx", "SELECT count(*) FROM note_texts WHERE vault_id = 'v' AND content <> ''"],
     ["note_versions_plain_idx", "SELECT count(*) FROM note_versions WHERE vault_id = 'v' AND content IS NOT NULL"],
     ["blobs_vault_sha_idx", "SELECT id FROM blobs b WHERE b.vault_id = 'v' AND b.sha256 = 's' AND b.status = 'ready' AND (b.doc_id IS NULL OR b.doc_id = 'd')"],
+    ["blobs_vault_size_idx", "SELECT sum(size) FROM blobs WHERE vault_id = 'v' AND status IN ('pending', 'ready') AND id <> 'x'"],
     ["doc_updates_doc_stamp_idx", "SELECT max(created_at) FROM doc_updates WHERE doc_id = 'd'"],
   ])("%s answers its question", async (index, sql) => {
-    expect(await plan(sql)).toContain(index);
+    expect(await plan(index, sql)).toContain(index);
   });
 
   it("can be run again after stopping half way, by two servers starting together", async () => {
