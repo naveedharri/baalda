@@ -848,7 +848,36 @@ describe("signUp — a brand-new account is pushed to naming its first vault", (
   });
 });
 
+// Taken before any test puts a stand-in in its place.
+const originalTurnOn = useStore.getState().turnOnSyncForCurrentVault;
+
 describe("turnOnSyncNow — one click, with feedback", () => {
+  it("a click shows at once, and the first request waits for nothing but the folder's own stamp", async () => {
+    const real = originalTurnOn;
+    const held = gate();
+    let asked = 0;
+    (api as Record<string, unknown>).createOrganization = vi.fn(async () => {
+      asked = performance.now();
+      await held.waited;
+      throw new Error("stop here");
+    });
+    useStore.setState({
+      vault: vault(),
+      organizations: [],
+      turningOnSync: false,
+      turnOnSyncForCurrentVault: real,
+      session: { user: { id: "u-1", name: "A", email: "a@example.com" }, activeOrganizationId: null },
+    } as never);
+    const clicked = performance.now();
+    const run = useStore.getState().turnOnSyncNow("a");
+    // Same tick as the click: every "Turn on sync" button reads this.
+    expect(useStore.getState().turningOnSync).toBe(true);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(asked).toBeGreaterThanOrEqual(clicked);
+    held.open();
+    expect(await run).toBe(false);
+  });
+
   it("opens the upgrade dialog on a vault limit and settles the busy flag", async () => {
     const refused = new ApiError(402, "vault_limit_reached", { code: "vault_limit_reached", limit: 1 });
     useStore.setState({
