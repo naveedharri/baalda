@@ -3,6 +3,7 @@ import { pool } from "../../db/pool.js";
 import { config } from "../../config.js";
 import { canEditDoc } from "../../permissions/http-gates.js";
 import { docHistoryMark, DocMovedError, docStoredBytes, loadDocState, resetDocCrdt } from "../../yjs/persistence.js";
+import { KeyRequiredError } from "../../crypto/transport.js";
 import { orgRole } from "../../permissions/lookup.js";
 import { recordVersion } from "../../versions/capture.js";
 import * as Y from "yjs";
@@ -92,6 +93,7 @@ export function createRepairRoutes(deps: RepairRouteDeps): Hono {
       );
     }
 
+    try {
     for (let attempt = 1; ; attempt++) {
       const before = await docStoredBytes(docId);
       // Read, judged and replaced as one: a teammate's edit stored in between is
@@ -146,6 +148,17 @@ export function createRepairRoutes(deps: RepairRouteDeps): Hono {
       // new state, never the old cached doc.
       await deps.evictDoc(vaultId, docId);
       return c.json({ docId, bytesBefore: before, bytesAfter: after });
+    }
+    } catch (err) {
+      if (err instanceof KeyRequiredError) {
+        // An encrypted vault has no sealed-reset path yet, so the write — and
+        // the pre-revert version it would first save — fails closed. Surface
+        // that as a terminal 409 rather than letting it escape as a 500. Not
+        // `key_required`: the reset ignores a presented key, so telling the
+        // client to fetch one and retry would only loop.
+        return c.json({ error: "This note can't be reset right now.", code: "reset_unavailable" }, 409);
+      }
+      throw err;
     }
   });
 
