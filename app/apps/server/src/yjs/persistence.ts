@@ -326,7 +326,9 @@ async function invalidateStateVector(docId: string, db: Queryable): Promise<void
  * written, and a vector that is merely close is worse than none — it would report
  * a client "up to date" while ops it has never seen sit in the log. The number of
  * log rows must match too: an append gets its id before it commits, so one with a
- * LOWER id can appear later and leave the max where it was (#471).
+ * LOWER id can appear later and leave the max where it was (#471). And a snapshot
+ * written after the vector folded in rows the vector may never have counted (a
+ * note's first row, still uncommitted while others were compacted): stale too.
  *
  * One indexed query, no BYTEA of the log, no merge.
  */
@@ -339,7 +341,9 @@ async function currentStateVector(
             v.upto_update_id IS NOT DISTINCT FROM
               (SELECT max(u.id) FROM doc_updates u WHERE u.doc_id = $1)
             AND (v.upto_count IS NULL OR v.upto_count =
-              (SELECT count(*) FROM doc_updates u WHERE u.doc_id = $1)) AS fresh
+              (SELECT count(*) FROM doc_updates u WHERE u.doc_id = $1))
+            AND NOT EXISTS (SELECT 1 FROM doc_snapshots s
+                             WHERE s.doc_id = $1 AND s.updated_at > v.updated_at) AS fresh
        FROM doc_state_vectors v
       WHERE v.doc_id = $1`,
     [docId],
@@ -368,7 +372,9 @@ export async function freshStateVectors(
         AND v.upto_update_id IS NOT DISTINCT FROM
               (SELECT max(u.id) FROM doc_updates u WHERE u.doc_id = v.doc_id)
         AND (v.upto_count IS NULL OR v.upto_count =
-              (SELECT count(*) FROM doc_updates u WHERE u.doc_id = v.doc_id))`,
+              (SELECT count(*) FROM doc_updates u WHERE u.doc_id = v.doc_id))
+        AND NOT EXISTS (SELECT 1 FROM doc_snapshots s
+                         WHERE s.doc_id = v.doc_id AND s.updated_at > v.updated_at)`,
     [docIds],
   );
   for (const r of rows) out.set(r.doc_id, new Uint8Array(r.state_vector));
@@ -529,13 +535,22 @@ export async function loadDocDiff(
     // (absorbed below, but logged by Postgres as an error each time). The row
     // as this same snapshot sees it is compared first; equal means nothing to
     // write.
-    const cachedNow = await q.query<{ state_vector: Buffer; upto_update_id: string | null; upto_count: number | null }>(
-      "SELECT state_vector, upto_update_id, upto_count FROM doc_state_vectors WHERE doc_id = $1",
+    const cachedNow = await q.query<{
+      state_vector: Buffer;
+      upto_update_id: string | null;
+      upto_count: number | null;
+      outdated: boolean;
+    }>(
+      `SELECT v.state_vector, v.upto_update_id, v.upto_count,
+              EXISTS (SELECT 1 FROM doc_snapshots s
+                       WHERE s.doc_id = $1 AND s.updated_at > v.updated_at) AS outdated
+         FROM doc_state_vectors v WHERE v.doc_id = $1`,
       [docId],
     );
     const row = cachedNow.rows[0];
     const alreadyCached =
       row != null &&
+      !row.outdated &&
       (row.upto_update_id ?? null) === uptoUpdateId &&
       row.upto_count === updates.rows.length &&
       bytesEqual(new Uint8Array(row.state_vector), serverStateVector);
@@ -769,6 +784,15 @@ async function appendWith(
   return { compacted: false };
 }
 
+/** What one update alone adds up to, or null when it cannot be read. */
+function stateVectorOf(update: Uint8Array): Buffer | null {
+  try {
+    return Buffer.from(Y.encodeStateVectorFromUpdate(update));
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The first update of many docs in ONE statement: what a batch of new notes
  * writes. Only a doc with no stored state at all takes its row; the ids that did
@@ -792,17 +816,35 @@ export async function appendFirstUpdates(
       throw err;
     }
   }
+  // The state vector goes in with the row it describes, naming that row's id and
+  // a log of one: any other write to the doc, even one racing this statement,
+  // or tidied into a snapshot meanwhile, makes it read as stale
+  // (`currentStateVector`). Without it every note of a
+  // fresh upload was rebuilt one by one the first time somebody connected. An
+  // existing vector is left alone: it is stale already, by the same rule.
   const { rows } = await db.query<{ doc_id: string }>(
-    `INSERT INTO doc_updates (doc_id, update, update_enc)
-     SELECT i.doc_id, i.update, i.update_enc
-       FROM unnest($1::text[], $2::bytea[], $3::bytea[]) AS i(doc_id, update, update_enc)
-      WHERE NOT EXISTS (SELECT 1 FROM doc_updates u WHERE u.doc_id = i.doc_id)
-        AND NOT EXISTS (SELECT 1 FROM doc_snapshots s WHERE s.doc_id = i.doc_id)
-     RETURNING doc_id`,
+    `WITH i AS (
+       SELECT * FROM unnest($1::text[], $2::bytea[], $3::bytea[], $4::bytea[]) AS i(doc_id, update, update_enc, sv)
+     ), ins AS (
+       INSERT INTO doc_updates (doc_id, update, update_enc)
+       SELECT i.doc_id, i.update, i.update_enc
+         FROM i
+        WHERE NOT EXISTS (SELECT 1 FROM doc_updates u WHERE u.doc_id = i.doc_id)
+          AND NOT EXISTS (SELECT 1 FROM doc_snapshots s WHERE s.doc_id = i.doc_id)
+       RETURNING id, doc_id
+     ), sv AS (
+       INSERT INTO doc_state_vectors (doc_id, state_vector, upto_update_id, upto_count, updated_at)
+       SELECT ins.doc_id, i.sv, ins.id, 1, now()
+         FROM ins JOIN i ON i.doc_id = ins.doc_id
+        WHERE i.sv IS NOT NULL
+       ON CONFLICT (doc_id) DO NOTHING
+     )
+     SELECT doc_id FROM ins`,
     [
       items.map((i) => i.docId),
       items.map((i) => (given ? null : Buffer.from(i.update))),
       items.map((i) => (given ? sealDocBytes(given, "doc_updates.update", i.docId, i.update) : null)),
+      items.map((i) => stateVectorOf(i.update)),
     ],
   );
   const written = new Set(rows.map((r) => r.doc_id));
