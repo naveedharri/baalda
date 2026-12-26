@@ -2004,7 +2004,7 @@ pub async fn delete_file(
 fn remove_inbound_file(vault: &Path, index: &Mutex<Index>, item: &InboundRemoval) -> AppResult<()> {
     let outcomes = remove_inbound_files(vault, index, vec![InboundRemoval {
         path: item.path.clone(), doc_id: item.doc_id.clone(), if_at_base_of: item.if_at_base_of.clone(),
-    }], false, false, || Ok(()))?;
+    }], false, || Ok(()))?;
     if let Some(error) = &outcomes[0].error {
         return Err(AppError::new(error));
     }
@@ -2017,9 +2017,8 @@ pub fn delete_files_batch(
     items: Vec<InboundRemoval>,
     expected_epoch: Option<u64>,
     allow_excluded: Option<bool>,
-    defer_links: Option<bool>,
 ) -> AppResult<Vec<InboundRemovalOutcome>> {
-    baalda_core::cmd::delete_files_batch(&state.inner, items, expected_epoch, allow_excluded, defer_links)
+    baalda_core::cmd::delete_files_batch(&state.inner, items, expected_epoch, allow_excluded)
 }
 
 

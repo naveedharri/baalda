@@ -4160,7 +4160,7 @@ export class VaultRegistry {
         if (bulkRemoval) {
           outcomes = ready.length === 0 ? [] : await ipc.deleteFilesBatch(ready.map((gone) => ({
             path: gone.path, docId: gone.reason === "revoked" ? gone.docId : null, ifAtBaseOf: atBase(gone),
-          })), this.epoch(), { deferLinks: true });
+          })), this.epoch());
         } else {
           outcomes = await Promise.all(ready.map(async (gone) => {
             try {
@@ -4222,15 +4222,6 @@ export class VaultRegistry {
     }
     } finally {
       this.removingDocs.clear();
-      // The one link pass all those batches owe (it reads every note's name).
-      // Best effort: the index remembers the debt and pays it by itself later.
-      if (bulkRemoval && !this.stale()) {
-        try {
-          await ipc.flushDeferredLinks(this.epoch());
-        } catch (e) {
-          if (!ipc.isVaultMismatch(e)) console.warn("[registry] deferred link pass failed", e);
-        }
-      }
     }
 
     // A tombstoned doc whose old path a live note has since taken: its baseline

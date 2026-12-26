@@ -1068,18 +1068,6 @@ impl Index {
         vault: &Path,
         abs_paths: &[PathBuf],
     ) -> AppResult<Vec<(PathBuf, AppError)>> {
-        self.remove_notes_opts(vault, abs_paths, false)
-    }
-
-    /// `defer_links`: this batch is one of many. The link pass reads every
-    /// note's name, so it is owed instead of run, and one
-    /// [`Self::flush_deferred_links`] pays it for all of them.
-    pub fn remove_notes_opts(
-        &self,
-        vault: &Path,
-        abs_paths: &[PathBuf],
-        defer_links: bool,
-    ) -> AppResult<Vec<(PathBuf, AppError)>> {
         if abs_paths.is_empty() {
             return Ok(Vec::new());
         }
@@ -1093,11 +1081,7 @@ impl Index {
             }
         }
         if Self::linked_to_any(&tx, &gone)? {
-            if defer_links {
-                tx.execute("INSERT OR IGNORE INTO index_flags (name) VALUES ('links_dirty')", [])?;
-            } else {
-                self.resolve_links(&tx, LinkScope::Touched(&gone))?;
-            }
+            self.resolve_links(&tx, LinkScope::Touched(&gone))?;
         }
         tx.commit()?;
         Ok(failures)
@@ -5609,44 +5593,6 @@ mod tests {
         idx.resolve_links(&tx, LinkScope::Touched(&[])).unwrap();
         tx.commit().unwrap();
         assert!(!Index::links_dirty(&idx.conn).unwrap());
-    }
-
-    /// Many removal batches in a row owe one link pass, and end exactly where
-    /// a pass after each batch would.
-    #[test]
-    fn removal_batches_share_one_link_pass() {
-        let dangling = |defer: bool| {
-            let (_tmp, v) = seed_vault();
-            for i in 0..6 {
-                write_note(&v, &format!("D{i}.md"), &format!("# D{i}")).unwrap();
-            }
-            write_note(&v, "Hub.md", "[[D0]] [[D1]] [[D2]] [[D3]] [[D4]] [[D5]]").unwrap();
-            let idx = Index::open(&v).unwrap();
-            idx.rebuild(&v).unwrap();
-            let before = idx.resolve_call_count();
-            for pair in [[0, 1], [2, 3]] {
-                let gone: Vec<PathBuf> = pair.iter().map(|i| v.join(format!("D{i}.md"))).collect();
-                for p in &gone {
-                    std::fs::remove_file(p).unwrap();
-                }
-                assert!(idx.remove_notes_opts(&v, &gone, defer).unwrap().is_empty());
-            }
-            if defer {
-                assert_eq!(idx.resolve_call_count(), before, "owed, not run per batch");
-                assert!(idx.flush_deferred_links().unwrap());
-                assert_eq!(idx.resolve_call_count(), before + 1);
-            }
-            let mut stmt = idx
-                .conn
-                .prepare("SELECT dst_path_raw FROM links WHERE dst_note_id IS NULL ORDER BY 1")
-                .unwrap();
-            let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
-            rows.collect::<Result<Vec<_>, _>>().unwrap()
-        };
-        let (each, once) = (dangling(false), dangling(true));
-        assert!(once.contains(&"D0".to_string()) && once.contains(&"D3".to_string()));
-        assert!(!once.contains(&"D4".to_string()));
-        assert_eq!(each, once);
     }
 
     #[test]
