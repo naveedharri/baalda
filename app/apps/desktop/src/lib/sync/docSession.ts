@@ -195,6 +195,18 @@ const PRESENCE_REPUSH_MS = 150;
  * enough that a single saved file is on the server within ~a second.
  */
 const LOCAL_CHANGE_DEBOUNCE_MS = 800;
+/**
+ * The same wait for a plain edit after a quiet spell: nothing is there to
+ * gather, so it goes as soon as the save has settled (the watcher's own 150 ms,
+ * then this: what the open note waits too). See `externalEditDelay`.
+ */
+const LOCAL_EDIT_SETTLE_MS = 150;
+/** More queued notes than this is a burst, which gathers. */
+const LOCAL_EDIT_BURST = 5;
+/** A program that never stops saving is still sent this often. */
+const LOCAL_CHANGE_MAX_WAIT_MS = 3_000;
+/** How long after a file or folder came, went or moved every edit gathers. */
+const LOCAL_STRUCTURE_QUIET_MS = 5_000;
 /** How long an HTTP merge waits for a busy content run before handing over (#406). */
 const MERGE_PUSH_WAIT_MS = 60_000;
 /** How long a merge lets a run that is already sending finish before it starts. */
@@ -910,6 +922,11 @@ export class SyncManager implements InboundHost {
   /** The editor's lock view, supplied by the store (#284). */
   private readOnlyPathCheck?: () => Promise<(relPath: string) => boolean>;
   private localChangeTimer: ReturnType<typeof setTimeout> | null = null;
+  /** When the queue last went from empty to not, last ran, and when the disk
+   *  last changed in shape (`externalEditDelay`). */
+  private localQueuedAt = 0;
+  private localDrainRanAt = 0;
+  private structureChangedAt = 0;
   /**
    * Disk deletes seen by the watcher, awaiting {@link DISK_DELETE_GRACE_MS}
    * (docId → the path that vanished). Drained by {@link drainDiskDeletes}.
@@ -2898,6 +2915,9 @@ export class SyncManager implements InboundHost {
     // would earn a `notes` row the moment anything downstream stopped checking.
     changes = changes.filter((c) => !routesToAttachmentSync(c.path));
     if (changes.length === 0) return;
+    if (changes.some((c) => c.kind !== "modified" || !this.registry.getMapping(c.path))) {
+      this.structureChangedAt = Date.now();
+    }
     changes = this.holdForSwapCheck(scope, changes);
     if (changes.length === 0) return;
     // ONE registry pull for the whole batch, however many items ask for it. The
@@ -3056,12 +3076,13 @@ export class SyncManager implements InboundHost {
       this.permanentFailures.delete(mapping.docId);
       this.retryBackoff.clear(mapping.docId);
       this.invalidatedFailures.delete(mapping.docId);
+      if (this.localChanges.size === 0) this.localQueuedAt = Date.now();
       this.localChanges.set(mapping.docId, relPath);
       this.note("info", "push-queued", "Changed on disk while closed. Checking it against the server", {
         docId: mapping.docId,
         path: relPath,
       });
-      this.armLocalChangeDrain(scope, LOCAL_CHANGE_DEBOUNCE_MS);
+      this.armLocalChangeDrain(scope, this.externalEditDelay());
       // A doc resident in the hot tier has a LIVE bridge, and its next egest (a
       // remote update landing) would overwrite the file's new bytes before the
       // drain runs — merge them into the doc NOW. A genuine merge goes into the
@@ -4949,6 +4970,25 @@ export class SyncManager implements InboundHost {
     this.handleLocalFilesChanged([{ path: relPath, kind, unchanged }]);
   }
 
+  /**
+   * How long an edit made outside the app waits before it is sent. One edit
+   * after a quiet spell goes at once; saves that keep coming gather, up to
+   * {@link LOCAL_CHANGE_MAX_WAIT_MS}. While files or folders are moving around,
+   * the full wait stays: a note's file may be about to turn out another's.
+   */
+  private externalEditDelay(): number {
+    const now = Date.now();
+    if (
+      this.localChanges.size <= LOCAL_EDIT_BURST &&
+      now - this.localDrainRanAt >= LOCAL_CHANGE_DEBOUNCE_MS &&
+      now - this.structureChangedAt >= LOCAL_STRUCTURE_QUIET_MS &&
+      now - this.localQueuedAt < LOCAL_CHANGE_DEBOUNCE_MS
+    ) {
+      return LOCAL_EDIT_SETTLE_MS;
+    }
+    return Math.min(LOCAL_CHANGE_DEBOUNCE_MS, Math.max(0, this.localQueuedAt + LOCAL_CHANGE_MAX_WAIT_MS - now));
+  }
+
   private armLocalChangeDrain(scope: VaultScope, delayMs: number): void {
     if (this.localChangeTimer) clearTimeout(this.localChangeTimer);
     this.localChangeTimer = setTimeout(() => {
@@ -5014,6 +5054,7 @@ export class SyncManager implements InboundHost {
     for (const n of notes) this.localChanges.delete(n.docId);
     if (this.localChanges.size > 0) this.armLocalChangeDrain(scope, LOCAL_CHANGE_RETRY_MS);
     if (notes.length === 0) return;
+    this.localDrainRanAt = Date.now();
 
     // This run emptied `localChanges` up front, so every note it did not manage
     // to confirm is now owned by nobody: a doc that is already `isPushed` is not
