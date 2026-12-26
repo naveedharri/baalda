@@ -614,11 +614,15 @@ async function applyNewDocs(
   return out;
 }
 
+/** Docs of one batch written at once: few, so one request leaves the pool to others. */
+const APPLY_WIDTH = 4;
+
 /**
  * Apply a batch: the notes this request made go in together (`applyNewDocs`),
- * every other doc one at a time.
+ * every other doc a few at a time ({@link APPLY_WIDTH}), one doc's own items in
+ * order.
  *
- * Deliberately sequential. Each item takes a per-doc lock and does a
+ * Deliberately few. Each item takes a per-doc lock and does a
  * `loadDocState` (one pooled connection in a REPEATABLE READ transaction) plus
  * an `appendUpdate` that may trigger a `compact()`; running 100 of those at once
  * would hold most of `PG_POOL_MAX` for one request while the vault channel's
@@ -631,7 +635,22 @@ export async function applyDocPushBatch(
   actor?: DocActor,
 ): Promise<DocApplyResult[]> {
   const together = await applyNewDocs(vaultId, items, actor);
-  const out: DocApplyResult[] = [];
-  for (const item of items) out.push(together.get(item) ?? (await applyDocPush(vaultId, item, actor)));
-  return out;
+  const out = items.map((item) => together.get(item));
+  const byDoc = new Map<string, number[]>();
+  items.forEach((item, i) => {
+    if (out[i]) return;
+    const own = byDoc.get(item.docId);
+    if (own) own.push(i);
+    else byDoc.set(item.docId, [i]);
+  });
+  const queue = [...byDoc.values()];
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(APPLY_WIDTH, queue.length) }, async () => {
+      while (next < queue.length) {
+        for (const i of queue[next++]) out[i] = await applyDocPush(vaultId, items[i], actor);
+      }
+    }),
+  );
+  return out as DocApplyResult[];
 }
