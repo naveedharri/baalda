@@ -17,6 +17,7 @@ import { TOKEN_SYNC_FEATURE, tokenSessionRoutes, tokenSync, tokenSyncOn } from "
 import { READ_ONLY_COPY_FEATURE, readOnlyCopy } from "./read-only-copy.js";
 import { oAuthDiscoveryMetadata, oAuthProtectedResourceMetadata } from "better-auth/plugins";
 import { config } from "../config.js";
+import { requiresCloudPlan } from "../deployment-policy.js";
 import { auth } from "../auth/auth.js";
 import { throttledSignIn } from "../auth/signin-throttle.js";
 import { accountKeyPepper, clearPasswordWrap, upgradeLoginHash } from "../auth/login-pepper.js";
@@ -425,19 +426,18 @@ export function createApp(given: AppDeps): Hono {
     // and video).
     add(
       "Permissions-Policy",
-      "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=(), interest-cohort=()",
+      "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()",
     );
     if (!c.req.path.startsWith("/p/")) add("X-Frame-Options", "DENY");
     // Tell a browser to keep talking to this host over HTTPS, so a public note
     // page or an account page can't be served or stripped back to plain HTTP by
-    // something in the middle. ONLY when this request actually arrived over TLS
-    // (the proxy in front terminates it and says so) — a self-hoster serving
-    // plain HTTP on a LAN is never told to force a protocol it isn't on, and a
-    // browser ignores the header over HTTP anyway. One year, and deliberately
-    // no includeSubDomains or preload: another host under the same name is the
-    // self-hoster's own to decide about.
+    // something in the middle. Only for a request that arrived over TLS (the
+    // proxy in front says so), and never from a self-hosted server: a browser
+    // applies it to the host's every port for a year, so it would shut people
+    // out of whatever else that machine serves over plain HTTP. There the proxy
+    // in front is the place for it. No includeSubDomains or preload.
     const proto = c.req.header("x-forwarded-proto")?.split(",")[0]?.trim();
-    if (proto === "https") add("Strict-Transport-Security", "max-age=31536000");
+    if (proto === "https" && requiresCloudPlan()) add("Strict-Transport-Security", "max-age=31536000");
   });
 
   // Response compression for the JSON API. The registry listings are what make
