@@ -2126,6 +2126,12 @@ export class VaultRegistry {
     for (const p of paths) this.askedDeletes.set(pathKey(p), now);
   }
 
+  /** Refused or failed: these stay, so a disk that goes away later is judged as
+   *  usual instead of counting as this delete. */
+  forgetAskedDeletes(paths: readonly string[]): void {
+    for (const p of paths) this.askedDeletes.delete(pathKey(p));
+  }
+
   /**
    * Did the person ask for `relPath` (or a folder above it) to be deleted?
    * `"with-folder"`: the folder is already deleted on the server, and what was

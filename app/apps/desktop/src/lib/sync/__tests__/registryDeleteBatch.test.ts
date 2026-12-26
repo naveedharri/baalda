@@ -241,6 +241,10 @@ describe("VaultRegistry.askedToDelete — what the person deleted in the app", (
     await reg.deletePath("Team");
     expect(reg.askedToDelete("Team/a.pdf")).toBe("with-folder");
     expect(reg.askedToDelete("Kept/a.pdf")).toBe("itself");
+    // The server refused that one: what vanishes from it later is no delete of theirs.
+    reg.forgetAskedDeletes(["Kept"]);
+    expect(reg.askedToDelete("Kept/a.pdf")).toBeNull();
+    expect(reg.askedToDelete("one.pdf")).toBe("itself");
   });
 });
 
