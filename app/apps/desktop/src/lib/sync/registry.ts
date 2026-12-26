@@ -1622,10 +1622,35 @@ export class VaultRegistry {
     if (!cb) return;
     const meta: Record<string, NoteLastEdited> = {};
     for (const n of serverNotes) {
-      const edited = noteLastEdited(n);
-      if (edited) meta[noteDocId(n)] = edited;
+      const id = noteDocId(n);
+      let edited = noteLastEdited(n);
+      const heard = this.heardEdits.get(id);
+      if (heard) {
+        // A listing asked for before that edit still names the one before it.
+        if (!edited || Date.parse(edited.at) < Date.parse(heard.at)) edited = heard;
+        else this.heardEdits.delete(id);
+      }
+      if (edited) meta[id] = edited;
     }
+    this.noteMeta = meta;
     cb(meta);
+  }
+
+  /** The stamps last published, and those the channel brought since a listing. */
+  private noteMeta: Record<string, NoteLastEdited> = {};
+  private readonly heardEdits = new Map<string, NoteLastEdited>();
+
+  /** "Last edited by" stamps the vault channel brought: no listing is needed. */
+  applyNoteEdits(edits: ReadonlyArray<NoteLastEdited & { docId: string }>): void {
+    const meta = { ...this.noteMeta };
+    for (const { docId, userId, name, at } of edits) {
+      const known = meta[docId];
+      if (known && Date.parse(known.at) > Date.parse(at)) continue;
+      meta[docId] = { userId, name, at };
+      this.heardEdits.set(docId, meta[docId]);
+    }
+    this.noteMeta = meta;
+    this.onNoteMeta?.(meta);
   }
 
   /**
@@ -1687,6 +1712,8 @@ export class VaultRegistry {
     this.deletedDocIds.clear();
     this.heldRefused.clear();
     this.folderByPath.clear();
+    this.noteMeta = {};
+    this.heardEdits.clear();
     this.revokedFolders.clear();
     this.noWriteFolderRefusals.clear();
     // Server ids for vault A's binaries name nothing in vault B.

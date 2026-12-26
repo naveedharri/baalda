@@ -74,6 +74,28 @@ export interface PresenceState {
   moment?: string;
 }
 
+/** Who last changed a note's text, carried by a `registry` meta frame. */
+export interface NoteEditStamp {
+  docId: string;
+  userId: string | null;
+  name: string | null;
+  at: string;
+}
+
+/** The stamps of a meta frame, or null when it carries none this build can read
+ *  whole (the notes listing is then asked, as before). */
+function parseEditStamps(v: unknown): NoteEditStamp[] | null {
+  if (!Array.isArray(v) || v.length === 0 || v.length > 2000) return null;
+  const text = (x: unknown): x is string | null => x === null || typeof x === "string";
+  const out: NoteEditStamp[] = [];
+  for (const e of v as Array<{ docId?: unknown; by?: unknown; name?: unknown; at?: unknown } | null>) {
+    if (!e || typeof e.docId !== "string" || !e.docId || typeof e.at !== "string") return null;
+    if (!text(e.by) || !text(e.name) || Number.isNaN(Date.parse(e.at))) return null;
+    out.push({ docId: e.docId, userId: e.by, name: e.name, at: e.at });
+  }
+  return out;
+}
+
 export type ServerControl =
   | {
       t: "ready";
@@ -156,7 +178,7 @@ export type ServerControl =
   | { t: "reauth"; readableChanged?: true }
   /** `meta`: the window carried only "last edited by" stamps, nothing
    *  structural (#262) — the session folds it into a throttled pull. */
-  | { t: "registry"; meta?: true }
+  | { t: "registry"; meta?: true; edits?: NoteEditStamp[] }
   /** The vault's Trash or shrink-event listings changed (#260). */
   | { t: "activity" }
   | { t: "member"; name: string }
@@ -270,7 +292,9 @@ export function parseServerControl(text: string): ServerControl | null {
       : { t: "reauth" };
   }
   if (t === "registry") {
-    return (v as { meta?: unknown }).meta === true ? { t: "registry", meta: true } : { t: "registry" };
+    if ((v as { meta?: unknown }).meta !== true) return { t: "registry" };
+    const edits = parseEditStamps((v as { edits?: unknown }).edits);
+    return edits ? { t: "registry", meta: true, edits } : { t: "registry", meta: true };
   }
   if (t === "activity") return { t: "activity" };
   if (t === "vaults-changed") return { t: "vaults-changed" };

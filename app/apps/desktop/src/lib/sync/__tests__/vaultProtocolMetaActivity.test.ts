@@ -11,6 +11,23 @@ describe("parseServerControl — meta registry + activity frames", () => {
     });
   });
 
+  it("takes the stamps a meta frame carries, all or none", () => {
+    const at = "2026-08-11T10:00:00.000Z";
+    const frame = (edits: unknown) => parseServerControl(JSON.stringify({ t: "registry", meta: true, edits }));
+    expect(frame([{ docId: "a", by: "u1", name: "Ada", at }, { docId: "b", by: null, name: null, at }])).toEqual({
+      t: "registry",
+      meta: true,
+      edits: [
+        { docId: "a", userId: "u1", name: "Ada", at },
+        { docId: "b", userId: null, name: null, at },
+      ],
+    });
+    // Anything unreadable: the bare frame, which asks for the listing.
+    for (const bad of [[], "x", [{ docId: "a", by: "u1", name: "Ada" }], [{ docId: "a", by: 3, name: null, at }], [{ docId: "a", by: null, name: null, at: "soon" }], [null]]) {
+      expect(frame(bad)).toEqual({ t: "registry", meta: true });
+    }
+  });
+
   it("a plain registry frame (and any non-true meta) stays structural", () => {
     expect(parseServerControl(JSON.stringify({ t: "registry" }))).toEqual({ t: "registry" });
     expect(parseServerControl(JSON.stringify({ t: "registry", meta: "yes" }))).toEqual({ t: "registry" });

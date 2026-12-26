@@ -109,6 +109,14 @@ export interface PresenceState {
   moment?: string;
 }
 
+/** Who last changed a note's text, as the notes listing says it. */
+export interface EditStamp {
+  docId: string;
+  by: string | null;
+  name: string | null;
+  at: string;
+}
+
 export type ServerControl =
   /**
    * Initial backfill drained.
@@ -206,8 +214,10 @@ export type ServerControl =
    * rename or delete): the tree and the readable set are unchanged, so a client
    * may fold it into a throttled pull instead of pulling at once (#262). An
    * older client ignores the field and pulls, which is what it always did.
+   * `edits` carries those stamps themselves: a client that applies them has
+   * nothing left to list.
    */
-  | { t: "registry"; meta?: true }
+  | { t: "registry"; meta?: true; edits?: EditStamp[] }
   /**
    * Something the Activity feed lists changed in this vault: a note was
    * soft-deleted, restored or purged, or a `pre-shrink` version was kept. The

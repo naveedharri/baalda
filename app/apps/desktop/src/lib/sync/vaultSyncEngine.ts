@@ -28,6 +28,7 @@ import {
   isVoiceFrame,
   parseServerControl,
   CLIENT_CAPS,
+  type NoteEditStamp,
   type VoiceFrame,
   type VoiceHeader,
 } from "./vaultProtocol";
@@ -121,8 +122,9 @@ export interface VaultSyncEngineOptions {
    *  a teammate created/renamed/moved/deleted a folder or note. The client
    *  re-pulls the registry so its local tree reflects the change live.
    *  `meta` is true when the server says only "last edited by" stamps moved
-   *  (#262): nothing structural, so the pull may be throttled. */
-  onRegistryChanged?: (meta?: boolean) => void;
+   *  (#262): nothing structural, so the pull may be throttled; with `edits`
+   *  those stamps came along and there is nothing to pull. */
+  onRegistryChanged?: (meta?: boolean, edits?: NoteEditStamp[]) => void;
   /** Fired when the vault's Trash or shrink-event listings changed
    *  (`activity`, #260) — the Activity feed refetches on this, not a poll. */
   onActivityChanged?: () => void;
@@ -367,7 +369,7 @@ export class VaultSyncEngine {
   private readonly onStatus?: (s: VaultSyncStatus) => void;
   private readonly onSessionRejected?: () => void;
   private readonly onAclChanged?: (opts?: { readableChanged: boolean }) => void;
-  private readonly onRegistryChanged?: (meta?: boolean) => void;
+  private readonly onRegistryChanged?: (meta?: boolean, edits?: NoteEditStamp[]) => void;
   private readonly onActivityChanged?: () => void;
   private readonly onMemberJoined?: (name: string) => void;
   private readonly onMemberRemoved?: (change: { orgId: string; userId: string; reason: "removed" | "left" }) => void;
@@ -968,7 +970,7 @@ export class VaultSyncEngine {
         this.onAclChanged?.({ readableChanged: control.readableChanged === true });
       } else if (control.t === "registry") {
         // Folder/note structure changed — re-pull the registry + refresh tree.
-        this.onRegistryChanged?.(control.meta === true);
+        this.onRegistryChanged?.(control.meta === true, control.edits);
       } else if (control.t === "activity") {
         this.onActivityChanged?.();
       } else if (control.t === "member-removed") {

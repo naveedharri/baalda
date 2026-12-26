@@ -63,6 +63,7 @@ const fakeRegistry = vi.hoisted(() => {
     setProgressSink: vi.fn(),
     setMapListener: vi.fn(),
     setNoteMetaListener: vi.fn(),
+    applyNoteEdits: vi.fn(),
     setColorListener: vi.fn(),
     setFailureListener: vi.fn(),
     setInboundHost: vi.fn(),
@@ -1207,6 +1208,22 @@ describe("SyncManager — a burst of registry frames is ONE pull", () => {
     expect(fakeRegistry.pull).toHaveBeenCalled();
     // …and a handful of times, not once per frame.
     expect(fakeRegistry.pull.mock.calls.length).toBeLessThanOrEqual(6);
+  });
+
+  it("a frame that brings its \"edited by\" lines asks for no listing at all", async () => {
+    vi.useFakeTimers();
+    const sm = new SyncManager();
+    await enable(sm);
+    fakeRegistry.pull.mockClear();
+    const edits = [{ docId: "d1", userId: "u1", name: "Ada", at: "2026-01-01T00:00:00.000Z" }];
+    engineHooks.opts!.onRegistryChanged?.(true, edits);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(fakeRegistry.applyNoteEdits).toHaveBeenCalledWith(edits);
+    expect(fakeRegistry.pull).not.toHaveBeenCalled();
+    // An older server's bare frame still lists.
+    engineHooks.opts!.onRegistryChanged?.(true);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(fakeRegistry.pull).toHaveBeenCalledTimes(1);
   });
 });
 

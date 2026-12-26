@@ -9457,7 +9457,12 @@ export class SyncManager implements InboundHost {
       // A `meta` frame is only "last edited by" stamps (#262) and takes the
       // throttled path; anything structural pulls now, and may have moved the
       // Trash too (every soft delete is a structural change).
-      onRegistryChanged: (meta) => {
+      onRegistryChanged: (meta, edits) => {
+        if (meta && edits) {
+          // The stamps came with the frame: nothing to list.
+          if (scope.isCurrent()) this.registry.applyNoteEdits(edits);
+          return;
+        }
         if (meta) {
           this.handleRegistryMetaChanged();
           return;
