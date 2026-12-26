@@ -22,15 +22,32 @@ function deps(over: Partial<Deps> = {}) {
 }
 
 describe("deletePaths", () => {
-  it("deletes deepest paths first, so a folder's children go before the folder", async () => {
+  it("asks once for a folder picked together with what is in it", async () => {
     const order: string[] = [];
+    const onProgress = vi.fn();
     const d = deps({
+      onProgress,
       deleteDisk: vi.fn(async (p: string) => {
         order.push(p);
       }),
     });
-    await deletePaths(["A", "A/B/deep.md", "A/B"], d.all);
-    expect(order).toEqual(["A/B/deep.md", "A/B", "A"]);
+    const res = await deletePaths(["A", "A/B/deep.md", "A/B", "AB.md"], d.all);
+    expect(order.sort()).toEqual(["A", "AB.md"]);
+    expect(d.unregister.mock.calls.map((c) => c[0]).sort()).toEqual(["A", "AB.md"]);
+    expect(res.deleted.sort()).toEqual(["A", "A/B", "A/B/deep.md", "AB.md"]);
+    expect(onProgress.mock.calls[3]).toEqual([4, 4]);
+  });
+
+  it("still deletes what it can inside a folder the server kept", async () => {
+    const d = deps({
+      unregister: vi.fn(async (p: string) => {
+        if (p === "A" || p === "A/theirs.md") throw new Error("not yours");
+      }),
+    });
+    const res = await deletePaths(["A", "A/mine.md", "A/theirs.md", "A/B", "A/B/x.md"], d.all);
+    expect(res.deleted.sort()).toEqual(["A/B", "A/B/x.md", "A/mine.md"]);
+    expect(res.failed.map((f) => f.path).sort()).toEqual(["A", "A/theirs.md"]);
+    expect(d.deleteDisk.mock.calls.map((c) => c[0]).sort()).toEqual(["A/B", "A/mine.md"]);
   });
 
   it("tells the server about every deleted path", async () => {
@@ -154,29 +171,14 @@ describe("deletePaths — bulk selections", () => {
     // `registry.deletePaths` leaves a folder on its one cascading request and
     // batches only the notes, so this layer must not split the selection itself.
     const d = bulkDeps();
-    const paths = ["Archive", ...notes(30).map((n) => `Archive/${n}`)];
-    const res = await deletePaths(paths, d.all);
+    const res = await deletePaths(["Archive", "Archive/in.md", ...notes(30)], d.all);
 
+    expect(d.unregisterMany).toHaveBeenCalledTimes(1);
     const sent = d.unregisterMany.mock.calls[0][0] as string[];
     expect(sent).toHaveLength(31);
     expect(sent).toContain("Archive");
-    // Deepest FIRST, so the folder is the last thing either side hears about.
-    expect(sent[sent.length - 1]).toBe("Archive");
-    expect(res.deleted).toHaveLength(31);
-  });
-
-  it("removes disk paths deepest-LEVEL first, so a folder outlives its children", async () => {
-    const order: string[] = [];
-    const d = bulkDeps({
-      deleteDisk: vi.fn(async (p: string) => {
-        order.push(p);
-      }),
-    });
-    await deletePaths(["A", ...notes(30).map((n) => `A/${n}`)], d.all);
-
-    expect(order).toHaveLength(31);
-    expect(order[order.length - 1]).toBe("A");
-    expect(order.slice(0, 30).every((p) => p.startsWith("A/"))).toBe(true);
+    expect(sent).not.toContain("Archive/in.md");
+    expect(res.deleted).toHaveLength(32);
   });
 
   it("leaves the file of a path the server refused, and reports it", async () => {

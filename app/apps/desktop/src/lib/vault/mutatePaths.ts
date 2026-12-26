@@ -66,7 +66,8 @@ export interface DeletePathsResult {
 /**
  * Delete each path on the server and then locally.
  *
- * Deepest-first, so a folder's children are gone before the folder itself.
+ * A folder picked together with things inside it is asked for once; only when
+ * it is refused are the things inside asked for themselves.
  *
  * SERVER FIRST, and that order is the whole point — it is the self-healing one:
  *
@@ -92,6 +93,48 @@ export interface DeletePathsResult {
  * server first, per path, and a refusal leaves that file exactly where it is.
  */
 export async function deletePaths(
+  paths: string[],
+  deps: DeletePathsDeps,
+): Promise<DeletePathsResult> {
+  const chosen = new Set(paths);
+  const inside = (path: string, folders: ReadonlySet<string>): boolean => {
+    for (let at = path.lastIndexOf("/"); at > 0; at = path.lastIndexOf("/", at - 1)) {
+      if (folders.has(path.slice(0, at))) return true;
+    }
+    return false;
+  };
+  const nested = paths.filter((p) => inside(p, chosen));
+  if (nested.length === 0) return deleteEach(paths, deps);
+
+  // A folder takes everything in it along, on the server and on disk, so what
+  // was picked inside it needs no request of its own.
+  const total = paths.length;
+  let done = 0;
+  const count = (n: number) => {
+    for (let i = 0; i < n; i++) deps.onProgress?.(++done, total);
+  };
+  const tops = await deleteEach(
+    paths.filter((p) => !inside(p, chosen)),
+    { ...deps, onProgress: () => count(1) },
+  );
+  const gone = new Set(tops.deleted);
+  const went = nested.filter((p) => inside(p, gone));
+  count(went.length);
+  // Its folder stays (something in it is not this person's to delete): the
+  // ones they picked are still asked for, one by one.
+  const left = nested.filter((p) => !inside(p, gone));
+  const rest: DeletePathsResult =
+    left.length > 0
+      ? await deletePaths(left, { ...deps, onProgress: () => count(1) })
+      : { deleted: [], failed: [] };
+  return {
+    deleted: [...tops.deleted, ...went, ...rest.deleted],
+    failed: [...tops.failed, ...rest.failed],
+  };
+}
+
+/** {@link deletePaths} for picks of which none sits inside another. */
+async function deleteEach(
   paths: string[],
   deps: DeletePathsDeps,
 ): Promise<DeletePathsResult> {

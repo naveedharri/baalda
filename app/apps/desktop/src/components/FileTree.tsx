@@ -781,6 +781,7 @@ export function FileTree() {
     // Shared with the single-item delete below. It used to be a hand-copied loop
     // that removed the files but never told the server, so every deleted note
     // came back as an empty file on the next registry pull.
+    syncManager.registry.noteAskedDeletes(paths);
     const { deleted, failed } = await deletePaths(paths, {
       // Pinned to the vault this bulk delete was asked for: every lap after the
       // first runs past an await, and a delete that landed in the vault the user
@@ -1809,6 +1810,7 @@ export function FileTree() {
     // Same helper as `bulkDelete`, including the epoch pin this call was missing:
     // an unpinned delete that lands after a vault switch destroys a same-named
     // file in a vault the user wasn't even looking at.
+    syncManager.registry.noteAskedDeletes([node.data.path]);
     const { deleted, failed } = await deletePaths([node.data.path], {
       epoch: store.vault?.epoch,
       deleteDisk: (p, epoch) => ipc.deletePath(p, epoch),

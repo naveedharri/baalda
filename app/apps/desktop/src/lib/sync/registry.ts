@@ -810,6 +810,10 @@ const OWN_MOVE_TTL_MS = 120_000;
 /** How long a path this device deleted in-app stays "ours" (see
  *  `RegistrySync.isOwnDelete`): past the pulls its own delete triggers. */
 export const OWN_DELETE_TTL_MS = 60_000;
+
+/** How long "the person asked for this to be deleted" holds: past the end of a
+ *  very large delete, whose files leave the disk one after another. */
+const ASKED_DELETE_TTL_MS = 10 * 60_000;
 /** How long a path the registry removed from disk ITSELF stays "ours" (see
  *  `VaultRegistry.isOwnRemoval`): past the watcher's echo, the 2.5 s delete
  *  window and the slowest removal pass, with room for a long one on Windows. */
@@ -1714,6 +1718,7 @@ export class VaultRegistry {
     this.materializedByKey.clear();
     this.ownMoves.clear();
     this.ownDeletes.clear();
+    this.askedDeletes.clear();
     this.ownRemovals.clear();
     this.unhydratedPlaceholders.clear();
     this.parkedDocs.clear();
@@ -2074,6 +2079,41 @@ export class VaultRegistry {
     if (this.ownDeletes.size > 20_000) this.ownDeletes.clear();
     const now = Date.now();
     for (const p of paths) this.ownDeletes.set(pathKey(p), now);
+  }
+
+  /**
+   * Paths the person asked to delete in the app, path key → when. Unlike
+   * {@link ownDeletes} never set for something that merely left the disk, so
+   * the file queue can tell "delete these forty files" from a disk that went
+   * away (`BinaryDeleteDeps.askedToDelete`).
+   */
+  private askedDeletes = new Map<string, number>();
+
+  /** The person is deleting these in the app (the sidebar, before anything goes). */
+  noteAskedDeletes(paths: readonly string[]): void {
+    const now = Date.now();
+    for (const [k, at] of this.askedDeletes) if (now - at > ASKED_DELETE_TTL_MS) this.askedDeletes.delete(k);
+    for (const p of paths) this.askedDeletes.set(pathKey(p), now);
+  }
+
+  /**
+   * Did the person ask for `relPath` (or a folder above it) to be deleted?
+   * `"with-folder"`: the folder is already deleted on the server, and what was
+   * in it went with it.
+   */
+  askedToDelete(relPath: string): "with-folder" | "itself" | null {
+    if (this.askedDeletes.size === 0) return null;
+    const now = Date.now();
+    const parts = relPath.split("/");
+    let asked: "itself" | null = null;
+    for (let i = parts.length; i > 0; i--) {
+      const path = parts.slice(0, i).join("/");
+      const at = this.askedDeletes.get(pathKey(path));
+      if (at === undefined || now - at > ASKED_DELETE_TTL_MS) continue;
+      if (i < parts.length && !this.folderByPath.has(path)) return "with-folder";
+      asked = "itself";
+    }
+    return asked;
   }
 
   private unmarkOwnDelete(path: string): void {

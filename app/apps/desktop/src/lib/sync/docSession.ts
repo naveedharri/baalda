@@ -9693,6 +9693,7 @@ export class SyncManager implements InboundHost {
       fileId: (relPath) => registry.getFileId(relPath),
       isOwnRemoval: (relPath) => registry.isOwnRemoval(relPath),
       isOwnMoveSource: (relPath) => registry.isOwnMoveSource(relPath),
+      askedToDelete: (relPath) => registry.askedToDelete(relPath),
       forgetStalePath: (relPath) => registry.forgetStaleFilePath(relPath),
       // The mirror caches ids per path too, and consults that cache BEFORE the
       // registry. Forgetting only the registry's copy left the dead id live for
