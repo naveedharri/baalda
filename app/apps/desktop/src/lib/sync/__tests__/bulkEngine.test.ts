@@ -200,6 +200,7 @@ const storeHooks = vi.hoisted(() => ({
   dropped: [] as string[],
   applied: [] as string[],
   known: [] as string[],
+  stored: [] as string[],
 }));
 vi.mock("../vaultDocStore", () => ({
   createIpcManifestStore: () => ({ load: async () => [], save: async () => {} }),
@@ -215,6 +216,9 @@ vi.mock("../vaultDocStore", () => ({
     async whenReady() {}
     knownDocs() {
       return storeHooks.known;
+    }
+    noteStored(docId: string) {
+      storeHooks.stored.push(docId);
     }
     async promote(docId: string) {
       storeHooks.promoted.push(docId);
@@ -359,6 +363,7 @@ beforeEach(() => {
   storeHooks.dropped = [];
   storeHooks.applied = [];
   storeHooks.known = [];
+  storeHooks.stored = [];
   docSyncHooks.connected = [];
 });
 
@@ -387,7 +392,9 @@ describe("at or above the threshold", () => {
     expect(apiHooks.pushes[0].every((i) => i.expectEmpty === true)).toBe(true);
     // …not one per-doc socket was opened…
     expect(docSyncHooks.connected).toEqual([]);
-    // …and the channel goes back to normal, with the manifest now complete.
+    // …and the channel goes back to normal, with the manifest now complete: the
+    // downloaded doc is in it, or the server would send it all over again.
+    expect(storeHooks.stored).toEqual(["d0"]);
     expect(engineHooks.reconnects).toEqual([{ liveOnly: false }]);
   });
 

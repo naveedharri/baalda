@@ -8009,7 +8009,10 @@ export class SyncManager implements InboundHost {
           this.serverEmpty.delete(docId);
           this.serverBehind.delete(docId);
         },
-        markAcked: (docId, sv) => registry.recordAck?.(docId, sv),
+        markAcked: (docId, sv) => {
+          registry.recordAck?.(docId, sv);
+          store.noteStored?.(docId, sv);
+        },
         markMaterialized: (relPath) => registry.markMaterialized(relPath),
         loadResume: () => registry.bootstrapResume(),
         saveResume: (state) => registry.setBootstrapResume(state),
