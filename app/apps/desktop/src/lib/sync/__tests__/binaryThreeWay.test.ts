@@ -521,14 +521,15 @@ describe("AttachmentSync three-way, two devices on one server", () => {
       // names a folder that just went.
       a.files.delete("Old/r.docx");
       a.files.set("Old/renamed.docx", enc("V1"));
-      const sync = a.sync as unknown as { deps: AttachmentSyncDeps; scheduleReconcile: () => void };
+      const sync = a.sync as unknown as { deps: AttachmentSyncDeps; reconcile: () => Promise<unknown> };
       let calls = 0;
       sync.deps.registerFile = async () => {
         calls++;
         throw new Error('No folder at "Old". Create it first');
       };
-      const again = vi.spyOn(sync, "scheduleReconcile").mockImplementation(() => {});
+      const again = vi.spyOn(sync, "reconcile");
       await a.sync.reconcile();
+      again.mockClear();
       expect(calls).toBe(1);
       await vi.advanceTimersByTimeAsync(3_500);
       expect(again).toHaveBeenCalled();
@@ -546,10 +547,11 @@ describe("AttachmentSync three-way, two devices on one server", () => {
       await a.sync.reconcile();
       a.files.delete("Old/r.docx");
       a.files.set("Old/renamed.docx", enc("V1"));
-      const sync = a.sync as unknown as { deps: AttachmentSyncDeps; scheduleReconcile: () => void };
+      const sync = a.sync as unknown as { deps: AttachmentSyncDeps; reconcile: () => Promise<unknown> };
       sync.deps.isRenamePending = () => true;
-      const again = vi.spyOn(sync, "scheduleReconcile").mockImplementation(() => {});
+      const again = vi.spyOn(sync, "reconcile");
       await a.sync.reconcile();
+      again.mockClear();
       expect(server.meta("D").relPath).toBe("Old/r.docx");
       await vi.advanceTimersByTimeAsync(3_500);
       expect(again).toHaveBeenCalled();

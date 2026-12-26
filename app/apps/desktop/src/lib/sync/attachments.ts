@@ -108,6 +108,8 @@ export interface LocalAttachment {
  * quiet period.
  */
 export const UPLOAD_QUIET_MS = 3_000;
+/** Asked a little after the quiet period ends, never a moment before. */
+const SETTLE_SLACK_MS = 25;
 /** At most one sidebar file-dot update per this many ms during a pass. */
 export const FILE_STATES_GAP_MS = 100;
 /** How many extra passes one failed offline-rename move may ask for. */
@@ -1486,6 +1488,9 @@ export class AttachmentSync {
    *  changed mid-upload). One timer for all of them, so a file that keeps
    *  changing costs one pass per quiet period, never a tight loop. */
   private settleTimer: ReturnType<typeof setTimeout> | null = null;
+  /** When {@link settleTimer} fires, and the latest it may be moved to. */
+  private settleDue = 0;
+  private settleLatest = 0;
   /** The retry for files held by a failed deleted-files listing. */
   private heldTimer: ReturnType<typeof setTimeout> | null = null;
   /**
@@ -2082,13 +2087,29 @@ export class AttachmentSync {
     }, delay);
   }
 
-  /** Ask again once the quiet period has passed (see {@link settleTimer}). */
-  private retryAfterSettle(): void {
-    if (this.settleTimer) return;
+  /**
+   * Ask again once the quiet period has passed (see {@link settleTimer}).
+   *
+   * `wait` is what is left of it for one file: the period counts from the file's
+   * last write, and counted from the pass that found it, a finished file waited
+   * for longer than the rule asks. Several files wait for the last of them, never
+   * past one whole period from the first.
+   */
+  private retryAfterSettle(wait: number = UPLOAD_QUIET_MS): void {
+    const now = Date.now();
+    if (!this.settleTimer) this.settleLatest = now + UPLOAD_QUIET_MS;
+    const due = Math.min(now + Math.max(0, wait), this.settleLatest);
+    if (this.settleTimer) {
+      if (due <= this.settleDue) return;
+      this.clearTimeoutImpl(this.settleTimer);
+    }
+    this.settleDue = due;
     this.settleTimer = this.setTimeoutImpl(() => {
       this.settleTimer = null;
-      if (this.current()) this.scheduleReconcile();
-    }, UPLOAD_QUIET_MS);
+      // Straight away: a burst was gathered already. One about to run does it.
+      if (!this.current() || this.timer) return;
+      void this.reconcile().catch((e) => console.warn("[attachments] reconcile after settling failed", e));
+    }, due - now);
   }
 
   /** Clear a plan refusal after billing refresh has confirmed an upgrade. */
@@ -2415,9 +2436,10 @@ export class AttachmentSync {
           return;
         }
         // Still being written: its sha describes bytes that will not last.
-        if (a.modifiedMs && Date.now() - a.modifiedMs < UPLOAD_QUIET_MS) {
+        const quietLeft = a.modifiedMs ? a.modifiedMs + UPLOAD_QUIET_MS - Date.now() : 0;
+        if (quietLeft > 0) {
           this.setFileState(a.relPath, "queued");
-          this.retryAfterSettle();
+          this.retryAfterSettle(quietLeft + SETTLE_SLACK_MS);
           return;
         }
         this.setFileState(a.relPath, "syncing");
