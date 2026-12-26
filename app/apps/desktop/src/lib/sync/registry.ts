@@ -968,6 +968,9 @@ function materializeFailure(path: string, docId: string | null, err: unknown): R
 type FolderRegistry = Awaited<ReturnType<ApiClient["listFolderRegistry"]>>;
 type NoteRegistry = Awaited<ReturnType<ApiClient["listNoteRegistry"]>>;
 
+/** Oldest a listing asked for ahead of the first pass may be when it starts. */
+const EARLY_LISTING_MAX_MS = 10_000;
+
 export class VaultRegistry {
   private serverVaultId: string | null = null;
   /**
@@ -5302,12 +5305,11 @@ export class VaultRegistry {
     // they fly alongside `readFullTree` instead of behind it. Consumed below only
     // for that SAME id (`takeListings` checks it); a failure falls back to the
     // ordinary request.
-    const earlyVaultId = this.primedConfig?.serverVaultId ?? null;
-    if (earlyVaultId) this.prefetchListings(earlyVaultId);
-    const earlyVaults = earlyVaultId ? this.api.listVaults() : null;
-    earlyVaults?.catch(() => {
-      /* re-requested at the await below */
-    });
+    // Asked even earlier by `askEarly`; an answer that old by now is asked again.
+    if (this.prefetchedListings && Date.now() - this.prefetchedListings.startedAt > EARLY_LISTING_MAX_MS) {
+      this.prefetchedListings = null;
+    }
+    this.askEarly();
     // Epoch-pinned like every other read here: a vault switch mid-walk makes Rust
     // reject it, which `stale()` then turns into a clean drop.
     this.arrivedAt.clear();
@@ -5337,11 +5339,7 @@ export class VaultRegistry {
     if (cfg.serverVaultId) this.prefetchListings(cfg.serverVaultId);
     const listed = this.listedVaults;
     this.listedVaults = null;
-    const vaults = await (earlyVaults && cfg.serverVaultId === earlyVaultId
-      ? earlyVaults.catch(() => this.api.listVaults())
-      : listed
-        ? listed.catch(() => this.api.listVaults())
-        : this.api.listVaults());
+    const vaults = await (listed ? listed.catch(() => this.api.listVaults()) : this.api.listVaults());
     if (this.stale()) return { seeded: false };
     const inOrg = vaults.filter((v) => vaultOrgId(v) === input.organizationId);
     let vaultId = cfg.serverVaultId ?? null;
@@ -5562,6 +5560,16 @@ export class VaultRegistry {
     return this.listedVaults;
   }
 
+  /** Ask for everything the first pass starts from as soon as the prime named
+   *  the collection. Nothing is applied: that waits for the key gate and the
+   *  rules, which used to be a round trip each BEFORE these were even asked. */
+  askEarly(): void {
+    const vaultId = this.primedConfig?.serverVaultId;
+    if (!vaultId || this.stale()) return;
+    this.prefetchListings(vaultId);
+    this.listVaultsEarly();
+  }
+
   /** Pulls asked for and not yet finished (running or queued). */
   private pullsOwed = 0;
   /** True while a pull runs or waits its turn (`SyncManager.pendingWork`). */
@@ -5593,8 +5601,9 @@ export class VaultRegistry {
     ]) as Promise<[FolderRegistry, NoteRegistry]>;
     // The consumer awaits this and handles the failure; attach here so a reject
     // that arrives before `takeListings` runs is never an unhandled rejection.
+    // One that failed before it was wanted is asked again then.
     p.catch(() => {
-      /* surfaced at the await in takeListings */
+      if (this.prefetchedListings?.p === p) this.prefetchedListings = null;
     });
     this.prefetchedListings = { vaultId, p, startedAt };
   }

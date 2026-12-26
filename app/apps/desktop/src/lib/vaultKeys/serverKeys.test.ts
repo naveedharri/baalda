@@ -112,6 +112,24 @@ describe("server-held vault keys", () => {
     expect(fake.gateCalls).toEqual([]);
   });
 
+  it("a vault the server held at the last launch opens without waiting for any answer", async () => {
+    const url = server(["server-keys"]);
+    mem.set("context.vaultKeys.serverHeld", JSON.stringify({ [`${url}|vault-k`]: true }));
+    const never = new Promise<never>(() => undefined);
+    vi.spyOn(api, "getHealth").mockReturnValue(never as never);
+    const deposit = vi.spyOn(api, "depositVaultKey").mockReturnValue(never as never);
+    expect(await gate("u12", "vault-k")).toBe("proceed");
+    expect(rt.vaultKeysEarlyChannel("vault-k")).toBe(true);
+    // Refused for want of the key later: the server is asked, and what it says
+    // now replaces what was remembered.
+    deposit.mockResolvedValue({ keyed: true, held: false });
+    rt.vaultKeysOpened({ userId: "u12", vaultId: "vault-k", orgId: "org-k" });
+    await rt.vaultKeysEnsure("vault-k");
+    expect(deposit).toHaveBeenCalledWith("vault-k", null);
+    expect(rt.isServerHeldVault("vault-k")).toBe(false);
+    expect(JSON.parse(mem.get("context.vaultKeys.serverHeld")!)).toEqual({});
+  });
+
   it("a vault the server does not hold yet keeps the old path while vault-keys is listed", async () => {
     server(["vault-keys", "server-keys"]);
     vi.spyOn(api, "depositVaultKey").mockResolvedValue({ keyed: true, held: false });

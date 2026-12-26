@@ -7391,6 +7391,7 @@ export class SyncManager implements InboundHost {
       if (await registry.primeLocal(vault.orgId)) {
         if (!scope.isCurrent()) return { ok: false, reason: "vault changed", scope };
         this.primed = true;
+        registry.askEarly?.();
         // Sidebar badges + `store.docIdByPath`, immediately.
         this.publishRegistryMap();
         hooks?.onPrimed?.();

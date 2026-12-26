@@ -154,6 +154,29 @@ describe("VaultRegistry — note last-edit metadata", () => {
     expect(meta["doc-a"]).toEqual({ userId: "u1", name: "Ada", at: "2026-08-11T10:09:00.000Z" });
   });
 
+  it("a primed vault's lists are asked for before the first pass, once, and applied by it", async () => {
+    vi.mocked(ipc.getVaultConfig).mockResolvedValue(
+      JSON.stringify({ organizationId: ORG, serverVaultId: VAULT.id, docs: {}, folders: {} }),
+    );
+    const api = fakeApi([{ id: "doc-a", title: "A", rel_path: "A.md", last_edited_at: AT }]);
+    const reg = new VaultRegistry(api);
+    const seen: unknown[] = [];
+    reg.setNoteMetaListener((m) => seen.push(m));
+    expect(await reg.primeLocal(ORG)).toBe(true);
+    // One that failed before the pass wants it is simply asked again.
+    vi.mocked(api.listFolderRegistry).mockRejectedValueOnce(new Error("offline"));
+    reg.askEarly();
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    reg.askEarly();
+    expect(api.listNoteRegistryPaged).toHaveBeenCalledTimes(2);
+    expect(seen).toEqual([]);
+    await reg.reconcile({ organizationId: ORG, vaultName: "V" });
+    expect(api.listNoteRegistryPaged).toHaveBeenCalledTimes(2);
+    expect(api.listVaults).toHaveBeenCalledTimes(1);
+    expect(seen).toHaveLength(1);
+  });
+
   it("survives having no listener at all (unit tests, teardown)", async () => {
     const reg = new VaultRegistry(fakeApi([{ id: "doc-a", title: "A", rel_path: "A.md" }]));
     await expect(reg.reconcile({ organizationId: ORG, vaultName: "V" })).resolves.toBeDefined();
