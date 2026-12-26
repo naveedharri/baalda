@@ -180,7 +180,10 @@ export type ServerControl =
       coveredTruncated?: true;
     }
   | { t: "revoked"; docIds: string[] }
-  | { t: "bootstrap" }
+  /** Many docs became readable at once. `docIds` names them only when they came
+   *  from this client's own changes and nobody edited them since: a client that
+   *  sent them all has nothing to download. Absent: download as before. */
+  | { t: "bootstrap"; docIds?: string[] }
   | { t: "drop"; docId: string } // access lost / doc removed -> client evicts
   /**
    * The server DROPPED an edit this user sent on the doc's own Hocuspocus

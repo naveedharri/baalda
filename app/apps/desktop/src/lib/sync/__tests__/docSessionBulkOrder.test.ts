@@ -822,6 +822,46 @@ describe("SyncManager — ready.empty is the authority", () => {
     sm.disable();
   });
 
+  it("never downloads its own new notes again, and still downloads anything else", async () => {
+    vi.useFakeTimers();
+    const sm = new SyncManager();
+    await enable(sm);
+    engineHooks.settled = true;
+    engineHooks.opts!.onInboundIdle?.();
+    await flush();
+    const inside = sm as unknown as {
+      runBulkEngine(scope: unknown): Promise<void>;
+      createdDocs: Set<string>;
+      creatingDocs: Set<string>;
+      ownGrantChecks: number;
+    };
+    const bulk = vi.spyOn(inside, "runBulkEngine").mockResolvedValue();
+    const refreshes = engineHooks.refreshes;
+    fakeRegistry.pull.mockClear();
+
+    // All sent from here, one of them not answered for yet when the frame lands.
+    inside.createdDocs.add("a");
+    inside.creatingDocs.add("b");
+    engineHooks.opts!.onBootstrapRequired?.(["a", "b"]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(inside.ownGrantChecks).toBe(1); // still waiting for that answer
+    inside.creatingDocs.delete("b");
+    inside.createdDocs.add("b");
+    await vi.advanceTimersByTimeAsync(5_000);
+    await flush();
+    expect(inside.ownGrantChecks).toBe(0);
+    expect(bulk).not.toHaveBeenCalled();
+    expect(fakeRegistry.pull).not.toHaveBeenCalled();
+    expect(engineHooks.refreshes).toBe(refreshes);
+
+    // One of them is not ours: the whole download, as always.
+    engineHooks.opts!.onBootstrapRequired?.(["a", "b", "theirs"]);
+    await vi.advanceTimersByTimeAsync(500);
+    await flush();
+    expect(bulk).toHaveBeenCalledTimes(1);
+    sm.disable();
+  });
+
   it("keeps download progress alive while a paused connection is draining content", async () => {
     vi.useFakeTimers();
     fakeRegistry.mappedNotes.mockReturnValue([{ docId: "a", relPath: "A.md" }]);

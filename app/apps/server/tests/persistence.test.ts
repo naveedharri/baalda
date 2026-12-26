@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
+  anyEditedSinceCreated,
   appendUpdate,
   compact,
   countUpdates,
@@ -561,6 +562,25 @@ describe("loadDocDiff (vault-channel backfill)", () => {
 });
 
 // ── listEmptyDocs: the `ready.empty` hint ───────────────────────────────────
+
+describe("anyEditedSinceCreated", () => {
+  it("is true only once a doc holds more than its first update", async () => {
+    await resetDb();
+    const doc = new Y.Doc();
+    const updates: Uint8Array[] = [];
+    doc.on("update", (u) => updates.push(u));
+    for (const word of ["one", "two", "three"]) doc.getText("content").insert(0, word);
+    await appendUpdate("made-a", updates[0], pool, 1000);
+    await appendUpdate("made-b", updates[0], pool, 1000);
+    expect(await anyEditedSinceCreated([])).toBe(false);
+    expect(await anyEditedSinceCreated(["made-a", "made-b", "no-text"])).toBe(false);
+    await appendUpdate("made-b", updates[1], pool, 1000);
+    expect(await anyEditedSinceCreated(["made-a"])).toBe(false);
+    expect(await anyEditedSinceCreated(["made-a", "made-b"])).toBe(true);
+    await compact("made-b", pool);
+    expect(await anyEditedSinceCreated(["made-b"])).toBe(true);
+  });
+});
 
 describe("listEmptyDocs", () => {
   let vault: string;

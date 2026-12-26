@@ -174,8 +174,9 @@ export interface VaultSyncEngineOptions {
    * download phase used to end that way, i.e. never.
    */
   onInboundIdle?: () => void;
-  /** A large live access grant should be downloaded through HTTP bootstrap. */
-  onBootstrapRequired?: () => void;
+  /** A large live access grant should be downloaded through HTTP bootstrap.
+   *  `docIds`: the docs, when all of them came from this app's own changes. */
+  onBootstrapRequired?: (docIds?: string[]) => void;
   /**
    * The server named the readable docs it holds NO CRDT state for (`ready.empty`).
    *
@@ -370,7 +371,7 @@ export class VaultSyncEngine {
   private readonly onVoice?: (frame: VoiceFrame) => void;
   private readonly onInboundProgress?: (done: number, total: number) => void;
   private readonly onInboundIdle?: () => void;
-  private readonly onBootstrapRequired?: () => void;
+  private readonly onBootstrapRequired?: (docIds?: string[]) => void;
   private readonly onServerEmpty?: (docIds: string[], truncated: boolean) => void;
   private readonly onServerBehind?: (docIds: string[]) => void;
   private readonly onServerRevoked?: (docIds: string[], truncated: boolean) => void;
@@ -916,7 +917,7 @@ export class VaultSyncEngine {
         // connect and every reconnect so teammates never see us go stale.
         this.sendPresence();
       } else if (control.t === "bootstrap") {
-        this.onBootstrapRequired?.();
+        this.onBootstrapRequired?.(control.docIds);
       } else if (control.t === "revoked") {
         for (const docId of control.docIds) this.sink.drop(docId);
         this.onServerRevoked?.(control.docIds, false);

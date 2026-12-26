@@ -2191,7 +2191,7 @@ export class SyncManager implements InboundHost {
     if (this.contentRunInFlight()) out.push("sending notes");
     if (this.accessRetryTimer) out.push("access check due");
     if (this.attachments?.isBusy()) out.push("files");
-    if (this.bulkPhase || this.bulkDownloadPending || this.enableReconciling) out.push("first download");
+    if (this.bulkPhase || this.bulkDownloadPending || this.enableReconciling || this.ownGrantChecks) out.push("first download");
     if (this.deferredArrivalFlush.armed()) out.push("arrivals due");
     if (this.deleteDecision) out.push(`held deletes ${this.deleteDecision.length}`);
     if (this.closedEditsRunning || (this.isLive() && !this.closedEditsScanned && !this.rootMissing)) {
@@ -5835,6 +5835,8 @@ export class SyncManager implements InboundHost {
     // later returns as Read-only. Recovery copies remain in `.context/trash`
     // and are surfaced by the vault checks; the sync failure itself is stale.
     this.localChanges.delete(docId);
+    this.creatingDocs.delete(docId);
+    this.createdDocs.delete(docId);
     this.divergedDocs.delete(docId);
     this.serverEmpty.delete(docId);
     this.serverBehind.delete(docId);
@@ -6409,6 +6411,33 @@ export class SyncManager implements InboundHost {
   private sentSeeds = new Map<string, NoteSeedState[]>();
   /** When a doc's create was last sent: its updates wait until it is settled. */
   private seedSentAt = new Map<string, number>();
+  /** Docs whose create is on its way with its text (`buildNoteState`). */
+  private creatingDocs = new Set<string>();
+  /** Docs whose text this session put on the server itself, answered for. */
+  private createdDocs = new Set<string>();
+  /** `bootstrap` frames still being looked at (`allCreatedHere`). */
+  private ownGrantChecks = 0;
+
+  /**
+   * Did this session create every one of these docs? Asked of the notes the
+   * server names after a batch of ours made them readable: the frame can come
+   * before the answer to the create, so those still on their way are waited for.
+   */
+  private async allCreatedHere(docIds: string[], scope: VaultScope): Promise<boolean> {
+    const until = Date.now() + SEED_HOLD_MS;
+    const known = (id: string) => this.createdDocs.has(id) || this.creatingDocs.has(id);
+    this.ownGrantChecks++;
+    try {
+      while (docIds.every(known)) {
+        if (docIds.every((id) => this.createdDocs.has(id))) return true;
+        if (Date.now() >= until || !scope.isCurrent()) return false;
+        await sleepMs(100);
+      }
+      return false;
+    } finally {
+      this.ownGrantChecks--;
+    }
+  }
 
   /** The server has answered for `docId`: let the updates that waited in. */
   private seedSettled(docId: string): void {
@@ -6492,6 +6521,7 @@ export class SyncManager implements InboundHost {
     });
     try {
       const text = bridge.serialize();
+      this.creatingDocs.add(docId);
       if (text.length > 0) {
         return {
           state: Y.encodeStateAsUpdate(bridge.doc),
@@ -6545,6 +6575,8 @@ export class SyncManager implements InboundHost {
           // server holds this state; loading it into a bridge here would egest
           // the file straight back and cancel the user's delete. Settle only.
           this.registry.markPushed(docId);
+          this.creatingDocs.delete(docId);
+          this.createdDocs.add(docId);
           const gone = sv ?? (() => { try { return Y.encodeStateVectorFromUpdate(seed.state); } catch { return null; } })();
           if (gone) this.registry.recordAck?.(docId, gone);
           // Its watcher removal arrived before the note was mapped and was
@@ -6613,6 +6645,8 @@ export class SyncManager implements InboundHost {
       }
     }
     this.registry.markPushed(docId);
+    this.creatingDocs.delete(docId);
+    this.createdDocs.add(docId);
     let ack = sv;
     if (!ack) {
       try {
@@ -6698,6 +6732,7 @@ export class SyncManager implements InboundHost {
     // same file while the winner's merge does.
     for (const l of loserIds) if (!docIds.includes(l)) this.pendingLoserRelease.add(l);
     for (const d of docIds) {
+      this.creatingDocs.delete(d); // the server's text is somebody else's
       if (!this.permanentFailures.has(d)) this.pendingMerge.add(d);
     }
     void this.runHttpMerge(scope).catch((e) => console.warn("[sync] HTTP merge failed", e));
@@ -8777,6 +8812,8 @@ export class SyncManager implements InboundHost {
     this.mergedSinceSend.clear();
     this.sentSeeds.clear();
     this.seedSentAt.clear();
+    this.creatingDocs.clear();
+    this.createdDocs.clear();
     // Scoped to the vault like everything else here: another vault's empty-doc
     // list would put ITS doc ids at the head of this vault's upload queue.
     this.serverEmpty.clear();
@@ -9263,7 +9300,11 @@ export class SyncManager implements InboundHost {
       api,
       vaultId,
       sink: store,
-      onBootstrapRequired: () => {
+      onBootstrapRequired: async (docIds) => {
+        if (!scope.isCurrent()) return;
+        // The server saw the notes this app just added, nobody has edited them
+        // since, and all of them were sent from here: nothing to download.
+        if (docIds && (await this.allCreatedHere(docIds, scope))) return;
         if (!scope.isCurrent()) return;
         // The server saw many notes become readable at once: the ones this
         // computer has just put into its own new vault. All of them are here.

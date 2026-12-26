@@ -624,6 +624,23 @@ function cutRanked(keyed: [string, string][], cap: number): { empty: string[]; t
   return { empty: ranked.slice(0, cap).map(([id]) => id).sort(), truncated: ranked.length > cap };
 }
 
+/**
+ * Does any of these docs hold more than its first stored update? Asked before
+ * telling an app that its own new notes are all it could be missing: an edit
+ * that landed before the note entered the app's readable set was never sent on.
+ */
+export async function anyEditedSinceCreated(docIds: string[], db: Queryable = defaultPool): Promise<boolean> {
+  if (docIds.length === 0) return false;
+  const { rows } = await db.query(
+    `SELECT 1 FROM unnest($1::text[]) AS d(id)
+      WHERE EXISTS (SELECT 1 FROM doc_snapshots s WHERE s.doc_id = d.id)
+         OR EXISTS (SELECT 1 FROM doc_updates u WHERE u.doc_id = d.id OFFSET 1)
+      LIMIT 1`,
+    [docIds],
+  );
+  return rows.length > 0;
+}
+
 export async function listEmptyDocs(
   docIds: string[],
   db: Queryable = defaultPool,

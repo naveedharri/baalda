@@ -146,7 +146,9 @@ export type ServerControl =
       coveredTruncated?: boolean;
     }
   | { t: "revoked"; docIds: string[] }
-  | { t: "bootstrap" }
+  /** Many docs became readable at once; `docIds` names them when they all came
+   *  from this app's own changes, untouched since. */
+  | { t: "bootstrap"; docIds?: string[] }
   | { t: "drop"; docId: string }
   /** Our READ-ONLY connection tried to push ops for `docId`, and the server
    *  dropped them (throttled server-side, ~5 s per connection). */
@@ -250,7 +252,12 @@ export function parseServerControl(text: string): ServerControl | null {
       ...(o.coveredTruncated === true ? { coveredTruncated: true } : {}),
     };
   }
-  if (t === "bootstrap") return { t: "bootstrap" };
+  if (t === "bootstrap") {
+    const docIds = (v as { docIds?: unknown }).docIds;
+    return Array.isArray(docIds) && docIds.length > 0 && docIds.every((id) => typeof id === "string" && id.length > 0)
+      ? { t: "bootstrap", docIds }
+      : { t: "bootstrap" };
+  }
   if (t === "revoked") {
     const docIds = (v as { docIds?: unknown }).docIds;
     if (!Array.isArray(docIds) || docIds.length > 2000 ||

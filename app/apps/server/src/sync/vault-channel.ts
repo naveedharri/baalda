@@ -14,7 +14,7 @@ import { listDeletedReadableDocsInVault, listReadableDocsInVault, type SharedVau
 import { bumpVaultSetGeneration, bumpVaultSetGenerationHere } from "../permissions/set-builds.js";
 import { Admission, type Release } from "../http/admission.js";
 import { HELLO_PEEK_BYTES, HelloPeek, tokenInHead } from "./hello-peek.js";
-import { freshStateVectors, listEmptyDocs, loadDocDiff, rankEmptyIds, relationToCached } from "../yjs/persistence.js";
+import { anyEditedSinceCreated, freshStateVectors, listEmptyDocs, loadDocDiff, rankEmptyIds, relationToCached } from "../yjs/persistence.js";
 import { deletedNotesAmong } from "../trash/access.js";
 import { appearanceFor } from "../appearance/visible.js";
 import { orgRole } from "../permissions/lookup.js";
@@ -102,6 +102,8 @@ export interface VaultChannelDeps {
   freshVectors?: typeof freshStateVectors | null;
   /** Which readable docs hold no server content — reported on `ready`. */
   listEmpty?: typeof listEmptyDocs;
+  /** Whether any of a client's own new docs was edited since it was created. */
+  anyEdited?: typeof anyEditedSinceCreated;
   /** Which of the client's held ids are soft-deleted — `ready.tombstones`. */
   listDeletedAmong?: typeof deletedNotesAmong;
   /** The deleted docs this member could read — the only ones named as deleted on `ready`. */
@@ -227,6 +229,7 @@ export class VaultChannel {
   private readonly loadDiff: typeof loadDocDiff;
   private readonly freshVectors: typeof freshStateVectors | null;
   private readonly listEmpty: typeof listEmptyDocs;
+  private readonly anyEdited: typeof anyEditedSinceCreated;
   private readonly listDeletedAmong: typeof deletedNotesAmong;
   private readonly listDeletedReadable: typeof listDeletedReadableDocsInVault;
   private readonly verifyToken: typeof verifyVaultToken;
@@ -282,6 +285,7 @@ export class VaultChannel {
     // An injected `loadDiff` is the whole truth for its test: no batched read beside it.
     this.freshVectors = deps.freshVectors ?? (deps.loadDiff ? null : freshStateVectors);
     this.listEmpty = deps.listEmpty ?? listEmptyDocs;
+    this.anyEdited = deps.anyEdited ?? anyEditedSinceCreated;
     this.listDeletedAmong = deps.listDeletedAmong ?? deletedNotesAmong;
     this.listDeletedReadable = deps.listDeletedReadable ?? listDeletedReadableDocsInVault;
     this.verifyToken = deps.verifyToken ?? verifyVaultMember;
@@ -677,6 +681,7 @@ export class VaultChannel {
       loadDiff: this.loadDiff,
       freshVectors: this.freshVectors,
       listEmpty: this.listEmpty,
+      anyEdited: this.anyEdited,
       listDeletedAmong: this.listDeletedAmong,
       listDeletedReadable: this.listDeletedReadable,
       verifyToken: this.verifyToken,
@@ -716,6 +721,7 @@ interface ConnDeps {
   /** Batched cached-vector lookup; null = ask `loadDiff` per doc (tests that inject one). */
   freshVectors: typeof freshStateVectors | null;
   listEmpty: typeof listEmptyDocs;
+  anyEdited: typeof anyEditedSinceCreated;
   listDeletedAmong: typeof deletedNotesAmong;
   listDeletedReadable: typeof listDeletedReadableDocsInVault;
   verifyToken: typeof verifyVaultToken;
@@ -2105,7 +2111,20 @@ class VaultConnection {
     // Large grants use the client's bounded HTTP bootstrap, with real download
     // progress. Flooding the live feed here bypasses its backfill counters.
     if (added.length >= 25 && this.caps.has("bulk-regrant")) {
-      this.send({ t: "bootstrap" });
+      // Notes this very client just added land here too. Named (only while
+      // nobody has edited them since), so it can see it sent every one itself
+      // instead of downloading its own notes again. `readable` is already the
+      // new set: an edit after this check arrives live.
+      let own: string[] | null = mode === "never" && added.length <= REVOKED_CAP ? added : null;
+      if (own) {
+        try {
+          if (await this.deps.anyEdited(own)) own = null;
+        } catch {
+          own = null; // unknown: the full download is always right
+        }
+        if (this.closed) return;
+      }
+      this.send(own ? { t: "bootstrap", docIds: own } : { t: "bootstrap" });
       return;
     }
     // Newly-readable docs: full backfill (client holds no state vector for them).
