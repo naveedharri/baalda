@@ -417,6 +417,16 @@ export function createApp(given: AppDeps): Hono {
     // An app's own server, never a page for search engines.
     add("X-Robots-Tag", "noindex");
     if (!c.req.path.startsWith("/p/")) add("X-Frame-Options", "DENY");
+    // Tell a browser to keep talking to this host over HTTPS, so a public note
+    // page or an account page can't be served or stripped back to plain HTTP by
+    // something in the middle. ONLY when this request actually arrived over TLS
+    // (the proxy in front terminates it and says so) — a self-hoster serving
+    // plain HTTP on a LAN is never told to force a protocol it isn't on, and a
+    // browser ignores the header over HTTP anyway. One year, and deliberately
+    // no includeSubDomains or preload: another host under the same name is the
+    // self-hoster's own to decide about.
+    const proto = c.req.header("x-forwarded-proto")?.split(",")[0]?.trim();
+    if (proto === "https") add("Strict-Transport-Security", "max-age=31536000");
   });
 
   // Response compression for the JSON API. The registry listings are what make

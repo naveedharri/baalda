@@ -28,6 +28,19 @@ describe("security headers", () => {
     expect(res.headers.get("x-content-type-options")).toBe("nosniff");
   });
 
+  it("asserts HTTPS to the browser only when the request arrived over TLS", async () => {
+    // Behind the TLS-terminating proxy (x-forwarded-proto: https) every answer,
+    // API or public page, tells the browser to stay on HTTPS.
+    for (const path of ["/health", "/p/not-a-real-token"]) {
+      const res = await app.request(path, { headers: { "x-forwarded-proto": "https" } });
+      expect(res.headers.get("strict-transport-security"), path).toBe("max-age=31536000");
+    }
+    // A self-hoster serving plain HTTP (no such header) is never told to force
+    // a protocol it isn't on.
+    const plain = await app.request("/health");
+    expect(plain.headers.get("strict-transport-security")).toBeNull();
+  });
+
   it("a browser preflight from the app still passes", async () => {
     const res = await app.request("/api/auth/get-session", {
       method: "OPTIONS",
