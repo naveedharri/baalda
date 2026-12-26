@@ -276,6 +276,18 @@ export async function stampLastEdited(
   return (rowCount ?? 0) > 0;
 }
 
+/** {@link stampLastEdited} for many notes one person just wrote: the ids that were stamped. */
+async function stampManyLastEdited(docIds: string[], userId: string, db: Queryable): Promise<Set<string>> {
+  const { rows } = await db.query<{ id: string }>(
+    `UPDATE notes
+        SET last_edited_by = $2, last_edited_at = now(), updated_at = now()
+      WHERE id = ANY($1::text[]) AND deleted_at IS NULL
+      RETURNING id`,
+    [docIds, userId],
+  );
+  return new Set(rows.map((r) => r.id));
+}
+
 export interface VersionCaptureDeps {
   docWriter: Pick<DocWriter, "peekContent">;
   /** Broadcast so open sidebars re-pull and show the new "edited by" line. */
@@ -662,9 +674,33 @@ export function createVersionCapture(deps: VersionCaptureDeps): VersionCapture {
     return next;
   }
 
+  /**
+   * One person's stamps asked for in the same tick, written together: a batch
+   * of new notes reports every note at once, and one row write each took most
+   * of the pool's connections from everyone else.
+   */
+  const stampsDue = new Map<string, { docIds: Set<string>; written: Promise<Set<string>> }>();
+
+  function stampTogether(docId: string, userId: string): Promise<boolean> {
+    let due = stampsDue.get(userId);
+    if (!due) {
+      const docIds = new Set<string>();
+      const written = Promise.resolve().then(async () => {
+        stampsDue.delete(userId);
+        const ids = [...docIds];
+        if (ids.length > 1) return stampManyLastEdited(ids, userId, db);
+        return new Set((await stampLastEdited(ids[0], userId, db)) ? ids : []);
+      });
+      due = { docIds, written };
+      stampsDue.set(userId, due);
+    }
+    due.docIds.add(docId);
+    return due.written.then((ids) => ids.has(docId));
+  }
+
   async function writeStamp(vaultId: string, docId: string, userId: string, notify: boolean, wholeVault: boolean): Promise<void> {
     try {
-      const stamped = await stampLastEdited(docId, userId, db);
+      const stamped = await stampTogether(docId, userId);
       if (stamped && notify) deps.onRegistryChanged?.(vaultId, null, wholeVault ? undefined : docId);
     } catch (err) {
       console.error(`[versions] last-edited stamp failed for ${docId}:`, err);

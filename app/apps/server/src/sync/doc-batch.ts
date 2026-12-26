@@ -2,7 +2,7 @@ import * as Y from "yjs";
 import type { LocalTransactionOrigin, Server } from "@hocuspocus/server";
 import { formatDocName } from "./doc-name.js";
 import type { SyncContext } from "./hocuspocus.js";
-import { appendUpdate, compareStateVectors, loadDocState } from "../yjs/persistence.js";
+import { appendFirstUpdates, appendUpdate, compareStateVectors, loadDocState } from "../yjs/persistence.js";
 import type { DocCrypto } from "../crypto/doc-crypto.js";
 import { pool } from "../db/pool.js";
 import { config } from "../config.js";
@@ -140,6 +140,26 @@ export async function withDocLock<T>(docId: string, fn: () => Promise<T>): Promi
     return await run;
   } finally {
     if (locks.get(docId) === chain) locks.delete(docId);
+  }
+}
+
+/**
+ * {@link withDocLock} over many docs at once. Every chain is joined in the same
+ * tick, so two overlapping batches queue in one order and can't wait on each
+ * other. `docIds` must hold no id twice.
+ */
+async function withDocLocks<T>(docIds: string[], fn: () => Promise<T>): Promise<T> {
+  // A chain never rejects (see withDocLock), so neither does this wait.
+  const run = Promise.all(docIds.map((id) => locks.get(id))).then(fn);
+  const chain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  for (const id of docIds) locks.set(id, chain);
+  try {
+    return await run;
+  } finally {
+    for (const id of docIds) if (locks.get(id) === chain) locks.delete(id);
   }
 }
 
@@ -378,6 +398,9 @@ export interface DocApplyItem {
    * slow client would paste a stale file over a teammate's live text.
    */
   expectEmpty?: boolean;
+  /** The note's row was made by this same request, so nothing is stored for it
+   *  yet: it may go in with the others in one statement (`applyNewDocs`). */
+  isNew?: boolean;
 }
 
 export interface DocApplyResult {
@@ -521,7 +544,79 @@ export async function applyDocPush(
 }
 
 /**
- * Apply a batch, one doc at a time.
+ * Write the first content of notes this request just made, together: one
+ * statement for the whole batch instead of about nine round trips per note.
+ *
+ * Answers only for the docs it wrote (or found to hold nothing). A doc somebody
+ * has open, one that turned out to have stored state, and every doc when the
+ * statement fails is left to {@link applyDocPush}, which decides per doc.
+ */
+async function applyNewDocs(
+  vaultId: string,
+  items: DocApplyItem[],
+  actor?: DocActor,
+): Promise<Map<DocApplyItem, DocApplyResult>> {
+  const out = new Map<DocApplyItem, DocApplyResult>();
+  const byId = new Map<string, DocApplyItem>();
+  for (const item of items) {
+    if (item.isNew && item.expectEmpty && !byId.has(item.docId)) byId.set(item.docId, item);
+  }
+  if (byId.size < 2 || isShrinkHeld(actor?.userId, vaultId)) return out;
+  await withDocLocks([...byId.keys()], async () => {
+    const writes: Array<{ docId: string; update: Uint8Array }> = [];
+    for (const [docId, item] of byId) {
+      if (runtime?.server.hocuspocus.documents.has(formatDocName(vaultId, docId))) continue;
+      // Through an empty doc, as the detached apply does: what is stored is
+      // what the update really brings to a note with no history.
+      const doc = new Y.Doc();
+      const got: Uint8Array[] = [];
+      try {
+        doc.on("update", (u: Uint8Array) => got.push(u));
+        Y.applyUpdate(doc, item.update, BULK_ORIGIN);
+      } catch {
+        continue;
+      } finally {
+        doc.destroy();
+      }
+      if (got.length === 0) out.set(item, { docId, outcome: "skipped" });
+      else writes.push({ docId, update: got.length === 1 ? got[0] : Y.mergeUpdates(got) });
+    }
+    let written: Set<string>;
+    try {
+      written = await appendFirstUpdates(writes, pool, actor?.crypto);
+    } catch (err) {
+      console.warn(`[doc-batch] writing ${writes.length} new notes together failed, one by one instead:`, (err as Error).message);
+      return;
+    }
+    // The same three steps applyDetached takes after its append: every update
+    // is published, then all are queued for the index and reported in one tick,
+    // which lets their last-edited stamps go in one write.
+    const done = writes.filter((w) => written.has(w.docId));
+    await Promise.all(
+      done.map(async ({ docId, update }) => {
+        try {
+          await runtime?.hooks.publishUpdate?.(vaultId, docId, update);
+        } catch (err) {
+          console.warn(`[doc-batch] failed to publish update for ${docId}`, err);
+        }
+      }),
+    );
+    for (const { docId } of done) {
+      scheduleIndex(docId, undefined, actor?.crypto);
+      try {
+        runtime?.hooks.onDocWritten?.(vaultId, docId, actor?.userId ?? null, BULK_SEED_ORIGIN);
+      } catch (err) {
+        console.warn(`[doc-batch] onDocWritten hook failed for ${docId}`, err);
+      }
+      out.set(byId.get(docId)!, { docId, outcome: "applied" });
+    }
+  });
+  return out;
+}
+
+/**
+ * Apply a batch: the notes this request made go in together (`applyNewDocs`),
+ * every other doc one at a time.
  *
  * Deliberately sequential. Each item takes a per-doc lock and does a
  * `loadDocState` (one pooled connection in a REPEATABLE READ transaction) plus
@@ -535,7 +630,8 @@ export async function applyDocPushBatch(
   items: DocApplyItem[],
   actor?: DocActor,
 ): Promise<DocApplyResult[]> {
+  const together = await applyNewDocs(vaultId, items, actor);
   const out: DocApplyResult[] = [];
-  for (const item of items) out.push(await applyDocPush(vaultId, item, actor));
+  for (const item of items) out.push(together.get(item) ?? (await applyDocPush(vaultId, item, actor)));
   return out;
 }

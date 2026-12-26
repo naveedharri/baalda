@@ -166,25 +166,31 @@ export async function loadDocState(
   db: Queryable = defaultPool,
   crypto?: DocCrypto,
 ): Promise<Uint8Array | null> {
-  // Snapshot + log under one consistent read (see `withDocLock`). Split across
-  // two transactions this can return a doc missing everything a concurrent
-  // `compact()` folded in — which for the detached MCP writer is content
-  // CORRUPTION, not a slow read: `setContent` deletes only the text it can see,
-  // so the unseen ops' text survives beside the new body once the two merge.
-  return withDocLock(docId, db, "shared", async (q) => {
-    const snap = await q.query<{ snapshot: Buffer | null; snapshot_enc: Buffer | null }>(
-      "SELECT snapshot, snapshot_enc FROM doc_snapshots WHERE doc_id = $1",
-      [docId],
-    );
-    const raw = await q.query<{ update: Buffer | null; update_enc: Buffer | null }>(
-      "SELECT update, update_enc FROM doc_updates WHERE doc_id = $1 ORDER BY id ASC",
-      [docId],
-    );
-    const { snapshotBuf, rows } = openParts(docId, crypto, snap.rows[0], raw.rows);
-    if (!snapshotBuf && rows.length === 0) return null;
-
-    return mergeParts(snapshotBuf, rows);
-  });
+  // Snapshot + log in ONE statement, so both come from one instant: a compact()
+  // that commits meanwhile is seen whole or not at all. Read by two statements
+  // of their own this could return a doc missing everything that compact folded
+  // in, which for the detached MCP writer is content CORRUPTION, not a slow
+  // read: `setContent` deletes only the text it can see, so the unseen ops'
+  // text survives beside the new body once the two merge. A transaction with
+  // the doc's shared lock said the same in five round trips, on every note
+  // opened, sent, indexed or listed.
+  const { rows: parts } = await db.query<{ log: boolean; update: Buffer | null; update_enc: Buffer | null }>(
+    `SELECT false AS log, NULL::bigint AS id, snapshot AS update, snapshot_enc AS update_enc
+       FROM doc_snapshots WHERE doc_id = $1
+     UNION ALL
+     SELECT true, id, update, update_enc FROM doc_updates WHERE doc_id = $1
+     ORDER BY log, id`,
+    [docId],
+  );
+  const snap = parts.length > 0 && !parts[0].log ? parts.shift() : undefined;
+  const { snapshotBuf, rows } = openParts(
+    docId,
+    crypto,
+    snap && { snapshot: snap.update, snapshot_enc: snap.update_enc },
+    parts,
+  );
+  if (!snapshotBuf && rows.length === 0) return null;
+  return mergeParts(snapshotBuf, rows);
 }
 
 /**
@@ -747,11 +753,53 @@ async function appendWith(
 }
 
 /**
+ * The first update of many docs in ONE statement: what a batch of new notes
+ * writes. Only a doc with no stored state at all takes its row; the ids that did
+ * come back, and every other doc keeps to {@link appendUpdate}.
+ *
+ * All docs are of one vault: `given` is that vault's key. Without one the vault
+ * must be unkeyed, asked once for the whole batch; otherwise nothing is written
+ * here and the per-doc path decides, exactly as before.
+ */
+export async function appendFirstUpdates(
+  items: Array<{ docId: string; update: Uint8Array }>,
+  db: Queryable = defaultPool,
+  given?: DocCrypto,
+): Promise<Set<string>> {
+  if (items.length === 0) return new Set();
+  if (!given) {
+    try {
+      await assertWritableWithoutKey(items[0].docId, undefined, db);
+    } catch (err) {
+      if (err instanceof KeyRequiredError) return new Set();
+      throw err;
+    }
+  }
+  const { rows } = await db.query<{ doc_id: string }>(
+    `INSERT INTO doc_updates (doc_id, update, update_enc)
+     SELECT i.doc_id, i.update, i.update_enc
+       FROM unnest($1::text[], $2::bytea[], $3::bytea[]) AS i(doc_id, update, update_enc)
+      WHERE NOT EXISTS (SELECT 1 FROM doc_updates u WHERE u.doc_id = i.doc_id)
+        AND NOT EXISTS (SELECT 1 FROM doc_snapshots s WHERE s.doc_id = i.doc_id)
+     RETURNING doc_id`,
+    [
+      items.map((i) => i.docId),
+      items.map((i) => (given ? null : Buffer.from(i.update))),
+      items.map((i) => (given ? sealDocBytes(given, "doc_updates.update", i.docId, i.update) : null)),
+    ],
+  );
+  const written = new Set(rows.map((r) => r.doc_id));
+  for (const id of written) rememberEstimate(id, 1);
+  return written;
+}
+
+/**
  * Per-doc estimate of the `doc_updates` row count, so {@link appendUpdate} need
  * not `count(*)` the log on every write. Seeded from a real count, then bumped
  * once per append made through THIS process.
  *
- * Every insert into `doc_updates` goes through `appendUpdate`, and every other
+ * Every insert into `doc_updates` goes through `appendUpdate` (or, for a new
+ * note's first row, `appendFirstUpdates`), and every other
  * write to the table only DELETES (compaction, CRDT reset, trash purge, vault
  * unsync), so in one process the estimate is either exact or too HIGH — and a
  * high estimate only causes an early recount, never a missed compaction.

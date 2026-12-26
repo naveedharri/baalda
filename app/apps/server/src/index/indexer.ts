@@ -534,8 +534,30 @@ export function scheduleIndex(docId: string, delayMs: number = DEBOUNCE_MS, give
   markEdited(docId);
 }
 
+/**
+ * How many debounced runs index at once. An upload's notes all come due in the
+ * same moment; run together they took every database connection there is, and
+ * whoever opened or saved a note then waited behind the search index.
+ */
+const INDEX_PARALLEL = 4;
+let indexRunning = 0;
+const indexWaiting: Array<() => void> = [];
+
+async function inIndexTurn<T>(fn: () => Promise<T>): Promise<T> {
+  // A finished run hands its place straight to the next one waiting.
+  if (indexRunning >= INDEX_PARALLEL) await new Promise<void>((resolve) => indexWaiting.push(resolve));
+  else indexRunning++;
+  try {
+    return await fn();
+  } finally {
+    const next = indexWaiting.shift();
+    if (next) next();
+    else indexRunning--;
+  }
+}
+
 function runIndex(docId: string, crypto: DocCrypto | undefined): Promise<void> {
-  const run: Promise<void> = indexDoc(docId, defaultPool, crypto)
+  const run: Promise<void> = inIndexTurn(() => indexDoc(docId, defaultPool, crypto))
     .then(() => undefined)
     .catch((err) => {
       console.error(`[indexer] failed to index ${docId}:`, err);
