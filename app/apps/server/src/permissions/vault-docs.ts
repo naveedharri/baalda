@@ -242,15 +242,11 @@ const USER_DECISION_CTE = `
      SELECT f.id, d.perm
        FROM folders f
        JOIN dec d ON f.parent_id = d.id AND f.vault_id = $2
-      -- "No row of theirs" is an indexed probe on shares (resource_type,
-      -- resource_id), the same rows user_rows holds: against the CTE the
-      -- planner compared every candidate with every row of the person's
-      -- (4M comparisons, 1.5 s, for someone with 834 settings).
-      WHERE NOT EXISTS (
-          SELECT 1 FROM shares u
-           WHERE u.resource_type = 'folder' AND u.resource_id = f.id
-             AND u.principal_type = 'user' AND u.principal_id = $1
-             AND u.permission IN ('edit', 'view', 'readonly', 'denied'))
+      -- "No row of theirs": NOT IN is asked against a hash of their own rows,
+      -- built once (resource_id is never null). NOT EXISTS on the CTE compared
+      -- every candidate with every one of their rows; on the shares table it
+      -- was an index probe per folder and per note.
+      WHERE f.id NOT IN (SELECT resource_id FROM user_rows WHERE resource_type = 'folder')
   )`;
 
 async function userDeniedDocsInVault(db: Queryable, userId: string, vaultId: string): Promise<Set<string>> {
@@ -262,11 +258,7 @@ async function userDeniedDocsInVault(db: Queryable, userId: string, vaultId: str
      SELECT n.id FROM notes n
        JOIN dec d ON d.id = n.folder_id
       WHERE n.vault_id = $2
-        AND NOT EXISTS (
-          SELECT 1 FROM shares u
-           WHERE u.resource_type = 'file' AND u.resource_id = n.id
-             AND u.principal_type = 'user' AND u.principal_id = $1
-             AND u.permission IN ('edit', 'view', 'readonly', 'denied'))
+        AND n.id NOT IN (SELECT resource_id FROM user_rows WHERE resource_type = 'file')
      UNION
      SELECT n.id FROM notes n
        JOIN user_rows u ON u.resource_type = 'file' AND u.resource_id = n.id AND u.permission = 'denied'
@@ -275,11 +267,7 @@ async function userDeniedDocsInVault(db: Queryable, userId: string, vaultId: str
      SELECT fi.id FROM files fi
        JOIN dec d ON d.id = fi.folder_id
       WHERE fi.vault_id = $2
-        AND NOT EXISTS (
-          SELECT 1 FROM shares u
-           WHERE u.resource_type = 'file' AND u.resource_id = fi.id
-             AND u.principal_type = 'user' AND u.principal_id = $1
-             AND u.permission IN ('edit', 'view', 'readonly', 'denied'))
+        AND fi.id NOT IN (SELECT resource_id FROM user_rows WHERE resource_type = 'file')
      UNION
      SELECT fi.id FROM files fi
        JOIN user_rows u ON u.resource_type = 'file' AND u.resource_id = fi.id AND u.permission = 'denied'
@@ -322,13 +310,14 @@ async function deniedDocsInVault(
          WHERE resource_type = 'file' AND permission = 'denied'
            AND principal_type = $3 AND principal_id = $1
      )
-     SELECT n.id FROM notes n
-       WHERE n.vault_id = $2
-         AND (n.folder_id IN (SELECT id FROM denied_subtree) OR n.id IN (SELECT id FROM denied_files))
+     -- One arm per way in: joined by OR, every note of the vault was read.
+     SELECT n.id FROM notes n JOIN denied_subtree d ON d.id = n.folder_id WHERE n.vault_id = $2
      UNION
-     SELECT fi.id FROM files fi
-       WHERE fi.vault_id = $2
-         AND (fi.folder_id IN (SELECT id FROM denied_subtree) OR fi.id IN (SELECT id FROM denied_files))`,
+     SELECT n.id FROM notes n JOIN denied_files d ON d.id = n.id WHERE n.vault_id = $2
+     UNION
+     SELECT fi.id FROM files fi JOIN denied_subtree d ON d.id = fi.folder_id WHERE fi.vault_id = $2
+     UNION
+     SELECT fi.id FROM files fi JOIN denied_files d ON d.id = fi.id WHERE fi.vault_id = $2`,
     [principalId, vaultId, principalType],
   );
   return new Set(rows.map((r) => r.id));
