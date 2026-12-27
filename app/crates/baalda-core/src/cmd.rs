@@ -925,6 +925,7 @@ pub fn delete_path(
     inner: &Mutex<Inner>,
     path: String,
     expected_epoch: Option<u64>,
+    defer_links: Option<bool>,
 ) -> AppResult<()> {
     // Epoch-pinned for the same reason as `rename_path`, and it matters more here:
     // a delete that lands in the wrong vault destroys a file at the same relative
@@ -932,8 +933,13 @@ pub fn delete_path(
     let (vault, index) = require_vault_at(inner, expected_epoch)?;
     let abs = vault::resolve_in_vault(&vault, &path)?;
     notefile::delete_path(&vault, &path)?;
-    index.lock().unwrap().remove_note(&vault, &abs)?;
-    Ok(())
+    let guard = index.lock().unwrap();
+    if defer_links.unwrap_or(false) {
+        // One of many: the caller pays the link pass once, at its end.
+        guard.remove_note_deferring_links(&vault, &abs)
+    } else {
+        guard.remove_note(&vault, &abs)
+    }
 }
 
 pub async fn download_attachment(

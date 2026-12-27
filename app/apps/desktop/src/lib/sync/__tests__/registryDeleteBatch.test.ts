@@ -227,6 +227,27 @@ describe("VaultRegistry.deletePaths — no drift from deletePath", () => {
   });
 });
 
+describe("VaultRegistry.askedToDelete — what the person deleted in the app", () => {
+  it("covers the picked paths and what went with a deleted folder, and nothing else", async () => {
+    const { api } = fakeApi();
+    configFile();
+    const reg = await registryWith(2, api, ["Team", "Kept"]);
+    reg.noteAskedDeletes(["Team", "Kept", "one.pdf"]);
+    expect(reg.askedToDelete("one.pdf")).toBe("itself");
+    expect(reg.askedToDelete("other.pdf")).toBeNull();
+    expect(reg.askedToDelete("Teamwork/a.pdf")).toBeNull();
+    // The server still has both folders: their files are this person's delete.
+    expect(reg.askedToDelete("Team/a.pdf")).toBe("itself");
+    await reg.deletePath("Team");
+    expect(reg.askedToDelete("Team/a.pdf")).toBe("with-folder");
+    expect(reg.askedToDelete("Kept/a.pdf")).toBe("itself");
+    // The server refused that one: what vanishes from it later is no delete of theirs.
+    reg.forgetAskedDeletes(["Kept"]);
+    expect(reg.askedToDelete("Kept/a.pdf")).toBeNull();
+    expect(reg.askedToDelete("one.pdf")).toBe("itself");
+  });
+});
+
 describe("VaultRegistry.deletePaths — per-item verdicts", () => {
   it("a denied note KEEPS its mapping and is reported", async () => {
     const denied = serverId(notePath(3));

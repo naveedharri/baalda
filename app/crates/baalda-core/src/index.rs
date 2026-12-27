@@ -314,6 +314,14 @@ pub struct ResolvedLink {
     pub path: String,
 }
 
+/// The end of a folder's contents in path order: everything inside `rel` sorts
+/// after `rel/` and before `rel0` ('0' is the character right after '/'). Asked
+/// that way the path index answers; comparing the start of every path read
+/// every note of the vault once per path removed, under the index lock.
+fn after_folder(rel: &str) -> String {
+    format!("{rel}0")
+}
+
 impl Index {
     /// Open (creating if needed) the index at `<vault>/.context/index.sqlite`.
     pub fn open(vault: &Path) -> AppResult<Self> {
@@ -1072,7 +1080,7 @@ impl Index {
                 Err(e) => failures.push((abs.clone(), e)),
             }
         }
-        if !gone.is_empty() {
+        if Self::linked_to_any(&tx, &gone)? {
             self.resolve_links(&tx, LinkScope::Touched(&gone))?;
         }
         tx.commit()?;
@@ -1087,6 +1095,32 @@ impl Index {
             Some((_, e)) => Err(e),
             None => Ok(()),
         }
+    }
+
+    /// [`Self::remove_note`] as one of many made in a row: the link pass is
+    /// owed instead of run, like [`Self::rename_note_opts`] with `defer_links`,
+    /// and one [`Self::flush_deferred_links`] pays it for all of them.
+    pub fn remove_note_deferring_links(&self, vault: &Path, abs: &Path) -> AppResult<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let gone = self.remove_one(&tx, vault, abs)?;
+        if Self::linked_to_any(&tx, &gone)? {
+            tx.execute("INSERT OR IGNORE INTO index_flags (name) VALUES ('links_dirty')", [])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Does any link still point at one of these removed notes? Nothing else
+    /// about the links changes when notes go: a removal gives a dangling link
+    /// no new target, and the removed notes' own links went with them.
+    fn linked_to_any(tx: &Connection, gone: &[String]) -> AppResult<bool> {
+        let mut stmt = tx.prepare_cached("SELECT 1 FROM links WHERE dst_note_id = ?1 LIMIT 1")?;
+        for id in gone {
+            if stmt.exists(params![id])? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The row-level removal, inside a caller-owned transaction and WITHOUT a
@@ -1106,8 +1140,8 @@ impl Index {
         // Any notes under a deleted folder (prefix delete).
         let prefix = format!("{rel}/");
         let victims: Vec<(String, i64)> = {
-            let mut stmt = tx.prepare("SELECT id, rowid FROM notes WHERE substr(path, 1, length(?1)) = ?1")?;
-            let rows = stmt.query_map(params![prefix], |r| {
+            let mut stmt = tx.prepare("SELECT id, rowid FROM notes WHERE path > ?1 AND path < ?2")?;
+            let rows = stmt.query_map(params![prefix, after_folder(&rel)], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
             })?;
             rows.collect::<Result<Vec<_>, _>>()?
@@ -1117,8 +1151,8 @@ impl Index {
             gone.push(id);
         }
         tx.execute(
-            "DELETE FROM folders WHERE id = ?1 OR substr(path, 1, length(?2)) = ?2",
-            params![rel, prefix],
+            "DELETE FROM folders WHERE id = ?1 OR (id > ?2 AND id < ?3)",
+            params![rel, prefix, after_folder(&rel)],
         )?;
         Ok(gone)
     }
@@ -1273,8 +1307,8 @@ impl Index {
             let prefix = format!("{rel}/");
             let victims: Vec<String> = {
                 let mut stmt =
-                    tx.prepare("SELECT id FROM files WHERE path = ?1 OR substr(path, 1, length(?2)) = ?2")?;
-                let rows = stmt.query_map(params![rel, prefix], |r| r.get::<_, String>(0))?;
+                    tx.prepare("SELECT id FROM files WHERE path = ?1 OR (path > ?2 AND path < ?3)")?;
+                let rows = stmt.query_map(params![rel, prefix, after_folder(&rel)], |r| r.get::<_, String>(0))?;
                 rows.collect::<Result<Vec<_>, _>>()?
             };
             for id in victims {
@@ -1488,8 +1522,8 @@ impl Index {
         // each note's doc_id stable.
         let old_prefix = format!("{old_rel}/");
         let children: Vec<(String, String)> = {
-            let mut stmt = tx.prepare("SELECT id, path FROM notes WHERE substr(path, 1, length(?1)) = ?1")?;
-            let rows = stmt.query_map(params![old_prefix], |r| {
+            let mut stmt = tx.prepare("SELECT id, path FROM notes WHERE path > ?1 AND path < ?2")?;
+            let rows = stmt.query_map(params![old_prefix, after_folder(&old_rel)], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             })?;
             rows.collect::<Result<Vec<_>, _>>()?
@@ -2238,8 +2272,8 @@ impl Index {
         let prefix = format!("{rel}/");
         let mut stmt = self
             .conn
-            .prepare("SELECT path FROM notes WHERE substr(path, 1, ?2) = ?1")?;
-        let rows = stmt.query_map(params![prefix, prefix.chars().count() as i64], |r| {
+            .prepare("SELECT path FROM notes WHERE path > ?1 AND path < ?2")?;
+        let rows = stmt.query_map(params![prefix, after_folder(rel)], |r| {
             r.get::<_, String>(0)
         })?;
         let mut out = Vec::new();
@@ -4641,6 +4675,47 @@ mod tests {
 
     /// The whole point: ONE link pass for the batch, versus one per file.
     #[test]
+    fn many_deletes_owe_one_link_pass_and_end_like_single_ones() {
+        let (_a, va, paths) = seed_batch_vault();
+        let (_b, vb, _) = seed_batch_vault();
+        let one = Index::open_in_memory().unwrap();
+        let many = Index::open_in_memory().unwrap();
+        one.rebuild(&va).unwrap();
+        many.rebuild(&vb).unwrap();
+        let shape = |idx: &Index| -> Vec<(String, Option<String>, Option<String>)> {
+            let mut stmt = idx
+                .conn
+                .prepare(
+                    "SELECT s.path, l.dst_path_raw, d.path FROM links l JOIN notes s ON s.id = l.src_note_id
+                     LEFT JOIN notes d ON d.id = l.dst_note_id ORDER BY 1, 2, l.position",
+                )
+                .unwrap();
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+            rows.collect::<Result<Vec<_>, _>>().unwrap()
+        };
+        assert_eq!(shape(&one), shape(&many));
+        let calls = many.resolve_call_count();
+        for abs in paths.iter().step_by(2) {
+            let rel = abs.strip_prefix(&va).unwrap();
+            one.remove_note(&va, abs).unwrap();
+            many.remove_note_deferring_links(&vb, &vb.join(rel)).unwrap();
+        }
+        assert_eq!(many.resolve_call_count(), calls, "no pass while deleting");
+        many.flush_deferred_links().unwrap();
+        assert!(many.resolve_call_count() <= calls + 1);
+        assert_eq!(shape(&one), shape(&many));
+        let stray: i64 = many
+            .conn
+            .query_row(
+                "SELECT count(*) FROM links WHERE dst_note_id IS NOT NULL AND dst_note_id NOT IN (SELECT id FROM notes)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stray, 0);
+    }
+
+    #[test]
     fn index_notes_runs_exactly_one_link_pass_per_batch() {
         let (_tmp, v, abs) = seed_batch_vault();
         let idx = Index::open(&v).unwrap();
@@ -4680,8 +4755,12 @@ mod tests {
         }
         assert_eq!(idx.resolve_call_count(), 1 + abs.len(), "a body-only edit must not run a link pass");
 
-        // Removals batch the same way.
-        idx.remove_notes(&v, &abs).unwrap();
+        // Removals batch the same way, when a note that stays links to one of
+        // them (Beta and Gamma, from Alpha and Delta)...
+        idx.remove_notes(&v, &abs[1..3]).unwrap();
+        assert_eq!(idx.resolve_call_count(), 2 + abs.len());
+        // ...and cost no pass when nobody does.
+        idx.remove_notes(&v, &[abs[0].clone(), abs[3].clone(), abs[4].clone()]).unwrap();
         assert_eq!(idx.resolve_call_count(), 2 + abs.len());
 
         // An empty batch does no work at all (no transaction, no pass).
@@ -5095,6 +5174,36 @@ mod tests {
 
     /// A folder delete arrives as several watcher paths; batching removals must
     /// prune the subtree exactly as the per-path loop did.
+    #[test]
+    fn a_folders_contents_by_path_order_equal_a_plain_prefix_test() {
+        let idx = Index::open_in_memory().unwrap();
+        let pieces = ["a", "A", "a0", "a.", "a/", "a b", "é", "e\u{301}", "日本", "a%", "a_", "0", "~", "😀", "-a"];
+        let mut paths: Vec<String> = Vec::new();
+        for x in pieces {
+            let x = x.trim_end_matches('/');
+            paths.push(format!("{x}.md"));
+            for y in pieces {
+                let y = y.trim_end_matches('/');
+                paths.push(format!("{x}/{y}.md"));
+                paths.push(format!("{x}/{y}/n.md"));
+                paths.push(format!("{x}{y}/n.md"));
+            }
+        }
+        paths.sort();
+        paths.dedup();
+        for (i, p) in paths.iter().enumerate() {
+            idx.conn.execute("INSERT INTO notes (id, path) VALUES (?1, ?2)", params![format!("n{i}"), p]).unwrap();
+        }
+        let mut folders: Vec<String> = paths.iter().filter_map(|p| p.rsplit_once('/').map(|(f, _)| f.to_string())).collect();
+        folders.push("none".into());
+        for f in folders {
+            let mut got = idx.note_paths_under(&f).unwrap();
+            got.sort();
+            let want: Vec<String> = paths.iter().filter(|p| p.starts_with(&format!("{f}/"))).cloned().collect();
+            assert_eq!(got, want, "{f}");
+        }
+    }
+
     #[test]
     fn remove_notes_prunes_files_and_folder_subtrees() {
         let (_tmp, v, _abs) = seed_batch_vault();

@@ -56,6 +56,57 @@ import type {
  * the same draft get a 409 instead of silently overwriting each other.
  */
 
+/** Files named in the remembered lists, at most (an entry is about a line of text). */
+const KEPT_VERSION_FILES = 50_000;
+const keptVersionFiles = new Map<string, readonly SkillFileMeta[]>();
+let keptVersionFileCount = 0;
+
+/**
+ * The file list (no content) of each published version. A version never changes
+ * and its id is never used again, so a list read once is kept, the longest unused
+ * let go first. Every app asks for its skills every few minutes, and each time all
+ * the lists of all its vaults were read again to answer "nothing changed". Who may
+ * see a version is decided by the caller, before the ids get here.
+ */
+export async function versionFileLists(versionIds: string[]): Promise<Map<string, readonly SkillFileMeta[]>> {
+  const out = new Map<string, readonly SkillFileMeta[]>();
+  const missing: string[] = [];
+  for (const id of new Set(versionIds)) {
+    const kept = keptVersionFiles.get(id);
+    if (!kept) {
+      missing.push(id);
+      continue;
+    }
+    keptVersionFiles.delete(id);
+    keptVersionFiles.set(id, kept);
+    out.set(id, kept);
+  }
+  if (missing.length === 0) return out;
+  const { rows } = await pool.query<{ version_id: string } & SkillFileMeta>(
+    `SELECT version_id, path, sha256, size, executable FROM skill_version_files
+      WHERE version_id = ANY($1) ORDER BY path`,
+    [missing],
+  );
+  const read = new Map<string, SkillFileMeta[]>();
+  for (const r of rows) {
+    const list = read.get(r.version_id) ?? [];
+    list.push({ path: r.path, sha256: r.sha256, size: r.size, executable: r.executable });
+    read.set(r.version_id, list);
+  }
+  for (const [id, list] of read) {
+    out.set(id, list);
+    if (keptVersionFiles.has(id)) continue;
+    keptVersionFiles.set(id, list);
+    keptVersionFileCount += list.length;
+  }
+  for (const [id, list] of keptVersionFiles) {
+    if (keptVersionFileCount <= KEPT_VERSION_FILES) break;
+    keptVersionFiles.delete(id);
+    keptVersionFileCount -= list.length;
+  }
+  return out;
+}
+
 export function asSkillRole(role: string): SkillRole {
   return role === "owner" || role === "admin" ? role : "member";
 }
@@ -700,19 +751,7 @@ export async function skillsManifest(userId: string): Promise<SkillsManifest> {
       ORDER BY s.name`,
     [userId],
   );
-  const files = new Map<string, SkillFileMeta[]>();
-  if (skills.length > 0) {
-    const { rows } = await pool.query<{ version_id: string } & SkillFileMeta>(
-      `SELECT version_id, path, sha256, size, executable FROM skill_version_files
-        WHERE version_id = ANY($1) ORDER BY path`,
-      [skills.map((s) => s.version_id)],
-    );
-    for (const r of rows) {
-      const list = files.get(r.version_id) ?? [];
-      list.push({ path: r.path, sha256: r.sha256, size: r.size, executable: r.executable });
-      files.set(r.version_id, list);
-    }
-  }
+  const files = await versionFileLists(skills.map((s) => s.version_id));
   const byOrg = new Map<string, ManifestOrg>();
   const out: ManifestOrg[] = orgs.map((o) => {
     const entry: ManifestOrg = {
@@ -733,7 +772,7 @@ export async function skillsManifest(userId: string): Promise<SkillsManifest> {
       delivery: s.delivery,
       version: s.version,
       bundleSha256: s.bundle_sha256,
-      files: files.get(s.version_id) ?? [],
+      files: [...(files.get(s.version_id) ?? [])],
       source: s.source ?? null,
     });
   }

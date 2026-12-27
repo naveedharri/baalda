@@ -29,6 +29,13 @@ describe("message body", () => {
     expect(runs.map((r) => ("v" in r ? r.v : "")).join("")).toBe("Hi https://evil.example/x, **Pay** https://evil.example is ready");
   });
 
+  it("a labelled link shows its words and opens its address", () => {
+    expect(parseMessageBody("See [the guide](https://x.test/a), please")).toEqual([
+      [{ t: "text", v: "See " }, { t: "link", v: "the guide", href: "https://x.test/a" }, { t: "text", v: ", please" }],
+    ]);
+    expect(parseMessageBody("[bad](javascript:alert)")).toEqual([[{ t: "text", v: "[bad](javascript:alert)" }]]);
+  });
+
   it("links only https", () => {
     const runs = parseMessageBody("http://a.com javascript:alert(1) https://ok.com").flat();
     expect(runs.filter((r) => r.t === "link").map((r) => (r as { v: string }).v)).toEqual(["https://ok.com"]);

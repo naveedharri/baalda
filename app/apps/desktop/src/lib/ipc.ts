@@ -51,7 +51,7 @@ export const updateDashboardLink = (label: string, bounds: DashboardLinkBounds, 
 export const unmountDashboardLink = (label: string): Promise<void> => invoke("unmount_dashboard_link", { label });
 /** The start video plays in a native view of its own on this computer (start_video.rs). */
 export const startVideoNative = (): Promise<boolean> => invoke("start_video_native");
-export const showStartVideo = (bounds: DashboardLinkBounds, visible: boolean): Promise<void> => invoke("show_start_video", { bounds, visible });
+export const showStartVideo = (bounds: DashboardLinkBounds, visible: boolean, video: string): Promise<void> => invoke("show_start_video", { bounds, visible, video });
 export const closeStartVideo = (): Promise<void> => invoke("close_start_video");
 
 /**
@@ -627,8 +627,9 @@ export const copyToTrash = (path: string, stamp: string, expectedEpoch?: VaultEp
  */
 export const trashNote = (path: string, stamp: string, expectedEpoch?: VaultEpoch) =>
   invoke<string>("trash_note", { path, stamp, expectedEpoch: expectedEpoch ?? null });
-export const deletePath = (path: string, expectedEpoch?: VaultEpoch) =>
-  invoke<void>("delete_path", { path, expectedEpoch: expectedEpoch ?? null });
+/** `deferLinks`: one of many deletes; the caller ends with {@link flushDeferredLinks}. */
+export const deletePath = (path: string, expectedEpoch?: VaultEpoch, opts?: { deferLinks?: boolean }) =>
+  invoke<void>("delete_path", { path, expectedEpoch: expectedEpoch ?? null, deferLinks: opts?.deferLinks ?? null });
 
 /**
  * Delete a single FILE, refusing a directory.

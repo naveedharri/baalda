@@ -10,6 +10,7 @@ import { pool } from "../src/db/pool.js";
 import { makeVkCheck } from "../src/crypto/vk-check.js";
 import type { DocCrypto } from "../src/crypto/doc-crypto.js";
 import {
+  appendFirstUpdates,
   appendUpdate,
   compact,
   countUpdates,
@@ -130,6 +131,46 @@ describe("an update that commits after a higher id was read", () => {
     // And the answer is remembered again.
     expect((await freshStateVectors([docId])).has(docId)).toBe(true);
     device.destroy();
+  });
+
+  describe("a new note's first text", () => {
+    /** What a device holding everything the note says would name. */
+    async function truth(crypto?: DocCrypto): Promise<Uint8Array> {
+      return Y.encodeStateVectorFromUpdate((await loadDocState(docId, pool, crypto))!);
+    }
+
+    for (const kind of ["plain", "sealed"] as const) {
+      it(`is remembered with it, and only until the next write (${kind})`, async () => {
+        const crypto = kind === "sealed" ? await keyed() : undefined;
+        expect(await appendFirstUpdates([{ docId, update: editBy("[first]") }], pool, crypto)).toEqual(new Set([docId]));
+        const sv = (await freshStateVectors([docId])).get(docId);
+        expect(sv).toEqual(await truth(crypto));
+        await appendUpdate(docId, editBy("[next]"), pool, 1000, crypto);
+        expect((await freshStateVectors([docId])).has(docId)).toBe(false);
+        // Not a first text any more: nothing is written, nothing remembered.
+        expect((await appendFirstUpdates([{ docId, update: editBy("[again]") }], pool, crypto)).size).toBe(0);
+        expect((await freshStateVectors([docId])).has(docId)).toBe(false);
+      });
+    }
+
+    it("is not trusted when others were compacted while it was being saved", async () => {
+      const client = await pool.connect();
+      await client.query("BEGIN");
+      await appendFirstUpdates([{ docId, update: editBy("[mine]") }], { query: client.query.bind(client) } as unknown as Queryable);
+      await appendUpdate(docId, editBy("[theirs]"), pool, 1000);
+      await compact(docId, pool);
+      await client.query("COMMIT");
+      client.release();
+
+      expect(await countUpdates(docId)).toBe(1);
+      expect((await freshStateVectors([docId])).has(docId)).toBe(false);
+      const mine = Y.encodeStateVectorFromUpdate(editBy("[mine]"));
+      const diff = (await loadDocDiff(docId, mine))!;
+      expect(diff.upToDate).toBe(false);
+      expect(textOf(diff.update)).toContain("[theirs]");
+      // The full answer is remembered from here on.
+      expect((await freshStateVectors([docId])).get(docId)).toEqual(await truth());
+    });
   });
 
   it("a remembered answer from before the count was kept is still used", async () => {

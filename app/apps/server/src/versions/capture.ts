@@ -120,7 +120,7 @@ const TOPUP_WINDOW_CACHE_MS = 60_000;
  * (`hocuspocus.ts onChange`, `doc-batch.ts applyDetached`) append the update
  * BEFORE they report the edit, so the one row is this write. Route-agnostic: a
  * seed through the live socket counts exactly like a bulk `expectEmpty` seed.
- * One indexed probe (`doc_updates_doc_id_idx`, `doc_snapshots` pk).
+ * One indexed probe (`doc_updates_doc_stamp_idx`, `doc_snapshots` pk).
  */
 export async function isFirstContent(docId: string, db: Queryable = defaultPool): Promise<boolean> {
   const { rows } = await db.query<{ updates: number; snap: boolean }>(
@@ -274,6 +274,26 @@ export async function stampLastEdited(
     [docId, userId],
   );
   return (rowCount ?? 0) > 0;
+}
+
+/** {@link stampLastEdited} for many notes one person just wrote: the ids that were stamped. */
+export async function stampManyLastEdited(docIds: string[], userId: string, db: Queryable): Promise<Set<string>> {
+  // Never waits while it holds rows: a rename or a delete of the same notes locks
+  // them in its own order, and each could end up waiting for the other. Notes
+  // someone holds right now are left out here and stamped one at a time.
+  const { rows } = await db.query<{ id: string }>(
+    `UPDATE notes
+        SET last_edited_by = $2, last_edited_at = now(), updated_at = now()
+      WHERE id IN (SELECT id FROM notes WHERE id = ANY($1::text[]) AND deleted_at IS NULL
+                      FOR NO KEY UPDATE SKIP LOCKED)
+      RETURNING id`,
+    [docIds, userId],
+  );
+  const stamped = new Set(rows.map((r) => r.id));
+  for (const id of docIds) {
+    if (!stamped.has(id) && (await stampLastEdited(id, userId, db))) stamped.add(id);
+  }
+  return stamped;
 }
 
 export interface VersionCaptureDeps {
@@ -662,9 +682,33 @@ export function createVersionCapture(deps: VersionCaptureDeps): VersionCapture {
     return next;
   }
 
+  /**
+   * One person's stamps asked for in the same tick, written together: a batch
+   * of new notes reports every note at once, and one row write each took most
+   * of the pool's connections from everyone else.
+   */
+  const stampsDue = new Map<string, { docIds: Set<string>; written: Promise<Set<string>> }>();
+
+  function stampTogether(docId: string, userId: string): Promise<boolean> {
+    let due = stampsDue.get(userId);
+    if (!due) {
+      const docIds = new Set<string>();
+      const written = Promise.resolve().then(async () => {
+        stampsDue.delete(userId);
+        const ids = [...docIds];
+        if (ids.length > 1) return stampManyLastEdited(ids, userId, db);
+        return new Set((await stampLastEdited(ids[0], userId, db)) ? ids : []);
+      });
+      due = { docIds, written };
+      stampsDue.set(userId, due);
+    }
+    due.docIds.add(docId);
+    return due.written.then((ids) => ids.has(docId));
+  }
+
   async function writeStamp(vaultId: string, docId: string, userId: string, notify: boolean, wholeVault: boolean): Promise<void> {
     try {
-      const stamped = await stampLastEdited(docId, userId, db);
+      const stamped = await stampTogether(docId, userId);
       if (stamped && notify) deps.onRegistryChanged?.(vaultId, null, wholeVault ? undefined : docId);
     } catch (err) {
       console.error(`[versions] last-edited stamp failed for ${docId}:`, err);

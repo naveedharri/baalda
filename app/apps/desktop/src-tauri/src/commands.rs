@@ -2027,8 +2027,9 @@ pub async fn delete_path(
     state: State<'_, AppState>,
     path: String,
     expected_epoch: Option<u64>,
+    defer_links: Option<bool>,
 ) -> AppResult<()> {
-    baalda_core::cmd::delete_path(&state.inner, path, expected_epoch)
+    baalda_core::cmd::delete_path(&state.inner, path, expected_epoch, defer_links)
 }
 
 // ---- query commands -------------------------------------------------------

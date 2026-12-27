@@ -7,7 +7,7 @@
 
 import type { DeliveredMessage, MessageAction, MessageDisplayKind, MessageSpec } from "./types";
 
-const DISPLAY_KINDS: readonly string[] = ["popup", "banner", "toast"] satisfies MessageDisplayKind[];
+const DISPLAY_KINDS: readonly string[] = ["popup", "banner", "toast", "card"] satisfies MessageDisplayKind[];
 const ACTION_KINDS: readonly string[] = [
   "dismiss",
   "remind-later",
@@ -69,6 +69,19 @@ function usableAction(a: MessageAction, knownTarget?: (target: string) => boolea
   return true;
 }
 
+const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+
+/** The picture, video and question this build can show; anything malformed is left out. */
+function usableExtras(spec: MessageSpec): Pick<MessageSpec, "image" | "video" | "ask"> {
+  const { image, video, ask } = spec;
+  const choices = (Array.isArray(ask?.choices) ? ask.choices : []).filter((c) => typeof c?.id === "string" && typeof c.label === "string");
+  return {
+    image: typeof image?.url === "string" && /^https:\/\//i.test(image.url) ? image : undefined,
+    video: typeof video?.youtube === "string" && VIDEO_ID.test(video.youtube) ? video : undefined,
+    ask: choices.length > 0 ? { choices, text: ask?.text === true } : undefined,
+  };
+}
+
 /** Prepare one delivered message, or null when this build cannot show it here. */
 export function prepareMessage(m: DeliveredMessage, ctx: SelectContext): PreparedMessage | null {
   const spec = m?.spec;
@@ -92,7 +105,7 @@ export function prepareMessage(m: DeliveredMessage, ctx: SelectContext): Prepare
     .map((a) => ({ ...a, label: fillPlaceholders(a.label, vars) }));
   return {
     delivered: m,
-    spec: { ...spec, title: fillPlaceholders(spec.title, vars) },
+    spec: { ...spec, ...usableExtras(spec), title: fillPlaceholders(spec.title, vars) },
     bodyVars: vars,
     display: display as MessageDisplayKind,
     actions,

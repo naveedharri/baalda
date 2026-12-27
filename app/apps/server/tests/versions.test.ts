@@ -16,6 +16,7 @@ import {
 } from "../src/sync/doc-batch.js";
 import { recordingAppDeps, type RecordingAppDeps } from "./helpers/app.js";
 import { authHeaders, signUp, type TestUser } from "./helpers/auth.js";
+import { loadEditStamps } from "../src/sync/edit-stamps.js";
 import { resetDb } from "./helpers/db.js";
 import * as Y from "yjs";
 import { flushIndexQueue } from "../src/index/indexer.js";
@@ -734,6 +735,14 @@ describe("per-note versions", () => {
     expect(note.last_edited_by).toBe(user.userId);
     expect(note.last_edited_by_name).toBe("surf");
     expect(note.last_edited_at).not.toBeNull();
+
+    // The line a meta frame carries is the listing's own, and only this vault's.
+    const never = await seedNote(vault, null, "never.md", user.userId);
+    const stamps = await loadEditStamps(vault, [docId, never]);
+    expect([...stamps.values()]).toEqual([
+      { docId, by: note.last_edited_by, name: note.last_edited_by_name, at: note.last_edited_at },
+    ]);
+    expect((await loadEditStamps(await seedVault(org, "Other"), [docId])).size).toBe(0);
   });
 
   // ── HTTP surface ─────────────────────────────────────────────────────────

@@ -1366,7 +1366,16 @@ html:not(.rd-off) .mcp-token-dialog .confirm-actions {
   margin: var(--sp-5) 0 0; padding: 0 var(--sp-5) var(--sp-5); background: none; border-top: 0;
 }
 html:not(.rd-off) .mcp-token-dialog > .confirm-actions { margin-left: 0; margin-right: 0; }
-html:not(.rd-off) .mcp-token-dialog input { margin-top: var(--sp-3); width: calc(100% - 2 * var(--sp-5)); box-sizing: border-box; }
+html:not(.rd-off) .mcp-token-dialog input { width: calc(100% - 2 * var(--sp-5)); box-sizing: border-box; }
+.mcp-token-dialog .skills-form-head .icon-btn svg { width: 12px; height: 12px; }
+/* Naming a token: a label over each control, and every end date in one row. */
+.mcp-token-dialog .mcp-new-label { display: block; margin-top: 8px; margin-bottom: -2px; font-size: var(--fs-sm); font-weight: 500; color: var(--text-primary); }
+.mcp-token-dialog .mcp-ends { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; padding: 3px; border-radius: 11px; box-shadow: inset 0 0 0 1px var(--border); }
+.mcp-token-dialog .mcp-ends-btn { height: 36px; padding: 0 4px; border: 0; border-radius: 8px; background: transparent; box-shadow: none; color: var(--text-secondary); font: 400 var(--fs-sm) var(--font-body); white-space: nowrap; cursor: pointer; }
+.mcp-token-dialog .mcp-ends-btn:hover { color: var(--text-primary); }
+.mcp-token-dialog .mcp-ends-btn.is-active { background: var(--accent-soft); color: var(--rdc-4a2fc7, #4a2fc7); font-weight: 500; }
+.mcp-token-dialog .mcp-ends-btn:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.mcp-token-dialog .mcp-new-hint { margin-top: 0; margin-bottom: 0; font-size: var(--fs-sm); color: var(--text-tertiary); }
 
 
 /* View-only banner: a slim, quiet pill instead of a full-width yellow block. */

@@ -346,16 +346,18 @@ export const config = {
    * byte is written, so `bootstrapConcurrency × bootstrapMaxPageBytes` is the
    * floor of the peak — ~50 MB at these defaults once the merge transient and
    * the gzip buffer are counted. `bootstrapMaxPageDocs` bounds the per-page
-   * query fan-out instead of the bytes, for a vault of many tiny notes.
+   * work instead of the bytes, for a vault of many tiny notes: each page is a
+   * round trip and one read of what the person may see, so small pages cost
+   * both sides time.
    *
    * A single doc larger than a page ships ALONE rather than being refused: a
    * 6 MB note is legitimate and must still reach a joiner.
    */
   bootstrapMaxPageBytes: int("BOOTSTRAP_MAX_PAGE_BYTES", 4 * 1024 * 1024),
-  bootstrapMaxPageDocs: int("BOOTSTRAP_MAX_PAGE_DOCS", 256),
-  /** Concurrent page builds across the whole process. Past it a GET answers
-   *  503 + `Retry-After` with code `bootstrap_busy` — backpressure the client
-   *  can obey, rather than an OOM every joiner shares. */
+  bootstrapMaxPageDocs: int("BOOTSTRAP_MAX_PAGE_DOCS", 1000),
+  /** Concurrent page builds across the whole process. Past it a GET waits its
+   *  turn, and only after a long wait answers 503 + `Retry-After` with code
+   *  `bootstrap_busy`. */
   bootstrapConcurrency: int("BOOTSTRAP_CONCURRENCY", 4),
   /** How long a bootstrap session (its materialised doc list) stays valid.
    *  Past it a GET answers 410 `session_expired` and the client re-POSTs with a

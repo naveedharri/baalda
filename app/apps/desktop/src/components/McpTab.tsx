@@ -13,7 +13,6 @@ import { copySensitiveText, SENSITIVE_COPIED_MESSAGE } from "../lib/clipboard";
 import { useStore } from "../store";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { AsyncButton } from "./AsyncButton";
-import { MenuSelect } from "./MenuSelect";
 import { BusyButton } from "./skills/parts";
 import { ToolLogo } from "./skills/ToolLogos";
 import "./skills/skills.css";
@@ -371,11 +370,6 @@ export function NewMcpTokenDialog({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.stopPropagation();
-      // An open menu closes first (it hears a press outside, never this key).
-      if (document.querySelector(".menu-portal")) {
-        document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-        return;
-      }
       if (!created) onClose();
     };
     window.addEventListener("keydown", onKey, true);
@@ -431,7 +425,9 @@ export function NewMcpTokenDialog({
         <div className="skills-form-head">
           <h2 className="confirm-title">{created ? words.done : words.title}</h2>
           <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
-            ✕
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <path d="M5 5l14 14M19 5 5 19" />
+            </svg>
           </button>
         </div>
 
@@ -440,29 +436,23 @@ export function NewMcpTokenDialog({
             <p className="skills-form-intro">
               {words.intro}
             </p>
+            <label className="mcp-new-label" htmlFor="mcp-new-name">Name</label>
             <input
+              id="mcp-new-name"
               autoFocus
               value={name}
               placeholder={words.placeholder}
-              aria-label="Token name"
               onChange={(e) => setName(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") createRef.current?.click();
               }}
             />
             {canEnd && (
-              <label className="invite-field">
-                <span className="invite-field-label">Stops working</span>
-                <MenuSelect<EndChoice>
-                  value={ends}
-                  options={END_CHOICES}
-                  onSelect={setEnds}
-                  ariaLabel="Stops working"
-                  triggerClassName="invite-field-trigger"
-                  menuClassName="access-menu"
-                  anchorClosest=".invite-field"
-                />
-              </label>
+              <>
+                <span className="mcp-new-label" id="mcp-new-ends">Stops working</span>
+                <EndPicker value={ends} onPick={setEnds} labelledBy="mcp-new-ends" />
+                <p className="mcp-new-hint" aria-live="polite">{endSentence(ends)}</p>
+              </>
             )}
             {error && <div className="auth-error">{error}</div>}
             <div className="confirm-actions skills-form-actions">
@@ -724,6 +714,42 @@ const END_CHOICES: ReadonlyArray<{ value: EndChoice; label: string }> = [
   { value: "90", label: "In 90 days" },
   { value: "365", label: "In 1 year" },
 ];
+
+/** What a choice means, in one sentence under the row. */
+function endSentence(choice: EndChoice, now = Date.now()): string {
+  if (choice === "never") return "It works until you remove it.";
+  const day = new Date(now + Number(choice) * 86_400_000).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+  return `It stops working on ${day}.`;
+}
+
+/** Every choice in one row: a click picks, and so do the arrow keys. */
+function EndPicker({ value, onPick, labelledBy }: { value: EndChoice; onPick: (v: EndChoice) => void; labelledBy: string }) {
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const next = (END_CHOICES.findIndex((c) => c.value === value) + step + END_CHOICES.length) % END_CHOICES.length;
+    onPick(END_CHOICES[next].value);
+    (e.currentTarget.children[next] as HTMLElement).focus();
+  };
+  return (
+    <div className="mcp-ends" role="radiogroup" aria-labelledby={labelledBy} onKeyDown={onKeyDown}>
+      {END_CHOICES.map((c) => (
+        <button
+          key={c.value}
+          type="button"
+          role="radio"
+          aria-checked={value === c.value}
+          tabIndex={value === c.value ? 0 : -1}
+          className={`mcp-ends-btn${value === c.value ? " is-active" : ""}`}
+          onClick={() => onPick(c.value)}
+        >
+          {c.label}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 /** "works until 3 Feb 2027" / "stopped on …"; null without an end date. */
 export function endLabel(expiresAt: string | null | undefined, now = Date.now()): string | null {

@@ -1,8 +1,7 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { applyDiff, computeDiff } from "../../bridge/diff";
 import {
-  CLOSED_EDIT_CHUNK,
   EMPTY_SHA256,
   runClosedAppEdits,
   runUntilAnswered,
@@ -138,6 +137,36 @@ describe("closed-app edits pass (#284)", () => {
     expect(h.chunks).toEqual([["a"]]);
   });
 
+  it("asks once for many notes, and per note only when that got no answer", async () => {
+    const make = () =>
+      harness({
+        notes: Array.from({ length: 30 }, (_, i) => ({
+          docId: `n${i}`,
+          relPath: `n${i}.md`,
+          sha: "new",
+          base: "old",
+          viewOnly: i === 3,
+          locked: i === 4,
+        })),
+      });
+    const one = make();
+    const many = vi.fn(async (ids: string[]) => new Set(ids.filter((d) => d !== "n3")));
+    one.deps.canEditMany = many;
+    const r = await runClosedAppEdits(one.deps);
+    expect(many).toHaveBeenCalledTimes(1);
+    expect(many.mock.calls[0][0]).not.toContain("n4");
+    expect(one.minted).toEqual([]);
+
+    // The same verdicts as asking note by note, on an older server or a blip.
+    for (const answer of [async () => null, async () => Promise.reject(new Error("busy"))]) {
+      const each = make();
+      each.deps.canEditMany = answer;
+      expect(await runClosedAppEdits(each.deps)).toEqual(r);
+      expect(each.minted).toHaveLength(29);
+      expect(each.chunks).toEqual(one.chunks);
+    }
+  });
+
   it("pushes nothing when the lock view cannot be read", async () => {
     const h = harness({ notes: [{ docId: "a", relPath: "a.md", sha: "new", base: "old" }] });
     h.deps.readOnlyPaths = async () => {
@@ -263,9 +292,9 @@ describe("closed-app edits pass (#284)", () => {
       await wait();
       inFlight--;
     };
-    const r = await runClosedAppEdits(h.deps);
-    expect(r).toMatchObject({ drifted: 200, queued: 200, chunks: 200 / CLOSED_EDIT_CHUNK });
-    expect(h.chunks.every((c) => c.length === CLOSED_EDIT_CHUNK)).toBe(true);
+    const r = await runClosedAppEdits({ ...h.deps, chunkSize: 50 });
+    expect(r).toMatchObject({ drifted: 200, queued: 200, chunks: 4 });
+    expect(h.chunks.every((c) => c.length === 50)).toBe(true);
     expect(new Set(h.chunks.flat()).size).toBe(200);
     expect(maxInFlight).toBe(1);
     expect(h.acked.size).toBe(200);

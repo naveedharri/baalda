@@ -4,9 +4,9 @@
 // `icon`, `tone` or an action `kind` is skipped, never an error, so the
 // server can add options without breaking older apps.
 
-export type MessageIcon = "key" | "lock" | "shield" | "info" | "sparkle" | "warning" | "bell" | "gift";
+export type MessageIcon = "key" | "lock" | "shield" | "info" | "sparkle" | "warning" | "bell" | "gift" | "star" | "chat" | "play";
 export type MessageTone = "info" | "important" | "warning" | "success";
-export type MessageDisplayKind = "popup" | "banner" | "toast";
+export type MessageDisplayKind = "popup" | "banner" | "toast" | "card";
 export type MessageActionKind =
   | "dismiss"
   | "remind-later"
@@ -30,6 +30,12 @@ export interface MessageAction {
   then?: "done" | "snooze" | "close";
 }
 
+/** One question: pick a choice, then optionally write a few words. */
+export interface MessageAsk {
+  choices: { id: string; label: string; face?: "good" | "okay" | "bad" | string }[];
+  text?: boolean;
+}
+
 export interface MessageSpec {
   id: string;
   title: string;
@@ -47,6 +53,11 @@ export interface MessageSpec {
   priority?: number;
   perVault?: boolean;
   actions?: MessageAction[];
+  /** https only. */
+  image?: { url: string; alt?: string };
+  /** A YouTube video id, never an address. */
+  video?: { youtube: string; title?: string };
+  ask?: MessageAsk;
 }
 
 /** One pending message for this user, as `GET /api/messages` returns it. */

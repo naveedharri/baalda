@@ -1739,6 +1739,36 @@ describe("bytes that change between the hash and the PUT", () => {
     expect(log.intents).toHaveLength(1);
     sync.stop();
   });
+
+  it("the quiet period counts from the last write, not from when the app looked", async () => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      let files = [{ relPath: PNG, sha256: "sha-now", size: 1, modifiedMs: start - 2_000 }];
+      const { deps, log } = makeTransport([{ relPath: PNG, bytes: new Uint8Array([1]) }], () => SINGLE_INTENT);
+      deps.listLocal = async () => files;
+      const sync = new AttachmentSync(deps);
+      expect((await sync.reconcile()).uploaded).toBe(0);
+      await vi.advanceTimersByTimeAsync(900);
+      expect(log.intents).toEqual([]);
+      // One second was left. Nothing else starts this pass, and nothing delays it.
+      await vi.advanceTimersByTimeAsync(200);
+      expect(log.intents.map((i) => i.sha256)).toEqual(["sha-now"]);
+
+      // Still being written: every write starts the period again.
+      files = [{ relPath: PNG, sha256: "sha-b", size: 1, modifiedMs: Date.now() }];
+      await sync.reconcile();
+      await vi.advanceTimersByTimeAsync(2_500);
+      files = [{ relPath: PNG, sha256: "sha-c", size: 1, modifiedMs: Date.now() }];
+      await vi.advanceTimersByTimeAsync(2_800);
+      expect(log.intents).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(log.intents.map((i) => i.sha256)).toEqual(["sha-now", "sha-c"]);
+      sync.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("one-step file upload (files-with-bytes)", () => {

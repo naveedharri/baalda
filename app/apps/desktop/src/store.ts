@@ -373,8 +373,15 @@ interface AppStore {
   /** Signed out only because the server could not be reached at launch: a
    *  saved login is kept and retried (`scheduleAuthRetry`). */
   authOffline: boolean;
-  /** Retry the session check now (the not-syncing banner's Try again). */
+  /** Ask the server about the saved login again now (network back, window focused). */
   retryAuth: () => void;
+  /**
+   * The launch has a saved login the server hasn't confirmed: it can't be
+   * reached, or is slow to answer. Shows the account as offline and releases
+   * the note-open gate (each click used to wait on it, as long as the check
+   * took). `authStatus` stays "unknown" and no sync starts; `initAuth` decides.
+   */
+  noteLaunchOffline: () => void;
   /**
    * A flow needs the sign-in dialog on screen NOW. Three of them:
    *   - "note-link": a shared link arrived while signed out, and the link is
@@ -1313,6 +1320,8 @@ async function findExistingVaultFolder(orgId: string): Promise<string | null> {
 async function lookForVaultFolder(
   orgId: string,
 ): Promise<{ here: string | null; other: { path: string; server: string } | null }> {
+  // Asked beside the look at this computer's folders, not after it.
+  const listed = (async () => authManager.api.listVaults())().catch(() => null); // offline: the stamps still work
   const [recents, rootDirs] = await Promise.all([
     ipc
       .getRecentVaults()
@@ -1330,15 +1339,9 @@ async function lookForVaultFolder(
   );
   // The vault's collection ids, so folders whose config predates the
   // `organizationId` stamp (pre-rediscovery installs) are still recognized.
-  let collectionIds: ReadonlySet<string> = new Set<string>();
-  try {
-    const vaults = await authManager.api.listVaults();
-    collectionIds = new Set(
-      vaults.filter((v) => vaultOrgId(v) === orgId).map((v) => v.id),
-    );
-  } catch {
-    // Offline / server error — the stamped (pass-1) match still works.
-  }
+  const collectionIds: ReadonlySet<string> = new Set(
+    ((await listed) ?? []).filter((v) => vaultOrgId(v) === orgId).map((v) => v.id),
+  );
   const server = authManager.getServerUrl();
   const elsewhere = (c: { path: string; stamp: ipc.VaultStamp | null }) =>
     otherServerOf(c.path, server, c.stamp?.serverUrl);
@@ -2202,6 +2205,7 @@ function signedOutLanding(closeVault: boolean) {
   return {
     session: null,
     authStatus: "signed-out" as const,
+    authOffline: false,
     authPrompt: null,
     invitePrompt: null,
     inviteConfirm: null,
@@ -2419,6 +2423,9 @@ function scheduleAuthRetry(get: () => AppStore): void {
   }, delay);
 }
 
+/** A launch whose saved login the server hasn't confirmed by now reads as offline. */
+export const LAUNCH_OFFLINE_AFTER_MS = 2_000;
+
 /** How long registry-change signals after the first share one refresh. */
 export const REGISTRY_REFRESH_GAP_MS = 250;
 /**
@@ -2526,8 +2533,15 @@ export const useStore = create<AppStore>((set, get) => ({
   serverUrl: authManager.getServerUrl(),
   authError: null,
   authOffline: false,
+  noteLaunchOffline: () => {
+    if (get().authStatus !== "unknown" || get().session) return;
+    if (!authManager.waitingForServer && !authManager.checkingSavedLogin) return;
+    set({ authOffline: true });
+    resolveSyncGate();
+  },
   retryAuth: () => {
-    if (!authManager.waitingForServer || get().authStatus === "signed-in") return;
+    // "unknown" = the launch check is still out, and `initAuth` lands it.
+    if (!authManager.waitingForServer || get().authStatus !== "signed-out") return;
     clearAuthRetry();
     void get().initAuth();
   },
@@ -3902,7 +3916,7 @@ export const useStore = create<AppStore>((set, get) => ({
         await passwordUnlockBounded(server, session.user.id, password);
         if (authManager.getServerUrl() !== server) throw new Error(SERVER_CHANGED_MESSAGE);
       }
-      set({ session, authStatus: session ? "signed-in" : "signed-out" });
+      set({ session, authStatus: session ? "signed-in" : "signed-out", authOffline: false });
       if (session) {
         await get().refreshVault();
         await get().refreshBillingConfig();
@@ -3940,7 +3954,7 @@ export const useStore = create<AppStore>((set, get) => ({
     // must NOT flash a late error. See AuthDialog.socialSignIn.
     await authManager.signInWithProvider(provider);
     const session = await authManager.currentSession();
-    set({ session, authStatus: session ? "signed-in" : "signed-out" });
+    set({ session, authStatus: session ? "signed-in" : "signed-out", authOffline: false });
     if (session) {
       await get().refreshVault();
       await get().refreshBillingConfig();
@@ -3978,7 +3992,7 @@ export const useStore = create<AppStore>((set, get) => ({
         await passwordUnlockBounded(server, session.user.id, password);
         if (authManager.getServerUrl() !== server) throw new Error(SERVER_CHANGED_MESSAGE);
       }
-      set({ session, authStatus: session ? "signed-in" : "signed-out" });
+      set({ session, authStatus: session ? "signed-in" : "signed-out", authOffline: false });
       if (session) {
         await get().refreshVault();
         await get().refreshBillingConfig();
@@ -4085,7 +4099,7 @@ export const useStore = create<AppStore>((set, get) => ({
     // cannot supply, because it only silences the REPORT.
     leaveVaultSync();
     console.warn("[auth] server refused the session — signing out locally");
-    set({ session: null, authStatus: "signed-out", syncEnabled: false });
+    set({ session: null, authStatus: "signed-out", authOffline: false, syncEnabled: false });
     // No note will ever get a provider now, so nothing may wait on one.
     resolveSyncGate();
     // Then land where a sign-out lands (another computer signed this one out,
@@ -4173,7 +4187,9 @@ export const useStore = create<AppStore>((set, get) => ({
         serverUrl: authManager.getServerUrl(),
         session,
         authStatus: session ? "signed-in" : "signed-out",
+        authOffline: !session && authManager.waitingForServer,
       });
+      if (!session && authManager.waitingForServer) scheduleAuthRetry(get);
       if (session) {
         await get().refreshVault();
         await get().refreshBillingConfig();
@@ -4586,16 +4602,23 @@ export const useStore = create<AppStore>((set, get) => ({
     // itself can't go stale: the org was created FOR `vault.path`.
     rememberOrgVault(org.id, vault.path);
     if (stale()) return;
-    await authManager.api.setActiveOrganization(org.id);
-    if (stale()) return;
-    const session = await authManager.currentSession();
-    if (stale()) return;
-    set({ session });
+    // Sync starts now. Everything it asks names the vault itself; which vault
+    // the server has down as this session's active one only matters to a few
+    // settings pages, so that is told to the server beside it.
+    const prior = get().session;
+    if (prior) set({ session: { ...prior, activeOrganizationId: org.id } });
     rememberLastVault(org.id);
+    const activated = authManager.api
+      .setActiveOrganization(org.id)
+      .then(() => authManager.currentSession())
+      .then((confirmed) => {
+        if (!stale() && confirmed?.activeOrganizationId === org.id) set({ session: confirmed });
+      })
+      .catch((e) => console.warn("[vault] couldn't mark the new vault as the open one", e));
     // The vault list and its people are screen data: sync doesn't wait for them.
     const listed = get().refreshVault();
     await get().enableSyncForVault();
-    await listed;
+    await Promise.all([listed, activated]);
     if (stale()) return;
     await get().refreshOrgBilling();
   },
@@ -4776,15 +4799,22 @@ export const useStore = create<AppStore>((set, get) => ({
 
       await activation;
       if (superseded()) return;
-      const session = await authManager.currentSession();
+      // Named on the local session, as above; the server's copy follows.
+      const here = get().session;
+      if (here) set({ session: { ...here, activeOrganizationId: organizationId } });
+      const confirming = authManager.currentSession().then((confirmed) => {
+        if (!superseded() && confirmed) set({ session: confirmed });
+      });
+      if (here) confirming.catch((e) => console.warn("[vault] couldn't re-read the session", e));
+      else await confirming;
       if (superseded()) return;
-      set({ session });
 
-      await get().refreshVault();
+      // Only the vault's name is needed below. People, invitations and plan are
+      // for the panels: waiting for them kept the old vault on screen.
+      if (get().organizations.some((o) => o.id === organizationId)) void get().refreshVault();
+      else await get().refreshVault({ rosterInBackground: true });
       if (superseded()) return;
-      // Seat usage + plan are per-vault, so refresh on every switch.
-      await get().refreshOrgBilling();
-      if (superseded()) return;
+      void get().refreshOrgBilling();
 
       // No local folder opened above. Do NOT reuse the folder that's currently
       // open — rediscover this vault's existing folder, or mint one.
@@ -5479,6 +5509,8 @@ export const useStore = create<AppStore>((set, get) => ({
     // so without this a new local vault kept the previous vault's answer and
     // every note open waited out the sync gate.
     armSyncGate();
+    // Opened while the server can't be reached: no sync is coming to wait for.
+    if (get().authOffline && !get().session) resolveSyncGate();
     // Decided before the folder was made (`createVaultWithStart`), so the new
     // vault appears with its start pop-up, never its empty page first. With no
     // answer ready it is asked once the vault is open, as before.

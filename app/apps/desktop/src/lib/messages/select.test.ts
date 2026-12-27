@@ -55,6 +55,16 @@ describe("selectMessage", () => {
     expect(pick?.actions.map((a) => a.id)).toEqual(["3"]);
   });
 
+  it("keeps only a picture, video and question it can show", () => {
+    const pick = (extra: object) => selectMessage([msg({ id: "c", display: { kind: "card" }, ...extra })], ctx)?.spec;
+    expect(pick({ image: { url: "http://x.test/a.png" } })?.image).toBeUndefined();
+    expect(pick({ image: { url: "https://x.test/a.png" } })?.image?.url).toBe("https://x.test/a.png");
+    expect(pick({ video: { youtube: "https://youtu.be/x" } })?.video).toBeUndefined();
+    expect(pick({ video: { youtube: "KI73txuiDCc" } })?.video?.youtube).toBe("KI73txuiDCc");
+    expect(pick({ ask: { choices: "x" } })?.ask).toBeUndefined();
+    expect(pick({ ask: { choices: [{ id: "a", label: "A" }], text: true } })?.ask?.choices).toHaveLength(1);
+  });
+
   it("fills placeholders and honours the skip set", () => {
     const list = [msg({ id: "p", perVault: true, title: "Hi {name}", body: "{vaultName} {other}" }, { orgId: "org1", vaultId: "v", vaultName: "Acme" })];
     const pick = selectMessage(list, { ...ctx, userName: "Sam" });

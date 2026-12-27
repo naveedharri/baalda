@@ -355,6 +355,36 @@ describe("BinaryDeleteQueue", () => {
     expect(h.toasts[0]).toContain("NOT removed from the server");
   });
 
+  it("many files deleted in the app go, whatever the cap; ones that vanished beside them do not", async () => {
+    const asked = Array.from({ length: 12 }, (_, i) => `Team/a${i}.pdf`);
+    const lost = Array.from({ length: 6 }, (_, i) => `Other/b${i}.pdf`);
+    const all = [...asked, ...lost];
+    const h = harness({
+      server: all.map((p) => blob(`b-${p}`, p)),
+      onDisk: [],
+      fileIds: Object.fromEntries(all.map((p) => [p, `f-${p}`])),
+    });
+    let marked = true;
+    h.deps.askedToDelete = (p) => (marked && p.startsWith("Team/") ? "itself" : null);
+    for (const p of all) h.queue.noteChanged(p);
+    marked = false; // read when it was reported, not when the window closes
+    await h.queue.drain();
+    expect(h.deleted.sort()).toEqual(asked.map((p) => `f-${p}`).sort());
+    expect(h.toasts).toHaveLength(1);
+    expect(h.toasts[0]).toContain("6 files");
+  });
+
+  it("files that went with their folder ask the server nothing more", async () => {
+    const files = Array.from({ length: 8 }, (_, i) => `Old/f${i}.pdf`);
+    const h = harness({ server: [], onDisk: [], fileIds: Object.fromEntries(files.map((p) => [p, `f-${p}`])) });
+    h.deps.askedToDelete = () => "with-folder";
+    for (const p of files) h.queue.noteChanged(p);
+    await h.queue.drain();
+    expect(h.deleted).toEqual([]);
+    expect(h.toasts).toEqual([]);
+    expect(h.forgotten.sort()).toEqual(files);
+  });
+
   it("does nothing before the session is live", async () => {
     const h = harness({
       server: [blob("b1", "Team/guide.pdf")],

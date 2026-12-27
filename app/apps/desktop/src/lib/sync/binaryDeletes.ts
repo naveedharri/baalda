@@ -154,6 +154,13 @@ export interface BinaryDeleteDeps {
    * deleted the moved file for everyone.
    */
   isOwnMoveSource?: (relPath: string) => boolean;
+  /**
+   * Did the person ask for this in the app (`registry.askedToDelete`)? Such a
+   * delete is a decision, so the blast-radius cap, which is about a disk that
+   * went away, does not judge it. Counted, deleting many files in the app
+   * brought every one of them back.
+   */
+  askedToDelete?: (relPath: string) => "with-folder" | "itself" | null;
   /** Drop only this path's id mapping: the same id lives on at another path
    *  (a move), so what this device knows about its bytes stays. */
   forgetStalePath?: (relPath: string) => void;
@@ -208,6 +215,9 @@ interface Pending {
   seenAt: number;
   /** How many windows this candidate has spent on a listing that failed. */
   attempts: number;
+  /** The person's own delete (`askedToDelete`), read when it was reported: a
+   *  delete made offline may be drained long after the mark is gone. */
+  asked: "with-folder" | "itself" | null;
 }
 
 /** The server's `code` an api error carries, when it carries one. */
@@ -320,6 +330,7 @@ export class BinaryDeleteQueue {
       // A path we are already retrying keeps its count: a watcher event is not
       // evidence that the server is reachable again.
       attempts: prior?.attempts ?? 0,
+      asked: this.deps.askedToDelete?.(relPath) ?? prior?.asked ?? null,
     });
     this.arm();
   }
@@ -514,7 +525,7 @@ export class BinaryDeleteQueue {
       //    path that appeared in the same window is that file moving.
       // `blob: null` ⇒ a registered `files` row the server never received bytes
       // for (see below): only the row is removed.
-      const deletes: Array<{ relPath: string; blob: RemoteBlob | null }> = [];
+      const deletes: Array<{ relPath: string; blob: RemoteBlob | null; asked: boolean }> = [];
       let followedElsewhere = false;
       for (const item of gone) {
         const blob = blobByPath.get(key(item.relPath));
@@ -548,8 +559,8 @@ export class BinaryDeleteQueue {
           // with nothing behind it, forever — listed on every device, never
           // downloadable. That row goes, through the same cap as any delete;
           // with no row there is nothing to propagate.
-          if (this.deps.fileId(item.relPath)) {
-            deletes.push({ relPath: item.relPath, blob: null });
+          if (this.deps.fileId(item.relPath) && item.asked !== "with-folder") {
+            deletes.push({ relPath: item.relPath, blob: null, asked: item.asked !== null });
             continue;
           }
           console.info(
@@ -579,25 +590,28 @@ export class BinaryDeleteQueue {
           if (!this.deps.isCurrent()) return;
           continue;
         }
-        deletes.push({ relPath: item.relPath, blob });
+        deletes.push({ relPath: item.relPath, blob, asked: item.asked !== null });
       }
       if (followedElsewhere) this.deps.onServerChanged?.();
       if (deletes.length === 0) return;
 
       // 3. Blast radius, against the vault as it stands: the survivors are gone
       //    from `local` already, so they are added back to the count.
+      //    What the person deleted in the app is a decision, not a surprise.
       const cap = binaryDeleteCap(local.length + deletes.length);
-      if (deletes.length > cap) {
+      const vanished = deletes.filter((d) => !d.asked);
+      if (vanished.length > cap) {
         console.warn(
-          `[attachments] ${deletes.length} files disappeared from disk at once (cap ${cap}) — not removed from the server`,
-          deletes.slice(0, 10).map((d) => d.relPath),
+          `[attachments] ${vanished.length} files disappeared from disk at once (cap ${cap}) — not removed from the server`,
+          vanished.slice(0, 10).map((d) => d.relPath),
         );
         this.deps.notify?.(
-          `${deletes.length} files disappeared from disk at once. They were NOT removed from the server. ` +
+          `${vanished.length} files disappeared from disk at once. They were NOT removed from the server. ` +
             `If the folder was unmounted or checked out, reopening the vault restores them.`,
           "error",
         );
-        return;
+        for (let i = deletes.length - 1; i >= 0; i--) if (!deletes[i].asked) deletes.splice(i, 1);
+        if (deletes.length === 0) return;
       }
 
       // 3b. The notes beside these files. A folder deleted on disk removes both,

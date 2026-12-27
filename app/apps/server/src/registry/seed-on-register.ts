@@ -200,6 +200,7 @@ export async function seedRegistered(
     docId: c.docId,
     update: c.state.bytes,
     expectEmpty: true,
+    isNew: c.created,
   }));
   const startedAt = Date.now();
   const applied = await applyDocPushBatch(vaultId, items, { userId, crypto });

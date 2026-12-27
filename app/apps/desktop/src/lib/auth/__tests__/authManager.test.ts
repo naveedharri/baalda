@@ -292,3 +292,50 @@ describe("AuthManager.init when the server cannot be reached", () => {
     expect(ipc.keychainDelete).toHaveBeenCalled();
   });
 });
+
+describe("the account shown while the server can't be reached", () => {
+  const stored = new Map<string, string>();
+  beforeEach(() => {
+    vi.clearAllMocks();
+    stored.clear();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => stored.get(k) ?? null,
+      setItem: (k: string, v: string) => void stored.set(k, v),
+      removeItem: (k: string) => void stored.delete(k),
+    });
+    return () => vi.unstubAllGlobals();
+  });
+  const user = { id: "u1", email: "a@b.co", name: "Ann", image: null };
+  const manager = (getSession: () => Promise<unknown>) =>
+    new AuthManager(fakeApi({ setBaseUrl: vi.fn(), setToken: vi.fn(), getSession: vi.fn(getSession) } as never));
+
+  it("is remembered from the last good check, without the login", async () => {
+    vi.mocked(ipc.keychainGet).mockResolvedValueOnce("sess-1");
+    await manager(async () => ({ user, activeOrganizationId: "o1" })).init();
+    vi.mocked(ipc.keychainGet).mockResolvedValueOnce("sess-1");
+    const offline = manager(async () => { throw new TypeError("Load failed"); });
+    expect(await offline.init()).toBeNull();
+    expect(offline.savedAccount()).toEqual(user);
+    expect([...stored.values()].join()).not.toContain("sess-1");
+  });
+
+  it("is forgotten once the server refuses the login", async () => {
+    await manager(async () => ({ user, activeOrganizationId: null })).currentSession();
+    vi.mocked(ipc.keychainGet).mockResolvedValueOnce("sess-1");
+    const refused = manager(async () => null);
+    expect(refused.savedAccount()).toEqual(user);
+    await refused.init();
+    expect(refused.savedAccount()).toBeNull();
+  });
+
+  it("says a saved login is being checked only while the answer is out", async () => {
+    let answer!: (v: unknown) => void;
+    vi.mocked(ipc.keychainGet).mockResolvedValueOnce("sess-1");
+    const mgr = manager(() => new Promise((r) => (answer = r)));
+    const init = mgr.init();
+    await vi.waitFor(() => expect(mgr.checkingSavedLogin).toBe(true));
+    answer({ user, activeOrganizationId: null });
+    await init;
+    expect(mgr.checkingSavedLogin).toBe(false);
+  });
+});

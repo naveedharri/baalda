@@ -28,6 +28,7 @@ import {
   isVoiceFrame,
   parseServerControl,
   CLIENT_CAPS,
+  type NoteEditStamp,
   type VoiceFrame,
   type VoiceHeader,
 } from "./vaultProtocol";
@@ -121,8 +122,9 @@ export interface VaultSyncEngineOptions {
    *  a teammate created/renamed/moved/deleted a folder or note. The client
    *  re-pulls the registry so its local tree reflects the change live.
    *  `meta` is true when the server says only "last edited by" stamps moved
-   *  (#262): nothing structural, so the pull may be throttled. */
-  onRegistryChanged?: (meta?: boolean) => void;
+   *  (#262): nothing structural, so the pull may be throttled; with `edits`
+   *  those stamps came along and there is nothing to pull. */
+  onRegistryChanged?: (meta?: boolean, edits?: NoteEditStamp[]) => void;
   /** Fired when the vault's Trash or shrink-event listings changed
    *  (`activity`, #260) — the Activity feed refetches on this, not a poll. */
   onActivityChanged?: () => void;
@@ -174,8 +176,9 @@ export interface VaultSyncEngineOptions {
    * download phase used to end that way, i.e. never.
    */
   onInboundIdle?: () => void;
-  /** A large live access grant should be downloaded through HTTP bootstrap. */
-  onBootstrapRequired?: () => void;
+  /** A large live access grant should be downloaded through HTTP bootstrap.
+   *  `docIds`: the docs, when all of them came from this app's own changes. */
+  onBootstrapRequired?: (docIds?: string[]) => void;
   /**
    * The server named the readable docs it holds NO CRDT state for (`ready.empty`).
    *
@@ -269,6 +272,14 @@ export interface VaultSyncEngineOptions {
    * which point the manifest is complete and the resulting backfill is ~0.
    */
   liveOnly?: boolean;
+  /**
+   * Asked once, when the sink's manifest has loaded and before the first
+   * socket: does the download {@link liveOnly} makes room for still have
+   * anything to bring? Only then is it known what this device already holds.
+   * False = an ordinary channel from the first hello, whose backfill is only
+   * what changed while the app was away.
+   */
+  confirmLiveOnly?: () => boolean;
   /** Backoff bounds (ms). */
   reconnect?: { baseMs?: number; maxMs?: number };
   /** Queued inbound bytes past which the engine applies backpressure (default
@@ -358,7 +369,7 @@ export class VaultSyncEngine {
   private readonly onStatus?: (s: VaultSyncStatus) => void;
   private readonly onSessionRejected?: () => void;
   private readonly onAclChanged?: (opts?: { readableChanged: boolean }) => void;
-  private readonly onRegistryChanged?: (meta?: boolean) => void;
+  private readonly onRegistryChanged?: (meta?: boolean, edits?: NoteEditStamp[]) => void;
   private readonly onActivityChanged?: () => void;
   private readonly onMemberJoined?: (name: string) => void;
   private readonly onMemberRemoved?: (change: { orgId: string; userId: string; reason: "removed" | "left" }) => void;
@@ -370,7 +381,7 @@ export class VaultSyncEngine {
   private readonly onVoice?: (frame: VoiceFrame) => void;
   private readonly onInboundProgress?: (done: number, total: number) => void;
   private readonly onInboundIdle?: () => void;
-  private readonly onBootstrapRequired?: () => void;
+  private readonly onBootstrapRequired?: (docIds?: string[]) => void;
   private readonly onServerEmpty?: (docIds: string[], truncated: boolean) => void;
   private readonly onServerBehind?: (docIds: string[]) => void;
   private readonly onServerRevoked?: (docIds: string[], truncated: boolean) => void;
@@ -452,6 +463,7 @@ export class VaultSyncEngine {
   private inboundDone = 0;
   /** Ask for a live-only channel in the next `hello` (see the option). */
   private liveOnly = false;
+  private confirmLiveOnly: (() => boolean) | undefined;
   /** True from `hello` until the server's `ready`, which terminates the backfill
    *  it follows (server: "`ready` can never overtake the backfill it
    *  terminates"). This flag is the live/backfill boundary. */
@@ -498,6 +510,7 @@ export class VaultSyncEngine {
     this.wsFactory =
       opts.wsFactory ?? ((url) => new WebSocket(url) as unknown as WebSocketLike);
     this.liveOnly = opts.liveOnly === true;
+    this.confirmLiveOnly = opts.confirmLiveOnly;
     this.baseMs = opts.reconnect?.baseMs ?? 150;
     this.maxMs = opts.reconnect?.maxMs ?? 15_000;
     this.random = opts.random ?? Math.random;
@@ -576,7 +589,10 @@ export class VaultSyncEngine {
    * machinery) rather than opening a second socket: one WS per vault.
    */
   reconnect(opts: { liveOnly?: boolean } = {}): void {
-    if (opts.liveOnly !== undefined) this.liveOnly = opts.liveOnly;
+    if (opts.liveOnly !== undefined) {
+      this.liveOnly = opts.liveOnly;
+      this.confirmLiveOnly = undefined; // the caller decided
+    }
     this.refresh();
   }
 
@@ -673,6 +689,10 @@ export class VaultSyncEngine {
   }
 
   private openSocket(): void {
+    if (this.confirmLiveOnly) {
+      if (this.liveOnly) this.liveOnly = this.confirmLiveOnly();
+      this.confirmLiveOnly = undefined;
+    }
     // Mint the vault token NOW, alongside the TCP/TLS/upgrade handshake instead
     // of after it. Nothing about the mint depends on the socket existing, so
     // doing them in sequence (which is what waiting until `onopen` meant) made
@@ -916,7 +936,7 @@ export class VaultSyncEngine {
         // connect and every reconnect so teammates never see us go stale.
         this.sendPresence();
       } else if (control.t === "bootstrap") {
-        this.onBootstrapRequired?.();
+        this.onBootstrapRequired?.(control.docIds);
       } else if (control.t === "revoked") {
         for (const docId of control.docIds) this.sink.drop(docId);
         this.onServerRevoked?.(control.docIds, false);
@@ -950,7 +970,7 @@ export class VaultSyncEngine {
         this.onAclChanged?.({ readableChanged: control.readableChanged === true });
       } else if (control.t === "registry") {
         // Folder/note structure changed — re-pull the registry + refresh tree.
-        this.onRegistryChanged?.(control.meta === true);
+        this.onRegistryChanged?.(control.meta === true, control.edits);
       } else if (control.t === "activity") {
         this.onActivityChanged?.();
       } else if (control.t === "member-removed") {

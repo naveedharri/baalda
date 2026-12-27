@@ -9,6 +9,7 @@ import { openTarget } from "../lib/messages/targets";
 import type { MessageAction } from "../lib/messages/types";
 import { saveVaultKeyToFile } from "../lib/vaultKeys/saveKeyFile";
 import { AsyncButton } from "./AsyncButton";
+import { MessageAskForm, MessageMedia } from "./MessageParts";
 
 /** The icon tile's glyphs (the Security card's tile, tinted by tone). */
 const ICONS: Record<string, React.ReactNode> = {
@@ -44,6 +45,9 @@ const ICONS: Record<string, React.ReactNode> = {
       <path d="M10.3 21a1.9 1.9 0 0 0 3.4 0" />
     </>
   ),
+  star: <path d="M12 3.5l2.6 5.3 5.9.9-4.2 4.1 1 5.8-5.3-2.8-5.3 2.8 1-5.8-4.2-4.1 5.9-.9z" />,
+  chat: <path d="M4 5h16v11H9l-5 4z" />,
+  play: <path d="M8 5l11 7-11 7z" />,
   gift: (
     <>
       <rect x="3" y="8" width="18" height="4" rx="1" />
@@ -185,7 +189,9 @@ function MessageDialog({ m }: { m: PreparedMessage }) {
             onOpenLink={(url) => void ipc.openExternal(url).catch((e) => console.warn("open link failed:", e))}
           />
         </div>
-        {actions.length > 0 && (
+        <MessageMedia m={m} />
+        <MessageAskForm m={m} />
+        {!m.spec.ask && actions.length > 0 && (
           <div className="message-actions">
             {/* Quiet text choices on the left, real buttons on the right; the
                 listed main action first, reversed so it sits rightmost. */}

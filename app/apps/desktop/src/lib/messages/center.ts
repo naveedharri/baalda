@@ -1,5 +1,7 @@
 // The message center: fetches pending server-driven messages, picks the one to
-// show (`select.ts`) and holds it for `MessagePopup` / `MessageBanner`. It also
+// show (`select.ts`) and holds it for `MessagePopup` / `MessageBanner` / `MessageCard`. A side card may
+// stay for days, so it gives way to any other message until someone starts
+// answering it. It also
 // shows the built-in save-your-key popup once after a vault's first sync
 // (`firstSyncKeyPrompt.ts`), through the same slot.
 // Fetches when signed in with a vault open (after the message's own delay), on
@@ -72,6 +74,32 @@ function anotherDialogOpen(): boolean {
   return document.querySelector(".modal-backdrop:not(.message-backdrop)") != null;
 }
 
+/** A linked dashboard is a native view drawn over the page: it would cover a side card. */
+function nativeViewShowing(): boolean {
+  const el = document.querySelector(".dashboard-native-link");
+  return el != null && el.getClientRects().length > 0;
+}
+
+/** The side card someone began answering: nothing replaces it. */
+let answering: string | null = null;
+
+export function messageBeingAnswered(m: PreparedMessage): void {
+  answering = m.key;
+}
+
+/** Would another message take this one's place? */
+function givesWay(m: PreparedMessage | null): boolean {
+  return m != null && m.display === "card" && answering !== m.key;
+}
+
+/** Send the answer to a message's question. Throws when it was not kept, and the message stays. */
+export async function answerMessage(m: PreparedMessage, choice: string, text: string): Promise<void> {
+  if (!preview && !isLocal(m)) {
+    await api.sendMessageAnswer(m.spec.id, { orgId: m.delivered.orgId, choice, ...(text.trim() ? { text: text.trim() } : {}) });
+  }
+  resolveMessage(m, "close");
+}
+
 function sendReceipt(m: PreparedMessage, event: MessageReceiptEvent, actionId?: string): void {
   // A built-in message has no server row to record against.
   if (preview || isLocal(m)) return;
@@ -141,11 +169,17 @@ async function refresh(): Promise<void> {
     if (isLocal(current)) return;
     // Answered on another computer (or archived): take it down here too.
     const showing = current.key;
-    if (!list.some((m) => messageKey(m) === showing)) setCurrent(null);
-    return;
+    // Someone is writing an answer: never take their words away.
+    if (answering === showing) return;
+    if (!list.some((m) => messageKey(m) === showing)) {
+      setCurrent(null);
+      return;
+    }
+    if (!givesWay(current)) return;
+    list = list.filter((m) => (m.spec.display?.kind ?? "popup") !== "card");
   }
   const pick = selectMessage(list, context());
-  if (!pick || current) return;
+  if (!pick || (current && !givesWay(current))) return;
   // The server already asks this vault's owner to save the key: that popup
   // shows, the built-in one is not owed any more.
   if (pick.delivered.vaultId && isSaveKeyMessage(pick.delivered, pick.delivered.vaultId)) clearKeyPrompt(pick.delivered.vaultId);
@@ -153,7 +187,8 @@ async function refresh(): Promise<void> {
   const delay = Math.max(0, Math.min(600, pick.spec.trigger?.delaySeconds ?? DEFAULT_DELAY_S)) * 1000;
   const wait = openedAt + delay - Date.now();
   if (wait > 0) return schedule(wait);
-  if (pick.display === "popup" && anotherDialogOpen()) return schedule(BUSY_RETRY_MS);
+  if ((pick.display === "popup" || pick.display === "card") && anotherDialogOpen()) return schedule(BUSY_RETRY_MS);
+  if (pick.display === "card" && nativeViewShowing()) return schedule(BUSY_RETRY_MS);
   // The vault may have changed while we fetched.
   if (pick.delivered.orgId && pick.delivered.orgId !== context().openOrgId) return schedule(1_000);
   setCurrent(pick);
@@ -192,7 +227,7 @@ export function checkKeyPrompt(now = Date.now()): void {
     settledSince = null;
     return;
   }
-  if (current) return; // shows after the one on screen is answered
+  if (current && !givesWay(current)) return; // shows after the one on screen is answered
   settledSince ??= now;
   const wait = settledSince + SETTLE_MS - now;
   if (wait > 0) return armKeyPrompt(wait);

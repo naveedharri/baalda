@@ -2206,6 +2206,53 @@ blobRoutes.post("/blobs/:id/complete", async (c) => {
 
 // ── extracted text ────────────────────────────────────────────────────────
 
+/** Ids one `blobs/texts` request may ask about. */
+export const BLOB_TEXTS_MAX = 500;
+
+/**
+ * Which of these files' text the server already holds: `{ texts: { blobId: chars } }`.
+ *
+ * Every computer that receives a file extracts its words for its own search, and each
+ * one then sent them here: the same text once per member, rewritten and indexed again
+ * each time. Now an app asks first and sends only what is missing, or what its own
+ * extraction reads differently (another length).
+ *
+ * Only files of the tree that the caller may read are named. An id that is not (or an
+ * `attachments/` drop, whose readers follow from the notes that show it) is left out,
+ * which the app reads as "send it", and the route below decides as before.
+ */
+blobRoutes.post("/vaults/:vaultId/blobs/texts", async (c) => {
+  const session = await getSession(c);
+  if (!session) return c.json({ error: "Authentication required" }, 401);
+  const vaultId = c.req.param("vaultId");
+  const org = await vaultOrg(vaultId);
+  if (!org) return c.json({ error: "Unknown vault" }, 404);
+  if (!(await orgRole(org, session.userId))) {
+    return c.json({ error: "Not a member of this vault" }, 403);
+  }
+  const body = (await c.req.json().catch(() => null)) as { ids?: unknown } | null;
+  const ids = body?.ids;
+  if (!Array.isArray(ids) || ids.length > BLOB_TEXTS_MAX || !ids.every((id) => typeof id === "string")) {
+    return c.json({ error: `ids must be up to ${BLOB_TEXTS_MAX} strings`, code: "invalid_input" }, 400);
+  }
+  const { rows } = await pool.query<{ id: string; doc_id: string; chars: number }>(
+    `SELECT b.id, b.doc_id, t.chars
+       FROM blobs b
+       JOIN files f ON f.id = b.doc_id AND f.vault_id = b.vault_id
+       JOIN blob_text t ON t.blob_id = b.id
+      WHERE b.id = ANY($2::text[]) AND b.vault_id = $1 AND b.status = 'ready'
+        AND (t.search_enc IS NOT NULL OR t.content <> '')`,
+    [vaultId, ids],
+  );
+  const cache = createResolverCache();
+  await cache.prefetch(pool, rows.map((r) => r.doc_id));
+  const texts: Record<string, number> = {};
+  for (const r of rows) {
+    if ((await effectivePermission(session.userId, r.doc_id, pool, cache)) !== "none") texts[r.id] = Number(r.chars);
+  }
+  return c.json({ texts });
+});
+
 /** Biggest extracted body we store per blob. A 200-page docx is ~300 KB of
  *  text; past a megabyte the marginal ranking value is nil and the cost is a
  *  TOASTed row every search has to scan. The desktop truncates to match. */
@@ -2447,7 +2494,9 @@ blobRoutes.get("/vaults/:vaultId/blobs", async (c) => {
        FROM blobs b
        LEFT JOIN files f ON f.id = b.doc_id AND f.vault_id = b.vault_id
       WHERE b.vault_id = $1 AND b.status = 'ready'
-      ORDER BY 5`,
+      -- Byte order, and the same order every time: sorting by language rules cost
+      -- several times the rest of the listing, and no reader needs it.
+      ORDER BY COALESCE(f.path, b.rel_path) COLLATE "C", b.created_at, b.id`,
     [vaultId],
   );
   // Private-by-default: a scoped member only sees blobs referenced by notes

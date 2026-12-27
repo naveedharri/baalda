@@ -61,18 +61,17 @@ describe("registration batch query count", () => {
   /**
    * 200 brand-new notes in ONE folder.
    *
-   * 13 statements, and every one of them is named:
+   * 12 statements, and every one of them is named:
    *   1 — the adopt probe, prefilled for all 200 paths with `lower(rel_path) = ANY`
    *   1 — the parent-folder map, ditto for the one directory they name
-   *   9 — `canCreateIn` on that folder (memoised per folder, as it always was;
-   *       one of them is the member's join snapshot and one the caller's own
-   *       per-user vault level — resolver `personalVaultLevel` — both memoised
-   *       per (vault, user) for the request)
+   *   8 — may this person write in the folders these notes name, answered for
+   *       all of them together (their role, own level, join snapshot, groups and
+   *       the shares on the way up)
    *   1 — the check that no `files` row holds any of the ids (one id is one thing)
    *   1 — the `INSERT … SELECT FROM unnest(…) ON CONFLICT (id) DO NOTHING`
    * The frozen-root latch adds none: nothing here resolves to the root.
    */
-  it("registers 200 new notes in one folder in a constant 13 statements", async () => {
+  it("registers 200 new notes in one folder in a constant 12 statements", async () => {
     await seedFolder(vault, null, "Docs", "Docs");
     const counter = countingDb();
     const ctx = registerCtx(vault, owner.userId, counter.db);
@@ -85,7 +84,7 @@ describe("registration batch query count", () => {
       })),
     );
     expect(out.every((r) => r.status === "created")).toBe(true);
-    expect(counter.count()).toBe(13);
+    expect(counter.count()).toBe(12);
 
     const { rows } = await pool.query<{ n: number }>(
       "SELECT count(*)::int AS n FROM notes WHERE vault_id = $1 AND deleted_at IS NULL",
@@ -121,9 +120,9 @@ describe("registration batch query count", () => {
     expect(counter.count()).toBe(8);
   });
 
-  /** Spread across folders, the only term that grows is `canCreateIn`, and it
-   *  grows per FOLDER — not per note. 20 folders, still one insert. */
-  it("scales per folder, not per note: 200 notes across 20 folders", async () => {
+  /** Spread across folders nothing grows: the write gate is asked for all of
+   *  them at once. 20 folders cost what one does. */
+  it("costs the same across 20 folders as in one", async () => {
     for (let f = 0; f < 20; f++) await seedFolder(vault, null, `F${f}`, `F${f}`);
     const counter = countingDb();
     const out = await registerNotes(
@@ -135,13 +134,8 @@ describe("registration batch query count", () => {
       })),
     );
     expect(out.every((r) => r.status === "created")).toBe(true);
-    // 108 = 1 adopt probe + 1 folder map + 1 id check + 1 insert + 104 for the write gate
-    // (~5 per folder; the member role, the vault baseline, the join snapshot
-    // and the caller's per-user vault level are memoised for the whole request,
-    // so the last costs +1 per request, not per folder; down from ~7). Before this change the same call was
-    // ~740 statements — 200 adopt probes + 200 parent lookups + 20×7 + 200
-    // inserts — run serially on one connection. The number that matters is that
-    // NOTHING here scales with the note count any more.
-    expect(counter.count()).toBe(108);
+    // The same 12 as for one folder: asked folder by folder, the write gate
+    // alone was five statements for each of them.
+    expect(counter.count()).toBe(12);
   });
 });

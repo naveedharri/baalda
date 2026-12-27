@@ -14,8 +14,9 @@ import { listDeletedReadableDocsInVault, listReadableDocsInVault, type SharedVau
 import { bumpVaultSetGeneration, bumpVaultSetGenerationHere } from "../permissions/set-builds.js";
 import { Admission, type Release } from "../http/admission.js";
 import { HELLO_PEEK_BYTES, HelloPeek, tokenInHead } from "./hello-peek.js";
-import { freshStateVectors, listEmptyDocs, loadDocDiff, rankEmptyIds, relationToCached } from "../yjs/persistence.js";
+import { anyEditedSinceCreated, freshStateVectors, listEmptyDocs, loadDocDiff, rankEmptyIds, relationToCached } from "../yjs/persistence.js";
 import { deletedNotesAmong } from "../trash/access.js";
+import { EDIT_STAMPS_MAX, loadEditStamps } from "./edit-stamps.js";
 import { appearanceFor } from "../appearance/visible.js";
 import { orgRole } from "../permissions/lookup.js";
 import { pool } from "../db/pool.js";
@@ -102,11 +103,16 @@ export interface VaultChannelDeps {
   freshVectors?: typeof freshStateVectors | null;
   /** Which readable docs hold no server content — reported on `ready`. */
   listEmpty?: typeof listEmptyDocs;
+  /** Whether any of a client's own new docs was edited since it was created. */
+  anyEdited?: typeof anyEditedSinceCreated;
   /** Which of the client's held ids are soft-deleted — `ready.tombstones`. */
   listDeletedAmong?: typeof deletedNotesAmong;
   /** The deleted docs this member could read — the only ones named as deleted on `ready`. */
   listDeletedReadable?: typeof listDeletedReadableDocsInVault;
   verifyToken?: typeof verifyVaultToken;
+  /** The "last edited by" lines a meta frame carries (default: none when
+   *  `listReadableDocs` is injected; the frame then goes without them). */
+  loadEditStamps?: typeof loadEditStamps | null;
   /** Who signed the token at the start of a hello, before the rest is read
    *  (default: its signature; none when `verifyToken` is injected). */
   identifyToken?: ((token: string) => Promise<{ userId: string }>) | null;
@@ -227,7 +233,9 @@ export class VaultChannel {
   private readonly loadDiff: typeof loadDocDiff;
   private readonly freshVectors: typeof freshStateVectors | null;
   private readonly listEmpty: typeof listEmptyDocs;
+  private readonly anyEdited: typeof anyEditedSinceCreated;
   private readonly listDeletedAmong: typeof deletedNotesAmong;
+  private readonly loadEditStamps: typeof loadEditStamps | null;
   private readonly listDeletedReadable: typeof listDeletedReadableDocsInVault;
   private readonly verifyToken: typeof verifyVaultToken;
   private readonly accountName: typeof accountName | null;
@@ -282,8 +290,10 @@ export class VaultChannel {
     // An injected `loadDiff` is the whole truth for its test: no batched read beside it.
     this.freshVectors = deps.freshVectors ?? (deps.loadDiff ? null : freshStateVectors);
     this.listEmpty = deps.listEmpty ?? listEmptyDocs;
+    this.anyEdited = deps.anyEdited ?? anyEditedSinceCreated;
     this.listDeletedAmong = deps.listDeletedAmong ?? deletedNotesAmong;
     this.listDeletedReadable = deps.listDeletedReadable ?? listDeletedReadableDocsInVault;
+    this.loadEditStamps = deps.loadEditStamps ?? (deps.listReadableDocs ? null : loadEditStamps);
     this.verifyToken = deps.verifyToken ?? verifyVaultMember;
     this.accountName = deps.verifyToken ? null : accountName;
     this.identifyToken = deps.identifyToken ?? (deps.verifyToken ? null : verifyVaultToken);
@@ -677,6 +687,7 @@ export class VaultChannel {
       loadDiff: this.loadDiff,
       freshVectors: this.freshVectors,
       listEmpty: this.listEmpty,
+      anyEdited: this.anyEdited,
       listDeletedAmong: this.listDeletedAmong,
       listDeletedReadable: this.listDeletedReadable,
       verifyToken: this.verifyToken,
@@ -687,6 +698,7 @@ export class VaultChannel {
       sendPollMs: this.sendPollMs,
       brakeState: this.brakeState,
       noteLastSeen: this.noteLastSeen,
+      loadEditStamps: this.loadEditStamps,
       helloGate: this.helloGate,
       onGone: (c) => this.connections.delete(c),
       sharedReadsFor: (trigger) => {
@@ -716,6 +728,7 @@ interface ConnDeps {
   /** Batched cached-vector lookup; null = ask `loadDiff` per doc (tests that inject one). */
   freshVectors: typeof freshStateVectors | null;
   listEmpty: typeof listEmptyDocs;
+  anyEdited: typeof anyEditedSinceCreated;
   listDeletedAmong: typeof deletedNotesAmong;
   listDeletedReadable: typeof listDeletedReadableDocsInVault;
   verifyToken: typeof verifyVaultToken;
@@ -727,6 +740,7 @@ interface ConnDeps {
   sendPollMs: number;
   brakeState?: VaultChannelDeps["brakeState"];
   noteLastSeen?: VaultChannelDeps["noteLastSeen"];
+  loadEditStamps?: typeof loadEditStamps | null;
   onGone: (conn: VaultConnection) => void;
   /** The per-message memo ({@link VaultChannel} `readsByMessage`). */
   sharedReadsFor?: (trigger: object) => SharedVaultReads;
@@ -1752,6 +1766,29 @@ class VaultConnection {
    * `this.readable` is only ever replaced, never edited, so one Set instance
    * may back several connections.
    */
+  /**
+   * A meta frame with the stamps it announces, so the client has nothing to
+   * list: one edit made every member's app fetch the whole notes listing to
+   * refresh one "edited by" line. One read per message, shared by every socket
+   * on this instance; each is sent only the notes it reads. A read that fails
+   * sends the bare frame, and the client lists as before.
+   */
+  private async sendEditStamps(trigger: object, named: string[], mine: string[]): Promise<void> {
+    const load = this.deps.loadEditStamps!;
+    const vaultId = this.vaultId!;
+    const reads = this.deps.sharedReadsFor?.(trigger);
+    let p = reads?.get("edit-stamps") as ReturnType<typeof load> | undefined;
+    if (!p) {
+      p = load(vaultId, named);
+      reads?.set("edit-stamps", p);
+    }
+    const stamps = await p.catch(() => null);
+    if (!stamps) return this.send({ t: "registry", meta: true });
+    // Access may have moved while the stamps were read.
+    const edits = mine.filter((id) => this.readable.has(id)).flatMap((id) => stamps.get(id) ?? []);
+    if (edits.length > 0) this.send({ t: "registry", meta: true, edits });
+  }
+
   private readableFor(trigger: object | undefined): Promise<Set<string>> {
     const userId = this.userId!;
     const vaultId = this.vaultId!;
@@ -1855,10 +1892,14 @@ class VaultConnection {
         msg.docIds &&
         msg.docIds.length > 0 &&
         this.aclLoaded &&
-        this.aclRefreshApplied >= this.aclRefreshStarted &&
-        !msg.docIds.some((id) => this.readable.has(id))
+        this.aclRefreshApplied >= this.aclRefreshStarted
       ) {
-        return;
+        const mine = msg.docIds.filter((id) => this.readable.has(id));
+        if (mine.length === 0) return;
+        if (msg.docIds.length <= EDIT_STAMPS_MAX && this.deps.loadEditStamps) {
+          void this.sendEditStamps(payload, msg.docIds, mine);
+          return;
+        }
       }
       this.send({ t: "registry", meta: true });
       return;
@@ -2105,7 +2146,20 @@ class VaultConnection {
     // Large grants use the client's bounded HTTP bootstrap, with real download
     // progress. Flooding the live feed here bypasses its backfill counters.
     if (added.length >= 25 && this.caps.has("bulk-regrant")) {
-      this.send({ t: "bootstrap" });
+      // Notes this very client just added land here too. Named (only while
+      // nobody has edited them since), so it can see it sent every one itself
+      // instead of downloading its own notes again. `readable` is already the
+      // new set: an edit after this check arrives live.
+      let own: string[] | null = mode === "never" && added.length <= REVOKED_CAP ? added : null;
+      if (own) {
+        try {
+          if (await this.deps.anyEdited(own)) own = null;
+        } catch {
+          own = null; // unknown: the full download is always right
+        }
+        if (this.closed) return;
+      }
+      this.send(own ? { t: "bootstrap", docIds: own } : { t: "bootstrap" });
       return;
     }
     // Newly-readable docs: full backfill (client holds no state vector for them).

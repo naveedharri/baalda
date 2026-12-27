@@ -57,6 +57,7 @@ import { VirtualTabHost } from "./components/VirtualTabHost";
 import { Toasts } from "./components/Toasts";
 import { MessagePopup } from "./components/MessagePopup";
 import { MessageBanner } from "./components/MessageBanner";
+import { MessageCard } from "./components/MessageCard";
 import { VaultKeyPrompts } from "./components/VaultKeyPrompts";
 import { NewSignInPrompt } from "./components/NewSignInPrompt";
 import { VaultTransferPrompt } from "./components/VaultTransferPrompt";
@@ -123,7 +124,7 @@ import { AccountLapsedNotice } from "./components/AccountLapsedNotice";
 import { listenForNoteLinks } from "./lib/deepLink";
 import { useSidebarWidth } from "./lib/useSidebarWidth";
 import { readSidebarHidden, writeSidebarHidden } from "./lib/prefs";
-import { requestOpenVault, requestTurnOnSyncAfterAuth, useStore } from "./store";
+import { LAUNCH_OFFLINE_AFTER_MS, requestOpenVault, requestTurnOnSyncAfterAuth, useStore } from "./store";
 import { clearPendingNoteLink } from "./lib/noteLinkFlow";
 import { prefetchAfterPaint } from "./lib/prefetch";
 import { revealWindowOnce } from "./lib/windowReveal";
@@ -250,7 +251,6 @@ function NotSyncingBanner() {
       reason={visible ? reason : null}
       otherAppHost={takenBy?.host ?? null}
       onSignIn={() => useStore.getState().setAuthPrompt("sign-in")}
-      onRetry={() => useStore.getState().retryAuth()}
     />
   );
 }
@@ -941,7 +941,7 @@ function WhatsNewModal() {
   return <WhatsNewDialog version={updated.version} notes={updated.notes} video={updated.video} onClose={close} />;
 }
 
-function SyncIndicator({
+export function SyncIndicator({
   noteOpen,
   attachmentLocalOnly = false,
 }: {
@@ -966,6 +966,8 @@ function SyncIndicator({
   // (`useSyncedFolder`): never "Local only" between two retries.
   const syncedFolder = useSyncedFolder();
   const online = useOnline();
+  // Opened while the server can't be reached: nothing syncs until it answers.
+  const authOffline = useStore((s) => s.authOffline && !s.session);
   // The folder is gone (#228) or the shrink brake holds our writes (#252):
   // SyncBadge renders both itself (`syncBadgeHold`), and they outrank the
   // attachment notice and the idle-vault hide below.
@@ -987,7 +989,7 @@ function SyncIndicator({
   // No network at all: one steady word. Inside, sync keeps trying (a socket
   // that hasn't noticed yet, a start retrying), and showing each attempt made
   // the pill jump between states every few seconds.
-  if (!held && syncedFolder && !online) {
+  if (!held && syncedFolder && (!online || authOffline)) {
     return <SyncBadge status="offline" enabled noteOpen={noteOpen} vaultStatus="offline" />;
   }
   // "idle" is the reporter's pre-start value — nothing to report yet.
@@ -1319,6 +1321,11 @@ export default function App() {
       // Handled where it is consumed (initAuth); this only keeps an early
       // rejection from surfacing as unhandled while the gate runs.
       sessionRead.catch(() => {});
+      // No answer (no internet), or none soon (a bad connection): say Offline
+      // and let notes open. The check itself carries on.
+      const launchOffline = () => useStore.getState().noteLaunchOffline();
+      void sessionRead.then(launchOffline, launchOffline);
+      setTimeout(launchOffline, LAUNCH_OFFLINE_AFTER_MS);
       if (!import.meta.env.DEV) {
         await launchUpdateGate({ onUpdating: (v) => setLaunchUpdating(v) });
         setLaunchUpdating(null);
@@ -1887,6 +1894,9 @@ export default function App() {
             </Suspense>
           )}
           <MessagePopup />
+          <SilentBoundary label="Message card">
+            <MessageCard />
+          </SilentBoundary>
           {/* Sits flush against the top of the window now that there's no system
               title bar above it (`titleBarStyle: "Overlay"`), which is where the
               reclaimed ~28px comes from — and that makes it the strip you'd expect

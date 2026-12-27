@@ -33,8 +33,8 @@ describe("notSyncingReason", () => {
     expect(notSyncingReason(signedOutOnSyncedVault)).toBe("signed-out");
   });
 
-  it("says the server is unreachable, not signed out, while a saved login waits for it", () => {
-    expect(notSyncingReason({ ...signedOutOnSyncedVault, authOffline: true })).toBe("server-unreachable");
+  it("stays silent when the app was opened offline: the saved login reconnects by itself", () => {
+    expect(notSyncingReason({ ...signedOutOnSyncedVault, authOffline: true })).toBeNull();
     expect(notSyncingReason({ ...signedOutOnSyncedVault, authOffline: false })).toBe("signed-out");
     // Never once actually signed in.
     expect(

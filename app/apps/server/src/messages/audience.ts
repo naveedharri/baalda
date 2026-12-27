@@ -51,6 +51,9 @@ export function userMatches(aud: MessageAudience | undefined, ctx: MessageUserCo
   // An address nobody confirmed is only what someone typed.
   if (aud.emails && !(ctx.emailConfirmed && aud.emails.includes(ctx.email.toLowerCase()))) return false;
   if (!versionInRange(version, aud.minVersion, aud.maxVersion)) return false;
+  if (aud.signedUpDaysAgo !== undefined) {
+    if (!ctx.signedUpAt || Date.now() - ctx.signedUpAt.getTime() < aud.signedUpDaysAgo * 86_400_000) return false;
+  }
   if (aud.signedUpBefore || aud.signedUpAfter) {
     if (!ctx.signedUpAt) return false;
     const at = ctx.signedUpAt.getTime();

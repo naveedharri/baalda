@@ -108,6 +108,8 @@ export interface LocalAttachment {
  * quiet period.
  */
 export const UPLOAD_QUIET_MS = 3_000;
+/** Asked a little after the quiet period ends, never a moment before. */
+const SETTLE_SLACK_MS = 25;
 /** At most one sidebar file-dot update per this many ms during a pass. */
 export const FILE_STATES_GAP_MS = 100;
 /** How many extra passes one failed offline-rename move may ask for. */
@@ -885,6 +887,18 @@ const EXPIRED_PRESIGN: readonly number[] = [401, 403];
 const BINARY_CONCURRENCY = 6;
 
 /**
+ * The same, on a server that takes the steps around the bytes many at a time
+ * (`blob-batch`). A lane then waits mostly for its turn in a batch, not for a
+ * connection of its own, and the bytes go through Rust, outside the webview's
+ * six connections per host. {@link BYTES_IN_FLIGHT_BUDGET} still bounds memory.
+ */
+export const BATCHED_TRANSFER_LANES = 24;
+
+/** A file this small finishes quickly on the server, so its last step may share
+ *  a request with others'; a big one would hold their answers up. */
+const SMALL_FILE_BYTES = 4 * 1024 * 1024;
+
+/**
  * How many outstanding transfer bytes we allow across the whole mirror.
  *
  * 32 MiB, Syncthing's `pullerMaxPendingKiB` default — the most-cited precedent
@@ -987,6 +1001,9 @@ export const EMBED_REFUSAL_RETRY_MS = 60_000;
 
 /** How long a `files-indexed` burst collects before the text pass runs. */
 const TEXT_DEBOUNCE_MS = 800;
+
+/** Files asked about in one "do you have their text?" (server `BLOB_TEXTS_MAX`). */
+const TEXTS_ASKED_AT_ONCE = 500;
 
 /**
  * The server rejects extracted text over 1 MB (413). Characters are not bytes,
@@ -1156,7 +1173,11 @@ export interface AttachmentSyncDeps {
   completeUpload?: (
     completeUrl: string,
     body: BlobCompleteBody,
+    /** A small file: its answer may travel with others'. */
+    small?: boolean,
   ) => Promise<{ file?: OneStepFileRow } | void>;
+  /** How many files may move at once here; null = the ordinary number. */
+  transferLanes?: () => Promise<number | null>;
   /**
    * Does the server advertise `files-with-bytes` (one-step file upload)? A NEW
    * tree binary then registers its `files` row through the blob intent's
@@ -1374,6 +1395,9 @@ export interface AttachmentSyncDeps {
   fileText?: (
     relPath: string,
   ) => Promise<{ sha256: string; status: string; chars: number; text: string } | null>;
+  /** Which of these blobs' text the server already holds, by its length in
+   *  characters. Null: this server cannot say. */
+  textsHeld?: (blobIds: string[]) => Promise<Map<string, number> | null>;
   /** Hand that text to the server as ranking fuel for team search. */
   uploadText?: (input: {
     blobId: string;
@@ -1464,6 +1488,9 @@ export class AttachmentSync {
    *  changed mid-upload). One timer for all of them, so a file that keeps
    *  changing costs one pass per quiet period, never a tight loop. */
   private settleTimer: ReturnType<typeof setTimeout> | null = null;
+  /** When {@link settleTimer} fires, and the latest it may be moved to. */
+  private settleDue = 0;
+  private settleLatest = 0;
   /** The retry for files held by a failed deleted-files listing. */
   private heldTimer: ReturnType<typeof setTimeout> | null = null;
   /**
@@ -1531,6 +1558,9 @@ export class AttachmentSync {
   /** sha256 → the blob the server holds for it. Rebuilt from each listing and
    *  extended by each upload, so the text pass can name a blob by content. */
   private readonly blobIdBySha = new Map<string, string>();
+  /** Path → the blob the server lists there. Only for asking about many texts at
+   *  once without reading each one first; what is sent is decided by content. */
+  private readonly blobIdByPath = new Map<string, string>();
   /** sha256 → the upload currently moving THOSE bytes. The claim that keeps
    *  same-content dedupe working now that the lanes race — see {@link uploadOne}. */
   private readonly uploadBySha = new Map<string, Promise<void>>();
@@ -2057,13 +2087,29 @@ export class AttachmentSync {
     }, delay);
   }
 
-  /** Ask again once the quiet period has passed (see {@link settleTimer}). */
-  private retryAfterSettle(): void {
-    if (this.settleTimer) return;
+  /**
+   * Ask again once the quiet period has passed (see {@link settleTimer}).
+   *
+   * `wait` is what is left of it for one file: the period counts from the file's
+   * last write, and counted from the pass that found it, a finished file waited
+   * for longer than the rule asks. Several files wait for the last of them, never
+   * past one whole period from the first.
+   */
+  private retryAfterSettle(wait: number = UPLOAD_QUIET_MS): void {
+    const now = Date.now();
+    if (!this.settleTimer) this.settleLatest = now + UPLOAD_QUIET_MS;
+    const due = Math.min(now + Math.max(0, wait), this.settleLatest);
+    if (this.settleTimer) {
+      if (due <= this.settleDue) return;
+      this.clearTimeoutImpl(this.settleTimer);
+    }
+    this.settleDue = due;
     this.settleTimer = this.setTimeoutImpl(() => {
       this.settleTimer = null;
-      if (this.current()) this.scheduleReconcile();
-    }, UPLOAD_QUIET_MS);
+      // Straight away: a burst was gathered already. One about to run does it.
+      if (!this.current() || this.timer) return;
+      void this.reconcile().catch((e) => console.warn("[attachments] reconcile after settling failed", e));
+    }, due - now);
   }
 
   /** Clear a plan refusal after billing refresh has confirmed an upgrade. */
@@ -2112,7 +2158,11 @@ export class AttachmentSync {
     // What the server holds, by content — the text pass names a blob this way,
     // and a file that was uploaded by ANOTHER device (so never passes through
     // `uploadOne` here) is only ever knowable from the listing.
-    for (const b of server) if (b.sha256) this.blobIdBySha.set(b.sha256, b.id);
+    this.blobIdByPath.clear();
+    for (const b of server) {
+      if (b.sha256) this.blobIdBySha.set(b.sha256, b.id);
+      if (b.relPath) this.blobIdByPath.set(pathKey(b.relPath), b.id);
+    }
     // Rebuilt per pass, never accumulated: an adoption decided against a disk
     // two passes old would move a row onto a path that has since changed again.
     this.localPathKeys = new Set(local.map((a) => pathKey(a.relPath)));
@@ -2344,6 +2394,8 @@ export class AttachmentSync {
     // checkpoint. Downloads are skipped too, exactly as before.
     let aborted: string | null = null;
     const bytes = new BytesInFlight(BYTES_IN_FLIGHT_BUDGET);
+    const lanes = await this.lanes();
+    if (!this.current()) return { uploaded: 0, downloaded: 0 };
     await runProbeFirst(
       smallestFirst(toUpload),
       async (a) => {
@@ -2384,9 +2436,10 @@ export class AttachmentSync {
           return;
         }
         // Still being written: its sha describes bytes that will not last.
-        if (a.modifiedMs && Date.now() - a.modifiedMs < UPLOAD_QUIET_MS) {
+        const quietLeft = a.modifiedMs ? a.modifiedMs + UPLOAD_QUIET_MS - Date.now() : 0;
+        if (quietLeft > 0) {
           this.setFileState(a.relPath, "queued");
-          this.retryAfterSettle();
+          this.retryAfterSettle(quietLeft + SETTLE_SLACK_MS);
           return;
         }
         this.setFileState(a.relPath, "syncing");
@@ -2519,7 +2572,7 @@ export class AttachmentSync {
         }
       },
       {
-        concurrency: BINARY_CONCURRENCY,
+        concurrency: lanes,
         // Re-checked per file: a big vault is hundreds of awaits, and every one
         // of them is a chance for the user to switch vaults. Continuing would
         // upload the NEW vault's files into the OLD vault's blob store.
@@ -2611,7 +2664,7 @@ export class AttachmentSync {
           this.deps.onDownloadSettled?.("failed");
         }
       },
-      { concurrency: BINARY_CONCURRENCY, shouldStop: () => !this.current() },
+      { concurrency: lanes, shouldStop: () => !this.current() },
     );
     // The server's version of a file this disk holds a different one of (see
     // `planBinarySync`). After the plain downloads, through the same budget.
@@ -3028,7 +3081,8 @@ export class AttachmentSync {
           loadBytes,
         });
       await put();
-      bindOneStep((await this.completeUpload(completeUrl, () => ({}), put))?.file);
+      const small = a.size != null && a.size <= SMALL_FILE_BYTES;
+      bindOneStep((await this.completeUpload(completeUrl, () => ({}), put, small))?.file);
       this.setBase(docId, a.sha256);
       return true;
     }
@@ -3191,16 +3245,23 @@ export class AttachmentSync {
     completeUrl: string,
     body: () => BlobCompleteBody,
     retryPut: () => Promise<unknown>,
+    small = false,
   ): Promise<{ file?: OneStepFileRow } | void> {
     const complete = this.deps.completeUpload;
     if (!complete) throw new Error("no way to complete an upload");
     try {
-      return await complete(completeUrl, body());
+      return await complete(completeUrl, body(), small);
     } catch (e) {
       if (errCode(e) !== "upload_incomplete") throw e;
       await retryPut();
-      return await complete(completeUrl, body());
+      return await complete(completeUrl, body(), small);
     }
+  }
+
+  /** How many files move at once on this server (see {@link BATCHED_TRANSFER_LANES}). */
+  private async lanes(): Promise<number> {
+    if (!this.rustTransport || !this.deps.putFile || !this.deps.fetchToFile) return BINARY_CONCURRENCY;
+    return (await this.deps.transferLanes?.().catch(() => null)) ?? BINARY_CONCURRENCY;
   }
 
   /** Does this server take 0-byte files (`empty-files`)? Unknown ⇒ false. */
@@ -3731,7 +3792,10 @@ export class AttachmentSync {
 
   /** Remember which blob holds these bytes, and offer its text. */
   private noteBlob(sha256: string, blobId: string, relPath: string): void {
-    if (sha256 && blobId) this.blobIdBySha.set(sha256, blobId);
+    if (sha256 && blobId) {
+      this.blobIdBySha.set(sha256, blobId);
+      this.blobIdByPath.set(pathKey(relPath), blobId);
+    }
     // A file the index extracted BEFORE it was ever uploaded gets no second
     // `files-indexed` event, so the upload is the other trigger.
     this.scheduleText([relPath]);
@@ -3762,6 +3826,24 @@ export class AttachmentSync {
     }, TEXT_DEBOUNCE_MS);
   }
 
+  /**
+   * The texts the server already holds among these files, by blob id. Every
+   * member's computer extracts the same words from a file it receives, and each
+   * used to send them again. Unanswered: empty, and all are sent as before.
+   */
+  private async textsHeld(paths: string[]): Promise<Map<string, number>> {
+    const held = new Map<string, number>();
+    const ask = this.deps.textsHeld;
+    if (!ask) return held;
+    const ids = [...new Set(paths.flatMap((p) => this.blobIdByPath.get(pathKey(p)) ?? []))];
+    for (let i = 0; i < ids.length && this.current(); i += TEXTS_ASKED_AT_ONCE) {
+      const some = await ask(ids.slice(i, i + TEXTS_ASKED_AT_ONCE)).catch(() => null);
+      if (!some) break;
+      for (const [id, chars] of some) held.set(id, chars);
+    }
+    return held;
+  }
+
   /** Send the extracted text for every queued path whose blob we can name. */
   private async drainText(): Promise<void> {
     const paths = [...this.pendingText];
@@ -3788,6 +3870,8 @@ export class AttachmentSync {
       }
       if (!this.current()) return;
     }
+    const held = this.deps.textsHeld ? await this.textsHeld(sendable) : new Map<string, number>();
+    if (!this.current()) return;
     await runProbeFirst(
       sendable,
       async (relPath) => {
@@ -3808,6 +3892,12 @@ export class AttachmentSync {
         if (this.textDone.has(blobId)) return;
         if (this.refusals.has(textRefusalKey(blobId))) return;
         const content = capText(text.text);
+        // The server has it, from whoever extracted it first. (Another length is
+        // another extraction, an improved one perhaps: that is sent.)
+        if (held.get(blobId) === content.length) {
+          this.textDone.add(blobId);
+          return;
+        }
         // Claimed BEFORE the send, not after: text describes BYTES, and two
         // paths holding the same bytes are now in flight at the same time. The
         // claim is given back below for a failure worth retrying.

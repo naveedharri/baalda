@@ -426,10 +426,25 @@ export interface FolderInput {
   sort?: number;
 }
 
-export async function registerFolder(
+/** A folder that passed every check and only has to be written. */
+interface FolderInsertPlan {
+  id: string;
+  parentId: string | null;
+  name: string;
+  storedPath: string;
+  sort: number;
+  color: string | null;
+}
+
+/**
+ * Everything that decides about one new folder, in the order the incidents in
+ * this file are about: adopt → parent from the path → write gate → frozen root.
+ * Answers the item, or what is left to write.
+ */
+async function planFolder(
   ctx: RegisterCtx,
   input: FolderInput,
-): Promise<StructResult<FolderRow>> {
+): Promise<{ result: StructResult<FolderRow> } | { plan: FolderInsertPlan }> {
   // A given path maps to one folder per vault — adopt an existing row rather
   // than duplicating it (reconcile and on-demand create can race). Matched
   // case-insensitively and echoed CANONICAL: a Mac and a Windows box see one
@@ -437,8 +452,8 @@ export async function registerFolder(
   // maps its file to the twin's doc_id is the 2026-09-04 ping-pong.
   const existing = await folderByPath(ctx, input.path);
   if (existing) {
-    if (!(await ctx.canSeeFolder(existing.id))) return NOT_READABLE;
-    return { status: "adopted", row: existing, wrote: false };
+    if (!(await ctx.canSeeFolder(existing.id))) return { result: NOT_READABLE };
+    return { result: { status: "adopted", row: existing, wrote: false } };
   }
 
   // `path` is authoritative; `parentId` must be the folder at its dirname (or is
@@ -459,7 +474,7 @@ export async function registerFolder(
   } catch (err) {
     if (err instanceof TreeOpError) {
       logMismatch("folder", ctx.vaultId, input.path, err.message);
-      return { status: "error", code: "path_folder_mismatch", message: err.message };
+      return { result: { status: "error", code: "path_folder_mismatch", message: err.message } };
     }
     throw err;
   }
@@ -469,9 +484,11 @@ export async function registerFolder(
   // landing. After the adopt path, so re-registering keeps working.
   if (!(await ctx.canCreateIn(resolvedParent))) {
     return {
-      status: "error",
-      code: "no_write_access",
-      message: "You do not have permission to create a folder here.",
+      result: {
+        status: "error",
+        code: "no_write_access",
+        message: "You do not have permission to create a folder here.",
+      },
     };
   }
 
@@ -479,39 +496,85 @@ export async function registerFolder(
   // parent so a nested path with no parentId is not mistaken for a root create.
   if (resolvedParent === null && (await ctx.rootFrozen())) {
     return {
-      status: "error",
-      code: "root_frozen",
-      message: "This vault's root is frozen. Create this inside a folder instead.",
+      result: {
+        status: "error",
+        code: "root_frozen",
+        message: "This vault's root is frozen. Create this inside a folder instead.",
+      },
     };
   }
 
-  const id = randomUUID();
-  const color = normalizeColor(input.color) ?? null;
-  try {
-    const { rows: inserted } = await ctx.db.query<{ created_by: string | null; created_at: Date }>(
-      `INSERT INTO folders (id, vault_id, parent_id, name, path, sort, created_by, color)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-       RETURNING created_by, created_at`,
-      [id, ctx.vaultId, resolvedParent, itemName(input.name), storedPath, input.sort ?? 0, ctx.userId, color],
-    );
+  return {
+    plan: {
+      id: randomUUID(),
+      parentId: resolvedParent,
+      name: input.name,
+      storedPath,
+      sort: input.sort ?? 0,
+      color: normalizeColor(input.color) ?? null,
+    },
+  };
+}
+
+/** Write planned folders in ONE statement (all of them or none), and remember
+ *  each one for the items that follow. */
+async function insertFolders(ctx: RegisterCtx, plans: FolderInsertPlan[]): Promise<FolderRow[]> {
+  const { rows: inserted } = await ctx.db.query<{ id: string; created_by: string | null; created_at: Date }>(
+    `INSERT INTO folders (id, vault_id, parent_id, name, path, sort, created_by, color)
+     SELECT r.id, $2, r.parent_id, r.name, r.path, r.sort, $7, r.color
+       FROM unnest($1::text[], $3::text[], $4::text[], $5::text[], $6::int[], $8::text[])
+            AS r(id, parent_id, name, path, sort, color)
+     RETURNING id, created_by, created_at`,
+    [
+      plans.map((p) => p.id),
+      ctx.vaultId,
+      plans.map((p) => p.parentId),
+      plans.map((p) => itemName(p.name)),
+      plans.map((p) => p.storedPath),
+      plans.map((p) => p.sort),
+      ctx.userId,
+      plans.map((p) => p.color),
+    ],
+  );
+  const stored = new Map(inserted.map((r) => [r.id, r]));
+  return plans.map((p) => {
     // The stored row, as `canEditFolder` would SELECT it, for a child of this
     // folder later in the same batch (a no-op unless the batch preloaded).
-    if (inserted[0]) {
+    const saved = stored.get(p.id);
+    if (saved) {
       ctx.resolverCache.seedFolder({
-        id,
-        parentId: resolvedParent,
+        id: p.id,
+        parentId: p.parentId,
         vaultId: ctx.vaultId,
-        createdBy: inserted[0].created_by,
-        createdAt: inserted[0].created_at,
+        createdBy: saved.created_by,
+        createdAt: saved.created_at,
       });
     }
+    const row = { id: p.id, parentId: p.parentId, name: p.name, path: p.storedPath, color: p.color };
+    ctx.noteCreated(p.id);
+    // Write through: the next item in this very batch resolves `a/b/c` against
+    // the `a/b` we just inserted, which is what the depth order assumes.
+    ctx.cache.folders.set(pathKey(p.storedPath), row);
+    return row;
+  });
+}
+
+export async function registerFolder(
+  ctx: RegisterCtx,
+  input: FolderInput,
+): Promise<StructResult<FolderRow>> {
+  const planned = await planFolder(ctx, input);
+  if ("result" in planned) return planned.result;
+  try {
+    const [row] = await insertFolders(ctx, [planned.plan]);
+    return { status: "created", wrote: true, row };
   } catch (err) {
     // Lost the race against another device registering the same path
     // (`folders_vault_path_uq` m022 / `folders_vault_path_ci_uq` m023). Adopt
     // the winner — before those indexes this race produced 2–5 rows per path
     // and split a folder's notes across them.
     if ((err as { code?: string }).code === "23505") {
-      const winner = await folderByPath(ctx, storedPath, true);
+      const winner = await folderByPath(ctx, planned.plan.storedPath, true);
       if (winner) {
         if (!(await ctx.canSeeFolder(winner.id))) return NOT_READABLE;
         return { status: "adopted", row: winner, wrote: false };
@@ -519,12 +582,62 @@ export async function registerFolder(
     }
     throw err;
   }
-  const row = { id, parentId: resolvedParent, name: input.name, path: storedPath, color };
-  ctx.noteCreated(id);
-  // Write through: the next item in this very batch resolves `a/b/c` against
-  // the `a/b` we just inserted, which is what the depth sort assumes.
-  ctx.cache.folders.set(pathKey(storedPath), row);
-  return { status: "created", wrote: true, row };
+}
+
+/** One folder's answer in a batch: its own result, or what went wrong with it. */
+export type FolderOutcome = StructResult<FolderRow> | { status: "threw"; error: unknown };
+
+/**
+ * Many folders of ONE depth, whose parents are all stored already: the same
+ * answers {@link registerFolder} gives one by one, with one statement for the
+ * new rows. Written one at a time, a large tree held every note behind it
+ * waiting for as many round trips to the database as it has folders.
+ *
+ * An item naming a path planned earlier in the list is asked again after the
+ * write, so it adopts that folder. A statement that fails (another device won
+ * one of the paths, one bad name) stored nothing: every row then goes by itself,
+ * where only the one that fails is refused.
+ */
+export async function registerFolderLevel(ctx: RegisterCtx, inputs: FolderInput[]): Promise<FolderOutcome[]> {
+  const out = new Array<FolderOutcome>(inputs.length);
+  const alone = async (index: number): Promise<void> => {
+    try {
+      out[index] = await registerFolder(ctx, inputs[index]);
+    } catch (error) {
+      out[index] = { status: "threw", error };
+    }
+  };
+  const plans: Array<{ index: number; plan: FolderInsertPlan }> = [];
+  const planned = new Set<string>();
+  const repeats: number[] = [];
+  for (let index = 0; index < inputs.length; index++) {
+    const key = pathKey(inputs[index].path);
+    if (planned.has(key)) {
+      repeats.push(index);
+      continue;
+    }
+    try {
+      const answer = await planFolder(ctx, inputs[index]);
+      if ("result" in answer) {
+        out[index] = answer.result;
+        continue;
+      }
+      planned.add(key).add(pathKey(answer.plan.storedPath));
+      plans.push({ index, plan: answer.plan });
+    } catch (error) {
+      out[index] = { status: "threw", error };
+    }
+  }
+  if (plans.length > 0) {
+    try {
+      const rows = await insertFolders(ctx, plans.map((p) => p.plan));
+      plans.forEach((p, i) => (out[p.index] = { status: "created", wrote: true, row: rows[i] }));
+    } catch {
+      for (const p of plans) await alone(p.index);
+    }
+  }
+  for (const index of repeats) await alone(index);
+  return out;
 }
 
 // ── notes ──────────────────────────────────────────────────────────────────
@@ -586,6 +699,22 @@ export async function prefetchNotes(ctx: RegisterCtx, relPaths: string[]): Promi
     for (const r of rows) ctx.cache.notes.set(pathKey(r.rel_path), toNote(r));
   }
   await prefetchFolders(ctx, relPaths.map(dirname));
+}
+
+/**
+ * Load what the create gate reads for every parent folder of `paths` at once
+ * (`ResolverCache.preloadFolders`). Asked folder by folder, a batch spread over
+ * many folders held its vault's registration turn for one round of reads per
+ * folder. The verdict stays `canCreateIn`'s own. Call it after the folder cache
+ * is filled; a parent it doesn't hold is resolved live, as before.
+ */
+export async function preloadParents(ctx: RegisterCtx, paths: string[]): Promise<void> {
+  const ids = new Set<string>();
+  for (const p of paths) {
+    const parent = ctx.cache.folders.get(pathKey(dirname(p)));
+    if (parent) ids.add(parent.id);
+  }
+  if (ids.size > 0) await ctx.resolverCache.preloadFolders(ctx.db, ctx.vaultId, [...ids]);
 }
 
 export interface NoteInput {
@@ -665,6 +794,11 @@ async function registerNotesWithinQuota(ctx: RegisterCtx, inputs: NoteInput[], r
   const known = new Set<string>();
 
   await prefetchNotes(ctx, inputs.map((i) => i.relPath));
+  // Only the folders something new goes into: an adopted note asks no create gate.
+  await preloadParents(
+    ctx,
+    inputs.map((i) => i.relPath).filter((p) => p !== "" && !ctx.cache.notes.get(pathKey(p))),
+  );
 
   // The frozen-root latch asks "does a row with this id already exist?" for
   // root-bound items only. One `= ANY` read for the batch instead of one probe

@@ -17,6 +17,7 @@ import { TOKEN_SYNC_FEATURE, tokenSessionRoutes, tokenSync, tokenSyncOn } from "
 import { READ_ONLY_COPY_FEATURE, readOnlyCopy } from "./read-only-copy.js";
 import { oAuthDiscoveryMetadata, oAuthProtectedResourceMetadata } from "better-auth/plugins";
 import { config } from "../config.js";
+import { requiresCloudPlan } from "../deployment-policy.js";
 import { auth } from "../auth/auth.js";
 import { throttledSignIn } from "../auth/signin-throttle.js";
 import { accountKeyPepper, clearPasswordWrap, upgradeLoginHash } from "../auth/login-pepper.js";
@@ -48,6 +49,7 @@ import { openLinkRoutes, publicBaseUrl } from "./routes/open-link.js";
 import { esc } from "./pages.js";
 import { createPublicLinkApiRoutes, createPublicPageRoutes } from "./routes/public-links.js";
 import { ACCESS_BOARD_FEATURE } from "../permissions/access-board.js";
+import { BLOB_BATCH_FEATURE, createBlobBatchRoutes } from "./routes/blob-batch.js";
 import { blobRoutes, EMPTY_FILES_FEATURE, FILES_WITH_BYTES_FEATURE, setBlobRegistryNotifier } from "./routes/blobs.js";
 import { setAttachmentCleanupNotifier } from "../blobs/attachment-cleanup.js";
 import { setBlobRefsNotifier } from "../blobs/refs.js";
@@ -416,7 +418,26 @@ export function createApp(given: AppDeps): Hono {
     add("Referrer-Policy", "same-origin");
     // An app's own server, never a page for search engines.
     add("X-Robots-Tag", "noindex");
+    // None of this server's pages — the public note page, the sign-in and
+    // account pages, the OAuth consent page — use the camera, microphone,
+    // location, payment or USB, so switch those powerful features off: an
+    // injected or embedded fragment has nothing to reach for. Media playback,
+    // fullscreen and the rest are left alone (the public note page plays audio
+    // and video).
+    add(
+      "Permissions-Policy",
+      "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()",
+    );
     if (!c.req.path.startsWith("/p/")) add("X-Frame-Options", "DENY");
+    // Tell a browser to keep talking to this host over HTTPS, so a public note
+    // page or an account page can't be served or stripped back to plain HTTP by
+    // something in the middle. Only for a request that arrived over TLS (the
+    // proxy in front says so), and never from a self-hosted server: a browser
+    // applies it to the host's every port for a year, so it would shut people
+    // out of whatever else that machine serves over plain HTTP. There the proxy
+    // in front is the place for it. No includeSubDomains or preload.
+    const proto = c.req.header("x-forwarded-proto")?.split(",")[0]?.trim();
+    if (proto === "https" && requiresCloudPlan()) add("Strict-Transport-Security", "max-age=31536000");
   });
 
   // Response compression for the JSON API. The registry listings are what make
@@ -481,6 +502,8 @@ export function createApp(given: AppDeps): Hono {
         FILES_WITH_BYTES_FEATURE,
         // `intent` takes 0-byte files (routes/blobs.ts).
         EMPTY_FILES_FEATURE,
+        // Small file steps sent together (routes/blob-batch.ts).
+        BLOB_BATCH_FEATURE,
         ACCESS_BOARD_FEATURE,
         // Access groups (migration 097, `routes/groups.ts`).
         ACCESS_GROUPS_FEATURE,
@@ -846,6 +869,7 @@ export function createApp(given: AppDeps): Hono {
   );
   setBlobRefsNotifier(deps.onRegistryChanged ? (vaultId) => deps.onRegistryChanged?.(vaultId, null) : null);
   app.route("/api", blobRoutes);
+  app.route("/api", createBlobBatchRoutes({ dispatch: (req, env) => app.fetch(req, env as never) }));
   app.route(
     "/api",
     createVersionRoutes({

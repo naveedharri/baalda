@@ -172,8 +172,11 @@ function metric(table: BackfillTable, what: "sealed" | "verified" | "skipped" | 
   inc(`backfill.${table}.${what}`);
 }
 
-/** The vault's docs (notes and tree files), soft-deleted ones included. */
-const VAULT_DOCS = `(SELECT id FROM notes WHERE vault_id = $1 UNION ALL SELECT id FROM files WHERE vault_id = $1)`;
+/** Every note (deleted ones too) and file id of the vault. Live and deleted notes are
+ *  asked for apart, so each comes from its own index and the notes are not read. */
+const VAULT_DOCS = `(SELECT id FROM notes WHERE vault_id = $1 AND deleted_at IS NULL
+                     UNION ALL SELECT id FROM notes WHERE vault_id = $1 AND deleted_at IS NOT NULL
+                     UNION ALL SELECT id FROM files WHERE vault_id = $1)`;
 
 interface BatchResult {
   rows: number;

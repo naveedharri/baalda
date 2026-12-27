@@ -31,6 +31,7 @@ const h = vi.hoisted(() => {
     api: {
       listMessages: vi.fn(async (): Promise<unknown[]> => []),
       sendMessageReceipt: vi.fn(async () => {}),
+      sendMessageAnswer: vi.fn(async () => {}),
       markVaultKeySaved: vi.fn(async () => {}),
     },
   };
@@ -243,6 +244,82 @@ describe("built-in save-your-key popup after the first sync", () => {
     h.api.listMessages.mockResolvedValue([]);
     await settle();
     await vi.advanceTimersByTimeAsync(60_000);
+    expect(currentMessage()).toBeNull();
+  });
+});
+
+describe("a side card", () => {
+  const listed = (id: string, kind: string) => ({
+    spec: {
+      id,
+      title: "T",
+      body: "B",
+      display: { kind },
+      trigger: { delaySeconds: 0 },
+      ...(kind === "card" ? { ask: { choices: [{ id: "good", label: "Good" }, { id: "bad", label: "Bad" }], text: true } } : {}),
+    },
+    orgId: null,
+    vaultId: null,
+    vaultName: null,
+    showCount: 0,
+    lastShownAt: null,
+  });
+  const showCard = async () => {
+    h.api.listMessages.mockResolvedValue([listed("card", "card")]);
+    signedIn();
+    stop = startMessageCenter();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(currentMessage()?.spec.id).toBe("card");
+  };
+
+  it("gives way to any other message, and comes back after it", async () => {
+    await showCard();
+    h.api.listMessages.mockResolvedValue([listed("card", "card"), listed("urgent", "popup")]);
+    await vi.advanceTimersByTimeAsync(10 * 60_000 + 100);
+    expect(currentMessage()?.spec.id).toBe("urgent");
+    resolveMessage(currentMessage()!, "done");
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(currentMessage()?.spec.id).toBe("card");
+  });
+
+  it("gives way to the save-your-key popup", async () => {
+    await showCard();
+    oweKeyPrompt("v1");
+    await settle();
+    expect(currentMessage()?.spec.id).toBe(KEY_PROMPT_ID);
+  });
+
+  it("stays while someone is answering it", async () => {
+    await showCard();
+    center.messageBeingAnswered(currentMessage()!);
+    h.api.listMessages.mockResolvedValue([listed("card", "card"), listed("urgent", "popup")]);
+    await vi.advanceTimersByTimeAsync(10 * 60_000 + 100);
+    expect(currentMessage()?.spec.id).toBe("card");
+    h.api.listMessages.mockResolvedValue([]); // ended meanwhile: the words typed stay
+    await vi.advanceTimersByTimeAsync(10 * 60_000 + 100);
+    expect(currentMessage()?.spec.id).toBe("card");
+  });
+
+  it("waits for an open dialog", async () => {
+    dialogOpen = true;
+    h.api.listMessages.mockResolvedValue([listed("card", "card")]);
+    signedIn();
+    stop = startMessageCenter();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(currentMessage()).toBeNull();
+    dialogOpen = false;
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(currentMessage()?.spec.id).toBe("card");
+  });
+
+  it("an answer that was not kept leaves the card open", async () => {
+    await showCard();
+    const m = currentMessage()!;
+    h.api.sendMessageAnswer.mockRejectedValueOnce(new Error("offline"));
+    await expect(center.answerMessage(m, "good", " hi ")).rejects.toThrow("offline");
+    expect(currentMessage()?.spec.id).toBe("card");
+    await center.answerMessage(m, "good", " hi ");
+    expect(h.api.sendMessageAnswer).toHaveBeenLastCalledWith("card", { orgId: null, choice: "good", text: "hi" });
     expect(currentMessage()).toBeNull();
   });
 });

@@ -234,7 +234,8 @@ describe("site 4 — pushing note CONTENT", () => {
 
   it("…and `enable`'s own bulk engine, which had it first", () => {
     const enable = source.slice(source.indexOf("async enable("), source.indexOf("private teardown("));
-    expect(enable).toContain("useBulkPath(registry.mappedNotes().length)");
+    expect(enable).toContain("this.bulkNeeded()");
+    expect(source).toContain("return useBulkPath(owed);");
   });
 });
 

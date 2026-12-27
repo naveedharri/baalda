@@ -25,4 +25,12 @@ describe("isSyncedFolder", () => {
     expect(isSyncedFolder(s(false, null, "/v"), { o1: "/v" })).toBe(false);
     expect(isSyncedFolder(s(false, "o1", null), { o1: "/v" })).toBe(false);
   });
+  it("opened while the server can't be reached: the folder's own stamp answers", () => {
+    const launch = { ...s(false, null, "/v"), authOffline: true };
+    expect(isSyncedFolder({ ...launch, openFolderIsSynced: true }, {})).toBe(true);
+    expect(isSyncedFolder({ ...launch, openFolderIsSynced: false }, {})).toBe(false);
+    expect(isSyncedFolder({ ...launch, openFolderIsSynced: null }, {})).toBe(false);
+    // Really signed out: nothing is about to sync.
+    expect(isSyncedFolder({ ...launch, authOffline: false, openFolderIsSynced: true }, {})).toBe(false);
+  });
 });

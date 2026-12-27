@@ -62,7 +62,7 @@ function useMessageToast(m: PreparedMessage | null): void {
     if (!m) return;
     messageShown(m);
     const first = m.actions[0];
-    const text = `${m.spec.title} ${fillPlaceholders(m.spec.body.replace(/\*\*/g, ""), m.bodyVars).replace(/\s+/g, " ")}`.trim();
+    const text = `${m.spec.title} ${fillPlaceholders(m.spec.body.replace(/\*\*/g, "").replace(/\[([^\][\n]+)\]\(https:[^)\s]+\)/g, "$1"), m.bodyVars).replace(/\s+/g, " ")}`.trim();
     toast(text, m.spec.tone === "warning" ? "error" : m.spec.tone === "success" ? "success" : "neutral", {
       ...(first ? { action: { label: first.label, run: () => void runMessageAction(m, first).catch(() => {}) } } : {}),
     });

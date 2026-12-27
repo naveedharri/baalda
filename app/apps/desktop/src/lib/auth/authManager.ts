@@ -40,6 +40,10 @@ import type { SessionVerdict } from "../sync/sessionGuard";
  */
 const KEY_PREFIX = "session-v2:";
 
+/** Who is signed in, for showing them while the server can't be asked. Never a login. */
+export type SavedAccount = Pick<AuthUser, "id" | "email" | "name" | "image">;
+const SAVED_ACCOUNT_PREFIX = "context.savedAccount:";
+
 export class AuthManager {
   /** The single shared client; the sync layer imports this too. */
   readonly api: ApiClient;
@@ -65,6 +69,7 @@ export class AuthManager {
    */
   async init(): Promise<SessionInfo | null> {
     this.waiting = false;
+    this.checking = false;
     try {
       // `resolveServerUrl` — not the raw persisted value — so a dev build that
       // was once pointed at the managed instance doesn't silently keep talking
@@ -86,6 +91,7 @@ export class AuthManager {
     if (!token) return null;
 
     this.api.setToken(token);
+    this.checking = true;
     try {
       const session = await this.api.getSession();
       if (!session) {
@@ -93,6 +99,7 @@ export class AuthManager {
         await this.clearToken();
         return null;
       }
+      this.saveAccount(session.user);
       return session;
     } catch {
       // Network error (server down): keep the token for a later retry, but we
@@ -102,10 +109,43 @@ export class AuthManager {
       // "Signed out" for good, with a perfectly valid token in the keychain.
       this.waiting = true;
       return null;
+    } finally {
+      this.checking = false;
     }
   }
 
   private waiting = false;
+  private checking = false;
+
+  /** True while `init()` has a saved login and the server hasn't answered yet. */
+  get checkingSavedLogin(): boolean {
+    return this.checking;
+  }
+
+  /**
+   * The account last seen signed in on this server, to show while it can't be
+   * reached. Display only: nothing may treat it as a session.
+   */
+  savedAccount(): SavedAccount | null {
+    try {
+      const saved = JSON.parse(localStorage.getItem(this.savedAccountKey()) ?? "null") as SavedAccount | null;
+      return saved && typeof saved.id === "string" && typeof saved.email === "string" ? saved : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private savedAccountKey(): string {
+    return `${SAVED_ACCOUNT_PREFIX}${this.serverUrl}`;
+  }
+
+  private saveAccount({ id, email, name, image }: AuthUser): void {
+    try {
+      localStorage.setItem(this.savedAccountKey(), JSON.stringify({ id, email, name, image }));
+    } catch {
+      /* no storage, or full: the account just isn't shown offline */
+    }
+  }
 
   /**
    * True after `init()` found a saved token but could not reach the server to
@@ -216,7 +256,10 @@ export class AuthManager {
   }
 
   async currentSession(): Promise<SessionInfo | null> {
-    return this.api.getSession();
+    const server = this.serverUrl;
+    const session = await this.api.getSession();
+    if (session && server === this.serverUrl) this.saveAccount(session.user);
+    return session;
   }
 
   /**
@@ -249,6 +292,11 @@ export class AuthManager {
   private async clearToken(): Promise<void> {
     this.waiting = false;
     this.api.setToken(null);
+    try {
+      localStorage.removeItem(this.savedAccountKey());
+    } catch {
+      /* no storage */
+    }
     try {
       await ipc.keychainDelete(this.keychainKey());
     } catch {

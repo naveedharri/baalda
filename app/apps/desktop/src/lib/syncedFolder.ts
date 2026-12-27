@@ -8,12 +8,17 @@ import { readOrgVaults, useStore } from "../store";
  * fails for a passing reason (no internet, the server restarting) turns
  * `syncEnabled` off until its retry, and reading that as "Local only" made the
  * pill flip between Local only and Synced with every retry.
+ *
+ * An app opened while the server can't be reached has no session at all, so
+ * there the folder's own stamp answers. Only there: after a real sign-out the
+ * folder doesn't sync, and "Offline" would say it is about to.
  */
 export function isSyncedFolder(
-  s: { syncEnabled: boolean; session: { activeOrganizationId?: string | null } | null; vault: { path: string } | null },
+  s: { syncEnabled: boolean; session: { activeOrganizationId?: string | null } | null; vault: { path: string } | null; authOffline?: boolean; openFolderIsSynced?: boolean | null },
   orgVaults: Record<string, string>,
 ): boolean {
   if (s.syncEnabled) return true;
+  if (!s.session && s.vault && s.authOffline && s.openFolderIsSynced) return true;
   const org = s.session?.activeOrganizationId;
   const path = s.vault?.path;
   return !!org && !!path && orgVaults[org] === path;

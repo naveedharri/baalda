@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import * as ipc from "../lib/ipc";
-import { createVaultWithStart, readOrgVaults, useStore } from "../store";
+import { createVaultWithStart, readKnownVaults, readOrgVaults, useStore } from "../store";
 import { POPOVER_VAULT_ROWS, recentVaultRows, type VaultRow } from "../lib/vaultRows";
 import { ITEM_COLORS, vaultTileColor } from "../lib/appearance";
 import {
@@ -21,6 +21,7 @@ import {
 import { useLocalFolderClasses, useLocalVaults, useRecentVaults } from "./useVaultLists";
 import { visibleFolders } from "../lib/vault/vaultList";
 import { MenuIcon } from "./MenuIcon";
+import { toast } from "../lib/toast";
 import { PeopleLimitNotice, peopleLimitKind } from "./PeopleLimitNotice";
 
 // DiceBear is heavy; the tile paints its initial until the glyph chunk lands.
@@ -37,7 +38,16 @@ const MOD_IS_META = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userA
  */
 export function useSwitcherRows(): VaultRow[] {
   const signedIn = useStore((s) => s.authStatus === "signed-in" && !!s.session);
-  const organizations = useStore((s) => s.organizations);
+  const accountVaults = useStore((s) => s.organizations);
+  // Opened while the server can't be reached: the account's vaults that have a
+  // folder here are still listed, from the saved list, and open from disk.
+  const offline = useStore((s) => s.authOffline && !s.session);
+  const organizations = useMemo(() => {
+    if (signedIn) return accountVaults;
+    if (!offline) return [];
+    const folders = readOrgVaults();
+    return readKnownVaults().filter((v) => folders[v.id]);
+  }, [signedIn, offline, accountVaults]);
   const openPath = useStore((s) => s.vault?.path) ?? null;
   const recents = useRecentVaults();
   const allLocals = useLocalVaults();
@@ -49,7 +59,7 @@ export function useSwitcherRows(): VaultRow[] {
   // `recentVaultRows` makes the budget and ⌘1…⌘N count visible rows only.
   const { classes } = useLocalFolderClasses(
     allLocals,
-    signedIn ? organizations.map((o) => o.id) : [],
+    organizations.map((o) => o.id),
   );
   const locals = useMemo(
     () => visibleFolders(allLocals, classes, openPath),
@@ -59,7 +69,7 @@ export function useSwitcherRows(): VaultRow[] {
     () =>
       recentVaultRows({
         // Signed out there are no vaults in an account, only local folders.
-        organizations: signedIn ? organizations : [],
+        organizations,
         locals,
         orgVaults: readOrgVaults(),
         openedAt: Object.fromEntries(recents.map((r) => [r.path, r.openedAt])),
@@ -70,7 +80,7 @@ export function useSwitcherRows(): VaultRow[] {
           a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) ||
           a.key.localeCompare(b.key),
       ),
-    [signedIn, organizations, locals, recents, openPath],
+    [organizations, locals, recents, openPath],
   );
 }
 
@@ -79,8 +89,14 @@ function switchToVault(row: VaultRow) {
   // Fire-and-forget on purpose: the switch is long and the menu should not sit
   // open through it. The sidebar header renames itself to this vault at once
   // (`switchingVault`) and spins until the folder has swapped.
-  if (row.kind === "synced") void useStore.getState().setActiveOrganization(row.orgId);
-  else void useStore.getState().openLocalVault(row.path);
+  const state = useStore.getState();
+  if (row.kind === "synced") {
+    // Offline with no session there is no account to switch in: open the folder.
+    // Its vault starts syncing when the server answers (`landInLastVault`).
+    const folder = state.authOffline && !state.session ? readOrgVaults()[row.orgId] : undefined;
+    if (folder) void state.openLocalVault(folder).catch((e) => toast(String(e).replace(/^Error:\s*/, ""), "error"));
+    else void state.setActiveOrganization(row.orgId);
+  } else void useStore.getState().openLocalVault(row.path);
 }
 
 /** ⌘1…⌘4 (Ctrl elsewhere) switch to the vault at that position in the menu. */
@@ -192,6 +208,7 @@ export function VaultSwitcherPopover({
   const members = useStore((s) => s.members);
   const pendingInvitations = useStore((s) => s.pendingInvitations);
   const vault = useStore((s) => s.vault);
+  const offlineSynced = useStore((s) => s.authOffline && !s.session && s.openFolderIsSynced === true);
   return (
     <div className="vault-popover vault-switcher" role="menu"
       onPointerEnter={onPointerEnter}
@@ -260,7 +277,9 @@ export function VaultSwitcherPopover({
             }
             label="Vault settings"
             hint={
-              !signedIn
+              offlineSynced
+                ? "Offline"
+                : !signedIn
                 ? "Turn on sync"
                 : activeOrgId
                   ? `${members.length} member${members.length === 1 ? "" : "s"}${

@@ -122,6 +122,61 @@ describe("VaultRegistry — note last-edit metadata", () => {
     expect(seen[1]).toEqual({ "doc-a": { userId: "u2", name: "Grace", at: AT } });
   });
 
+  it("takes a stamp the channel brought, and an older listing does not undo it", async () => {
+    const LATER = "2026-08-11T10:05:00.000Z";
+    const notes: RegisteredNote[] = [
+      { id: "doc-a", title: "A", rel_path: "A.md", last_edited_by: "u1", last_edited_by_name: "Ada", last_edited_at: AT },
+      { id: "doc-b", title: "B", rel_path: "B.md", last_edited_by: "u1", last_edited_by_name: "Ada", last_edited_at: AT },
+    ];
+    const api = fakeApi(notes);
+    const reg = new VaultRegistry(api);
+    let meta: Record<string, NoteLastEdited> = {};
+    reg.setNoteMetaListener((m) => {
+      meta = m;
+    });
+    await reg.reconcile({ organizationId: ORG, vaultName: "V" });
+    const listings = vi.mocked(api.listNoteRegistryPaged).mock.calls.length;
+
+    reg.applyNoteEdits([{ docId: "doc-a", userId: "u2", name: "Grace", at: LATER }]);
+    const grace = { userId: "u2", name: "Grace", at: LATER };
+    expect(meta).toEqual({ "doc-a": grace, "doc-b": { userId: "u1", name: "Ada", at: AT } });
+    expect(api.listNoteRegistryPaged).toHaveBeenCalledTimes(listings);
+
+    // A stamp heard out of order changes nothing.
+    reg.applyNoteEdits([{ docId: "doc-a", userId: "u1", name: "Ada", at: AT }]);
+    expect(meta["doc-a"]).toEqual(grace);
+
+    // A listing from before the edit; then one that knows a newer one.
+    await reg.pull();
+    expect(meta["doc-a"]).toEqual(grace);
+    notes[0].last_edited_at = "2026-08-11T10:09:00.000Z";
+    await reg.pull();
+    expect(meta["doc-a"]).toEqual({ userId: "u1", name: "Ada", at: "2026-08-11T10:09:00.000Z" });
+  });
+
+  it("a primed vault's lists are asked for before the first pass, once, and applied by it", async () => {
+    vi.mocked(ipc.getVaultConfig).mockResolvedValue(
+      JSON.stringify({ organizationId: ORG, serverVaultId: VAULT.id, docs: {}, folders: {} }),
+    );
+    const api = fakeApi([{ id: "doc-a", title: "A", rel_path: "A.md", last_edited_at: AT }]);
+    const reg = new VaultRegistry(api);
+    const seen: unknown[] = [];
+    reg.setNoteMetaListener((m) => seen.push(m));
+    expect(await reg.primeLocal(ORG)).toBe(true);
+    // One that failed before the pass wants it is simply asked again.
+    vi.mocked(api.listFolderRegistry).mockRejectedValueOnce(new Error("offline"));
+    reg.askEarly();
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    reg.askEarly();
+    expect(api.listNoteRegistryPaged).toHaveBeenCalledTimes(2);
+    expect(seen).toEqual([]);
+    await reg.reconcile({ organizationId: ORG, vaultName: "V" });
+    expect(api.listNoteRegistryPaged).toHaveBeenCalledTimes(2);
+    expect(api.listVaults).toHaveBeenCalledTimes(1);
+    expect(seen).toHaveLength(1);
+  });
+
   it("survives having no listener at all (unit tests, teardown)", async () => {
     const reg = new VaultRegistry(fakeApi([{ id: "doc-a", title: "A", rel_path: "A.md" }]));
     await expect(reg.reconcile({ organizationId: ORG, vaultName: "V" })).resolves.toBeDefined();

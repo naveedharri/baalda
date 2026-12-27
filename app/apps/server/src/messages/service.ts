@@ -5,7 +5,7 @@
 import { pool } from "../db/pool.js";
 import { hasOrgFilter, orgMatches, userMatches, type MessageUserContext } from "./audience.js";
 import { evaluateCondition } from "./conditions.js";
-import { publicSpec, type MessageSpec, type PublicMessageSpec } from "./spec.js";
+import { needsCards, publicSpec, type MessageSpec, type PublicMessageSpec } from "./spec.js";
 
 type Queryable = Pick<typeof pool, "query">;
 
@@ -92,6 +92,7 @@ export function receiptAllows(spec: MessageSpec, r: ReceiptRow | undefined, now:
   if (r.done_at) return false;
   if (r.snoozed_until && r.snoozed_until.getTime() > now) return false;
   const f = spec.frequency ?? {};
+  if (f.onClose === "end" && r.dismissed_at) return false;
   const mode = f.mode ?? "until-done";
   if (mode === "once" && r.dismissed_at) return false;
   if (mode === "until-done" && r.dismissed_at) {
@@ -120,6 +121,8 @@ export async function pendingMessages(
   showing: ShowingPair | null = null,
   /** The open vault's org (null: none). Undefined: a build that doesn't say, gets every vault. */
   openOrgId?: string | null,
+  /** The app can draw side cards, questions, pictures and videos. */
+  cards = false,
 ): Promise<DeliveredMessage[]> {
   // The messages first: almost always none is live, and then nothing about
   // the person needs reading (every desktop asks every 10 minutes; the
@@ -143,6 +146,7 @@ export async function pendingMessages(
   const now = Date.now();
   const out: DeliveredMessage[] = [];
   for (const { id, spec } of messages) {
+    if (!cards && needsCards(spec)) continue;
     if (!userMatches(spec.audience, ctx, clientVersion)) continue;
     let targets: { orgId: string | null; vaultId: string | null; vaultName: string | null }[];
     if (spec.condition) {
@@ -239,6 +243,32 @@ export async function recordReceipt(
   }
 }
 
+/**
+ * Keep an answer to a message's question and end the message, both or neither.
+ * Answering again (a retry, another computer) replaces the answer.
+ */
+export async function recordAnswer(
+  messageId: string,
+  userId: string,
+  orgId: string | null,
+  choice: string,
+  text: string | null,
+  db: Queryable = pool,
+): Promise<void> {
+  await db.query(
+    `WITH answer AS (
+       INSERT INTO app_message_answers (message_id, user_id, org_id, choice, answer_text)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (message_id, user_id, org_id) DO UPDATE
+         SET choice = EXCLUDED.choice, answer_text = EXCLUDED.answer_text, answered_at = now()
+     )
+     INSERT INTO app_message_receipts (message_id, user_id, org_id, done_at)
+     VALUES ($1, $2, $3, now())
+     ON CONFLICT (message_id, user_id, org_id) DO UPDATE SET done_at = now()`,
+    [messageId, userId, orgId ?? "", choice, text],
+  );
+}
+
 // ── Admin ───────────────────────────────────────────────────────────────────
 
 export interface AdminMessage {
@@ -312,12 +342,41 @@ export interface MessageStats {
   dismissed: number;
   done: number;
   people: number;
+  /** People by the last button they pressed, by action id. */
+  clicks: Record<string, number>;
+  /** People by the choice they picked, by choice id. */
+  answers: Record<string, number>;
+}
+
+export interface MessageAnswer {
+  email: string;
+  choice: string;
+  text: string | null;
+  answeredAt: string;
+}
+
+/** The newest answers first; null when the message is unknown. */
+export async function messageAnswers(id: string, limit = 500, db: Queryable = pool): Promise<MessageAnswer[] | null> {
+  const { rows: exists } = await db.query("SELECT 1 FROM app_messages WHERE id = $1", [id]);
+  if (!exists.length) return null;
+  const { rows } = await db.query<{ email: string; choice: string; answer_text: string | null; answered_at: Date }>(
+    `SELECT u.email, a.choice, a.answer_text, a.answered_at
+       FROM app_message_answers a JOIN "user" u ON u.id = a.user_id
+      WHERE a.message_id = $1 ORDER BY a.answered_at DESC LIMIT $2`,
+    [id, limit],
+  );
+  return rows.map((r) => ({ email: r.email, choice: r.choice, text: r.answer_text, answeredAt: r.answered_at.toISOString() }));
+}
+
+async function tally(sql: string, id: string, db: Queryable): Promise<Record<string, number>> {
+  const { rows } = await db.query<{ key: string; n: number }>(sql, [id]);
+  return Object.fromEntries(rows.map((r) => [r.key, r.n]));
 }
 
 export async function messageStats(id: string, db: Queryable = pool): Promise<MessageStats | null> {
   const { rows: exists } = await db.query("SELECT 1 FROM app_messages WHERE id = $1", [id]);
   if (!exists.length) return null;
-  const { rows } = await db.query<{ shown: number; snoozed: number; dismissed: number; done: number; people: number }>(
+  const { rows } = await db.query<Omit<MessageStats, "clicks" | "answers">>(
     `SELECT count(*) FILTER (WHERE show_count > 0)::int AS shown,
             count(*) FILTER (WHERE snoozed_until IS NOT NULL)::int AS snoozed,
             count(*) FILTER (WHERE dismissed_at IS NOT NULL)::int AS dismissed,
@@ -326,5 +385,15 @@ export async function messageStats(id: string, db: Queryable = pool): Promise<Me
        FROM app_message_receipts WHERE message_id = $1`,
     [id],
   );
-  return rows[0];
+  const clicks = await tally(
+    "SELECT action_id AS key, count(DISTINCT user_id)::int AS n FROM app_message_receipts WHERE message_id = $1 AND action_id IS NOT NULL GROUP BY 1",
+    id,
+    db,
+  );
+  const answers = await tally(
+    "SELECT choice AS key, count(DISTINCT user_id)::int AS n FROM app_message_answers WHERE message_id = $1 GROUP BY 1",
+    id,
+    db,
+  );
+  return { ...rows[0], clicks, answers };
 }

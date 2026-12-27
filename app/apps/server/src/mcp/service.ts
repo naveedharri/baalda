@@ -841,16 +841,30 @@ export interface ListedNote {
   updatedAt: string;
 }
 
-/** Opaque keyset cursor over `(rel_path, id)`, the paged listing's sort order. */
-function encodeNotesCursor(relPath: string, id: string): string {
-  return Buffer.from(JSON.stringify([relPath, id]), "utf8").toString("base64url");
+/** Opaque keyset cursor over `(rel_path in byte order, id)`, the listing's sort
+ *  order: the order of the path index, so a page reads only its own rows. */
+interface NotesCursor {
+  relPath: string;
+  id: string;
+  /** Handed out before pages were in byte order: that listing goes on in the order
+   *  it began with, or its remaining pages would leave notes out. */
+  oldOrder: boolean;
 }
 
-function decodeNotesCursor(cursor: string): [string, string] {
+function encodeNotesCursor(c: NotesCursor): string {
+  return Buffer.from(JSON.stringify([c.relPath, c.id, ...(c.oldOrder ? [] : [1])]), "utf8").toString("base64url");
+}
+
+function decodeNotesCursor(cursor: string): NotesCursor {
   try {
     const v: unknown = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
-    if (Array.isArray(v) && v.length === 2 && typeof v[0] === "string" && typeof v[1] === "string") {
-      return [v[0], v[1]];
+    if (
+      Array.isArray(v) &&
+      (v.length === 2 || (v.length === 3 && v[2] === 1)) &&
+      typeof v[0] === "string" &&
+      typeof v[1] === "string"
+    ) {
+      return { relPath: v[0], id: v[1], oldOrder: v.length === 2 };
     }
   } catch {
     // fall through to the refusal
@@ -859,12 +873,33 @@ function decodeNotesCursor(cursor: string): [string, string] {
 }
 
 /**
+ * SQL: `rel_path` starts with the text in `param`. The range lets the path index
+ * find those rows (the test beside it alone read every note of the vault); its end is
+ * the prefix with its last character moved on by one, or left out when no character
+ * follows it.
+ */
+function pathStartsWith(params: unknown[], prefix: string): string {
+  params.push(prefix);
+  const at = `$${params.length}`;
+  let sql = ` AND left(rel_path, length(${at})) = ${at} AND rel_path COLLATE "C" >= ${at}`;
+  const chars = [...prefix];
+  const last = chars.pop()?.codePointAt(0) ?? 0;
+  const next = last + 1;
+  const isCharacter = (c: number) => c <= 0x10ffff && (c < 0xd800 || c > 0xdfff);
+  if (isCharacter(last) && isCharacter(next)) {
+    params.push(chars.join("") + String.fromCodePoint(next));
+    sql += ` AND rel_path COLLATE "C" < $${params.length}`;
+  }
+  return sql;
+}
+
+/**
  * List the notes the caller can read.
  *
  * With neither `limit` nor `cursor` this returns EVERY readable note as a bare
  * array, exactly as before: existing scripts depend on that shape. With either,
  * it returns one page `{ results, nextCursor }`, keyset-paged on
- * `(rel_path, id)`. Permission filtering happens before the page is cut, so a
+ * `(rel_path, id)` in byte order. Permission filtering happens before the page is cut, so a
  * page is short only when it is the last one, and `nextCursor` is null exactly
  * then. `pathPrefix` keeps notes whose relPath starts with it (case-sensitive).
  */
@@ -886,6 +921,8 @@ export async function listNotes(
   }
   let after = opts.cursor !== undefined ? decodeNotesCursor(opts.cursor) : null;
   const firstAfter = after;
+  const oldOrder = after?.oldOrder ?? false;
+  const byPath = oldOrder ? "rel_path" : 'rel_path COLLATE "C"';
 
   // effectivePermission honours role AND locks, and never returns 'none' for an
   // admin — so this both filters (members see only what's shared) and reports an
@@ -905,8 +942,7 @@ export async function listNotes(
       where += ` AND folder_id = $${params.length}`;
     }
     if (opts.pathPrefix) {
-      params.push(opts.pathPrefix);
-      where += ` AND left(rel_path, length($${params.length})) = $${params.length}`;
+      where += pathStartsWith(params, opts.pathPrefix);
     }
     params.push(unpagedMax + 1);
     const { rows: counted } = await pool.query<{ n: number }>(
@@ -928,12 +964,11 @@ export async function listNotes(
       where += ` AND folder_id = $${params.length}`;
     }
     if (opts.pathPrefix) {
-      params.push(opts.pathPrefix);
-      where += ` AND left(rel_path, length($${params.length})) = $${params.length}`;
+      where += pathStartsWith(params, opts.pathPrefix);
     }
     if (after) {
-      params.push(after[0], after[1]);
-      where += ` AND (rel_path, id) > ($${params.length - 1}, $${params.length})`;
+      params.push(after.relPath, after.id);
+      where += ` AND (${byPath}, id) > ($${params.length - 1}, $${params.length})`;
     }
     // Paged: fetch one past what the page still needs, so a full page knows
     // whether a readable note follows it.
@@ -951,7 +986,7 @@ export async function listNotes(
       updated_at: string;
     }>(
       `SELECT id, folder_id, title, rel_path, updated_at
-         FROM notes WHERE ${where} ORDER BY rel_path, id LIMIT $${params.length}`,
+         FROM notes WHERE ${where} ORDER BY ${byPath}, id LIMIT $${params.length}`,
       params,
     );
     await resolverCache.prefetch(pool, rows.map((r) => r.id));
@@ -962,7 +997,7 @@ export async function listNotes(
         // A readable note exists past this page: point the cursor at the last
         // note handed back.
         const last = out[out.length - 1]!;
-        return { results: out, nextCursor: encodeNotesCursor(last.relPath, last.docId) };
+        return { results: out, nextCursor: encodeNotesCursor({ relPath: last.relPath, id: last.docId, oldOrder }) };
       }
       out.push({
         docId: r.id,
@@ -978,7 +1013,7 @@ export async function listNotes(
     // count what is read beyond the page that was paid for.
     if (paged) mcpBuckets.charge(rateLimitKey(ctx.auth), LIST_NOTES_SCAN_CHUNK / NOTES_PER_UNIT);
     const tail = rows[rows.length - 1]!;
-    after = [tail.rel_path, tail.id];
+    after = { relPath: tail.rel_path, id: tail.id, oldOrder };
   }
 }
 

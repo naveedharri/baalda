@@ -130,10 +130,17 @@ export async function resetDb(): Promise<void> {
   const sql = await resetSql();
   const client = await pool.connect();
   try {
-    await client.query(`BEGIN;\n${sql.lock};\n${sql.wipe};\nCOMMIT`);
-  } catch (err) {
-    await client.query("ROLLBACK").catch(() => {});
-    throw err;
+    for (let tries = 1; ; tries++) {
+      try {
+        await client.query(`BEGIN;\n${sql.lock};\n${sql.wipe};\nCOMMIT`);
+        break;
+      } catch (err) {
+        await client.query("ROLLBACK").catch(() => {});
+        // A write the previous test left running (a note's "last edited") can
+        // meet this lock on every table. It is over by now: ask again.
+        if ((err as { code?: string }).code !== "40P01" || tries === 5) throw err;
+      }
+    }
   } finally {
     client.release();
   }

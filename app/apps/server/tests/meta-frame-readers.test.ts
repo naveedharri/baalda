@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it } from "vitest";
-import { VaultChannel } from "../src/sync/vault-channel.js";
+import { VaultChannel, type VaultChannelDeps } from "../src/sync/vault-channel.js";
 import { InMemoryPubSub, vaultTopic } from "../src/sync/pubsub.js";
 import { decodePubsub, encodePubsubMetaChanged } from "../src/sync/vault-protocol.js";
 import type { DocDiff } from "../src/yjs/persistence.js";
@@ -35,7 +35,7 @@ afterEach(async () => {
 });
 
 // "reader" reads X and Y; "other" reads only Y.
-function channelWith(coalesceMs = 0): VaultChannel {
+function channelWith(coalesceMs = 0, stamps?: VaultChannelDeps["loadEditStamps"]): VaultChannel {
   const pubsub = new InMemoryPubSub();
   pubsubs.push(pubsub);
   return new VaultChannel({
@@ -51,6 +51,7 @@ function channelWith(coalesceMs = 0): VaultChannel {
     listEmpty: async () => ({ empty: [] as string[], truncated: false }),
     backfillConcurrency: 4,
     registryCoalesceMs: coalesceMs,
+    loadEditStamps: stamps,
   });
 }
 
@@ -94,6 +95,36 @@ describe("VaultChannel: meta frames reach only readers of the stamped note", () 
     await settle();
     expect(reader.metaFrames()).toBe(1);
     expect(other.metaFrames()).toBe(0);
+  });
+
+  it("carries the stamps, each member only those of notes they read, from one read", async () => {
+    const at = "2026-01-01T00:00:00.000Z";
+    const stamp = (docId: string) => ({ docId, by: "u", name: "Ada", at });
+    let reads = 0;
+    let fail = false;
+    const channel = channelWith(0, async (_vaultId, ids) => {
+      reads++;
+      if (fail) throw new Error("database away");
+      return new Map(ids.map((id) => [id, stamp(id)]));
+    });
+    const reader = await connected(channel, "reader");
+    const other = await connected(channel, "other");
+    const last = (ws: FakeWs) => ws.sent.filter((c) => c.t === "registry").at(-1);
+
+    await channel.publishMetaChanged("v1", ["X", "Y"]);
+    await waitFor(() => reader.metaFrames() === 1 && other.metaFrames() === 1);
+    expect(last(reader)).toEqual({ t: "registry", meta: true, edits: [stamp("X"), stamp("Y")] });
+    expect(last(other)).toEqual({ t: "registry", meta: true, edits: [stamp("Y")] });
+    expect(reads).toBe(1);
+
+    // Without them (a failed read, no ids) the client is told to list.
+    fail = true;
+    await channel.publishMetaChanged("v1", ["X"]);
+    await waitFor(() => reader.metaFrames() === 2);
+    expect(last(reader)).toEqual({ t: "registry", meta: true });
+    await channel.publishMetaChanged("v1");
+    await waitFor(() => reader.metaFrames() === 3);
+    expect(last(reader)).toEqual({ t: "registry", meta: true });
   });
 
   it("an announcement without ids reaches both", async () => {

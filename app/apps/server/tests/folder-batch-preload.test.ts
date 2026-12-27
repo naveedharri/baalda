@@ -42,6 +42,50 @@ async function post(user: TestUser, vault: string, items: unknown[]) {
 const leaf = (p: string) => p.split("/").pop()!;
 const item = (path: string) => ({ path, name: leaf(path) });
 
+async function postItems(user: TestUser, vault: string, kind: "notes" | "files", paths: string[]) {
+  const res = await app.fetch(
+    new Request(`http://local/api/vaults/${vault}/${kind}/batch`, {
+      method: "POST",
+      headers: authHeaders(user),
+      body: JSON.stringify({ items: paths.map((relPath) => ({ relPath })) }),
+    }),
+  );
+  const body = (await res.json()) as { results: Array<{ status: string; code: string | null }> };
+  return { status: res.status, results: body.results };
+}
+
+/** Run `work` and count every statement it sends, on the pool and on its clients. */
+async function countingQueries<T>(work: () => Promise<T>): Promise<{ out: T; queries: number }> {
+  let queries = 0;
+  const origQuery = pool.query.bind(pool) as (...a: unknown[]) => unknown;
+  const origConnect = pool.connect.bind(pool) as (...a: unknown[]) => Promise<any>;
+  const wrapped: Array<{ client: any; query: unknown }> = [];
+  (pool as any).query = (...a: unknown[]) => {
+    queries++;
+    return origQuery(...a);
+  };
+  (pool as any).connect = async (...a: unknown[]) => {
+    const client = await origConnect(...a);
+    if (client && typeof client.query === "function" && !wrapped.some((w) => w.client === client)) {
+      const original = client.query;
+      const q = original.bind(client);
+      client.query = (...qa: unknown[]) => {
+        queries++;
+        return q(...qa);
+      };
+      wrapped.push({ client, query: original });
+    }
+    return client;
+  };
+  try {
+    return { out: await work(), queries };
+  } finally {
+    delete (pool as any).query;
+    delete (pool as any).connect;
+    for (const w of wrapped) w.client.query = w.query;
+  }
+}
+
 describe("folders/batch permission equivalence + query budget", () => {
   let owner: TestUser;
   let member: TestUser;
@@ -73,6 +117,16 @@ describe("folders/batch permission equivalence + query budget", () => {
     for (const p of parents) {
       expectedTop.set(p.path, await canCreateIn(user.userId, vault, p.id, pool));
       items.push(item(`${p.path}/n1`), item(`${p.path}/n1/d2`), item(`${p.path}/n1/d2/d3`));
+    }
+    // Notes and files ask the same gate about their parent, in one batch each.
+    for (const [kind, ext] of [["notes", "md"], ["files", "csv"]] as const) {
+      const sent = await postItems(user, vault, kind, parents.map((p) => `${p.path}/kept-${user.userId}.${ext}`));
+      expect(sent.status).toBe(200);
+      parents.forEach((p, i) => {
+        const r = sent.results[i];
+        if (expectedTop.get(p.path)) expect(r.status, `${kind} in ${p.path}`).toBe("created");
+        else expect(r, `${kind} in ${p.path}`).toMatchObject({ status: "error", code: "no_write_access" });
+      });
     }
     const { status, body } = await post(user, vault, items);
     expect(status).toBe(200);
@@ -230,6 +284,21 @@ describe("folders/batch permission equivalence + query budget", () => {
     // Reference value for the report: the old gate's own answer for the pre-join folder.
     const answer = await canCreateIn(late.userId, vault, before, pool);
     console.log(`[folder-batch-preload] (h) late member may create under pre-join folder: ${answer}`);
+  });
+
+  it.each(["notes", "files"] as const)("query budget: %s spread over many folders don't ask folder by folder", async (kind) => {
+    const { body } = await post(owner, vault, Array.from({ length: 40 }, (_, i) => item(`f${i}`)));
+    expect(body.results.every((r) => r.status === "created")).toBe(true);
+    const ext = kind === "notes" ? "md" : "csv";
+    const few = await countingQueries(() => postItems(owner, vault, kind, ["f0/a", "f1/a"].map((p) => `${p}.${ext}`)));
+    const many = await countingQueries(() =>
+      postItems(owner, vault, kind, Array.from({ length: 40 }, (_, i) => `f${i}/b.${ext}`)),
+    );
+    expect(many.out.results.every((r) => r.status === "created")).toBe(true);
+    // A file writes its own row (three small statements); the access reads must
+    // not grow with the folders.
+    const ownRow = kind === "files" ? 38 * 3 : 0;
+    expect(many.queries - few.queries).toBeLessThanOrEqual(ownRow);
   });
 
   it("query budget: 200 nested folders in one batch (owner, fresh vault)", async () => {

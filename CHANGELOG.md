@@ -15,6 +15,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   allow in the app or a browser, or use an agent's token. It syncs both ways by default, or keeps a read-only copy
   with `--mode mirror`, once, all the time, or in the background (`--background`, `baalda stop`). It runs on
   macOS, Windows and Linux. See `docs/CLI.md`.
+- **Messages from Baalda in a small card.** A message can now sit at the bottom right instead of covering the page,
+  with a picture, a video, links, or a short question you can answer in one click. Closing it is always fine. For
+  people who run a server: see `docs/MESSAGES.md`.
 - **Watch video on the start screen.** A "Watch video" button beside the start question opens a short how-to video
   inside the app. It can be made small in a corner or closed at any time.
 - **A Plus plan**, between Free and Team, for one or two people who need more room: one price for the account,
@@ -96,6 +99,10 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - **Performance, reliability and security improvements** across the app, the server and the command line.
 
 ### Fixed
+- **Every note in a folder you drop into the sidebar syncs at once.** A few could show "didn't sync" because they were
+  sent before their folder, and then stayed on your computer for a while.
+- **Opening Baalda with no internet.** Your account stays, marked Offline, instead of "Local only" and a sign-in
+  button; notes open at once, no banner asks you to try again, and syncing starts by itself when you are back online.
 - **Two computers with different versions of the same attachment no longer keep sending theirs over and over.**
 - **Things keep reacting to the mouse after you resize the window or come back to the app (Mac).** Sometimes
   nothing lit up under the mouse until it was clicked. The app now notices this and puts it right.
@@ -106,7 +113,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - **Exporting a vault, folder or note to the place it is already in makes a copy beside it.** It used to empty the
   original. Importing or exporting a folder into itself no longer goes on without end, and big files import without
   using much memory.
-- **Turning on sync is faster**, most of all for a small vault.
+- **Baalda is faster**, most of all with many notes or files: turning on sync, joining a vault, opening one, adding or
+  deleting many items, small files, search, and changes made by other programs.
+- **Files deleted in the app stay deleted**, also when they were a large part of the vault.
 - **New notes keep their name and text** when they are renamed, moved, deleted or edited in the first seconds after
   they are made, also on teammates' computers.
 - **A deleted note stays deleted.** A note, folder or file deleted or renamed on disk at the same moment a teammate's
