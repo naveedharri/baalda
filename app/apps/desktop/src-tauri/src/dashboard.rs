@@ -28,47 +28,12 @@ struct RequestSlot;
 pub(crate) struct DashboardViewLease {
     epoch: u64,
     path: String,
-    /// sha256 of every distinct page body this view has loaded, oldest first.
-    /// The host lets a page read notes only after the person allowed each of
-    /// these (`dashboard_view_served`), so what was approved is exactly what
-    /// ran, even when the page reloads itself after the file changed.
-    served: Vec<String>,
     /// How often the page was asked for, whatever came back. A frame that
     /// finished loading something without this moving is showing another page
     /// (`dashboard_view_loads`).
     loads: u64,
 }
 
-/// Past this many versions in one view the list stops growing and ends in a
-/// marker no approval matches, so the page reads nothing until it is reopened.
-const MAX_SERVED_VERSIONS: usize = 16;
-const SERVED_OVERFLOW: &str = "too-many-versions";
-
-fn sha256_bytes(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
-}
-
-fn record_served(state: &AppState, token: &str, hash: String) {
-    let mut views = state.dashboard_views.lock().unwrap();
-    if let Some(view) = views.get_mut(token) {
-        if view.served.iter().any(|h| h == &hash) {
-            return;
-        }
-        if view.served.len() >= MAX_SERVED_VERSIONS {
-            if view.served.last().map(String::as_str) != Some(SERVED_OVERFLOW) {
-                view.served.push(SERVED_OVERFLOW.to_string());
-            }
-            return;
-        }
-        view.served.push(hash);
-    }
-}
 impl Drop for RequestSlot {
     fn drop(&mut self) {
         IN_FLIGHT.fetch_sub(1, Ordering::Relaxed);
@@ -209,8 +174,6 @@ fn serve(state: &AppState, request: &Request<Vec<u8>>) -> AppResult<Response<Vec
     };
     let file = resolve_resource(&root, rel)?;
     let mut body = read_resource(&file)?;
-    // The file's own bytes, before the presentation tweaks below.
-    let served_hash = lease.as_ref().map(|_| sha256_bytes(&body));
     if is_html(rel) {
         if let Ok(html) = std::str::from_utf8(&body) {
             if html.contains("baalda-template-credit") {
@@ -231,9 +194,6 @@ fn serve(state: &AppState, request: &Request<Vec<u8>>) -> AppResult<Response<Vec
     }
     if let Some(token) = &lease {
         require_view_lease(state, token, epoch, rel)?;
-        if let Some(hash) = served_hash {
-            record_served(state, token, hash);
-        }
     }
     Ok(response(StatusCode::OK, content_type(rel), body))
 }
@@ -431,7 +391,7 @@ pub async fn dashboard_mount_view(
         return Err(AppError::new("too many mounted HTML views"));
     }
     let token = uuid::Uuid::new_v4().to_string();
-    views.insert(token.clone(), DashboardViewLease { epoch, path, served: Vec::new(), loads: 0 });
+    views.insert(token.clone(), DashboardViewLease { epoch, path, loads: 0 });
     Ok(token)
 }
 
@@ -444,22 +404,6 @@ pub async fn dashboard_view_loads(
 ) -> AppResult<u64> {
     let views = state.dashboard_views.lock().unwrap();
     Ok(views.get(&lease).filter(|view| view.epoch == epoch).map(|view| view.loads).unwrap_or(0))
-}
-
-/// The page versions this view has loaded (see `DashboardViewLease::served`).
-/// Empty for an unknown view, which the host treats as nothing to allow.
-#[tauri::command]
-pub async fn dashboard_view_served(
-    state: State<'_, AppState>,
-    lease: String,
-    epoch: u64,
-) -> AppResult<Vec<String>> {
-    let views = state.dashboard_views.lock().unwrap();
-    Ok(views
-        .get(&lease)
-        .filter(|view| view.epoch == epoch)
-        .map(|view| view.served.clone())
-        .unwrap_or_default())
 }
 
 #[tauri::command]
@@ -777,7 +721,6 @@ mod tests {
             DashboardViewLease {
                 epoch: 2,
                 path: "Home.html".into(),
-                served: Vec::new(),
                 loads: 0,
             },
         );
@@ -795,9 +738,10 @@ mod tests {
     }
 
     #[test]
-    fn records_each_page_version_a_view_loads() {
+    fn counts_how_often_a_view_asked_for_its_page() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("Home.html"), "one").unwrap();
+        std::fs::write(dir.path().join("a.svg"), "<svg/>").unwrap();
         let state = AppState::default();
         {
             let mut inner = state.inner.lock().unwrap();
@@ -806,29 +750,15 @@ mod tests {
         }
         state.dashboard_views.lock().unwrap().insert(
             "lease".into(),
-            DashboardViewLease { epoch: 2, path: "Home.html".into(), served: Vec::new(), loads: 0 },
+            DashboardViewLease { epoch: 2, path: "Home.html".into(), loads: 0 },
         );
         let request = |path| Request::builder().uri(path).body(Vec::new()).unwrap();
-        let load = || serve(&state, &request("/__baalda/vault/2/Home.html?lease=lease")).unwrap();
-        let served = || state.dashboard_views.lock().unwrap()["lease"].served.clone();
-        load();
-        load();
-        assert_eq!(served(), vec![sha256_bytes(b"one")]);
-        assert_eq!(state.dashboard_views.lock().unwrap()["lease"].loads, 2);
-        std::fs::write(dir.path().join("Home.html"), "two").unwrap();
-        load();
-        assert_eq!(served(), vec![sha256_bytes(b"one"), sha256_bytes(b"two")]);
-        // Assets and the SDK record nothing.
-        std::fs::write(dir.path().join("a.svg"), "<svg/>").unwrap();
-        serve(&state, &request("/__baalda/vault/2/a.svg")).unwrap();
-        assert_eq!(served().len(), 2);
-        for n in 0..40 {
-            std::fs::write(dir.path().join("Home.html"), format!("v{n}")).unwrap();
-            load();
+        for _ in 0..2 {
+            serve(&state, &request("/__baalda/vault/2/Home.html?lease=lease")).unwrap();
         }
-        let all = served();
-        assert_eq!(all.len(), MAX_SERVED_VERSIONS + 1);
-        assert_eq!(all.last().unwrap(), SERVED_OVERFLOW);
+        // Assets count as nothing.
+        serve(&state, &request("/__baalda/vault/2/a.svg")).unwrap();
+        assert_eq!(state.dashboard_views.lock().unwrap()["lease"].loads, 2);
     }
 
     #[test]
@@ -849,7 +779,6 @@ mod tests {
                 DashboardViewLease {
                     epoch: 2,
                     path: "Home.html".into(),
-                    served: Vec::new(),
                     loads: 0,
                 },
             );

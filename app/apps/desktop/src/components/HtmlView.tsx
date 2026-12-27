@@ -7,7 +7,7 @@ import { effectiveHomeNote } from "../lib/pins";
 import { lockBlocksCaller, lockScopesByPath } from "../lib/locks";
 import { createDashboardBridge, dashboardUrl, DASHBOARD_PROTOCOL } from "../lib/dashboard/bridge";
 import { dashboardHost, outsideOpener, pushDashboardTheme } from "../lib/dashboard/host";
-import { allowedVersions, allowVersions, codeFromTheWeb, dashboardReadGate, pageVersion } from "../lib/dashboard/consent";
+import { allowPage, codeFromTheWeb, dashboardReadGate } from "../lib/dashboard/consent";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DashboardHeaderActionsContext } from "./DashboardHeaderActions";
 import { invoke } from "@tauri-apps/api/core";
@@ -51,6 +51,8 @@ export function HtmlView({ path }: { path: string }) {
   const [lease, setLease] = useState<string | null>(null);
   /** "Let this page read your notes?" while a read waits for the answer. */
   const [question, setQuestion] = useState<{ answer: (ok: boolean) => void } | null>(null);
+  /** "Don't allow" was answered in this open view. */
+  const declined = useRef(false);
   const owner = userId ?? "local";
   const frame = useRef<HTMLIFrameElement>(null);
   /** How often this view's page was handed out when its frame last finished loading. */
@@ -63,6 +65,7 @@ export function HtmlView({ path }: { path: string }) {
   const readOnly = lockBlocksCaller(lockScopesByPath(tree, locks, userId, lifts), path) || ["read-only", "no-access", "deleted"].includes(String(docId ? state[docId] : ""));
   useEffect(() => {
     setLease(null);
+    declined.current = false;
     if (epoch == null || mode !== "preview") return;
     if (import.meta.env.MODE === "simulator") { setLease("synthetic-preview"); return; }
     let cancelled = false, granted: string | null = null;
@@ -103,14 +106,13 @@ export function HtmlView({ path }: { path: string }) {
     if (!docId || epoch == null || mode !== "preview" || !lease) return;
     let closed = false;
     const waiting: Array<(ok: boolean | null) => void> = [];
-    // Reads wait until the person allowed every version of this page that the
-    // view loaded (`lib/dashboard/consent.ts`).
+    // Reads wait until the person allowed this page (`lib/dashboard/consent.ts`).
     const allowReads = import.meta.env.MODE === "simulator"
       ? async () => {}
       : dashboardReadGate({
           owner,
           docId,
-          served: () => invoke<string[]>("dashboard_view_served", { lease, epoch }),
+          declined,
           ask: () => new Promise<boolean | null>((resolve) => {
             if (closed) { resolve(null); return; }
             waiting.push(resolve);
@@ -164,14 +166,12 @@ export function HtmlView({ path }: { path: string }) {
   const save = async () => {
     if (readOnly || epoch == null) return;
     try {
-      // A change to a page they had allowed, or one they wrote from nothing:
-      // this version may read their notes. Somebody else's page they only
-      // corrected asks like any other.
-      const before = content ?? "";
-      const theirs = !before.trim() || (docId ? allowedVersions(owner, docId).includes(await pageVersion(before)) : false);
+      // A page they wrote from nothing may read their notes. Somebody else's
+      // page they only corrected asks like any other.
+      const theirs = !(content ?? "").trim();
       await ipc.writeNote(path, draft, epoch);
       if (useStore.getState().vault?.epoch !== epoch) return;
-      if (docId && theirs) allowVersions(owner, docId, [await pageVersion(draft)]);
+      if (docId && theirs) allowPage(owner, docId);
       setContent(draft); setDirty(false); setError(null); setRevision((old) => old + 1);
     } catch (e) { setError(String(e)); }
   };
@@ -213,12 +213,12 @@ export function HtmlView({ path }: { path: string }) {
         >
           <p>
             This page wants to read the notes you can open. A page can send what it reads outside Baalda, so
-            allow it only if you trust the person who made it or last changed it. If the page changes, Baalda
-            will ask you again.
+            allow it only if you trust the people who can change it. Baalda won't ask again for this page, even
+            after it changes.
           </p>
           {codeFromTheWeb(content ?? "") && (
             <p>
-              Part of this page comes from the web each time it opens. Baalda can't see when that part changes.
+              Part of this page comes from the web each time it opens.
             </p>
           )}
         </ConfirmDialog>
