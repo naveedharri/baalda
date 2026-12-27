@@ -7,7 +7,8 @@
 //   pnpm messages create <file.json>        a new message from its spec
 //   pnpm messages update <id> <file.json>   replace a message's spec
 //   pnpm messages archive <id>              stop showing it (one way)
-//   pnpm messages stats <id>                shown / snoozed / dismissed / done
+//   pnpm messages stats <id>                shown / snoozed / dismissed / done, clicks, answers
+//   pnpm messages answers <id>              the newest 500 answers to its question
 //
 // Prints the server's JSON answer. Never prints the token.
 
@@ -26,6 +27,7 @@ const USAGE = `Usage: pnpm messages <command>
   update <id> <file.json>
   archive <id>
   stats <id>
+  answers <id>
 Needs BAALDA_SERVER_URL and BAALDA_ADMIN_TOKEN in the environment.`;
 
 function readSpec(file: string | undefined): unknown {
@@ -92,6 +94,8 @@ async function main(): Promise<void> {
       return call("DELETE", id(a));
     case "stats":
       return call("GET", `${id(a)}/stats`);
+    case "answers":
+      return call("GET", `${id(a)}/answers`);
     default:
       fail(USAGE);
   }

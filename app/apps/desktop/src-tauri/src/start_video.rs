@@ -1,25 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The start pop-up's video ("Watch video"). YouTube's embedded player plays
+//! The start pop-up's video ("Watch video") and a message's video. YouTube's embedded player plays
 //! only when the page around it says which website it is on (it shows error
 //! 153 otherwise), and the app's own page is not a website. So the player gets
 //! a native view of its own, like the linked dashboards (`dashboard_remote.rs`):
 //! no Baalda capabilities, one fixed page holding the YouTube player, given
-//! baalda.com as its address. The page never takes a URL or text from the UI.
+//! baalda.com as its address. The page takes only a YouTube video id from the UI,
+//! checked here, never a URL or text.
 //! Windows keeps the player in the app's page, whose address is already a web one.
 use crate::error::{AppError, AppResult};
 use tauri::{Manager, Webview};
 
 const LABEL: &str = "start-video";
-#[cfg_attr(windows, allow(dead_code))]
-const VIDEO_ID: &str = "KI73txuiDCc";
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const BASE: &str = "https://baalda.com/";
 
 /// The page: the YouTube player with Baalda's own quiet controls over it (only the
 /// video until the mouse moves, captions off, the pointer hidden when still).
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn page() -> String {
-    include_str!("start_video.html").replace("{VIDEO_ID}", VIDEO_ID)
+fn page(video: &str) -> String {
+    include_str!("start_video.html").replace("{VIDEO_ID}", video)
+}
+
+/// Exactly a YouTube video id: it goes into the page's script as it is.
+fn valid_id(video: &str) -> bool {
+    video.len() == 11 && video.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 #[cfg_attr(windows, allow(dead_code))]
@@ -71,9 +75,10 @@ pub fn start_video_native() -> bool {
 
 // Async is required by WebView2: child creation must not block the UI thread.
 #[tauri::command]
-pub async fn show_start_video(webview: Webview, bounds: Bounds, visible: bool) -> AppResult<()> {
+pub async fn show_start_video(webview: Webview, bounds: Bounds, visible: bool, video: String) -> AppResult<()> {
     authorize(&webview)?;
     bounds.validate()?;
+    if !valid_id(&video) { return Err(AppError("Invalid video".into())); }
     let rect = tauri::Rect {
         position: tauri::LogicalPosition::new(bounds.x, bounds.y).into(),
         size: tauri::LogicalSize::new(bounds.width, bounds.height).into(),
@@ -84,11 +89,11 @@ pub async fn show_start_video(webview: Webview, bounds: Bounds, visible: bool) -
         return Ok(());
     }
     if !visible { return Ok(()); }
-    mount(&webview, rect)
+    mount(&webview, rect, &video)
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn mount(webview: &Webview, rect: tauri::Rect) -> AppResult<()> {
+fn mount(webview: &Webview, rect: tauri::Rect, video: &str) -> AppResult<()> {
     use tauri::{webview::WebviewBuilder, WebviewUrl};
     let blank = tauri::Url::parse("about:blank").map_err(|e| AppError(e.to_string()))?;
     let handle = webview.app_handle().clone();
@@ -101,27 +106,28 @@ fn mount(webview: &Webview, rect: tauri::Rect) -> AppResult<()> {
             }
             tauri::webview::NewWindowResponse::Deny
         });
+    let html = page(video);
     let viewer = webview.window().add_child(viewer, rect.position, rect.size)?;
-    viewer.with_webview(|pw| {
+    viewer.with_webview(move |pw| {
         #[cfg(target_os = "macos")]
         unsafe {
             use objc2_foundation::{NSString, NSURL};
             use objc2_web_kit::WKWebView;
             let wk: &WKWebView = &*(pw.inner() as *const WKWebView);
             let base = NSURL::URLWithString(&NSString::from_str(BASE));
-            let _ = wk.loadHTMLString_baseURL(&NSString::from_str(&page()), base.as_deref());
+            let _ = wk.loadHTMLString_baseURL(&NSString::from_str(&html), base.as_deref());
         }
         #[cfg(target_os = "linux")]
         {
             use webkit2gtk::WebViewExt;
-            pw.inner().load_html(&page(), Some(BASE));
+            pw.inner().load_html(&html, Some(BASE));
         }
     })?;
     Ok(())
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn mount(_webview: &Webview, _rect: tauri::Rect) -> AppResult<()> {
+fn mount(_webview: &Webview, _rect: tauri::Rect, _video: &str) -> AppResult<()> {
     Err(AppError("The video plays in the page on this computer".into()))
 }
 
@@ -150,6 +156,15 @@ mod tests {
         assert!(!allowed(&u("https://user:pw@www.youtube.com/")));
         assert!(!allowed(&u("tauri://localhost/")));
         assert!(!allowed(&u("file:///etc/passwd")));
+    }
+
+    #[test]
+    fn takes_only_a_video_id() {
+        assert!(valid_id("KI73txuiDCc"));
+        assert!(valid_id("a-b_c-d_e-f"));
+        for bad in ["", "short", "KI73txuiDCc1", "KI73txui\"Cc", "https://a.b", "KI73txui</s", "KI73txuiDé"] {
+            assert!(!valid_id(bad), "{bad}");
+        }
     }
 
     #[test]

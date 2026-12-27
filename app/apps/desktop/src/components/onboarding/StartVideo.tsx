@@ -8,19 +8,28 @@ import { toLogicalBounds } from "../../lib/appZoom";
 /** The short video that shows a new vault being set up, on YouTube. */
 export const START_VIDEO_ID = "KI73txuiDCc";
 const START_VIDEO_TITLE = "Set up your second brain in 3 steps";
-const EMBED = `https://www.youtube-nocookie.com/embed/${START_VIDEO_ID}?autoplay=1&rel=0&playsinline=1&modestbranding=1&cc_load_policy=0&iv_load_policy=3`;
-const ON_YOUTUBE = `https://www.youtube.com/watch?v=${START_VIDEO_ID}`;
+const embedUrl = (id: string) => `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&rel=0&playsinline=1&modestbranding=1&cc_load_policy=0&iv_load_policy=3`;
+const youtubeUrl = (id: string) => `https://www.youtube.com/watch?v=${id}`;
+
+/** A YouTube video by its 11-character id. */
+export type Video = { id: string; title: string };
+const START_VIDEO: Video = { id: START_VIDEO_ID, title: START_VIDEO_TITLE };
 
 // One player for the app, outside the start pop-up, so a video made small
 // keeps playing while they pick a way and after the vault opens.
 type Mode = "big" | "mini";
-type State = { mode: Mode; from: DOMRect | null } | null;
+type State = { mode: Mode; from: DOMRect | null; video: Video } | null;
 let state: State = null;
 let anchor: HTMLElement | null = null;
 const subs = new Set<() => void>();
 function set(next: State) {
   state = next;
   subs.forEach((f) => f());
+}
+/** Play a video over the app, growing out of `from` (and back into it). */
+export function playVideo(video: Video, from: HTMLElement): void {
+  anchor = from;
+  set({ mode: "big", from: from.getBoundingClientRect(), video });
 }
 function useVideo(): State {
   return useSyncExternalStore(
@@ -49,7 +58,7 @@ export function WatchVideoButton() {
         if (el) anchor = el;
       }}
       onPointerEnter={() => void playsNatively()}
-      onClick={(e) => set({ mode: "big", from: e.currentTarget.getBoundingClientRect() })}
+      onClick={(e) => playVideo(START_VIDEO, e.currentTarget)}
     >
       <YouTubeMark />
       <span>Watch video</span>
@@ -87,7 +96,11 @@ function bigBox(w: number, h: number): Box {
 function miniBox(w: number, h: number): Box {
   const width = Math.min(336, w - 32);
   const height = (width * 9) / 16;
-  return { left: w - width - 20, top: h - height - 20, width, height };
+  return { left: w - width - 20, top: Math.max(16, h - height - 20 - cardLift()), width, height };
+}
+/** Room for a side card (`MessageCard`) in the same corner. */
+function cardLift(): number {
+  return parseFloat(document.documentElement.style.getPropertyValue("--message-card-lift")) || 0;
 }
 function rectBox(r: DOMRect): Box {
   return { left: r.left, top: r.top, width: r.width, height: r.height };
@@ -139,7 +152,7 @@ export function StartVideoHost() {
           <motion.div
             className={`sv-frame${big ? " is-big" : " is-mini"}`}
             role="dialog"
-            aria-label={START_VIDEO_TITLE}
+            aria-label={v.video.title}
             onAnimationStart={() => setMoving(true)}
             onAnimationComplete={() => setMoving(false)}
             initial={reduce || !v.from ? { ...box, opacity: 0 } : { ...rectBox(v.from), opacity: 0, borderRadius: 12 }}
@@ -154,7 +167,7 @@ export function StartVideoHost() {
               {big && (
                 <span className="sv-title">
                   <YouTubeMark />
-                  {START_VIDEO_TITLE}
+                  {v.video.title}
                 </span>
               )}
               <span className="sv-actions">
@@ -162,7 +175,7 @@ export function StartVideoHost() {
                   type="button"
                   aria-label={big ? "Make the video small" : "Make the video big"}
                   title={big ? "Keep watching in a corner" : "Make it big again"}
-                  onClick={() => set({ mode: big ? "mini" : "big", from: null })}
+                  onClick={() => set({ mode: big ? "mini" : "big", from: null, video: v.video })}
                 >
                   {big ? <SmallIcon /> : <BigIcon />}
                 </button>
@@ -171,16 +184,16 @@ export function StartVideoHost() {
                 </button>
               </span>
             </div>
-            <VideoSurface moving={moving} />
+            <VideoSurface moving={moving} video={v.video} />
             {big && (
               <p className="sv-hint" style={{ top: box.height + 14 } as CSSProperties}>
                 Press Esc or click outside to close. Not playing? <a
-                  href={ON_YOUTUBE}
+                  href={youtubeUrl(v.video.id)}
                   onClick={(e) => {
                     // Opened here: the click may never reach the app's link guard.
                     e.preventDefault();
                     console.info("[start-video] Watch it on YouTube clicked");
-                    openExternal(ON_YOUTUBE).then(
+                    openExternal(youtubeUrl(v.video.id)).then(
                       () => console.info("[start-video] browser asked to open the video"),
                       (err) => console.error("[start-video] could not open the browser", err),
                     );
@@ -200,7 +213,7 @@ export function StartVideoHost() {
 
 /** The player itself: the native view laid over this box (hidden while the
  *  box moves, since a native view can't follow the animation), else an iframe. */
-function VideoSurface({ moving }: { moving: boolean }) {
+function VideoSurface({ moving, video }: { moving: boolean; video: Video }) {
   const [where, setWhere] = useState<"native" | "page" | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const present = useIsPresent();
@@ -227,7 +240,7 @@ function VideoSurface({ moving }: { moving: boolean }) {
       if (key === last) return;
       last = key;
       busy = true;
-      showStartVideo(bounds, visible)
+      showStartVideo(bounds, visible, video.id)
         .catch((e) => {
           failed = true;
           console.error("[start-video]", e);
@@ -239,7 +252,7 @@ function VideoSurface({ moving }: { moving: boolean }) {
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [where, moving, present]);
+  }, [where, moving, present, video.id]);
   // Gone with the player: closed at once, before the box shrinks away.
   useEffect(() => {
     if (where === "native" && !present) void closeStartVideo().catch(() => {});
@@ -249,8 +262,8 @@ function VideoSurface({ moving }: { moving: boolean }) {
     return (
       <iframe
         className="sv-video"
-        src={EMBED}
-        title={START_VIDEO_TITLE}
+        src={embedUrl(video.id)}
+        title={video.title}
         allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
         allowFullScreen
         referrerPolicy="strict-origin-when-cross-origin"

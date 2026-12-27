@@ -2075,7 +2075,7 @@ export class ApiClient {
     openOrgId: string | null,
     showing?: { id: string; orgId: string | null },
   ): Promise<DeliveredMessage[]> {
-    const params = new URLSearchParams({ org: openOrgId ?? "" });
+    const params = new URLSearchParams({ org: openOrgId ?? "", cards: "1" });
     if (showing) {
       params.set("showing", showing.id);
       params.set("showingOrg", showing.orgId ?? "");
@@ -2087,6 +2087,11 @@ export class ApiClient {
       if (e instanceof ApiError && e.status === 404) return [];
       throw e;
     }
+  }
+
+  /** Answer a message's question. The server keeps it and never shows the message again. */
+  async sendMessageAnswer(id: string, body: { orgId: string | null; choice: string; text?: string }): Promise<void> {
+    await this.request("POST", `/api/messages/${encodeURIComponent(id)}/answer`, { body });
   }
 
   async sendMessageReceipt(

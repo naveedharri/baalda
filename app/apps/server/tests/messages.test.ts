@@ -188,7 +188,95 @@ describe("messages", () => {
     expect((await receipt("nope", "shown")).status).toBe(404);
     expect((await receipt("finish", "explode")).status).toBe(400);
     const stats = await admin("GET", "/messages/twice/stats");
-    expect(await stats.json()).toEqual({ shown: 1, snoozed: 0, dismissed: 0, done: 0, people: 1 });
+    expect(await stats.json()).toEqual({ shown: 1, snoozed: 0, dismissed: 0, done: 0, people: 1, clicks: {}, answers: {} });
+  });
+
+  it("refuses a malformed picture, video or question", async () => {
+    const bad = async (extra: Record<string, unknown>) => expect((await admin("POST", "/messages", base("m-x", extra))).status).toBe(400);
+    const two = [{ id: "a", label: "A" }, { id: "b", label: "B" }];
+    await bad({ image: { url: "http://x.test/a.png" } });
+    await bad({ video: { youtube: "https://youtu.be/KI73txuiDCc" } });
+    await bad({ video: { youtube: "KI73txui\"Cc" } });
+    await bad({ ask: { choices: [two[0]] } });
+    await bad({ ask: { choices: [two[0], two[0]] } });
+    await bad({ ask: { choices: two }, actions: [{ id: "a", label: "A", kind: "done" }] });
+    await bad({ ask: { choices: two }, display: { kind: "banner" } });
+    await bad({ image: { url: "https://x.test/a.png" }, display: { kind: "toast" } });
+    await bad({ frequency: { onClose: "maybe" } });
+    const good = { display: { kind: "card" }, image: { url: "https://x.test/a.png", alt: "A" }, video: { youtube: "KI73txuiDCc", title: "V" }, ask: { choices: two, text: true }, frequency: { onClose: "end" } };
+    expect((await admin("POST", "/messages", base("m-good", good))).status).toBe(201);
+  });
+
+  it("an app from before side cards is never sent what it would show wrongly", async () => {
+    const s = await setup();
+    await admin("POST", "/messages", base("plain"));
+    await admin("POST", "/messages", base("card", { display: { kind: "card" } }));
+    await admin("POST", "/messages", base("ask", { ask: { choices: [{ id: "a", label: "A" }, { id: "b", label: "B" }] } }));
+    await admin("POST", "/messages", base("link", { body: "See [the guide](https://x.test)" }));
+    expect((await pending(s.owner)).map((m) => m.spec.id)).toEqual(["plain"]);
+    const res = await call(s.owner, "GET", "/messages?cards=1");
+    const all = ((await res.json()) as { messages: { spec: { id: string } }[] }).messages.map((m) => m.spec.id);
+    expect(all.sort()).toEqual(["ask", "card", "link", "plain"]);
+  });
+
+  it("onClose end: × ends it for good, Not now brings it back", async () => {
+    const s = await setup();
+    const actions = [{ id: "star", label: "Star", kind: "open-url", url: "https://x.test", then: "done" }, { id: "later", label: "Not now", kind: "remind-later", hours: 720 }];
+    await admin("POST", "/messages", base("star", { actions, frequency: { onClose: "end" } }));
+    const receipt = (u: TestUser, event: string, actionId?: string) => call(u, "POST", "/messages/star/receipt", { orgId: null, event, actionId });
+    const ids = async (u: TestUser) => (await pending(u)).map((m) => m.spec.id);
+    await receipt(s.owner, "dismiss");
+    await pool.query("UPDATE app_message_receipts SET dismissed_at = now() - interval '1 year'");
+    expect(await ids(s.owner)).toEqual([]);
+    await receipt(s.member, "snooze", "later");
+    expect(await ids(s.member)).toEqual([]);
+    await pool.query("UPDATE app_message_receipts SET snoozed_until = now() - interval '1 minute' WHERE user_id = $1", [s.member.userId]);
+    expect(await ids(s.member)).toEqual(["star"]);
+    await receipt(s.member, "done", "star");
+    expect(await ids(s.member)).toEqual([]);
+    const stats = (await (await admin("GET", "/messages/star/stats")).json()) as { clicks: unknown };
+    expect(stats.clicks).toEqual({ star: 1 });
+  });
+
+  it("signedUpDaysAgo waits until the account is that old", async () => {
+    const s = await setup();
+    await admin("POST", "/messages", base("later-on", { audience: { signedUpDaysAgo: 14 } }));
+    expect(await pending(s.owner)).toEqual([]);
+    await pool.query(`UPDATE "user" SET "createdAt" = now() - interval '15 days' WHERE id = $1`, [s.owner.userId]);
+    expect((await pending(s.owner)).map((m) => m.spec.id)).toEqual(["later-on"]);
+    expect(await pending(s.member)).toEqual([]);
+  });
+
+  it("an answer is kept, ends the message, and goes with the account", async () => {
+    const s = await setup();
+    const choices = [{ id: "good", label: "Good", face: "good" }, { id: "bad", label: "Not good", face: "bad" }];
+    await admin("POST", "/messages", base("how", { ask: { choices, text: true } }));
+    await admin("POST", "/messages", base("no-words", { ask: { choices } }));
+    await admin("POST", "/messages", base("no-ask"));
+    const answer = (id: string, body: unknown) => call(s.owner, "POST", `/messages/${id}/answer`, body);
+    expect((await answer("how", { choice: "maybe" })).status).toBe(400);
+    expect((await answer("how", {})).status).toBe(400);
+    expect((await answer("how", null)).status).toBe(400);
+    expect((await answer("how", { choice: "good", text: "x".repeat(2001) })).status).toBe(400);
+    expect((await answer("how", { choice: "good", text: "a\u0000b" })).status).toBe(400);
+    expect((await answer("no-ask", { choice: "good" })).status).toBe(404);
+    expect((await answer("how", { choice: "good", orgId: "not-mine" })).status).toBe(404);
+    const list = async () => ((await (await call(s.owner, "GET", "/messages?cards=1")).json()) as { messages: { spec: { id: string } }[] }).messages.map((m) => m.spec.id);
+    expect(await list()).toContain("how");
+    expect((await answer("how", { choice: "bad", text: " slow " })).status).toBe(200);
+    expect((await answer("how", { choice: "good", text: " It works " })).status).toBe(200);
+    expect((await answer("no-words", { choice: "good", text: "unasked" })).status).toBe(200);
+    expect(await list()).toEqual(["no-ask"]);
+    const got = (await (await admin("GET", "/messages/how/answers")).json()) as { answers: Record<string, unknown>[] };
+    expect(got.answers).toHaveLength(1);
+    expect(got.answers[0]).toMatchObject({ email: "owner@msg.test", choice: "good", text: "It works" });
+    expect(((await (await admin("GET", "/messages/no-words/answers")).json()) as typeof got).answers[0].text).toBeNull();
+    expect((await (await admin("GET", "/messages/how/stats")).json()) as unknown).toMatchObject({ done: 1, answers: { good: 1 } });
+    expect((await admin("GET", "/messages/how/answers", undefined, null)).status).toBe(404);
+    expect((await admin("GET", "/messages/nope/answers")).status).toBe(404);
+    expect((await app.request("/api/messages/how/answer", { method: "POST", body: "{}" })).status).toBe(401);
+    await pool.query('DELETE FROM "user" WHERE id = $1', [s.owner.userId]);
+    expect((await pool.query("SELECT 1 FROM app_message_answers")).rowCount).toBe(0);
   });
 
   it("showing: the message on screen survives its own shown receipt, not an answer", async () => {

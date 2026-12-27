@@ -1,12 +1,12 @@
 // A message body as React nodes. The body is plain text with three
 // affordances: a blank line starts a paragraph, a single newline breaks the
-// line, `**bold**` is bold and a bare `https://` URL is a link. Everything is a
+// line, `**bold**` is bold, and a bare `https://` URL or `[words](https://…)` is a link. Everything is a
 // React text node (escaped by React), never HTML: no dangerouslySetInnerHTML.
 
 import type { ReactNode } from "react";
 import { fillPlaceholders, type PlaceholderVars } from "./select";
 
-export type Inline = { t: "text"; v: string } | { t: "bold"; v: string } | { t: "link"; v: string } | { t: "br" };
+export type Inline = { t: "text"; v: string } | { t: "bold"; v: string } | { t: "link"; v: string; href?: string } | { t: "br" };
 
 /** Paragraphs of inline runs. Pure, for tests. The names in `vars` go into the
  *  finished runs, so one that looks like a link or bold stays plain words. */
@@ -27,7 +27,7 @@ export function parseMessageBody(text: string, vars?: PlaceholderVars): Inline[]
   });
 }
 
-const TOKEN = /\*\*([^*\n]+?)\*\*|(https:\/\/[^\s<>"']+)/g;
+const TOKEN = /\*\*([^*\n]+?)\*\*|\[([^\][\n]+)\]\((https:\/\/[^\s<>"'()]+)\)|(https:\/\/[^\s<>"']+)/g;
 
 function parseInline(line: string): Inline[] {
   const out: Inline[] = [];
@@ -38,9 +38,11 @@ function parseInline(line: string): Inline[] {
     let run: Inline;
     if (m[1] != null) {
       run = { t: "bold", v: m[1] };
+    } else if (m[2] != null) {
+      run = { t: "link", v: m[2], href: m[3] };
     } else {
       // Sentence punctuation after a URL is not part of it.
-      const url = m[2].replace(/[.,;:!?)\]]+$/, "");
+      const url = m[4].replace(/[.,;:!?)\]]+$/, "");
       end = start + url.length;
       if (url.length <= "https://".length) continue;
       run = { t: "link", v: url };
@@ -64,10 +66,10 @@ export function MessageBody({ text, vars, onOpenLink }: { text: string; vars?: P
           return (
             <a
               key={i}
-              href={r.v}
+              href={r.href ?? r.v}
               onClick={(e) => {
                 e.preventDefault();
-                onOpenLink(r.v);
+                onOpenLink(r.href ?? r.v);
               }}
             >
               {r.v}

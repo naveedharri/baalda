@@ -4,11 +4,13 @@
 //                                          (?showing=<id>&showingOrg=<orgId|empty>: the
 //                                          one on screen ignores show counts and gaps)
 // POST   /api/messages/:id/receipt        shown | snooze | dismiss | done
+// POST   /api/messages/:id/answer         the choice (and words) for its question
 // GET    /api/admin/messages              operator: every message
 // POST   /api/admin/messages              operator: create (409 exists)
 // PUT    /api/admin/messages/:id          operator: replace the spec (409 archived)
 // DELETE /api/admin/messages/:id          operator: archive (one-way)
-// GET    /api/admin/messages/:id/stats    operator: receipt counts
+// GET    /api/admin/messages/:id/stats    operator: receipt, click and answer counts
+// GET    /api/admin/messages/:id/answers  operator: the newest 500 answers
 //
 // The admin routes answer 404 unless BAALDA_ADMIN_TOKEN (≥32 chars) is set AND
 // the request carries it in `x-baalda-admin-token`, so an unconfigured server
@@ -26,8 +28,10 @@ import {
   createMessage,
   listAllMessages,
   liveSpec,
+  messageAnswers,
   messageStats,
   pendingMessages,
+  recordAnswer,
   recordReceipt,
   updateMessage,
   type ReceiptEvent,
@@ -36,6 +40,7 @@ import {
 export const MESSAGES_FEATURE = "messages";
 export const MESSAGES_ADMIN_HEADER = "x-baalda-admin-token";
 
+const MAX_ANSWER_TEXT = 2000;
 const EVENTS: ReceiptEvent[] = ["shown", "snooze", "dismiss", "done"];
 
 export function adminAllowed(c: Context): boolean {
@@ -69,7 +74,7 @@ export function createMessageRoutes(): Hono {
     // `org` is the open vault ("" for none); builds that don't send it get every vault.
     const org = c.req.query("org");
     const openOrgId = org === undefined ? undefined : org || null;
-    const messages = await pendingMessages(session.userId, reportedClientVersion(c), pool, showing, openOrgId);
+    const messages = await pendingMessages(session.userId, reportedClientVersion(c), pool, showing, openOrgId, c.req.query("cards") === "1");
     return c.json({ messages });
   });
 
@@ -100,6 +105,32 @@ export function createMessageRoutes(): Hono {
     await recordReceipt(spec, session.userId, orgId as string | null, event as ReceiptEvent, actionId as string | undefined);
     // `shown` changes nothing another device should react to.
     if (event !== "shown") announceUserMessagesChanged(session.userId);
+    return c.json({ ok: true });
+  });
+
+  routes.post("/messages/:id/answer", async (c) => {
+    const session = await getSession(c);
+    if (!session) return c.json({ error: "Authentication required" }, 401);
+    const body = (await c.req.json().catch(() => null)) as { orgId?: unknown; choice?: unknown; text?: unknown } | null;
+    const orgId = body?.orgId ?? null;
+    const text = body?.text ?? null;
+    if (
+      typeof body?.choice !== "string" ||
+      (orgId !== null && (typeof orgId !== "string" || orgId === "" || orgId.length > 200)) ||
+      (text !== null && (typeof text !== "string" || text.length > MAX_ANSWER_TEXT))
+    ) {
+      return c.json({ error: "choice is required; text is at most 2000 characters", code: "invalid_argument" }, 400);
+    }
+    const spec = await liveSpec(c.req.param("id"));
+    if (!spec?.ask) return c.json({ error: "Unknown message", code: "not_found" }, 404);
+    if (orgId !== null && !(await orgRole(orgId, session.userId, pool))) {
+      return c.json({ error: "Unknown message", code: "not_found" }, 404);
+    }
+    if (!spec.ask.choices.some((x) => x.id === body.choice)) {
+      return c.json({ error: "Not one of this message's choices", code: "invalid_argument" }, 400);
+    }
+    await recordAnswer(spec.id, session.userId, orgId, body.choice, (spec.ask.text && text?.trim()) || null);
+    announceUserMessagesChanged(session.userId);
     return c.json({ ok: true });
   });
 
@@ -144,6 +175,13 @@ export function createMessageRoutes(): Hono {
     const stats = await messageStats(c.req.param("id"));
     if (!stats) return c.json({ error: "Unknown message", code: "not_found" }, 404);
     return c.json(stats);
+  });
+
+  routes.get("/admin/messages/:id/answers", async (c) => {
+    if (!adminAllowed(c)) return notFound(c);
+    const answers = await messageAnswers(c.req.param("id"));
+    if (!answers) return c.json({ error: "Unknown message", code: "not_found" }, 404);
+    return c.json({ answers });
   });
 
   return routes;

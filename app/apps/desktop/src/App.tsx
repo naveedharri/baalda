@@ -57,6 +57,7 @@ import { VirtualTabHost } from "./components/VirtualTabHost";
 import { Toasts } from "./components/Toasts";
 import { MessagePopup } from "./components/MessagePopup";
 import { MessageBanner } from "./components/MessageBanner";
+import { MessageCard } from "./components/MessageCard";
 import { VaultKeyPrompts } from "./components/VaultKeyPrompts";
 import { NewSignInPrompt } from "./components/NewSignInPrompt";
 import { VaultTransferPrompt } from "./components/VaultTransferPrompt";
@@ -1893,6 +1894,9 @@ export default function App() {
             </Suspense>
           )}
           <MessagePopup />
+          <SilentBoundary label="Message card">
+            <MessageCard />
+          </SilentBoundary>
           {/* Sits flush against the top of the window now that there's no system
               title bar above it (`titleBarStyle: "Overlay"`), which is where the
               reclaimed ~28px comes from — and that makes it the strip you'd expect

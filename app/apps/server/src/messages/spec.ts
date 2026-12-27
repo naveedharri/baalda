@@ -18,6 +18,23 @@ export interface MessageAction {
   then?: "done" | "snooze" | "close";
 }
 
+export interface MessageImage {
+  url: string;
+  alt?: string;
+}
+
+/** A YouTube video, by its 11-character id: never an address. */
+export interface MessageVideo {
+  youtube: string;
+  title?: string;
+}
+
+/** One question: pick a choice, then optionally write a few words. */
+export interface MessageAsk {
+  choices: { id: string; label: string; face?: "good" | "okay" | "bad" }[];
+  text?: boolean;
+}
+
 export interface MessageAudience {
   roles?: MessageRole[];
   userIds?: string[];
@@ -28,6 +45,8 @@ export interface MessageAudience {
   maxVersion?: string;
   signedUpBefore?: string;
   signedUpAfter?: string;
+  /** The account is at least this many days old. */
+  signedUpDaysAgo?: number;
 }
 
 export interface MessageSpec {
@@ -36,17 +55,22 @@ export interface MessageSpec {
   body: string;
   icon?: string;
   tone?: string;
-  display?: { kind?: "popup" | "banner" | "toast"; size?: "small" | "medium" | "large"; dismissible?: boolean };
+  display?: { kind?: "popup" | "banner" | "toast" | "card"; size?: "small" | "medium" | "large"; dismissible?: boolean };
   trigger?: { on?: "launch" | "vault-open" | "anytime"; delaySeconds?: number };
   frequency?: {
     mode?: "once" | "until-done" | "every";
     everyHours?: number;
     maxShows?: number;
     minHoursBetweenShows?: number;
+    /** What the × means: `again` (the mode decides) or `end` (never again). */
+    onClose?: "again" | "end";
   };
   priority?: number;
   perVault?: boolean;
   actions?: MessageAction[];
+  image?: MessageImage;
+  video?: MessageVideo;
+  ask?: MessageAsk;
   audience?: MessageAudience;
   condition?: string;
   startsAt?: string;
@@ -61,9 +85,18 @@ export function publicSpec(spec: MessageSpec): PublicMessageSpec {
   return rest;
 }
 
+/**
+ * Whether an app from before side cards would show this message wrongly (a
+ * question without its choices, a link as raw text) or not at all. Such an app
+ * is never sent it, whatever `audience.minVersion` says.
+ */
+export function needsCards(spec: MessageSpec): boolean {
+  return spec.display?.kind === "card" || !!spec.image || !!spec.video || !!spec.ask || /\]\(https:\/\//.test(spec.body);
+}
+
 export const MESSAGE_ID_RE = /^[a-z0-9][a-z0-9-]{2,79}$/;
 
-const ICONS = ["key", "lock", "shield", "info", "sparkle", "warning", "bell", "gift"];
+const ICONS = ["key", "lock", "shield", "info", "sparkle", "warning", "bell", "gift", "star", "chat", "play"];
 const TONES = ["info", "important", "warning", "success"];
 const ACTION_KINDS: MessageActionKind[] = ["dismiss", "remind-later", "done", "open-settings", "open-url", "save-vault-key"];
 const ROLES: MessageRole[] = ["owner", "admin", "member"];
@@ -174,7 +207,7 @@ function audience(v: unknown): MessageAudience {
   const o = obj(v, where);
   onlyKeys(
     o,
-    ["roles", "userIds", "emails", "orgIds", "encryptedVaults", "minVersion", "maxVersion", "signedUpBefore", "signedUpAfter"],
+    ["roles", "userIds", "emails", "orgIds", "encryptedVaults", "minVersion", "maxVersion", "signedUpBefore", "signedUpAfter", "signedUpDaysAgo"],
     where,
   );
   const out: MessageAudience = {};
@@ -202,7 +235,51 @@ function audience(v: unknown): MessageAudience {
   if (before) out.signedUpBefore = before;
   const after = iso(o, "signedUpAfter", where);
   if (after) out.signedUpAfter = after;
+  const days = int(o, "signedUpDaysAgo", where, 1, 3650);
+  if (days !== undefined) out.signedUpDaysAgo = days;
   return out;
+}
+
+function httpsUrl(url: string, where: string): string {
+  if (!URL.canParse(url) || new URL(url).protocol !== "https:") fail(`${where} must be an https:// address`);
+  return url;
+}
+
+function image(v: unknown): MessageImage {
+  const o = obj(v, "image");
+  onlyKeys(o, ["url", "alt"], "image");
+  const out: MessageImage = { url: httpsUrl(str(o, "url", "image", 1, 2000, true)!, "image.url") };
+  const alt = str(o, "alt", "image", 1, 200);
+  if (alt !== undefined) out.alt = alt;
+  return out;
+}
+
+function video(v: unknown): MessageVideo {
+  const o = obj(v, "video");
+  onlyKeys(o, ["youtube", "title"], "video");
+  if (typeof o.youtube !== "string" || !/^[A-Za-z0-9_-]{11}$/.test(o.youtube)) {
+    fail("video.youtube must be a YouTube video id (11 characters), not an address");
+  }
+  const out: MessageVideo = { youtube: o.youtube };
+  const title = str(o, "title", "video", 1, 120);
+  if (title !== undefined) out.title = title;
+  return out;
+}
+
+function ask(v: unknown): MessageAsk {
+  const o = obj(v, "ask");
+  onlyKeys(o, ["choices", "text"], "ask");
+  if (!Array.isArray(o.choices) || o.choices.length < 2 || o.choices.length > 5) fail("ask.choices must list 2 to 5 choices");
+  const choices = o.choices.map((c, i) => {
+    const where = `ask.choices[${i}]`;
+    const co = obj(c, where);
+    onlyKeys(co, ["id", "label", "face"], where);
+    const face = oneOf(co, "face", where, ["good", "okay", "bad"] as const);
+    return { id: str(co, "id", where, 1, 40, true)!, label: str(co, "label", where, 1, 40, true)!, ...(face ? { face } : {}) };
+  });
+  if (new Set(choices.map((c) => c.id)).size !== choices.length) fail("ask.choices ids must be unique");
+  const text = bool(o, "text", "ask");
+  return { choices, ...(text !== undefined ? { text } : {}) };
 }
 
 /** Validate an admin-supplied spec; throws `MessageSpecError` with a plain message. */
@@ -212,7 +289,7 @@ export function validateMessageSpec(input: unknown): MessageSpec {
     o,
     [
       "id", "title", "body", "icon", "tone", "display", "trigger", "frequency", "priority",
-      "perVault", "actions", "audience", "condition", "startsAt", "endsAt",
+      "perVault", "actions", "image", "video", "ask", "audience", "condition", "startsAt", "endsAt",
     ],
     "message",
   );
@@ -233,7 +310,7 @@ export function validateMessageSpec(input: unknown): MessageSpec {
     const d = obj(o.display, "display");
     onlyKeys(d, ["kind", "size", "dismissible"], "display");
     spec.display = {};
-    const kind = oneOf(d, "kind", "display", ["popup", "banner", "toast"] as const);
+    const kind = oneOf(d, "kind", "display", ["popup", "banner", "toast", "card"] as const);
     if (kind) spec.display.kind = kind;
     const size = oneOf(d, "size", "display", ["small", "medium", "large"] as const);
     if (size) spec.display.size = size;
@@ -251,7 +328,7 @@ export function validateMessageSpec(input: unknown): MessageSpec {
   }
   if (o.frequency !== undefined) {
     const f = obj(o.frequency, "frequency");
-    onlyKeys(f, ["mode", "everyHours", "maxShows", "minHoursBetweenShows"], "frequency");
+    onlyKeys(f, ["mode", "everyHours", "maxShows", "minHoursBetweenShows", "onClose"], "frequency");
     spec.frequency = {};
     const mode = oneOf(f, "mode", "frequency", ["once", "until-done", "every"] as const);
     if (mode) spec.frequency.mode = mode;
@@ -261,6 +338,8 @@ export function validateMessageSpec(input: unknown): MessageSpec {
     if (maxShows !== undefined) spec.frequency.maxShows = maxShows;
     const gap = int(f, "minHoursBetweenShows", "frequency", 1, 8760);
     if (gap !== undefined) spec.frequency.minHoursBetweenShows = gap;
+    const onClose = oneOf(f, "onClose", "frequency", ["again", "end"] as const);
+    if (onClose) spec.frequency.onClose = onClose;
   }
   const priority = int(o, "priority", "message", -1000, 1000);
   if (priority !== undefined) spec.priority = priority;
@@ -272,6 +351,15 @@ export function validateMessageSpec(input: unknown): MessageSpec {
     const ids = new Set(spec.actions.map((a) => a.id));
     if (ids.size !== spec.actions.length) fail("message.actions ids must be unique");
   }
+  if (o.image !== undefined) spec.image = image(o.image);
+  if (o.video !== undefined) spec.video = video(o.video);
+  if (o.ask !== undefined) spec.ask = ask(o.ask);
+  const kind = spec.display?.kind ?? "popup";
+  if ((spec.image || spec.video || spec.ask) && kind !== "popup" && kind !== "card") {
+    fail("image, video and ask need display.kind popup or card");
+  }
+  // The question brings its own Send button; the × is the way out.
+  if (spec.ask && spec.actions?.length) fail("a message with ask has no actions");
   if (o.audience !== undefined) spec.audience = audience(o.audience);
   const condition = str(o, "condition", "message", 1, 80);
   if (condition !== undefined) spec.condition = condition;

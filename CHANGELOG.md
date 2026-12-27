@@ -15,6 +15,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   allow in the app or a browser, or use an agent's token. It syncs both ways by default, or keeps a read-only copy
   with `--mode mirror`, once, all the time, or in the background (`--background`, `baalda stop`). It runs on
   macOS, Windows and Linux. See `docs/CLI.md`.
+- **Messages from Baalda in a small card.** A message can now sit at the bottom right instead of covering the page,
+  with a picture, a video, links, or a short question you can answer in one click. Closing it is always fine. For
+  people who run a server: see `docs/MESSAGES.md`.
 - **Watch video on the start screen.** A "Watch video" button beside the start question opens a short how-to video
   inside the app. It can be made small in a corner or closed at any time.
 - **A Plus plan**, between Free and Team, for one or two people who need more room: one price for the account,
