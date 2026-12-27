@@ -40,13 +40,14 @@ describe("a new token's end date", () => {
 
   it("is Never unless picked, and the pick is sent", async () => {
     await show(["token-end-date"]);
-    await click(document.querySelector('[aria-label="Stops working"]')!);
-    // Escape closes the menu, not the window with the name in it.
-    await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
-    expect(document.querySelector(".menu-portal")).toBeNull();
-    expect(onClose).not.toHaveBeenCalled();
-    await click(document.querySelector('[aria-label="Stops working"]')!);
-    await click(byText(".menu-portal [role=menuitemradio]", "In 90 days"));
+    const picked = () => document.querySelector('[role=radio][aria-checked="true"]')?.textContent;
+    expect(picked()).toBe("Never");
+    expect(document.body.textContent).toContain("It works until you remove it.");
+    await click(byText("[role=radio]", "In 30 days"));
+    // The arrow keys move the pick too.
+    await act(async () => { byText("[role=radio]", "In 30 days").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
+    expect(picked()).toBe("In 90 days");
+    expect(document.body.textContent).toMatch(/It stops working on .*\d{4}\./);
     await click(byText("button", "Create token"));
     await wait();
     expect(api.createMcpToken).toHaveBeenCalledWith("MCP token", "v1", 90);
@@ -61,7 +62,7 @@ describe("a new token's end date", () => {
 
   it("is not offered by a server that would ignore it", async () => {
     await show([]);
-    expect(document.querySelector('[aria-label="Stops working"]')).toBeNull();
+    expect(document.querySelector("[role=radiogroup]")).toBeNull();
   });
 
   it("says when a token stops, or that it did", () => {
