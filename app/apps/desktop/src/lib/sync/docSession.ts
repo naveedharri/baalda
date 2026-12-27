@@ -383,6 +383,7 @@ const BRAKED_PULL_REASONS: ReadonlySet<RegistryPullReason> = new Set<RegistryPul
 const USER_PULL_REASONS: ReadonlySet<RegistryPullReason> = new Set<RegistryPullReason>([
   "delete-restore",
   "delete-confirmed",
+  "import",
   "revert",
   "shared-navigation",
   "rules",
@@ -453,6 +454,10 @@ export type RegistryPullReason =
   | "watcher"
   | "disk-delete-drain"
   | "register-failed"
+  // Files or folders were just imported or dropped into the sidebar.
+  | "import"
+  // A note waits for its folder, which only a pass can make.
+  | "folder-first"
   // The last pull failed for a passing reason (server busy, a restart, a
   // timeout): asked again by itself, backing off (`enableRetry.ts`).
   | "pull-retry"
@@ -5836,6 +5841,11 @@ export class SyncManager implements InboundHost {
 
   private ownDeletePullTimer: ReturnType<typeof setTimeout> | null = null;
   private ownDeletePullAt = 0;
+
+  /** {@link InboundHost.pullSoon}. */
+  pullSoon(): void {
+    this.handleRegistryChanged("folder-first");
+  }
 
   /** {@link InboundHost.pullAfter}: one pull once the latest such mark ends. */
   pullAfter(delayMs: number): void {

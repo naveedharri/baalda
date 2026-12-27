@@ -396,6 +396,9 @@ export interface InboundHost {
    * there registers without waiting for some unrelated change.
    */
   pullAfter?(delayMs: number): void;
+  /** Pull now: a note waits for a folder only a pass can make. Unlike
+   *  {@link pullAfter} a later booking never takes its place. */
+  pullSoon?(): void;
   /**
    * The server just created these folders for this device. The host checks
    * them against disk: one already deleted again is a disk delete whose
@@ -734,6 +737,9 @@ export function renameMayClear(reason: string): boolean {
   const m = OS_REFUSAL.exec(reason);
   return m !== null && m[1] !== "2" && m[1] !== "3";
 }
+/** The pass after one that could not make a folder, doubling, this many times. */
+const ORPHAN_REPULL_MS = 5_000;
+const ORPHAN_REPULL_TRIES = 5;
 /** Each refused re-ask doubles the hold (10 → 20 → 40 min …), up to this. */
 export const HELD_REFUSAL_MAX_MS = 6 * 60 * 60_000;
 /** First hold for a create that failed for no stated reason (network, 5xx). */
@@ -1342,8 +1348,20 @@ export class VaultRegistry {
    */
   private heldRefused = new VersionedMap<
     string,
-    { failure: RegistryFailure; at: number; attempts: number; baseMs: number }
+    {
+      failure: RegistryFailure;
+      at: number;
+      attempts: number;
+      baseMs: number;
+      /** `path_folder_mismatch`: the parent folder's id when it was asked
+       *  (null: none). Another id now, and it is asked at once
+       *  ({@link releaseFolderHolds}). */
+      parentId?: string | null;
+    }
   >();
+  /** Passes in a row that kept notes back because their folder could not be
+   *  made; each books the next, a few times (`ORPHAN_REPULL_TRIES`). */
+  private orphanRepulls = 0;
   /**
    * Paths THIS device just created as materialized placeholders, awaiting their
    * own watcher echo (see {@link consumeMaterialized}).
@@ -1714,6 +1732,7 @@ export class VaultRegistry {
     this.deletedPaths.clear();
     this.deletedDocIds.clear();
     this.heldRefused.clear();
+    this.orphanRepulls = 0;
     this.folderByPath.clear();
     this.noteMeta = {};
     this.heardEdits.clear();
@@ -2966,6 +2985,21 @@ export class VaultRegistry {
     }
   }
 
+  /**
+   * A note refused because the server had no such folder is asked again as soon
+   * as its folder is there under another id, or is about to be made by this
+   * pass (`making`): the refusal's cause is gone, and waiting out the hold left
+   * the note off the server for ten minutes. The same id keeps the hold.
+   */
+  private releaseFolderHolds(making: ReadonlySet<string>): void {
+    for (const e of this.heldRefused.values()) {
+      if (e.failure.kind !== "note" || e.failure.code !== "path_folder_mismatch") continue;
+      const dir = parentDir(e.failure.path);
+      const id = this.folderByPath.get(dir);
+      if (id !== undefined ? id !== e.parentId : making.has(pathKey(dir))) e.at = 0;
+    }
+  }
+
   /** True once this run saw a 402 `account_read_only` (the Team account lapsed). */
   isAccountReadOnly(): boolean {
     return this.accountReadOnly;
@@ -2991,7 +3025,10 @@ export class VaultRegistry {
    * same "N items not synced" surface as a failed create, or a refusal that
    * protected the user's notes would be invisible to them.
    */
-  recordFailure(f: RegistryFailure, opts?: { holdTransient?: boolean }): "ok" | "failed" {
+  recordFailure(
+    f: RegistryFailure,
+    opts?: { holdTransient?: boolean; parentId?: string | null },
+  ): "ok" | "failed" {
     if (f.kind === "folder" && f.code === "no_write_access") {
       this.noWriteFolderRefusals.add(pathKey(f.path));
     }
@@ -3048,6 +3085,7 @@ export class VaultRegistry {
         at: Date.now(),
         attempts: (prev?.attempts ?? 0) + 1,
         baseMs: holdBase,
+        ...(opts?.parentId !== undefined ? { parentId: opts.parentId } : {}),
       });
       // A re-ask that got the same answer is not news.
       if (!firstTime) {
@@ -6244,6 +6282,8 @@ export class VaultRegistry {
       const listed = new Set(serverNotes.map((n) => noteDocId(n)));
       for (const id of [...this.deletedDocIds]) if (listed.has(id)) this.deletedDocIds.delete(id);
     }
+    const making = new Set(missingFolders.map((f) => pathKey(f.path)));
+    if (this.heldRefused.size > 0) this.releaseFolderHolds(making);
     let missingNotes = notes.filter(
       (n) =>
         !resolvedNotePathsCi.has(pathKey(n.path)) &&
@@ -6406,6 +6446,22 @@ export class VaultRegistry {
       missingNotes = missingNotes.filter((n) => !this.isHeldRefusal(n.path));
       for (let i = missingNotes.length; i < before; i++) this.sink.item("failed");
     }
+    // A folder this pass could not make for a passing reason: its notes would be
+    // refused one by one ("No folder at …") and then held long after the folder
+    // is there. They wait for it, and the next pass is booked here.
+    const orphans = missingNotes.filter((n) => {
+      const dir = parentDir(n.path);
+      // One this person may not see is no passing reason: its notes are asked.
+      return making.has(pathKey(dir)) && !this.folderByPath.has(dir) && !this.hiddenPaths.has(pathKey(dir));
+    });
+    if (orphans.length > 0) {
+      const waiting = new Set(orphans);
+      missingNotes = missingNotes.filter((n) => !waiting.has(n));
+      for (const _ of orphans) this.sink.item("failed");
+      if (this.orphanRepulls < ORPHAN_REPULL_TRIES && !this.stopRun()) {
+        this.host?.pullAfter?.(ORPHAN_REPULL_MS * 2 ** this.orphanRepulls++);
+      }
+    } else this.orphanRepulls = 0;
     // A full vault: new notes stay here, and at most one asks (see `noteLimitFull`).
     if (this.noteLimitFull && missingNotes.length > 0) {
       const full = this.noteLimitFull;
@@ -6555,7 +6611,7 @@ export class VaultRegistry {
           docId,
           reason: reasonOf(out.error),
           code,
-        }));
+        }, { parentId: folderId }));
       },
       { concurrency: REGISTRY_CONCURRENCY, shouldStop: () => this.stopRun() },
     );
@@ -7242,6 +7298,8 @@ export class VaultRegistry {
         // Only an answer to a probe says the vault has room again: a request sent
         // before the vault filled can come back "created" after another was refused.
         const probe = this.noteLimitFull?.probing === true;
+        // Read before the request: a refusal below forgets the folder's id.
+        const parentIds = new Map(group.map((n) => [n.path, this.folderByPath.get(parentDir(n.path)) ?? null] as const));
         const out = await withRetry(() => this.api.batchCreateNotes(vaultId, items), {
           isTerminal: isTerminalApiError,
           shouldStop: () => this.stopRun(),
@@ -7373,7 +7431,7 @@ export class VaultRegistry {
             docId: localDocId,
             reason: res.error ?? res.code ?? "the server refused this note",
             code: res.code ?? null,
-          }, { holdTransient: true }));
+          }, { holdTransient: true, parentId: parentIds.get(rp) ?? null }));
         }
         this.announceCreated(createdInChunk);
         await this.settleSeeded(seededNow);
@@ -8105,8 +8163,20 @@ export class VaultRegistry {
       this.holdForNoteLimit({ kind: "note", path: relPath, docId: docId ?? null, reason: NOTE_LIMIT_HELD_REASON, code: "note_limit_reached" });
       return null;
     }
+    // The server refuses a note whose folder it does not have.
+    const dir = parentDir(relPath);
+    if (dir && !this.canonicalFolderPath(dir)) {
+      // Hidden by the rules, refused a moment ago, or a note the server took
+      // away: nothing to ask, now or by a pass.
+      if (this.isExcludedPath(dir) || this.isHeldRefusal(dir) || this.inboundSuppressed.has(relPath)) return null;
+      // The folder's own failure is the row to show; the note goes with it.
+      if (!(await this.makeFolderChain(dir)) || this.serverVaultId !== vaultId) return null;
+      // A pass running beside this may have sent the note meanwhile.
+      const sent = this.canonicalNotePath(relPath);
+      if (sent) return this.byPath.get(sent) ?? null;
+    }
     try {
-      const folderId = this.folderByPath.get(parentDir(relPath)) ?? null;
+      const folderId = this.folderByPath.get(this.canonicalFolderPath(dir) ?? dir) ?? null;
       // One-step create (`notes-with-state`): the same state the batch path
       // sends, built by the same host hook. Null ⇒ register without state.
       const seed = await this.eagerSeed(docId, relPath);
@@ -8149,6 +8219,13 @@ export class VaultRegistry {
       }
       return mapping;
     } catch (e) {
+      // The folder moved or went on the server since the last listing. Only a
+      // pass can tell which: it re-reads the folders and then sends the note.
+      // Recorded here, the refusal kept the note back long after that.
+      if (errorCode(e) === "path_folder_mismatch" && this.host?.pullSoon) {
+        if (!this.stale()) this.host.pullSoon();
+        return null;
+      }
       this.recordFailure({
         kind: "note",
         path: relPath,
@@ -8158,6 +8235,37 @@ export class VaultRegistry {
       });
       return null;
     }
+  }
+
+  /**
+   * Is making `dir` on the server a decision only a pass can take? While a
+   * removed file or folder is still being judged it may be where that went, and
+   * made now it would be a second folder without the first one's sharing. A
+   * folder deleted, moved away or no longer shared must not come back either.
+   */
+  private folderIsForThePass(dir: string): boolean {
+    // No pass yet this session: a folder renamed while the app was closed has
+    // not been paired with its old name.
+    if (!this.seenOnDisk) return true;
+    if (this.leftFolders.size > 0 || this.swapCheckOwed() || this.isOwnDelete(dir)) return true;
+    for (let p = dir; p; p = parentDir(p)) {
+      if (this.hiddenPaths.has(pathKey(p)) || this.revokedFolders.has(p)) return true;
+    }
+    if (this.unmaterializable.skipShadow(dir, strippedServerIndex(this.folderByPath.keys()))) return true;
+    return this.host?.renamesUndecided?.() === true;
+  }
+
+  /** Make `dir` and its missing parents now, or leave it to a pass asked for
+   *  here. False: `dir` is not on the server yet. */
+  private async makeFolderChain(dir: string): Promise<boolean> {
+    if (!this.folderIsForThePass(dir)) {
+      await this.ensureFolderChain(dir);
+      if (this.stale()) return false;
+      if (this.canonicalFolderPath(dir)) return true;
+      if (this.isHeldRefusal(dir)) return false; // refused, not failed
+    }
+    this.host?.pullSoon?.();
+    return false;
   }
 
   /**
@@ -8194,7 +8302,18 @@ export class VaultRegistry {
    * the vault isn't reconciled yet.
    */
   registerFolder(relPath: string, name: string): Promise<string | null> {
-    return this.trackRegistration(this.registerFolderNow(relPath, name));
+    return this.trackRegistration(this.registerFolderAndParents(relPath, name));
+  }
+
+  /** A folder made inside one the server does not have yet is refused like a
+   *  note is: its parents go first. */
+  private async registerFolderAndParents(relPath: string, name: string): Promise<string | null> {
+    const parent = parentDir(relPath);
+    if (parent && !this.stale() && this.serverVaultId && !this.canonicalFolderPath(parent)) {
+      if (this.isExcludedPath(parent) || this.isHeldRefusal(parent)) return null;
+      if (!(await this.makeFolderChain(parent))) return null;
+    }
+    return this.registerFolderNow(relPath, name);
   }
 
   /**
@@ -8228,7 +8347,8 @@ export class VaultRegistry {
     const mappedAs = this.canonicalFolderPath(relPath);
     if (mappedAs) return this.folderByPath.get(mappedAs) ?? null;
     try {
-      const parentId = this.folderByPath.get(parentDir(relPath)) ?? null;
+      const parent = parentDir(relPath);
+      const parentId = this.folderByPath.get(this.canonicalFolderPath(parent) ?? parent) ?? null;
       const created = await this.api.createFolder({
         vaultId,
         name,

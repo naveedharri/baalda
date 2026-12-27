@@ -918,28 +918,13 @@ export function FileTree() {
   }
 
   /**
-   * After an import, register the new notes on the server under their
-   * LOCAL index doc_ids (via the same id the editor's bridge uses), so sync
-   * doesn't fork a second identity for them. Without this an imported note lives
-   * only on disk until the seed race, which the background feed could lose.
-   * No-op when sync is off. Call after `refreshAll()` so the index has ids.
+   * Send what an import brought in: ask for a sync pass now. The pass makes the
+   * new folders first and sends the notes together, under their local ids.
+   * Registered here one by one, notes reached the server before their folder
+   * and were refused. No-op when sync is off.
    */
-  async function registerImported(summary: ipc.ImportSummary) {
-    if (!useStore.getState().syncEnabled) return;
-    const roots = summary.imported;
-    const under = (p: string) =>
-      roots.some((r) => p === r || p.startsWith(`${r}/`));
-    for (const t of useStore.getState().titles) {
-      // The whole CRDT note family (`formats.ts NOTE_EXTS`), not just `.md`:
-      // `flattenTree` registers all seven, so an imported `.txt` left out here
-      // would wait for the seed race to give it a server identity.
-      if (!isNoteExt(t.path) || !under(t.path)) continue;
-      try {
-        await syncManager.registry.registerNote(t.path, t.title, t.id);
-      } catch (e) {
-        console.warn("[import] registerNote failed", t.path, e);
-      }
-    }
+  function sendImported() {
+    if (useStore.getState().syncEnabled) syncManager.handleRegistryChanged("import");
   }
 
   /**
@@ -1084,7 +1069,7 @@ export function FileTree() {
               useStore.getState().vault?.epoch,
             );
             await refreshAll();
-            await registerImported(summary);
+            sendImported();
             announceImport(summary);
             // A single openable file dropped on the empty main area → open it.
             if (
@@ -1122,7 +1107,7 @@ export function FileTree() {
       if (!sources || sources.length === 0) return;
       const summary = await ipc.importPaths(dir, sources, epoch);
       await refreshAll();
-      await registerImported(summary);
+      sendImported();
       announceImport(summary);
     } catch (e) {
       console.error("import files failed", e);
@@ -1140,7 +1125,7 @@ export function FileTree() {
       if (!src) return;
       const summary = await ipc.importPaths(dir, [src], epoch);
       await refreshAll();
-      await registerImported(summary);
+      sendImported();
       announceImport(summary);
     } catch (e) {
       console.error("import folder failed", e);
