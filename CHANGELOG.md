@@ -85,6 +85,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   level, also set in Account Settings → Appearance → Zoom.
 
 ### Changed
+- **A page asks to read your notes only once.** After Allow it does not ask again, also when the page changes.
 - **Notes start at a width of 120 characters** instead of the full window. A width you or your vault chose stays.
 - **New sign-in card.** It says why it is open (turning on sync, joining a vault, accepting an invitation), shows the
   vault it is about, and keeps the self-hosted server one click away. The top bar is flat, with a line under it.

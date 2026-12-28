@@ -3,22 +3,19 @@
  * "Let this page read your notes?" An HTML page reads notes through the bridge
  * with the rights of whoever is looking at it, and a page can send what it
  * reads out of the app. So a page reads, lists or searches notes only after
- * the person allowed the exact version that is loaded: Rust records every
- * version a view loaded (`dashboard_view_served`), and each of them must have
- * been allowed on this computer by this account. A changed page asks again.
+ * the person allowed it.
  *
- * Remembered per account and page: the last few allowed versions. A "Don't
- * allow" lasts while the page stays open (the page reloading itself does not
- * ask again); opening it again asks again. Pages that never read notes never ask.
+ * Asked once per page (decided 2026-12-27; it used to ask again after every
+ * change, which for a page an AI keeps up to date was every time). The answer
+ * is kept per account and page (its doc id, so a rename keeps it) on this
+ * computer. A "Don't allow" lasts while the page stays open; opening it again
+ * asks again. Pages that never read notes never ask.
  */
 
-const STORAGE_KEY = "baalda.dashboardConsent.v1";
-/** Allowed versions kept per page (a page edited back and forth stays allowed). */
-const KEPT_PER_PAGE = 8;
+/** v1 held allowed versions, given on the promise that a changed page asks again. */
+const STORAGE_KEY = "baalda.dashboardConsent.v2";
 /** Pages remembered in all; the oldest drop off. */
-const KEPT_PAGES = 200;
-/** Rust's marker for a view that loaded too many versions (see dashboard.rs). */
-const TOO_MANY_VERSIONS = "too-many-versions";
+const KEPT_PAGES = 2000;
 
 export const NOT_ALLOWED = "This page is not allowed to read your notes";
 
@@ -32,39 +29,25 @@ function storage(): Store {
   return fallback;
 }
 
-type Saved = Record<string, string[]>;
-function load(): Saved {
+/** Allowed pages, oldest first. */
+function load(): string[] {
   try {
-    const raw = storage().getItem(STORAGE_KEY);
-    const parsed = raw ? (JSON.parse(raw) as unknown) : {};
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Saved) : {};
+    const parsed = JSON.parse(storage().getItem(STORAGE_KEY) ?? "[]") as unknown;
+    return Array.isArray(parsed) ? parsed.filter((k): k is string => typeof k === "string") : [];
   } catch {
-    return {};
+    return [];
   }
 }
 const pageKey = (owner: string, docId: string) => `${owner}\n${docId}`;
 
-export function allowedVersions(owner: string, docId: string): string[] {
-  const list = load()[pageKey(owner, docId)];
-  return Array.isArray(list) ? list.filter((h) => typeof h === "string") : [];
+export function isPageAllowed(owner: string, docId: string): boolean {
+  return load().includes(pageKey(owner, docId));
 }
 
-/** Remember versions as allowed (newest last). Never the overflow marker. */
-export function allowVersions(owner: string, docId: string, hashes: string[]): void {
-  const saved = load();
+export function allowPage(owner: string, docId: string): void {
   const key = pageKey(owner, docId);
-  const next = [...(saved[key] ?? []).filter((h) => !hashes.includes(h)), ...hashes.filter((h) => h !== TOO_MANY_VERSIONS)].slice(-KEPT_PER_PAGE);
-  delete saved[key];
-  saved[key] = next;
-  const keys = Object.keys(saved);
-  for (const old of keys.slice(0, Math.max(0, keys.length - KEPT_PAGES))) delete saved[old];
-  try { storage().setItem(STORAGE_KEY, JSON.stringify(saved)); } catch { /* full storage: asks again next time */ }
-}
-
-/** SHA-256 hex of the page text as the file holds it (UTF-8). */
-export async function pageVersion(text: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const next = [...load().filter((k) => k !== key), key].slice(-KEPT_PAGES);
+  try { storage().setItem(STORAGE_KEY, JSON.stringify(next)); } catch { /* full storage: asks again next time */ }
 }
 
 const asking = new Map<string, Promise<boolean | null>>();
@@ -76,49 +59,38 @@ export function resetDashboardConsent(): void {
 }
 
 /**
- * The check a read waits on. `served`: the versions this view loaded.
- * `ask`: shows the question; true = Allow, false = Don't allow, null = closed
- * without an answer (the page went away). Two views of one page share one
- * question.
+ * The check a read waits on. `ask`: shows the question; true = Allow, false =
+ * Don't allow, null = closed without an answer (the page went away). Two views
+ * of one page share one question. `declined` belongs to the open view, so a
+ * page that reloads after a change does not ask again.
  */
 export function dashboardReadGate(options: {
   owner: string;
   docId: string;
-  served: () => Promise<string[]>;
+  declined: { current: boolean };
   ask: () => Promise<boolean | null>;
 }): () => Promise<void> {
-  const { owner, docId } = options;
-  const declined = new Set<string>();
+  const { owner, docId, declined } = options;
   return async function allowReads(): Promise<void> {
-    // A version that loads while the question is open is asked about too.
-    for (let round = 0; round < 3; round++) {
-      const served = await options.served();
-      if (!served.length || served.includes(TOO_MANY_VERSIONS)) throw new Error(NOT_ALLOWED);
-      const known = new Set(allowedVersions(owner, docId));
-      const missing = served.filter((h) => !known.has(h));
-      if (!missing.length) return;
-      if (missing.some((h) => declined.has(h))) throw new Error(NOT_ALLOWED);
-      const key = `${pageKey(owner, docId)}\n${missing.join(",")}`;
-      let answer = asking.get(key);
-      if (!answer) {
-        answer = options.ask().finally(() => asking.delete(key));
-        asking.set(key, answer);
-      }
-      const ok = await answer;
-      if (ok === null) throw new Error(NOT_ALLOWED);
-      if (!ok) {
-        for (const h of missing) declined.add(h);
-        throw new Error(NOT_ALLOWED);
-      }
-      allowVersions(owner, docId, missing);
+    if (isPageAllowed(owner, docId)) return;
+    if (declined.current) throw new Error(NOT_ALLOWED);
+    const key = pageKey(owner, docId);
+    let answer = asking.get(key);
+    if (!answer) {
+      answer = options.ask().finally(() => asking.delete(key));
+      asking.set(key, answer);
     }
-    throw new Error(NOT_ALLOWED);
+    const ok = await answer;
+    if (ok === false) declined.current = true;
+    if (!ok) throw new Error(NOT_ALLOWED);
+    allowPage(owner, docId);
   };
 }
 
 /**
  * Does the page run code it fetches each time it opens, without naming the
- * exact file it expects (`integrity`)? What was allowed can't cover that part.
+ * exact file it expects (`integrity`)? The question says so: that part can
+ * change without anybody editing the page.
  */
 export function codeFromTheWeb(html: string): boolean {
   if (!/https:\/\/(cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net|unpkg\.com)\//i.test(html)) return false;

@@ -194,10 +194,11 @@ methods return promises and may reject, for example after a vault switch or
 permission change.
 
 Before a page reads, lists, searches or opens notes, Baalda asks the person
-looking at it: "Let this page read your notes?" The answer is kept on that
-computer for that version of the page; a changed page asks again, and a page
-saved in Baalda's own editor counts as allowed by whoever saved it. After
-Allow the page reloads so its first reads run again. Theme, `vault.info`,
+looking at it: "Let this page read your notes?" Allow is kept on that
+computer for that page, also after the page changes, so allow only pages whose
+editors you trust. "Don't allow" asks again the next time the page is opened. A
+page written from nothing in Baalda's own editor counts as allowed by whoever
+saved it. After Allow the page reloads so its first reads run again. Theme, `vault.info`,
 widget state, links and shortcuts never ask.
 
 | API | Result / arguments |
