@@ -1832,9 +1832,8 @@ export async function listAttachments(
   // A folder prefix, matched case-insensitively like every other path
   // comparison here. `%`/`_` are escaped so a folder called `50%` is a folder
   // and not a wildcard.
-  const prefix = opts.folder
-    ? `${opts.folder.replace(/\/+$/, "").toLowerCase().replace(/[\\%_]/g, (ch) => `\\${ch}`)}/%`
-    : null;
+  const folder = folderPathOf(opts.folder);
+  const prefix = folder ? `${folder.toLowerCase().replace(/[\\%_]/g, (ch) => `\\${ch}`)}/%` : null;
 
   const { rows } = await pool.query<{
     id: string;
