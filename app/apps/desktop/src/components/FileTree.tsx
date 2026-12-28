@@ -46,8 +46,8 @@ import { pinModified, sortTree, TREE_SORTS } from "../lib/tree/sort";
 import { isHomeNavigation, pinKey } from "../lib/pins";
 import { requestNewDashboard } from "../lib/homeEvents";
 import { isBlankTreeTarget } from "../lib/tree/blankTarget";
-import { LOCK_TITLES, effectiveLockForPath, isRemovableLock, lockBlocksCaller, lockScopesByPath, type LockScope } from "../lib/locks";
-import { ROOT_FROZEN_MESSAGE, createBlockReason } from "../lib/createGate";
+import { hasBillingLapsedLock, LOCK_TITLES, effectiveLockForPath, isRemovableLock, lockBlocksCaller, lockScopesByPath, type LockScope } from "../lib/locks";
+import { ROOT_FROZEN_MESSAGE, canChangeOwnAccess, createBlockReason } from "../lib/createGate";
 import { renameBlockReason, renameRefusedMessage } from "../lib/renameGate";
 import { ancestorPaths } from "../lib/accessTree";
 import { nodeAt } from "../lib/tree/lazyTree";
@@ -1729,6 +1729,7 @@ export function FileTree() {
       syncEnabled,
       rootFrozen,
       canCreateRoot,
+      canChangeOwnAccess: canChangeOwnAccess(myRole, hasBillingLapsedLock(locks)),
       lockedForCaller: (p) => lockBlocksCaller(lockByPath, p),
       role: myRole,
       authoredByMe: () => syncManager.registry.isAuthoredByMe(path, isDir),
@@ -1750,6 +1751,7 @@ export function FileTree() {
       rootFrozen,
       syncEnabled,
       canCreateRoot,
+      canChangeOwnAccess: canChangeOwnAccess(myRole, hasBillingLapsedLock(locks)),
       lockedForCaller: (path) => lockBlocksCaller(lockByPath, path),
     });
   }

@@ -100,6 +100,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - **Performance, reliability and security improvements** across the app, the server and the command line.
 
 ### Fixed
+- **Freeze vault root** now reaches every open app at once, without restarting it, and never goes back to its old
+  setting when the connection drops. An owner or admin whose own access doesn't include the top of the vault is
+  told where to change it, instead of to ask an owner.
 - **Every note in a folder you drop into the sidebar syncs at once.** A few could show "didn't sync" because they were
   sent before their folder, and then stayed on your computer for a while.
 - **Opening Baalda with no internet.** Your account stays, marked Offline, instead of "Local only" and a sign-in

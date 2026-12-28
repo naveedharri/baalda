@@ -677,6 +677,7 @@ export class SyncManager implements InboundHost {
   private onPending?: (pending: boolean) => void;
   private onFlushed?: () => void;
   private onRegistryChanged?: () => void;
+  private onVaultSettingsMayHaveChanged?: () => void;
   private onAclChangedListener?: () => void;
   private onNotePathChanged?: (docId: string, from: string, to: string) => void;
   private onNotePathsChanged?: (moves: ReadonlyArray<{ docId: string; from: string; to: string }>) => void;
@@ -1639,6 +1640,16 @@ export class SyncManager implements InboundHost {
   }
 
   /**
+   * UI subscribes here to re-read the vault's settings (Freeze vault root) when
+   * the server announced a change but the pull found no note or folder moved.
+   * A settings change is sent as that same announcement, and the registry
+   * listener stays quiet for a pull that changed nothing.
+   */
+  setVaultSettingsListener(cb: (() => void) | undefined): void {
+    this.onVaultSettingsMayHaveChanged = cb;
+  }
+
+  /**
    * UI subscribes here to refresh its lock/share overlay when a teammate
    * changes the vault's ACL (lock/unlock, grant/revoke). Kept separate from the
    * registry listener because a pure share change often leaves the listing
@@ -2025,7 +2036,10 @@ export class SyncManager implements InboundHost {
           // `attachments/` blob has no registry row to change).
           const framed = this.attachmentsOwedByFrame;
           this.attachmentsOwedByFrame = false;
-          if (!changed && framed) this.attachments?.scheduleReconcile();
+          if (!changed && framed) {
+            this.attachments?.scheduleReconcile();
+            this.onVaultSettingsMayHaveChanged?.();
+          }
           if (changed) {
             this.onRegistryChanged?.();
             // The structure moved, so the set of BINARIES this device should

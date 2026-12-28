@@ -34,6 +34,12 @@ describe("renameBlockReason", () => {
     expect(why).toMatch(/can't add to it/);
   });
 
+  it("a move to the top level tells an owner where to change their own access", () => {
+    const move = { ...base, path: "Team/Plans", isDir: true, destDir: "", canCreateRoot: false, lockedForCaller: () => false };
+    expect(renameBlockReason({ ...move, role: "owner", canChangeOwnAccess: true })).toMatch(/set yourself to Can edit everything/);
+    expect(renameBlockReason({ ...move, role: "member", authoredByMe: () => true })).toMatch(/Ask an owner/);
+  });
+
   it("a plain rename in place is not judged as a move", () => {
     expect(
       renameBlockReason({ ...base, path: "Locked/n.md", isDir: false, destDir: "Locked", lockedForCaller: (p) => p === "Locked/n.md" ? false : p === "Locked" }),
