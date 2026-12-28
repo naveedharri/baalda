@@ -1,9 +1,10 @@
 import { Hono } from "hono";
 import { pool } from "../../db/pool.js";
 import { orgRole, vaultOrg } from "../../permissions/lookup.js";
-import { listReadableDocsInVault, readsWholeVault } from "../../permissions/vault-docs.js";
+import { listReadableDocsInVault } from "../../permissions/vault-docs.js";
 import { getSession } from "../session.js";
 import { onlyMatches, searchNoteIndex } from "../../index/indexer.js";
+import { searchScope } from "../../index/search-scope.js";
 import { docCryptoOf, requireVaultKey } from "../../crypto/transport.js";
 
 /**
@@ -12,7 +13,7 @@ import { docCryptoOf, requireVaultKey } from "../../crypto/transport.js";
  *  - GET /api/vaults/:vaultId/graph  → nodes + wikilink edges for a graph view.
  *  - GET /api/vaults/:vaultId/search → word search over notes
  *    AND over the text extracted from the vault's files (`kind` tells them
- *    apart).
+ *    apart). `folder=Team/Reports` searches that folder and its subfolders only.
  *
  * Both are gated like GET /vaults/:vaultId/locks: any member of the vault
  * may read.
@@ -133,15 +134,10 @@ graphRoutes.get("/vaults/:vaultId/search", async (c) => {
   const kRaw = Number.parseInt(c.req.query("k") ?? "10", 10);
   const k = Number.isNaN(kRaw) || kRaw <= 0 ? 10 : Math.min(kRaw, 100);
 
-  // Restrict the candidate set to readable notes: the score is computed over
-  // note content, so scoring unreadable notes would be a content oracle.
-  // Mirrors the MCP search tool. Owner/admin + Open vaults see everything.
-  // Vault-wide read is what decides whether the hash-named `attachments/`
-  // blobs (which have no doc of their own) are searchable for this caller —
-  // the same answer `canReadAttachment` gives when one is downloaded. Such a
-  // reader is searched by vault alone, so its id list is never built.
-  const wholeVault = await readsWholeVault(pool, session.userId, vaultId);
-  const readable = wholeVault ? [] : await listReadableDocsInVault(session.userId, vaultId);
+  // Only what this person may read, in the folder asked for, is ever scored
+  // (index/search-scope.ts, shared with the MCP search tool). A folder that isn't
+  // there and one they can't see both give an empty list.
+  const scope = await searchScope(session.userId, vaultId, c.req.query("folder"));
 
   // Scoring lives in index/indexer.ts, which walks the vault in keyset batches
   // and keeps only {docId, score} per note — note bodies and embedding vectors
@@ -152,9 +148,7 @@ graphRoutes.get("/vaults/:vaultId/search", async (c) => {
       vaultId,
       query: q,
       k,
-      readableDocIds: readable,
-      vaultWideReader: wholeVault,
-      everyLiveDoc: wholeVault,
+      ...scope,
       crypto: docCryptoOf(vaultId, vkr),
     }),
   );

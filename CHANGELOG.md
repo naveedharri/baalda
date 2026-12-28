@@ -8,6 +8,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
+- **Search inside one folder (#477).** The search API and the MCP tool `search_notes` take an optional `folder`: that
+  folder and its subfolders, notes and files, picked before the best results are chosen. A server that can do it lists
+  `search-folder` in `GET /health` `features`; an older one ignores the option and searches the whole vault.
 - **Continue with ChatGPT.** A server with a sign-in client from OpenAI can offer it beside Google and Microsoft.
   It shares only your name and email, never your conversations. The button stays hidden everywhere else.
 - **The Baalda command line (beta, #435).** `baalda` keeps a vault in sync with a folder on a computer with no

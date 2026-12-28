@@ -139,7 +139,8 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
 - **Full-text search** runs locally and instantly, with highlighted snippets.
 - **Server search** for synced vaults (what AI tools use through MCP): it matches the words you
   type, ranks notes and files that hold more of them higher, and finds a word inside longer words
-  ("plan" finds "planning"). It searches every note and file you can see, at any vault size. It
+  ("plan" finds "planning"). It searches every note and file you can see, at any vault size, or only
+  one folder and its subfolders when the AI tool or app asks for that. It
   matches words, not meaning: a search for "car" does not find "automobile". Meaning-based search
   is planned.
 - **Backlinks** panel per note.

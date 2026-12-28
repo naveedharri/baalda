@@ -118,8 +118,8 @@ it("no route answers broken input with a server error", async () => {
     }
     await alive();
     if (method === "GET" || method === "HEAD") {
-      for (const f of ["limit", "offset", "cursor", "after", "before", "q", "query", "since", "page", "userId", "docId", "folderId", "path", "ids", "days", "clientVersion", "vaultId", "orgId"]) {
-        for (const v of ["-1", "1e99", "%00", "abc", "", "99999999999999999999", "%ff"]) await send(key, method, `${url()}?${q()}&${f}=${v}`, undefined, `?${f}=${v}`);
+      for (const f of ["limit", "offset", "cursor", "after", "before", "q", "query", "since", "page", "userId", "docId", "folderId", "folder", "k", "path", "ids", "days", "clientVersion", "vaultId", "orgId"]) {
+        for (const v of ["-1", "1e99", "%00", "abc", "", "99999999999999999999", "%ff"]) await send(key, method, `${url()}?${q()}${f === "q" ? "" : "&q=x"}&${f}=${v}`, undefined, `?${f}=${v}`);
       }
       continue;
     }

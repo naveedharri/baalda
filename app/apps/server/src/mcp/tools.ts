@@ -485,6 +485,9 @@ export const TOOLS: McpTool[] = [
           type: "boolean",
           description: "Also search the text of files, not just notes. Default true.",
         },
+        folder: S(
+          "Optional vault-relative folder to search within, subfolders included, e.g. 'Team/Reports'. Files embedded in notes are stored outside the folders, so they are left out",
+        ),
       },
       required: ["vaultId", "query"],
       additionalProperties: false,
@@ -496,6 +499,7 @@ export const TOOLS: McpTool[] = [
         reqStr(a, "query"),
         optNum(a, "k"),
         optBool(a, "includeFiles"),
+        optStr(a, "folder"),
       ),
   },
   {
