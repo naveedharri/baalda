@@ -91,6 +91,7 @@ dependencies = [
  "quick-xml 0.37.5",
  "regex",
  "reqwest",
+ "ring",
  "rusqlite",
  "rustls",
  "serde",

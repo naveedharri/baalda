@@ -8,6 +8,10 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
+- **Large videos in folders.** A folder can now take many large videos at once. They are copied in one after another,
+  with a count and a Stop button, and then sync one at a time beside everything else, so notes and small files never
+  wait. Closing the app, sleep or a lost connection only pauses them. Baalda checks for free space first and says when
+  a computer is too full. People who run a server can set the limit per video, up to 5 GB (`MAX_VIDEO_MB`).
 - **Your team's skills in AI apps (#449).** Connect Baalda to an AI app that supports Skills over MCP, such as Claude,
   and the skills your team shares with you appear there as real skills. ChatGPT and other apps keep reading them with the
   skill tools. A skill's page says when an app can't load it. See `docs/MCP.md`.

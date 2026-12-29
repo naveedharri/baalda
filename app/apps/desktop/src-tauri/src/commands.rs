@@ -4,7 +4,8 @@
 
 use crate::attachments::{self, AttachmentMeta, FileStat};
 use crate::error::{io_ctx, AppError, AppResult};
-use crate::import_export::{self, ImportSummary};
+use crate::import_export;
+use crate::import_job::{self, ImportProgress, ImportSummary};
 use crate::index::{
     Backlink, FileRow, FileText, GraphEdge, Index, NoteMeta, NoteTitle, ResolvedLink,
     SearchResult, YjsPruneReport,
@@ -1183,36 +1184,174 @@ pub async fn save_file(
 /// Import external files/folders into the vault under `dest` (vault-relative;
 /// "" = root). Copies bytes, then indexes any new `.md` notes synchronously so
 /// search/backlinks are fresh (the watcher echo also refreshes the sidebar).
+///
+/// Returns once everything is copied, which for a folder of videos can be hours:
+/// `on_progress` hears how far it is, [`stop_import`] ends it, and one that was
+/// interrupted goes on with [`resume_imports`].
 #[tauri::command]
 pub async fn import_paths(
-    state: State<'_, AppState>,
+    app: AppHandle,
     dest: String,
     sources: Vec<String>,
+    job_id: String,
+    on_progress: tauri::ipc::Channel<ImportProgress>,
     expected_epoch: Option<u64>,
 ) -> AppResult<ImportSummary> {
     // Epoch-pinned: the caller sits behind a native file-picker dialog, the longest
     // await in the app, and `dest` is a path from the tree that was on screen when
     // it opened. Without the pin an import could copy files into a different vault.
-    let (vault, index) = require_vault_at(&state, expected_epoch)?;
+    let state = app.state::<AppState>();
+    let (vault, _) = require_vault_at(&state, expected_epoch)?;
     for source in &sources {
         state.host_paths.check(source)?;
     }
-    let summary = import_export::import_paths(&vault, &dest, &sources);
-    // Index every new note under the imported top-level items — collected FIRST,
-    // then handed to the index as ONE batch. Indexing them one at a time re-ran a
-    // whole-vault link-resolution pass per file, so importing a folder of 1000
-    // notes cost 1000 of them (see `Index::index_notes`).
-    let mut md_paths: Vec<PathBuf> = Vec::new();
-    for rel in &summary.imported {
-        if let Ok(abs) = vault::resolve_in_vault(&vault, rel) {
-            collect_md_tree(&abs, &mut md_paths);
+    if !job_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(AppError::new("invalid import id"));
+    }
+    let list = imports_dir(&app)?.join(format!("{job_id}.json"));
+    run_import(app.clone(), job_id, list, on_progress, expected_epoch, move || {
+        import_job::Job::plan(&vault, &dest, &sources)
+    })
+    .await?
+    .ok_or_else(|| AppError::new("this import is already running"))
+}
+
+/// Go on with the imports of the open vault that a quit or a crash interrupted.
+#[tauri::command]
+pub async fn resume_imports(
+    app: AppHandle,
+    job_id: String,
+    on_progress: tauri::ipc::Channel<ImportProgress>,
+    expected_epoch: Option<u64>,
+) -> AppResult<Vec<ImportSummary>> {
+    let (vault, _) = require_vault_at(&app.state::<AppState>(), expected_epoch)?;
+    let mut out = Vec::new();
+    for (list, job) in import_job::saved(&imports_dir(&app)?, &vault) {
+        let next = move || job;
+        let Some(done) = run_import(app.clone(), job_id.clone(), list, on_progress.clone(), expected_epoch, next).await? else {
+            continue; // being copied right now
+        };
+        let over = done.stopped.is_some();
+        out.push(done);
+        if over {
+            break;
         }
     }
-    let guard = index.lock().unwrap();
-    for (path, err) in guard.index_notes(&vault, &md_paths)?.failures {
-        eprintln!("[import] index failed for {}: {err}", path.display());
+    Ok(out)
+}
+
+/// Stop an import. What it copied stays.
+#[tauri::command]
+pub fn stop_import(state: State<'_, AppState>, job_id: String) {
+    if let Some(run) = state.imports.lock().unwrap().get(&job_id) {
+        run.stop.store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    Ok(summary)
+}
+
+fn imports_dir(app: &AppHandle) -> AppResult<PathBuf> {
+    let settings = config_path(app)?;
+    Ok(settings.with_file_name("imports"))
+}
+
+struct ImportHost {
+    app: AppHandle,
+    list: PathBuf,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    epoch: u64,
+    on_progress: tauri::ipc::Channel<ImportProgress>,
+    told: std::time::Instant,
+    index: Arc<Mutex<Index>>,
+}
+
+impl import_job::Host for ImportHost {
+    fn stop(&self) -> Option<import_job::Stop> {
+        if self.stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Some(import_job::Stop::Cancelled);
+        }
+        require_vault_at(&self.app.state::<AppState>(), Some(self.epoch))
+            .is_err()
+            .then_some(import_job::Stop::Paused)
+    }
+    fn progress(&mut self, p: &ImportProgress) {
+        // Many small files a second: the screen needs only a few of them.
+        if p.waiting.is_none() && self.told.elapsed() < std::time::Duration::from_millis(200) {
+            return;
+        }
+        self.told = std::time::Instant::now();
+        let _ = self.on_progress.send(p.clone());
+    }
+    fn save(&mut self, job: &import_job::Job) {
+        if let Err(e) = import_job::save(&self.list, job) {
+            log::warn!("[import] the list could not be saved: {e}");
+        }
+    }
+    fn sums(&mut self, abs: &Path, s: &baalda_core::large_files::LargeFileSums) {
+        if let Some(key) = baalda_core::large_files::file_key(abs) {
+            if let Err(e) = self.index.lock().unwrap().save_large_file_sums(&key, s) {
+                log::warn!("[import] checksums not kept: {e}");
+            }
+        }
+    }
+}
+
+async fn run_import(
+    app: AppHandle,
+    id: String,
+    list: PathBuf,
+    on_progress: tauri::ipc::Channel<ImportProgress>,
+    expected_epoch: Option<u64>,
+    job: impl FnOnce() -> import_job::Job + Send + 'static,
+) -> AppResult<Option<ImportSummary>> {
+    // Hours of disk work: on a thread of its own, never one the app waits on.
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let (vault, index) = require_vault_at(&state, expected_epoch)?;
+        let epoch = expected_epoch.unwrap_or_else(|| state.inner.lock().unwrap().vault_epoch);
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        {
+            // Looked at and claimed under one lock: a list is never copied twice at once.
+            let mut running = state.imports.lock().unwrap();
+            if running.values().any(|r| r.list == list) {
+                return Ok(None);
+            }
+            running.insert(id.clone(), crate::state::ImportRun { stop: stop.clone(), list: list.clone() });
+        }
+        let mut job = job();
+        let summary = job.run(&mut ImportHost {
+            app: app.clone(),
+            list: list.clone(),
+            stop,
+            epoch,
+            on_progress,
+            told: std::time::Instant::now(),
+            index: index.clone(),
+        });
+        state.imports.lock().unwrap().remove(&id);
+        if summary.stopped != Some(import_job::Stop::Paused) {
+            let _ = std::fs::remove_file(&list);
+        } else if let Err(e) = import_job::save(&list, &job) {
+            log::warn!("[import] the list could not be saved: {e}");
+        }
+        // Index every new note under the imported top-level items — collected FIRST,
+        // then handed to the index as ONE batch. Indexing them one at a time re-ran a
+        // whole-vault link-resolution pass per file, so importing a folder of 1000
+        // notes cost 1000 of them (see `Index::index_notes`).
+        if summary.stopped != Some(import_job::Stop::Paused) {
+            let mut md_paths: Vec<PathBuf> = Vec::new();
+            for rel in &summary.imported {
+                if let Ok(abs) = vault::resolve_in_vault(&vault, rel) {
+                    collect_md_tree(&abs, &mut md_paths);
+                }
+            }
+            let guard = index.lock().unwrap();
+            for (path, err) in guard.index_notes(&vault, &md_paths)?.failures {
+                eprintln!("[import] index failed for {}: {err}", path.display());
+            }
+        }
+        Ok(Some(summary))
+    })
+    .await
+    .map_err(|e| AppError::new(format!("the import ended early: {e}")))?
 }
 
 /// Collect every `.md` file at/under `abs` (best-effort; an unreadable dir is
@@ -2387,9 +2526,90 @@ pub async fn list_attachments(
 #[tauri::command]
 pub async fn list_binaries(
     state: State<'_, AppState>,
+    defer_from_bytes: Option<u64>,
     expected_epoch: Option<u64>,
 ) -> AppResult<Vec<AttachmentMeta>> {
-    baalda_core::cmd::list_binaries(&state.inner, expected_epoch)
+    baalda_core::cmd::list_binaries(&state.inner, defer_from_bytes, expected_epoch)
+}
+
+// Big files, piece by piece: see `baalda_core::large_files`.
+
+#[tauri::command(async)]
+pub fn hash_large_file(
+    state: State<'_, AppState>,
+    rel_path: String,
+    part_bytes: u64,
+    expected_epoch: Option<u64>,
+) -> AppResult<baalda_core::large_files::LargeFileSums> {
+    baalda_core::cmd::hash_large_file(&state.inner, rel_path, part_bytes, expected_epoch)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn fetch_large_piece(
+    state: State<'_, AppState>,
+    url: String,
+    headers: Option<HashMap<String, String>>,
+    sha256: String,
+    size: u64,
+    piece_bytes: u64,
+    server_url: Option<String>,
+    expected_epoch: Option<u64>,
+) -> AppResult<baalda_core::large_files::PieceOutcome> {
+    baalda_core::cmd::fetch_large_piece(&state.inner, url, headers, sha256, size, piece_bytes, server_url, expected_epoch).await
+}
+
+#[tauri::command(async)]
+pub fn finish_large_download(
+    state: State<'_, AppState>,
+    rel_path: String,
+    sha256: String,
+    size: u64,
+    tree: Option<bool>,
+    only_over: Option<String>,
+    expected_epoch: Option<u64>,
+) -> AppResult<attachments::DownloadOutcome> {
+    baalda_core::cmd::finish_large_download(&state.inner, rel_path, sha256, size, tree, only_over, expected_epoch)
+}
+
+#[tauri::command(async)]
+pub fn list_partial_downloads(
+    state: State<'_, AppState>,
+    expected_epoch: Option<u64>,
+) -> AppResult<Vec<baalda_core::large_files::PartialDownload>> {
+    baalda_core::cmd::list_partial_downloads(&state.inner, expected_epoch)
+}
+
+#[tauri::command(async)]
+pub fn drop_partial_download(
+    state: State<'_, AppState>,
+    sha256: String,
+    expected_epoch: Option<u64>,
+) -> AppResult<()> {
+    baalda_core::cmd::drop_partial_download(&state.inner, sha256, expected_epoch)
+}
+
+#[tauri::command(async)]
+pub fn vault_free_space(state: State<'_, AppState>, expected_epoch: Option<u64>) -> AppResult<Option<u64>> {
+    baalda_core::cmd::vault_free_space(&state.inner, expected_epoch)
+}
+
+#[tauri::command(async)]
+pub fn list_transfer_states(
+    state: State<'_, AppState>,
+    expected_epoch: Option<u64>,
+) -> AppResult<Vec<(String, String)>> {
+    baalda_core::cmd::list_transfer_states(&state.inner, expected_epoch)
+}
+
+#[tauri::command(async)]
+pub fn set_transfer_state(
+    state: State<'_, AppState>,
+    key: String,
+    value: Option<String>,
+    expected_epoch: Option<u64>,
+) -> AppResult<()> {
+    baalda_core::cmd::set_transfer_state(&state.inner, key, value, expected_epoch)
 }
 
 

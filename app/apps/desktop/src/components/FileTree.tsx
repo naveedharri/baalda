@@ -15,6 +15,7 @@ import {
 import { StatusMoment } from "./StatusMoment";
 import { NOT_CREATOR_MESSAGE, canDeleteItem } from "../lib/sync/deletePolicy";
 import { dropFolderOfRow } from "../lib/treeDrop";
+import { announceImport, resumeImports, runImport } from "../lib/importRun";
 import {
   Tree,
   type NodeApi,
@@ -324,6 +325,7 @@ export function FileTree() {
   // The same fact for files that sync as blobs (`.pdf`, `.docx`, `.mp4`): the
   // attachment mirror's own map, keyed by path rather than docId.
   const fileSyncState = useStore((s) => s.fileSyncState);
+  const bigUnsent = useStore((s) => s.bigFiles?.unsent);
   const docIdByPath = useStore((s) => s.docIdByPath);
   const titles = useStore((s) => s.titles);
   const [containerRef, dim] = useDimensions();
@@ -516,6 +518,7 @@ export function FileTree() {
       docSyncState,
       localNotePaths,
       fileSyncState,
+      bigUnsent,
       // Unreported mapped notes read as synced even before `ready`: the
       // least noisy of the two honest pre-`ready` looks, and the post-`ready`
       // rule anyway (see `TreeSyncInput.serverSettled`).
@@ -542,6 +545,7 @@ export function FileTree() {
     docIdByPath,
     docSyncState,
     fileSyncState,
+    bigUnsent,
     localNotePaths,
     vaultPath,
     localOnlyKey,
@@ -935,16 +939,6 @@ export function FileTree() {
    */
   const flashStatus = toast;
 
-  /** Announce an import outcome: green on success, neutral if nothing landed. */
-  function announceImport(s: ipc.ImportSummary) {
-    const files =
-      s.files > 0
-        ? `Imported ${s.files} file${s.files === 1 ? "" : "s"}`
-        : "Nothing imported";
-    const text = s.skipped > 0 ? `${files} · ${s.skipped} skipped` : files;
-    flashStatus(text, s.files > 0 ? "success" : "neutral");
-  }
-
   // Import OS files/folders dropped onto the sidebar. Tauri intercepts the OS
   // drag-drop (the webview never sees an HTML5 drop) and hands us absolute
   // paths + a physical cursor position; we scope it to the tree and route the
@@ -1063,7 +1057,7 @@ export function FileTree() {
             return;
           }
           try {
-            const summary = await ipc.importPaths(
+            const summary = await runImport(
               dest,
               p.paths,
               useStore.getState().vault?.epoch,
@@ -1095,6 +1089,21 @@ export function FileTree() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // An import a quit interrupted goes on when its vault is open again.
+  const importEpoch = vault?.epoch;
+  useEffect(() => {
+    if (importEpoch === undefined) return;
+    void resumeImports(importEpoch).then(
+      async (copied) => {
+        if (!copied) return;
+        await refreshAll();
+        sendImported();
+      },
+      (e) => console.warn("could not go on with an import", e),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [importEpoch]);
+
   /** Pick files and import them into `dir` (vault-relative; "" = root). */
   async function importFilesInto(dir: string) {
     setMenu(null);
@@ -1105,7 +1114,7 @@ export function FileTree() {
       const epoch = useStore.getState().vault?.epoch;
       const sources = await ipc.pickFiles();
       if (!sources || sources.length === 0) return;
-      const summary = await ipc.importPaths(dir, sources, epoch);
+      const summary = await runImport(dir, sources, epoch);
       await refreshAll();
       sendImported();
       announceImport(summary);
@@ -1123,7 +1132,7 @@ export function FileTree() {
       const epoch = useStore.getState().vault?.epoch; // before the dialog
       const src = await ipc.pickFolder();
       if (!src) return;
-      const summary = await ipc.importPaths(dir, [src], epoch);
+      const summary = await runImport(dir, [src], epoch);
       await refreshAll();
       sendImported();
       announceImport(summary);
@@ -2864,7 +2873,9 @@ function TreeSyncMark({
   node: NodeApi<TreeNode>;
   index: TreeSyncIndex;
 }) {
-  const mark = rowSyncMark(node.data, index);
+  // Changes with every percent, so only this row draws again.
+  const bigNote = useStore((s) => (s.bigFiles && !node.data.isDir ? syncManager.bigFileNote(node.data.path) : null));
+  const mark = rowSyncMark(node.data, index, index.runActive === true, bigNote);
   if (!mark) return <span className="tree-sync" aria-hidden="true" />;
   return (
     <span

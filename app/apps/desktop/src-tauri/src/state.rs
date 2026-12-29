@@ -29,6 +29,13 @@ pub struct AppState {
     pub(crate) dashboard_views: Mutex<HashMap<String, crate::dashboard::DashboardViewLease>>,
     /// Places outside the vault the person picked or dropped (host_paths.rs).
     pub host_paths: crate::host_paths::HostPaths,
+    /// Imports being copied right now, by the id the page gave them.
+    pub imports: Mutex<HashMap<String, ImportRun>>,
+}
+
+pub struct ImportRun {
+    pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub list: std::path::PathBuf,
 }
 
 pub use baalda_core::host::Inner;

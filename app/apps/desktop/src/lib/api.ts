@@ -849,6 +849,10 @@ export interface BlobUploadMultipart {
   token?: string;
   /** Absolute; POST `{partNumbers}` here for fresh URLs when one expires. */
   partsUrl: string;
+  /** Picked up again: the parts the store already holds. */
+  uploaded?: Array<{ partNumber: number; etag: string }>;
+  /** Picked up again after the last answer was lost: all of it is there. */
+  assembled?: boolean;
 }
 
 export type BlobUpload = BlobUploadSingle | BlobUploadMultipart;
@@ -5211,6 +5215,11 @@ export class ApiClient {
       /** One-step upload (`files-with-bytes`): register the `files` row with
        *  these bytes instead of a separate `POST /api/files` first. */
       register?: BlobIntentRegister;
+      /** A big file that may be picked up again (`resumable-files`), with the
+       *  ids of the upload already begun. */
+      resumable?: boolean;
+      uploadId?: string;
+      blobId?: string;
     },
   ): Promise<BlobIntent> {
     if (this.blobIntentSupported === false) {
@@ -5253,6 +5262,34 @@ export class ApiClient {
         id ? () => this.batchedStep(batchVaultId, { op: "complete", id: decodeURIComponent(id), body }) : undefined,
       )) ?? ({} as BlobMeta)
     );
+  }
+
+  /** Links for more parts of a big upload; the server checks access again. */
+  async resumableBlobParts(
+    vaultId: string,
+    blobId: string,
+    uploadId: string,
+    partNumbers: number[],
+  ): Promise<{ parts: BlobUploadPart[] }> {
+    try {
+      const { data } = await this.request<{ parts: BlobUploadPart[] }>(
+        "POST",
+        `/api/blobs/${encodeURIComponent(blobId)}/parts`,
+        { body: { uploadId, partNumbers }, vaultScope: vaultId },
+      );
+      return { parts: data?.parts ?? [] };
+    } catch (e) {
+      throw asBlobError(e);
+    }
+  }
+
+  /** Give up an unfinished upload of one's own. */
+  async cancelBlobUpload(vaultId: string, blobId: string): Promise<void> {
+    try {
+      await this.request("DELETE", `/api/blobs/${encodeURIComponent(blobId)}/upload`, { vaultScope: vaultId });
+    } catch (e) {
+      throw asBlobError(e);
+    }
   }
 
   /** Fresh presigned URLs for parts whose own presign expired mid-upload. */

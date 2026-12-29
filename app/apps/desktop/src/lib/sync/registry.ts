@@ -129,6 +129,7 @@ import { toast } from "../toast";
 import { renameRefusedMessage } from "../renameGate";
 import { isHeldCreateCode } from "./createRefusals";
 import { isSafeTreeBinaryRelPath } from "./attachments";
+import { UPLOAD_PART_BYTES } from "./largeFiles";
 import { NOT_CREATOR_DETAIL, NOT_CREATOR_MESSAGE, isNotCreatorCode, notCreatorCodeOf } from "./deletePolicy";
 import { vaultScopes, type VaultScope, type VaultScopeSource } from "./vaultScope";
 import { isTransientEnableFailure } from "./enableRetry";
@@ -3969,13 +3970,19 @@ export class VaultRegistry {
     /** path → `.context/trash` copy made for unseen work before removal. */
     // The disk's binary hashes, listed once per pass and only if a revoked
     // binary needs them. A failed listing answers null: kept, never deleted.
-    let binaryShas: Promise<Map<string, string> | null> | null = null;
+    let binaryShas: Promise<Map<string, string | null> | null> | null = null;
     const localBinarySha = async (relPath: string): Promise<string | null> => {
       binaryShas ??= ipc.listBinaries(this.epoch()).then(
         (list) => new Map(list.map((b) => [b.relPath, b.sha256])),
         () => null,
       );
-      return (await binaryShas)?.get(relPath) ?? null;
+      const sha = (await binaryShas)?.get(relPath);
+      // A big file nothing has read yet: read it now, for this decision only.
+      if (sha !== null) return sha ?? null;
+      return ipc.hashLargeFile(relPath, UPLOAD_PART_BYTES, this.epoch()).then(
+        (s) => s.sha256,
+        () => null,
+      );
     };
     /** Revoked items the server answered readable again mid-pass: they stay. */
     const regranted = new Set<string>();
@@ -4678,7 +4685,8 @@ export class VaultRegistry {
       if (binaryShas !== undefined) return binaryShas;
       try {
         const list = await ipc.listBinaries(this.epoch());
-        binaryShas = new Map(list.map((b) => [b.relPath, b.sha256]));
+        // A big file not read yet says nothing about where it came from.
+        binaryShas = new Map(list.flatMap((b) => (b.sha256 ? [[b.relPath, b.sha256] as const] : [])));
       } catch (e) {
         if (!ipc.isVaultMismatch(e)) console.warn("[registry] folder move: couldn't list binaries", e);
         binaryShas = null;

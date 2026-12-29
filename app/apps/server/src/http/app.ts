@@ -52,7 +52,8 @@ import { esc } from "./pages.js";
 import { createPublicLinkApiRoutes, createPublicPageRoutes } from "./routes/public-links.js";
 import { ACCESS_BOARD_FEATURE } from "../permissions/access-board.js";
 import { BLOB_BATCH_FEATURE, createBlobBatchRoutes } from "./routes/blob-batch.js";
-import { blobRoutes, EMPTY_FILES_FEATURE, FILES_WITH_BYTES_FEATURE, setBlobRegistryNotifier } from "./routes/blobs.js";
+import { blobRoutes, EMPTY_FILES_FEATURE, FILES_WITH_BYTES_FEATURE, RESUMABLE_FILES_FEATURE, setBlobRegistryNotifier } from "./routes/blobs.js";
+import { BLOB_STORAGE, MAX_BLOB_BYTES, maxVideoBytes } from "../blobs/config.js";
 import { setAttachmentCleanupNotifier } from "../blobs/attachment-cleanup.js";
 import { setBlobRefsNotifier } from "../blobs/refs.js";
 import { createRegistryRoutes, ORIGIN_HEADER } from "./routes/registry.js";
@@ -479,12 +480,16 @@ export function createApp(given: AppDeps): Hono {
       desktopRelease: desktopReleaseStatus(),
       // The guide "Set up with your AI" points the AI at (AI_SETUP_URL).
       aiSetupUrl: config.aiSetupUrl,
+      // The most one video may be here, so an app can say so before sending it.
+      maxVideoBytes: BLOB_STORAGE === "s3" ? maxVideoBytes() : Math.min(maxVideoBytes(), MAX_BLOB_BYTES),
       features: [
         NOTES_WITH_STATE_FEATURE,
         BOOTSTRAP_ONLY_FEATURE,
         FILES_WITH_BYTES_FEATURE,
         // `intent` takes 0-byte files (routes/blobs.ts).
         EMPTY_FILES_FEATURE,
+        // Large uploads can be picked up again (routes/blobs.ts).
+        ...(BLOB_STORAGE === "s3" ? [RESUMABLE_FILES_FEATURE] : []),
         // Small file steps sent together (routes/blob-batch.ts).
         BLOB_BATCH_FEATURE,
         ACCESS_BOARD_FEATURE,

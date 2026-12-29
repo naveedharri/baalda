@@ -152,6 +152,9 @@ export interface PresignedUpload {
 export interface PresignMultipartInput extends PresignUploadInput {
   /** Bytes per part. The provider clamps it to its own legal range. */
   partBytes?: number;
+  /** Sign only the first this many parts; the client asks for the rest as it
+   *  goes. Absent ⇒ every part, which is what older apps expect. */
+  firstParts?: number;
 }
 
 export interface PresignedPart {
@@ -167,6 +170,17 @@ export interface PresignedMultipart {
   /** Epoch ms. */
   expiresAt: number;
   direct: boolean;
+}
+
+/** A part the bucket already holds. */
+export interface UploadedPart {
+  partNumber: number;
+  etag: string;
+}
+
+/** An upload picked up again: what is there, and links for what is missing. */
+export interface ResumedMultipart extends PresignedMultipart {
+  uploaded: UploadedPart[];
 }
 
 /** One finished part, as the client reports it. */
@@ -235,6 +249,13 @@ export interface BlobStore {
    * bug-catcher rather than a path a client can drive into.
    */
   presignMultipart(input: PresignMultipartInput): Promise<PresignedMultipart>;
+
+  /**
+   * Pick an unfinished upload up again: the parts the bucket holds at the
+   * length this size needs, and links for the first missing ones. Null when
+   * the bucket no longer knows the upload. Only providers with multipart.
+   */
+  resumeMultipart?(input: PresignMultipartInput, uploadId: string): Promise<ResumedMultipart | null>;
 
   /**
    * Presign more parts of an upload already in progress. With `totalSize`

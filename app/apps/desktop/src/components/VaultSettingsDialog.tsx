@@ -29,6 +29,7 @@ import {
   vaultLimitReason,
 } from "../lib/billing";
 import * as ipc from "../lib/ipc";
+import { importResult, runImport } from "../lib/importRun";
 import { requestTurnOnSyncAfterAuth, useStore } from "../store";
 import { MembersAccessTab, prefetchRoster } from "./MembersAccessTab";
 import { AsyncButton } from "./AsyncButton";
@@ -2065,12 +2066,6 @@ function checkpointWhen(iso: string, now: number): string {
   return `${date}, ${time}`;
 }
 
-function importSummaryText(s: ipc.ImportSummary): string {
-  const parts = [`Imported ${s.files} file${s.files === 1 ? "" : "s"}`];
-  if (s.skipped > 0) parts.push(`${s.skipped} skipped`);
-  return parts.join(" · ") + ".";
-}
-
 /**
  * Import / Export — vault-level data operations on the open local vault. Imports
  * land at the vault root; exports copy out to a chosen folder. The same commands
@@ -2110,9 +2105,9 @@ function ImportExportTab() {
       const epoch = useStore.getState().vault?.epoch;
       const sources = await ipc.pickFiles();
       if (!sources || sources.length === 0) return null;
-      const summary = await ipc.importPaths("", sources, epoch);
+      const summary = await runImport("", sources, epoch);
       await refresh();
-      return importSummaryText(summary);
+      return importResult(summary)?.text ?? null;
     });
 
   const importFolder = () =>
@@ -2120,9 +2115,9 @@ function ImportExportTab() {
       const epoch = useStore.getState().vault?.epoch; // before the dialog
       const src = await ipc.pickFolder();
       if (!src) return null;
-      const summary = await ipc.importPaths("", [src], epoch);
+      const summary = await runImport("", [src], epoch);
       await refresh();
-      return importSummaryText(summary);
+      return importResult(summary)?.text ?? null;
     });
 
   const exportVault = () =>

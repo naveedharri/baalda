@@ -106,6 +106,7 @@ const SERVER_ENV = [
   "S3_MULTIPART_THRESHOLD_BYTES",
   "S3_MULTIPART_PART_BYTES",
   "MAX_BLOB_BYTES_DIRECT",
+  "MAX_VIDEO_MB",
   "BACKFILL_CONCURRENCY",
   // Bulk sync engine: the per-request item ceilings for the `/batch` routes and
   // the bootstrap page/session budgets. All have safe defaults in

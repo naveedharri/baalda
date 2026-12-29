@@ -41,7 +41,10 @@ import {
   BLOB_GC_INTERVAL_MS,
   BLOB_GC_MAX_DELETES_PER_RUN,
   BLOB_GC_ORPHAN_DAYS,
+  BLOB_PENDING_LARGE_MAX_DAYS,
+  BLOB_PENDING_LARGE_TTL_MINUTES,
   BLOB_PENDING_TTL_MINUTES,
+  s3Config,
 } from "./config.js";
 import { rebuildBlobRefs } from "./refs.js";
 import { refsAreCurrent } from "./attachment-cleanup.js";
@@ -50,6 +53,20 @@ import { BlobStoreError, resolveStoreForRow, storageKeyForRow, type StorageRow }
 /** Rows removed in one tick, so a backlog drains over several ticks instead of
  *  holding a connection (and an advisory lock) for minutes. */
 const SWEEP_BATCH = 200;
+
+/** The size from which an upload goes in parts, and so can be picked up again. */
+function largeUploadBytes(): string {
+  return String(s3Config()?.multipartThresholdBytes ?? Number.MAX_SAFE_INTEGER);
+}
+
+/**
+ * When a pending upload may be collected: `$1` minutes after its last news and
+ * a day after it began (a hard cap no re-intent can push back), or for one in
+ * parts (`$3` bytes and up) a day after its last news and a week in all.
+ */
+const PENDING_ENDS_SQL = `(CASE WHEN size >= $3::bigint AND storage_provider = 's3'
+    THEN least(updated_at + interval '${BLOB_PENDING_LARGE_TTL_MINUTES} minutes', created_at + interval '${BLOB_PENDING_LARGE_MAX_DAYS} days')
+    ELSE least(updated_at + ($1 || ' minutes')::interval, created_at + interval '24 hours') END)`;
 
 interface PendingRow extends StorageRow {
   id: string;
@@ -97,15 +114,12 @@ export async function sweepPendingOnce(pool: pg.Pool = defaultPool): Promise<num
          WHERE id IN (
            SELECT id FROM blobs
             WHERE status = 'pending'
-              AND (updated_at < now() - ($1 || ' minutes')::interval
-                   -- A hard cap no re-intent can push back: one upload never
-                   -- keeps its unfinished parts in the bucket past a day.
-                   OR created_at < now() - interval '24 hours')
+              AND now() > ${PENDING_ENDS_SQL}
             ORDER BY updated_at
             LIMIT $2
          )
          RETURNING id, storage_provider, storage_key`,
-      [String(BLOB_PENDING_TTL_MINUTES), SWEEP_BATCH],
+      [String(BLOB_PENDING_TTL_MINUTES), SWEEP_BATCH, largeUploadBytes()],
     );
     rows = deleted.rows;
     await client.query("COMMIT");
@@ -546,10 +560,9 @@ async function nextDeletionDueMs(pool: pg.Pool): Promise<number | null> {
 /** Milliseconds until the oldest pending upload may be collected, or null when there is none. */
 async function nextPendingDueMs(pool: pg.Pool): Promise<number | null> {
   const { rows } = await pool.query<{ ms: number | null }>(
-    `SELECT (extract(epoch FROM min(least(updated_at + ($1 || ' minutes')::interval,
-                                           created_at + interval '24 hours')) - now()) * 1000)::float8 AS ms
-       FROM blobs WHERE status = 'pending'`,
-    [String(BLOB_PENDING_TTL_MINUTES)],
+    `SELECT (extract(epoch FROM min(${PENDING_ENDS_SQL}) - now()) * 1000)::float8 AS ms
+       FROM blobs WHERE status = 'pending' AND $2::int IS NOT NULL`,
+    [String(BLOB_PENDING_TTL_MINUTES), 0, largeUploadBytes()],
   );
   return rows[0]?.ms ?? null;
 }

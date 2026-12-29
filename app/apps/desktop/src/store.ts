@@ -71,6 +71,7 @@ import {
 } from "./lib/appearanceSettings";
 import { readPersonalPins, readPersonalHome, writePersonalPins, writePersonalHome, renamePinnedFolders, togglePinned, effectiveHomeNote, shouldFollowSharedHome, type PinnedItem } from "./lib/pins";
 import { applyEffectiveTheme, type ThemeMode } from "./lib/theme";
+import type { BigFileCounts } from "./lib/sync/attachments";
 import { syncManager } from "./lib/sync/docSession";
 import { enableRetryDelayMs } from "./lib/sync/enableRetry";
 import { pauseSkillsSync } from "./lib/skills/syncHost";
@@ -564,6 +565,8 @@ interface AppStore {
    * Dropped on every vault switch alongside `docSyncState`.
    */
   fileSyncState: Record<string, DocSyncState>;
+  /** How the open vault's line of big files stands; null = none. */
+  bigFiles: BigFileCounts | null;
   /** True only after this vault's server explicitly refuses attachment sync. */
   attachmentSyncBlocked: boolean;
   /**
@@ -2261,6 +2264,7 @@ function vaultScopedSyncReset() {
     vaultReadySeen: false,
     docSyncState: {} as Record<string, DocSyncState>,
     fileSyncState: {} as Record<string, DocSyncState>,
+    bigFiles: null as BigFileCounts | null,
     attachmentSyncBlocked: false,
     docIdByPath: {} as Record<string, string>,
     locks: [] as Share[],
@@ -3818,6 +3822,9 @@ export const useStore = create<AppStore>((set, get) => ({
     // the production manager always exposes this listener.
     syncManager.setAttachmentEntitlementListener?.((blocked) =>
       get().setAttachmentSyncBlocked(blocked),
+    );
+    syncManager.setBigFilesListener?.((counts) =>
+      set({ bigFiles: counts.up.total + counts.down.total > 0 ? counts : null }),
     );
     // The vault folder moved, a bulk delete is waiting, or the closed-app notice
     // (#221). Optional for the same narrow-shim reason as the line above.

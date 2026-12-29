@@ -65,6 +65,14 @@ export function toast(
   return id;
 }
 
+/** New words for a toast that is still about the same thing (progress). One
+ *  the person closed stays closed. */
+export function updateToast(id: number, text: string): void {
+  if (!toasts.some((t) => t.id === id && t.text !== text)) return;
+  toasts = toasts.map((t) => (t.id === id ? { ...t, text } : t));
+  emit();
+}
+
 export function dismissToast(id: number): void {
   const next = toasts.filter((t) => t.id !== id);
   if (next.length === toasts.length) return;

@@ -427,9 +427,10 @@ confirm `/health` and a real sync round-trip, then promote.
 | `BLOB_STORAGE` | no | `postgres` | Where attachment BYTES live: `postgres` (zero config) or `s3`. See [Attachments storage](#attachments-storage). An unrecognised value, or `s3` with an incomplete bucket config, is a fatal startup error. |
 | `MAX_BLOB_BYTES` | no | `26214400` | Hard ceiling for one attachment on the Postgres provider, in bytes (25 MB). A heap bound, not a taste one — that provider buffers the whole value, ~3.7x, in a 512 MB heap. Raise it only alongside the container's memory. |
 | `MAX_INFLIGHT_UPLOAD_BYTES` | no | `2 × MAX_BLOB_BYTES` | Total upload-body bytes admitted at once. Beyond it uploads queue, then shed with 503. Never lower than `MAX_BLOB_BYTES`. |
-| `MAX_BLOB_BYTES_DIRECT` | no | `524288000` | Ceiling for one attachment on S3 (500 MB). A product decision, not a heap bound: the bytes never enter this process. Per-category caps still apply. |
+| `MAX_BLOB_BYTES_DIRECT` | no | `524288000` | Ceiling for one attachment on S3 (500 MB). A product decision, not a heap bound: the bytes never enter this process. Per-category caps still apply; videos have their own setting, below. |
+| `MAX_VIDEO_MB` | no | `500` | Ceiling for one video in a folder on S3, in MB, at most `5120` (5 GB). With `MAX_BLOB_BYTES_DIRECT` set too, the lower one counts. |
 | `BLOB_MIME_ENFORCE` | no | `reject` | `reject` answers 415 for a Content-Type Baalda does not know; `warn` logs and stores it. Use `warn` first on an existing server to see what enforcement would refuse. |
-| `BLOB_PENDING_TTL_MINUTES` | no | `60` | How long an abandoned upload holds its content's dedupe slot before the sweep removes it. Always on: looked at when an upload could expire (and every 6 h at least), serialized across instances by an advisory lock. |
+| `BLOB_PENDING_TTL_MINUTES` | no | `60` | How long an abandoned upload holds its content's dedupe slot before the sweep removes it. An upload in parts can be picked up again and is kept a day without news, a week in all. Always on: looked at when an upload could expire (and every 6 h at least), serialized across instances by an advisory lock. |
 | `FREE_MAX_STORAGE_MB` | no | `1024` | Per-vault model only (the Team model uses `ABUSE_MAX_STORAGE_MB`). Free-tier attachment storage per unsubscribed vault (only enforced when billing is enabled; a vault with an active subscription is unlimited). Over it, `intent` answers 402 `storage_limit_reached`. Lowering it never deletes anything. |
 
 | `BLOB_GC_ENABLED` | no | `false` | Delete stored attachments no note references any more. **Off by default** — see [Attachment garbage collection](#attachment-garbage-collection). The deletion *queue* (objects whose row a vault or org delete already removed) is always on and is not affected by this. |
@@ -541,7 +542,10 @@ MinIO, or anything else that speaks the same API. Clients upload and download
 **straight to the bucket** through short-lived presigned URLs, so a 500 MB video
 never passes through this server: the request it handles is a few hundred bytes
 of JSON. Files over `S3_MULTIPART_THRESHOLD_BYTES` (100 MB) upload as presigned
-multipart, so a failure costs one part rather than the whole transfer.
+multipart, so a failure costs one part rather than the whole transfer, and an
+interrupted upload goes on with the parts still missing. The bucket has to let
+the server list the parts of an upload (`s3:ListMultipartUploadParts`); without
+that, large files still upload but start again after an interruption.
 
 The provider is recorded on **every blob row at upload time**, never read from
 the environment at download time. Switching `BLOB_STORAGE` back to `postgres`

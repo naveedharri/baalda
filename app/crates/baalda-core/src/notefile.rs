@@ -840,15 +840,39 @@ pub fn delete_file_with(vault: &Path, rel: &str, allow_excluded: bool) -> AppRes
 /// every binary it surfaces, and `fs::read` on a 500 MB video would allocate the
 /// whole thing to produce 64 characters. Nothing here holds the index mutex.
 pub fn sha256_file(abs: &std::path::Path) -> std::io::Result<String> {
+    use std::io::Read;
     let mut file = std::fs::File::open(abs)?;
-    let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher)?;
-    let digest = hasher.finalize();
-    let mut s = String::with_capacity(64);
-    for b in digest {
-        s.push_str(&format!("{b:02x}"));
+    let mut hasher = FileSha::new();
+    let mut buf = vec![0u8; 256 << 10];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => return Ok(hasher.hex()),
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
     }
-    Ok(s)
+}
+
+/// SHA-256 over a file's bytes as they pass by. ring rather than `sha2`: the
+/// same answer, several times faster on Apple chips, which decides how long a
+/// folder of videos takes to read.
+#[derive(Clone)]
+pub struct FileSha(ring::digest::Context);
+
+impl FileSha {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Self(ring::digest::Context::new(&ring::digest::SHA256))
+    }
+
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+
+    pub fn hex(self) -> String {
+        self.0.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    }
 }
 
 /// Hex-encoded SHA-256 of a note's content (echo-suppression aid for the index).

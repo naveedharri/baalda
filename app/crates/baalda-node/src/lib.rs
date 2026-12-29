@@ -230,6 +230,59 @@ struct AListAttachments {
 #[serde(rename_all = "camelCase")]
 #[allow(dead_code)]
 struct AListBinaries {
+    defer_from_bytes: Option<u64>,
+    expected_epoch: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AHashLargeFile {
+    rel_path: String,
+    part_bytes: u64,
+    expected_epoch: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AFetchLargePiece {
+    url: String,
+    headers: Option<HashMap<String, String>>,
+    sha256: String,
+    size: u64,
+    piece_bytes: u64,
+    server_url: Option<String>,
+    expected_epoch: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AFinishLargeDownload {
+    rel_path: String,
+    sha256: String,
+    size: u64,
+    tree: Option<bool>,
+    only_over: Option<String>,
+    expected_epoch: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AEpochOnly {
+    expected_epoch: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ADropPartialDownload {
+    sha256: String,
+    expected_epoch: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ASetTransferState {
+    key: String,
+    value: Option<String>,
     expected_epoch: Option<u64>,
 }
 
@@ -531,7 +584,7 @@ async fn dispatch(
         "get_vault_config" => blocking(move || { let a: AGetVaultConfig = args(&json)?; cmd::get_vault_config(&inner, a.expected_epoch).and_then(json_out) }).await,
         "heal_note_id" => blocking(move || { let a: AHealNoteId = args(&json)?; cmd::heal_note_id(&inner, a.path, a.doc_id, a.expected_epoch).and_then(json_out) }).await,
         "list_attachments" => blocking(move || { let a: AListAttachments = args(&json)?; cmd::list_attachments(&inner, a.expected_epoch).and_then(json_out) }).await,
-        "list_binaries" => blocking(move || { let a: AListBinaries = args(&json)?; cmd::list_binaries(&inner, a.expected_epoch).and_then(json_out) }).await,
+        "list_binaries" => blocking(move || { let a: AListBinaries = args(&json)?; cmd::list_binaries(&inner, a.defer_from_bytes, a.expected_epoch).and_then(json_out) }).await,
         "list_children" => blocking(move || { let a: AListChildren = args(&json)?; cmd::list_children(&inner, a.path, a.expected_epoch).and_then(json_out) }).await,
         "list_disk_drift" => blocking(move || { let a: AListDiskDrift = args(&json)?; cmd::list_disk_drift(&inner, a.entries, a.expected_epoch).and_then(json_out) }).await,
         "list_file_rows" => blocking(move || { cmd::list_file_rows(&inner).and_then(json_out) }).await,
@@ -554,6 +607,14 @@ async fn dispatch(
         "set_sync_rules" => blocking(move || { let a: ASetSyncRules = args(&json)?; cmd::set_sync_rules(&sink, &inner, a.doc, a.expected_epoch).and_then(json_out) }).await,
         "set_vault_config" => blocking(move || { let a: ASetVaultConfig = args(&json)?; cmd::set_vault_config(&inner, a.content, a.expected_epoch).and_then(json_out) }).await,
         "swap_note_ids" => blocking(move || { let a: ASwapNoteIds = args(&json)?; cmd::swap_note_ids(&inner, a.entries, a.expected_epoch).and_then(json_out) }).await,
+        "hash_large_file" => blocking(move || { let a: AHashLargeFile = args(&json)?; cmd::hash_large_file(&inner, a.rel_path, a.part_bytes, a.expected_epoch).and_then(json_out) }).await,
+        "fetch_large_piece" => { let a: AFetchLargePiece = args(&json)?; cmd::fetch_large_piece(&inner, a.url, a.headers, a.sha256, a.size, a.piece_bytes, a.server_url, a.expected_epoch).await.and_then(json_out) }
+        "finish_large_download" => blocking(move || { let a: AFinishLargeDownload = args(&json)?; cmd::finish_large_download(&inner, a.rel_path, a.sha256, a.size, a.tree, a.only_over, a.expected_epoch).and_then(json_out) }).await,
+        "list_partial_downloads" => blocking(move || { let a: AEpochOnly = args(&json)?; cmd::list_partial_downloads(&inner, a.expected_epoch).and_then(json_out) }).await,
+        "drop_partial_download" => blocking(move || { let a: ADropPartialDownload = args(&json)?; cmd::drop_partial_download(&inner, a.sha256, a.expected_epoch).and_then(json_out) }).await,
+        "vault_free_space" => blocking(move || { let a: AEpochOnly = args(&json)?; cmd::vault_free_space(&inner, a.expected_epoch).and_then(json_out) }).await,
+        "list_transfer_states" => blocking(move || { let a: AEpochOnly = args(&json)?; cmd::list_transfer_states(&inner, a.expected_epoch).and_then(json_out) }).await,
+        "set_transfer_state" => blocking(move || { let a: ASetTransferState = args(&json)?; cmd::set_transfer_state(&inner, a.key, a.value, a.expected_epoch).and_then(json_out) }).await,
         "upload_attachment" => { let a: AUploadAttachment = args(&json)?; cmd::upload_attachment(&inner, a.rel_path, a.url, a.method, a.headers, a.range, a.expected_sha256, a.expected_size, a.expected_epoch, a.server_url).await.and_then(json_out) }
         "vault_root_state" => blocking(move || { let a: AVaultRootState = args(&json)?; cmd::vault_root_state(&inner, a.expected_epoch).and_then(json_out) }).await,
         "write_binary_file" => blocking(move || { let frame = frame.ok_or_else(|| err("binary command without a body"))?; cmd::write_binary_file(&inner, &frame).and_then(json_out) }).await,

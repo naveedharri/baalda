@@ -65,7 +65,14 @@ import { viewingDocId } from "../presence/viewingDocId";
 import { statusToWire, type ActivityStatus } from "../prefs";
 import { toast } from "../toast";
 import { renameRefusedMessage } from "../renameGate";
-import { AttachmentSync, BATCHED_TRANSFER_LANES, findEmbedReferences, routesToAttachmentSync } from "./attachments";
+import {
+  AttachmentSync,
+  BATCHED_TRANSFER_LANES,
+  findEmbedReferences,
+  routesToAttachmentSync,
+  type BigFileCounts,
+} from "./attachments";
+import { DOWNLOAD_PIECE_BYTES, KEEP_FREE_BYTES, LARGE_FILE_BYTES, UPLOAD_PART_BYTES } from "./largeFiles";
 import { applySkippingUnsafe } from "./windowsPaths";
 import { EmbedArrivalFetcher } from "./embedArrival";
 import { BinaryDeleteQueue } from "./binaryDeletes";
@@ -81,6 +88,8 @@ import { SEED_BATCH_MAX_ITEMS } from "./seedRegister";
 import {
   BOOTSTRAP_ONLY,
   BLOB_BATCH,
+  RESUMABLE_FILES,
+  serverHealth,
   FILES_WITH_BYTES,
   EMPTY_FILES,
   FOLDER_DELETE_IF_EMPTY,
@@ -853,6 +862,8 @@ export class SyncManager implements InboundHost {
   private onFileState?: (states: Record<string, DocSyncState>) => void;
   /** Explicit server verdict that this vault's attachments stay local. */
   private onAttachmentEntitlement?: (blocked: boolean) => void;
+  /** How the line of big files stands (the sync badge). */
+  private onBigFiles?: (counts: BigFileCounts) => void;
   /** The content upload for the current scope, while one is running. */
   private uploader: ContentUploader | null = null;
   /**
@@ -1484,6 +1495,15 @@ export class SyncManager implements InboundHost {
 
   setAttachmentEntitlementListener(cb: ((blocked: boolean) => void) | undefined): void {
     this.onAttachmentEntitlement = cb;
+  }
+
+  setBigFilesListener(cb: ((counts: BigFileCounts) => void) | undefined): void {
+    this.onBigFiles = cb;
+  }
+
+  /** Where a big file stands, in words for the sidebar's hover. */
+  bigFileNote(relPath: string): string | null {
+    return this.attachments?.bigFileNote(relPath) ?? null;
   }
 
   /** Map the vault channel's status onto the app-wide SyncStatus vocabulary.
@@ -4136,7 +4156,8 @@ export class SyncManager implements InboundHost {
       if (binaryShas !== undefined) return binaryShas;
       try {
         const list = await ipc.listBinaries(scope.vaultEpoch);
-        binaryShas = new Map(list.map((b) => [b.relPath, b.sha256]));
+        // A big file not read yet says nothing about where it came from.
+        binaryShas = new Map(list.flatMap((b) => (b.sha256 ? [[b.relPath, b.sha256] as const] : [])));
       } catch (e) {
         if (!ipc.isVaultMismatch(e)) console.warn("[sync] folder move: couldn't list binaries", e);
         binaryShas = null;
@@ -9759,6 +9780,7 @@ export class SyncManager implements InboundHost {
       exists: (relPath) => ipc.binaryExists(relPath, epoch),
       noteDeleteVerdict: (relPath) => this.binaryBesideNoteDeletes(relPath),
       listLocal: () => ipc.listBinaries(epoch),
+      readSha: (relPath) => ipc.hashLargeFile(relPath, UPLOAD_PART_BYTES, epoch).then((s) => s.sha256),
       // What the vault's sync rules hide is never deleted from here (#401).
       listServer: () => api.listVaultBlobs(vaultId).then((b) => registry.filterBlobListing(b)),
       movedIntoHidden: (relPath, sha) => this.binaryMovedToHidden(scope, relPath, sha),
@@ -9899,7 +9921,30 @@ export class SyncManager implements InboundHost {
           docId: input.docId,
           baseSha: input.baseSha,
           ...(input.register ? { register: input.register } : {}),
+          ...(input.resumable ? { resumable: true } : {}),
+          ...(input.uploadId ? { uploadId: input.uploadId, blobId: input.blobId } : {}),
         }),
+      large: {
+        fromBytes: LARGE_FILE_BYTES,
+        pieceBytes: DOWNLOAD_PIECE_BYTES,
+        keepFreeBytes: KEEP_FREE_BYTES,
+        readSums: (relPath, partBytes) => ipc.hashLargeFile(relPath, partBytes, epoch),
+        fetchPiece: (input) => ipc.fetchLargePiece({ ...input, serverUrl: api.getBaseUrl() }, epoch),
+        finishDownload: (input) => ipc.finishLargeDownload(input, epoch),
+        partials: () => ipc.listPartialDownloads(epoch),
+        dropPartial: (sha) => ipc.dropPartialDownload(sha, epoch),
+        freeSpace: () => ipc.vaultFreeSpace(epoch),
+        states: () => ipc.listTransferStates(epoch),
+        setState: (key, value) => ipc.setTransferState(key, value, epoch),
+        resumable: async () => (await this.serverFeatures()).has(RESUMABLE_FILES),
+        maxVideoBytes: async () =>
+          (await serverHealth(authManager.getServerUrl(), () => api.getHealth()))?.maxVideoBytes ?? null,
+        partLinks: (blobId, uploadId, numbers) => api.resumableBlobParts(vaultId, blobId, uploadId, numbers),
+        cancelUpload: (blobId) => api.cancelBlobUpload(vaultId, blobId),
+      },
+      onBigFiles: (counts) => {
+        if (scope.isCurrent()) this.onBigFiles?.(counts);
+      },
       // A one-step upload's complete names the `files` row it created.
       completeUpload: (completeUrl, body, small) =>
         api.completeBlob(completeUrl, body, small ? vaultId : null).then((r) => ({ file: r?.file })),

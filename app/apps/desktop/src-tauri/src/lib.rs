@@ -20,6 +20,7 @@ pub mod host_paths;
 pub use baalda_core::extract;
 pub use baalda_core::extract_worker;
 pub mod import_export;
+pub mod import_job;
 pub use baalda_core::index;
 pub mod keychain;
 pub mod text_export;
@@ -377,6 +378,14 @@ pub fn run() {
             commands::list_attachments,
             commands::list_binaries,
             commands::upload_attachment,
+            commands::drop_partial_download,
+            commands::fetch_large_piece,
+            commands::finish_large_download,
+            commands::hash_large_file,
+            commands::list_partial_downloads,
+            commands::list_transfer_states,
+            commands::set_transfer_state,
+            commands::vault_free_space,
             commands::download_attachment,
             commands::vault_stats,
             commands::vault_checks,
@@ -397,6 +406,8 @@ pub fn run() {
             commands::pick_file,
             commands::save_file,
             commands::import_paths,
+            commands::resume_imports,
+            commands::stop_import,
             commands::export_path,
             commands::open_vault_in_root,
             commands::folder_exists,

@@ -15,7 +15,7 @@
  * server will store the bytes, not that anybody may read them.
  */
 import { fileTypeFromBuffer } from "file-type";
-import { MAX_BLOB_BYTES } from "./config.js";
+import { MAX_BLOB_BYTES, maxVideoBytes } from "./config.js";
 
 export type FormatCategory =
   | "image"
@@ -41,7 +41,7 @@ export const CATEGORY_MAX_BYTES: Record<FormatCategory, number> = {
   document: 50 * 1024 * 1024,
   text: 10 * 1024 * 1024,
   audio: 200 * 1024 * 1024,
-  video: 500 * 1024 * 1024,
+  video: maxVideoBytes(),
   archive: 200 * 1024 * 1024,
   // Unknown bytes (legacy `application/octet-stream`). Nothing is known about
   // the shape, so it gets the transport's own bound and nothing more.
