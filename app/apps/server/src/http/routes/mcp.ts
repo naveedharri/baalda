@@ -7,7 +7,8 @@ import { orgRole } from "../../permissions/lookup.js";
 import { getSession } from "../session.js";
 import { closeUserConnections } from "./computers.js";
 import type { DocWriter } from "../../mcp/doc-writer.js";
-import { handleMcpMessage, type JsonRpcRequest } from "../../mcp/protocol.js";
+import { handleMcpMessage, type JsonRpcRequest, type JsonRpcResponse } from "../../mcp/protocol.js";
+import { HELLO_VERSIONS, MCP_VERSION, isNotification, readRevision, type McpRevision } from "../../mcp/revision.js";
 import type { McpContext } from "../../mcp/service.js";
 import { resolveOAuthMcpAuth } from "../../mcp/oauth.js";
 import {
@@ -21,13 +22,21 @@ import {
   TooManyTokensError,
 } from "../../mcp/tokens.js";
 import { TOOLS, MANAGER_ONLY_TOOLS, TOOLS_BY_NAME } from "../../mcp/tools.js";
-import { mcpBuckets, rateLimitKey, toolCallCost } from "../../mcp/rate-limit.js";
+import {
+  SKILL_CHARS_PER_UNIT,
+  mcpBuckets,
+  mcpSkillBuckets,
+  rateLimitKey,
+  toolCallCost,
+  type TakeResult,
+} from "../../mcp/rate-limit.js";
 import { inc } from "../../metrics/sync-metrics.js";
 import { vaultKeysEnabled } from "../../crypto/config.js";
 import { keyRequiredResponse, VK_HEADER } from "../../crypto/transport.js";
 import { keysForMint } from "../../mcp/token-keys.js";
 import { readTokenSecret } from "../../mcp/token-secret.js";
-import { takeHeavyTurn } from "../admission.js";
+import { takeHeavyTurn, takeSkillTurn } from "../admission.js";
+import { allowedOrigins } from "../origins.js";
 
 /**
  * The tool catalog every connection can reach (identical for all tokens; the
@@ -85,8 +94,36 @@ const WWW_AUTHENTICATE = `Bearer resource_metadata="${config.betterAuthUrl}/.wel
 /** Most JSON-RPC messages one POST /api/mcp may carry. */
 export const MCP_MAX_BATCH = 50;
 
-/** JSON-RPC error code for a rate-limited request (server-defined range). */
-export const MCP_RATE_LIMITED = -32029;
+/**
+ * JSON-RPC error code for a rate-limited request. MCP keeps -32020 to -32099
+ * for itself and asks for new codes outside JSON-RPC's own range.
+ */
+export const MCP_RATE_LIMITED = 429;
+
+/** What `mcpSkillBuckets` and the skill turns are for. */
+const SKILL_METHODS: ReadonlySet<string> = new Set(["skills/list", "skills/get", "resources/read"]);
+
+/** Units owed for what was sent, on top of the one paid per call. */
+function skillReadCost(responses: JsonRpcResponse[]): number {
+  let units = 0;
+  for (const r of responses) {
+    const read = (r.result as { contents?: Array<{ text?: string; blob?: string }> } | undefined)?.contents?.[0];
+    units += Math.floor((read?.text ?? read?.blob ?? "").length / SKILL_CHARS_PER_UNIT);
+  }
+  return units;
+}
+
+/** Which versions apps speak, so the older hello can go once nobody needs it. */
+function countVersion(revision: McpRevision | JsonRpcResponse, spoken: string | undefined, body: unknown): void {
+  if (typeof revision !== "string") inc(`mcp.version.refused.${revision.error?.code}`);
+  else if (revision === "current") inc(`mcp.version.${MCP_VERSION}`);
+  else {
+    const asked = (body as { params?: { protocolVersion?: unknown } } | null)?.params?.protocolVersion;
+    const said = spoken ?? (typeof asked === "string" ? asked : undefined);
+    // Only names we know: anything else is the caller's own text.
+    inc(`mcp.version.${said === undefined ? "unsaid" : HELLO_VERSIONS.includes(said) ? said : "other"}`);
+  }
+}
 
 const BAD_TOKEN_LIMIT = 20;
 const BAD_TOKEN_WINDOW_MS = 10 * 60_000;
@@ -221,6 +258,22 @@ export function createMcpRoutes(deps: McpDeps): Hono {
       );
     }
 
+    // Which MCP version this is, and is it said the way that version asks
+    // (mcp/revision.ts)? Refused before anything is spent or run.
+    const spoken = c.req.header("mcp-protocol-version");
+    const revision = readRevision(body, {
+      version: spoken,
+      method: c.req.header("mcp-method"),
+      name: c.req.header("mcp-name"),
+    });
+    countVersion(revision, spoken, body);
+    const origin = c.req.header("origin");
+    // Counted, not refused: every call needs a token, which no web page has.
+    if (origin && !allowedOrigins().includes(origin)) inc("mcp.origin.unknown");
+    if (typeof revision !== "string") return c.json(revision, 400);
+    // Nobody waits for an answer to these, and we act on none of them.
+    if (revision === "current" && isNotification(body)) return c.body(null, 202);
+
     const ctx: McpContext = {
       auth,
       docWriter: deps.docWriter,
@@ -247,68 +300,86 @@ export function createMcpRoutes(deps: McpDeps): Hono {
         400,
       );
     }
-    // Rate limit, per connection and per tool call: the whole request is paid
-    // for up front, all or nothing, so a batch counts every call in it and a
-    // refused request ran nothing (a client can retry it whole).
-    const calls = messages.filter((m) => (m as JsonRpcRequest)?.method === "tools/call");
-    if (calls.length > 0) {
-      let cost = 0;
-      for (const m of calls) {
-        const p = ((m as JsonRpcRequest).params ?? {}) as { name?: unknown; arguments?: unknown };
-        cost += toolCallCost(p.name, p.arguments);
+    // A file can be megabytes and a batch is answered whole, so one at a time.
+    if (messages.length > 1 && messages.filter((m) => (m as JsonRpcRequest)?.method === "resources/read").length > 1) {
+      return c.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Read one resource per request" } }, 400);
+    }
+    // Rate limit, per connection and per call: the whole request is paid for up
+    // front, all or nothing, so a batch counts every call in it and a refused
+    // request ran nothing (a client can retry it whole).
+    const calls = messages.filter((m) => (m as JsonRpcRequest)?.method === "tools/call") as JsonRpcRequest[];
+    const skillReads = messages.filter((m) => SKILL_METHODS.has((m as JsonRpcRequest)?.method)).length;
+    const cost = calls.reduce((n, m) => {
+      const p = (m.params ?? {}) as { name?: unknown; arguments?: unknown };
+      return n + toolCallCost(p.name, p.arguments);
+    }, 0);
+    // One call heavier than the whole bucket waits for a full one; a batch
+    // that heavy could never be paid and must be split.
+    const tooBig = calls.length > 1 && cost > mcpBuckets.burst;
+    const key = rateLimitKey(auth);
+    let taken: TakeResult = tooBig
+      ? { ok: false, retryAfterSeconds: Math.ceil((mcpBuckets.burst * 60) / mcpBuckets.perMinute) }
+      : { ok: true };
+    let refusedSkills = false;
+    if (taken.ok && skillReads > 0) {
+      taken = mcpSkillBuckets.take(key, skillReads);
+      refusedSkills = !taken.ok;
+    }
+    if (taken.ok && calls.length > 0) taken = mcpBuckets.take(key, Math.min(cost, mcpBuckets.burst));
+    if (!taken.ok) {
+      inc("mcp.ratelimited");
+      // Per tool too, so a client dashboard's error rate can be matched to it.
+      for (const m of refusedSkills ? [] : calls) {
+        const name = (m.params as { name?: unknown } | undefined)?.name;
+        if (typeof name === "string" && TOOLS_BY_NAME.has(name)) inc(`mcp.tool.${name}.ratelimited`);
       }
-      // One call heavier than the whole bucket waits for a full one; a batch
-      // that heavy could never be paid and must be split.
-      const tooBig = cost > mcpBuckets.burst;
-      if (tooBig && calls.length === 1) cost = mcpBuckets.burst;
-      const taken = tooBig && calls.length > 1
-        ? { ok: false as const, retryAfterSeconds: Math.ceil((mcpBuckets.burst * 60) / mcpBuckets.perMinute) }
-        : mcpBuckets.take(rateLimitKey(auth), cost);
-      if (!taken.ok) {
-        inc("mcp.ratelimited");
-        // Per tool too, so a client dashboard's error rate can be matched to it.
-        for (const m of calls) {
-          const name = ((m as JsonRpcRequest).params as { name?: unknown } | undefined)?.name;
-          if (typeof name === "string" && TOOLS_BY_NAME.has(name)) inc(`mcp.tool.${name}.ratelimited`);
-        }
-        c.header("Retry-After", String(taken.retryAfterSeconds));
-        const isBatch = Array.isArray(body);
-        const message =
-          tooBig && calls.length > 1
-            ? "Rate limit: this batch costs more than one request may spend. Send fewer tool calls per request."
-            : `Rate limit: too many tool calls on this connection. Slow down and retry in ${taken.retryAfterSeconds}s. For large vaults, page list_notes with limit and cursor (cheap) instead of listing the whole vault.`;
-        const ids = isBatch ? messages.map((m) => (m as JsonRpcRequest)?.id ?? null) : [(body as JsonRpcRequest)?.id ?? null];
-        const errors = ids.map((id) => ({
-          jsonrpc: "2.0" as const,
-          id,
-          error: { code: MCP_RATE_LIMITED, message, data: { retryAfterSeconds: taken.retryAfterSeconds } },
-        }));
-        return c.json(isBatch ? errors : errors[0], 429);
-      }
+      if (refusedSkills) inc("mcp.skills.ratelimited");
+      c.header("Retry-After", String(taken.retryAfterSeconds));
+      const isBatch = Array.isArray(body);
+      const message = tooBig
+        ? "Rate limit: this batch costs more than one request may spend. Send fewer tool calls per request."
+        : refusedSkills
+          ? `Rate limit: too many skill reads on this connection. Retry in ${taken.retryAfterSeconds}s.`
+          : `Rate limit: too many tool calls on this connection. Slow down and retry in ${taken.retryAfterSeconds}s. For large vaults, page list_notes with limit and cursor (cheap) instead of listing the whole vault.`;
+      const ids = isBatch ? messages.map((m) => (m as JsonRpcRequest)?.id ?? null) : [(body as JsonRpcRequest)?.id ?? null];
+      const errors = ids.map((id) => ({
+        jsonrpc: "2.0" as const,
+        id,
+        error: { code: MCP_RATE_LIMITED, message, data: { retryAfterSeconds: taken.retryAfterSeconds } },
+      }));
+      return c.json(isBatch ? errors : errors[0], 429);
     }
 
     // A turn among the heavy requests, taken only now: the token is verified,
     // the body read and the rate limit paid (http/admission.ts). Counted per
-    // person, so more tokens don't mean more turns.
-    const turn = await takeHeavyTurn(c, auth.userId);
+    // person, so more tokens don't mean more turns. Skill files have turns of
+    // their own: Claude asks for hundreds at once, and they must not hold up
+    // anyone's notes. The rest is fixed text and needs none.
+    const turn =
+      calls.length > 0
+        ? await takeHeavyTurn(c, auth.userId)
+        : skillReads > 0
+          ? await takeSkillTurn(c, auth.userId)
+          : null;
     if (turn instanceof Response) return turn;
-    const responses = [];
-    let toolCalls = 0;
+    const responses: JsonRpcResponse[] = [];
     try {
       for (const m of messages) {
-        if ((m as JsonRpcRequest)?.method === "tools/call") toolCalls++;
-        const res = await handleMcpMessage(m as JsonRpcRequest, ctx);
+        const res = await handleMcpMessage(m as JsonRpcRequest, ctx, revision);
         if (res) responses.push(res);
       }
     } finally {
       turn?.();
     }
+    if (skillReads > 0) mcpSkillBuckets.charge(key, skillReadCost(responses));
 
     // Attribute real tool work to the connection (token-auth only; OAuth has no row).
-    if (auth.tokenId) bumpMcpTokenUsage(auth.tokenId, toolCalls);
+    if (auth.tokenId) bumpMcpTokenUsage(auth.tokenId, calls.length);
 
     if (responses.length === 0) return c.body(null, 202); // notifications only
-    return c.json(Array.isArray(body) ? responses : responses[0]);
+    if (Array.isArray(body)) return c.json(responses);
+    const unknown = revision === "current" && responses[0].error?.code === -32601;
+    return c.json(responses[0], unknown ? 404 : 200);
     } finally {
       zeroAuthKeys(auth);
     }

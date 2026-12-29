@@ -709,6 +709,21 @@ export async function getVersion(
 // ---- manifest (#1) ----
 
 /**
+ * The skills a person gets in a vault, whatever their role: live, published, at
+ * a level of their own other than "none", in the version the team is on (pinned,
+ * else latest). `user` names the placeholder of their id, `join` adds a table by
+ * the version (`v`). What installs on a computer and what Claude loads over MCP
+ * both read it, so they can't differ.
+ */
+function receivedSkills(user: string, join = ""): string {
+  return `FROM skills s
+       JOIN member m ON m."organizationId" = s.organization_id AND m."userId" = ${user}
+       JOIN skill_versions v ON v.skill_id = s.id AND v.version = COALESCE(s.pinned_version, s.latest_version)
+       ${myLevelJoin(user)} ${join}
+      WHERE s.deleted_at IS NULL AND ${MY_LEVEL_SQL} <> 'none'`;
+}
+
+/**
  * Every org the user belongs to (even with zero skills) with the effective
  * version of each live skill this user gets and its file metadata, `delivery`
  * being THIS user's level (their own row, else the Everyone row). A skill at
@@ -743,11 +758,7 @@ export async function skillsManifest(userId: string): Promise<SkillsManifest> {
   }>(
     `SELECT s.id, s.organization_id, s.name, ${MY_LEVEL_SQL} AS delivery, v.id AS version_id, v.version,
             v.description, v.bundle_sha256, s.source
-       FROM skills s
-       JOIN member m ON m."organizationId" = s.organization_id AND m."userId" = $1
-       JOIN skill_versions v ON v.skill_id = s.id AND v.version = COALESCE(s.pinned_version, s.latest_version)
-       ${myLevelJoin("$1")}
-      WHERE s.deleted_at IS NULL AND ${MY_LEVEL_SQL} <> 'none'
+       ${receivedSkills("$1")}
       ORDER BY s.name`,
     [userId],
   );
@@ -779,6 +790,64 @@ export async function skillsManifest(userId: string): Promise<SkillsManifest> {
   // No server time in the answer: no desktop ever read it, and a field that
   // changes on every call made every 2-minute poll a full 200 instead of a 304.
   return { orgs: out };
+}
+
+// ---- Skills over MCP (mcp/skills-extension.ts) ----
+
+export type ReceivedSkill = { id: string; name: string; level: SkillDelivery; versionId: string };
+
+/** The skills this person gets in this vault (`name`: only that one). */
+export async function skillsOfPerson(orgId: string, userId: string, name?: string): Promise<ReceivedSkill[]> {
+  const { rows } = await pool.query<ReceivedSkill>(
+    `SELECT s.id, s.name, ${MY_LEVEL_SQL} AS level, v.id AS "versionId"
+       ${receivedSkills("$1")}
+        AND s.organization_id = $2 AND ($3::text IS NULL OR s.name = $3)`,
+    [userId, orgId, name ?? null],
+  );
+  return rows;
+}
+
+/**
+ * One file of the version this person gets now, or null. Whether they still get
+ * it is asked in the same query, so nothing is read after their access ended.
+ */
+export async function skillFileOfPerson(
+  orgId: string,
+  userId: string,
+  versionId: string,
+  path: string,
+): Promise<Buffer | null> {
+  const { rows } = await pool.query<{ content: Buffer }>(
+    `SELECT f.content
+       ${receivedSkills("$1", "JOIN skill_version_files f ON f.version_id = v.id")}
+        AND s.organization_id = $2 AND v.id = $3 AND f.path = $4`,
+    [userId, orgId, versionId, path],
+  );
+  return rows[0]?.content ?? null;
+}
+
+/** The version of a live skill the team is on; null when it has none. */
+export async function versionInUse(
+  orgId: string,
+  skillId: string,
+): Promise<{ id: string; name: string; versionId: string } | null> {
+  const { rows } = await pool.query<{ id: string; name: string; versionId: string }>(
+    `SELECT s.id, s.name, v.id AS "versionId"
+       FROM skills s
+       JOIN skill_versions v ON v.skill_id = s.id AND v.version = COALESCE(s.pinned_version, s.latest_version)
+      WHERE s.id = $1 AND s.organization_id = $2 AND s.deleted_at IS NULL`,
+    [skillId, orgId],
+  );
+  return rows[0] ?? null;
+}
+
+/** Each version's SKILL.md. Who may see a version is decided by the caller. */
+export async function versionSkillMds(versionIds: string[]): Promise<Map<string, Buffer>> {
+  const { rows } = await pool.query<{ version_id: string; content: Buffer }>(
+    "SELECT version_id, content FROM skill_version_files WHERE version_id = ANY($1) AND path = $2",
+    [versionIds, SKILL_MD],
+  );
+  return new Map(rows.map((r) => [r.version_id, r.content]));
 }
 
 // ---- MCP reads (published only) ----

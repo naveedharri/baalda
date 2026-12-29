@@ -70,6 +70,7 @@ const SERVER_ENV = [
   // MCP tool calls per token: sustained per minute and burst.
   "MCP_RATE_LIMIT_PER_MIN",
   "TOKEN_SYNC",
+  "MCP_2026",
   "CLI_SIGN_IN",
   "MCP_RATE_LIMIT_BURST",
   "MAX_NOTE_MB",

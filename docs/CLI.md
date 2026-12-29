@@ -201,3 +201,5 @@ A read-only copy (`--mode mirror`) is the safest source for this.
 ## Agents: read from disk, write with care
 
 An agent reading many notes is fastest on the files themselves. For a change that must land exactly as intended, the MCP tools (`docs/MCP.md`) check the note's revision first; edits to the files are merged with what teammates write at the same moment.
+
+The command line syncs the vault's files, not the team's skills. An agent gets those by connecting to the MCP endpoint with the same token.

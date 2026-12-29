@@ -287,6 +287,24 @@ export async function takeHeavyTurn(c: Context, key: string): Promise<(() => voi
   return release ?? busy(c);
 }
 
+/**
+ * Skill files read over MCP, in a line of their own: Claude asks for every file
+ * of a skill at once, one request each. A few run at a time per person and the
+ * rest wait, for less than the time Claude gives a whole skill. Each holds one
+ * file, so few run at once in all.
+ */
+const SKILL_SLOTS = 16;
+const SKILL_PER_CALLER = 8;
+const SKILL_WAIT_MS = 50_000;
+/** Two skills of the most files Claude takes. */
+const SKILL_WAITING_PER_CALLER = 1_024;
+const skillGate = new Admission(SKILL_SLOTS, HEAVY_QUEUE_MAX, SKILL_WAIT_MS, SKILL_PER_CALLER, SKILL_WAITING_PER_CALLER);
+
+/** Like {@link takeHeavyTurn}, for one skill read. */
+export async function takeSkillTurn(c: Context, key: string): Promise<(() => void) | Response> {
+  return (await skillGate.acquire({ signal: c.req.raw.signal, key: `u:${key}` })) ?? busy(c);
+}
+
 export function heavyAdmission(gate = new Admission(HEAVY_SLOTS, HEAVY_QUEUE_MAX, HEAVY_WAIT_MS, HEAVY_PER_CALLER, HEAVY_WAITING_PER_CALLER)): MiddlewareHandler {
   return async (c, next) => {
     const entry = heavyEntry(c.req.method, c.req.path);

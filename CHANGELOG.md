@@ -8,6 +8,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
+- **Your team's skills in AI apps (#449).** Connect Baalda to an AI app that supports Skills over MCP, such as Claude,
+  and the skills your team shares with you appear there as real skills. ChatGPT and other apps keep reading them with the
+  skill tools. A skill's page says when an app can't load it. See `docs/MCP.md`.
 - **Search inside one folder (#477).** The search API and the MCP tool `search_notes` take an optional `folder`: that
   folder and its subfolders, notes and files, picked before the best results are chosen. A server that can do it lists
   `search-folder` in `GET /health` `features`; an older one ignores the option and searches the whole vault.

@@ -13,7 +13,9 @@ import { compress } from "hono/compress";
 import { notModified } from "./not-modified.js";
 import { cors } from "hono/cors";
 import { requestBodyLimit } from "./body-limits.js";
+import { allowedOrigins } from "./origins.js";
 import { TOKEN_SYNC_FEATURE, tokenSessionRoutes, tokenSync, tokenSyncOn } from "./token-sync.js";
+import { mcp2026On } from "../mcp/revision.js";
 import { READ_ONLY_COPY_FEATURE, readOnlyCopy } from "./read-only-copy.js";
 import { oAuthDiscoveryMetadata, oAuthProtectedResourceMetadata } from "better-auth/plugins";
 import { config } from "../config.js";
@@ -148,30 +150,6 @@ export interface AppDeps extends ShareDeps {
    * token expires. Inner routers keep it optional for focused unit tests.
    */
   onAclChanged: (vaultId: string, users?: readonly string[]) => void;
-}
-
-/**
- * Origins allowed to call the API cross-origin. The Tauri desktop UI runs on
- * http://localhost:1420 in dev and tauri://localhost / http://tauri.localhost
- * in packaged builds; the configured auth URL is included so a same-origin web
- * client works too. Extra origins can be added via CORS_ORIGINS (comma-list).
- */
-function allowedOrigins(): string[] {
-  const defaults = [
-    "http://localhost:1420",
-    "tauri://localhost",
-    "http://tauri.localhost",
-  ];
-  try {
-    defaults.push(new URL(config.betterAuthUrl).origin);
-  } catch {
-    // betterAuthUrl isn't a full URL — skip; defaults still apply.
-  }
-  const extra = (process.env.CORS_ORIGINS ?? "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  return Array.from(new Set([...defaults, ...extra]));
 }
 
 /**
@@ -348,6 +326,10 @@ export function createApp(given: AppDeps): Hono {
         // The vault key a device presents for a keyed vault (`crypto/`): a
         // webview refuses to send it cross-origin unless it is listed here.
         "x-baalda-vk",
+        // AI apps that run in a browser send these with every MCP call.
+        "MCP-Protocol-Version",
+        "Mcp-Method",
+        "Mcp-Name",
       ],
       // set-auth-token carries the session token the desktop client reads after
       // sign-in/up; without exposing it the browser hides it even on success.
@@ -517,6 +499,9 @@ export function createApp(given: AppDeps): Hono {
         DESKTOP_AUTH_BEGIN_FEATURE,
         SKILLS_FEATURE,
         SKILL_ACCESS_FEATURE,
+        // Claude loads the team's skills over MCP (mcp/skills-extension.ts), and
+        // a skill's page says when it can't (`loadProblem`).
+        ...(mcp2026On() ? ["skills-over-mcp"] : []),
         // In-app messages (`/api/messages`, docs/MESSAGES.md).
         MESSAGES_FEATURE,
         // `DELETE /api/folders/:id?ifEmpty=1` (registry/tree-ops.ts).

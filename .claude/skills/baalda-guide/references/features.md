@@ -338,6 +338,11 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   list/read/search/create/update/append/edit/move/delete notes, list files and read their
   extracted text, and move/rename/delete files. The AI is bound by the exact same
   permissions as the person who created the token. If a note is open, you watch the AI type.
+- **The team's skills in AI apps**: with Baalda connected, the skills shared with you (Required and Optional)
+  show up as real skills in apps that support the open "Skills over MCP" standard, such as Claude (chats and
+  Claude Code). ChatGPT and other apps read the same skills through the connection's tools. Claude checks new
+  skills first, so one can take up to a day to appear; on Claude Team and Enterprise plans an owner may have to
+  turn this on. A skill's page in Baalda says when an app can't load it (too many files, too big). Details: `docs/MCP.md`.
 - **Agent accounts** (for AI agents that run on their own, for example on a server): an owner or
   admin adds an agent in Vault Settings → People and access → Add agent, in two steps: a name
   (left empty, it gets one like "Agent Brown"), then what it can open, on its access board. It

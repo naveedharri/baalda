@@ -97,9 +97,26 @@ export interface MemberSkillAccess {
   everyone: SkillAccessLevel;
 }
 
+/** See `SkillDetail.loadProblem`. */
+export type SkillLoadProblem =
+  | "too_many_files"
+  | "too_large"
+  | "skill_md_too_large"
+  | "unclear_header"
+  | "reserved_name"
+  | "list_full"
+  | "file_names"
+  | "file_types"
+  | "header_values";
+
 export interface SkillDetail extends SkillSummary {
   versions: SkillVersionSummary[];   // newest first
   draftFiles: SkillFileMeta[] | null; // null for members
+  /**
+   * Why AI apps can't load this skill over MCP, or may refuse it; null when nothing
+   * stops them. Absent on an older server.
+   */
+  loadProblem?: SkillLoadProblem | null;
 }
 
 export interface SkillDraft {

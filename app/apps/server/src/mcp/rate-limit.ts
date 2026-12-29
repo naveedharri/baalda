@@ -175,7 +175,18 @@ export class TokenBuckets {
 /** The process-wide buckets the MCP route spends from. */
 export const mcpBuckets = new TokenBuckets();
 
+/**
+ * Skills over MCP have their own, larger budget: loading one skill is a request
+ * per file, up to 512 of them, and Claude's safety check wants them all within a
+ * minute. A read costs 1, and one more per {@link SKILL_CHARS_PER_UNIT} sent, so
+ * the two largest skills Claude takes load in one go.
+ */
+export const MCP_SKILL_RATE_LIMIT: RateLimitConfig = { perMinute: 2_000, burst: 2_000 };
+export const SKILL_CHARS_PER_UNIT = 64 * 1024;
+export const mcpSkillBuckets = new TokenBuckets(MCP_SKILL_RATE_LIMIT);
+
 /** Test seam: forget every bucket and restore the configured limits. */
 export function resetMcpRateLimit(): void {
   mcpBuckets.configure(MCP_RATE_LIMIT);
+  mcpSkillBuckets.configure(MCP_SKILL_RATE_LIMIT);
 }

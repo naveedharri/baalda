@@ -29,9 +29,12 @@ import {
   removeSkillSource,
   skillsManifest,
   softDeleteSkill,
+  versionInUse,
   writeDraft,
 } from "../../skills/store.js";
 import type { SkillAccessLevel, SkillDelivery, SkillOrigin, SkillRole } from "../../skills/types.js";
+import { mcp2026On } from "../../mcp/revision.js";
+import { skillLoadProblem } from "../../mcp/skills-extension.js";
 import { getSession } from "../session.js";
 import { getSkillAccess, isAccessLevel, memberSkillAccess, setSkillAccess, type SkillAccessChange } from "../../skills/access.js";
 
@@ -127,7 +130,10 @@ export function createSkillRoutes(): Hono {
   routes.get("/orgs/:orgId/skills/:skillId", async (c) => {
     const who = await caller(c, false);
     if (who instanceof Response) return who;
-    return c.json(await getSkillDetail(who.orgId, skillIdParam(c), who));
+    const detail = await getSkillDetail(who.orgId, skillIdParam(c), who);
+    const now = mcp2026On() ? await versionInUse(who.orgId, detail.id) : null;
+    const loadProblem = now ? await skillLoadProblem(who.orgId, who.userId, now) : null;
+    return c.json({ ...detail, loadProblem });
   });
 
   // #5

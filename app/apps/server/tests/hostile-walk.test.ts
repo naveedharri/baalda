@@ -287,6 +287,15 @@ describe("every route, for people who should get nothing", () => {
         if ((await hiddenRows()) !== hiddenBefore) throw new Error(`${actor.who}: ${tool.name} changed something hidden`);
       }
     }
+    // Skills loaded over MCP are not tools: the hidden one is asked for by address.
+    for (const actor of actors.filter((a) => ["member", "writer"].includes(a.who))) {
+      const made = (await createMcpToken({ userId: actor.id, organizationId: org }, "walk")) as unknown as { token: string };
+      for (const [method, uri] of [["skills/list"], ["resources/list"], ["skills/get", "skill://zebracorn-skill/SKILL.md"], ["resources/read", "skill://zebracorn-skill/SKILL.md"]]) {
+        const res = await app.fetch(new Request("http://local/api/mcp", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${made.token}` }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { uri } }) }));
+        const answer = (await res.json()) as { result?: unknown; error?: { code: number } };
+        if (uri ? answer.error?.code !== -32602 : LEAK.test(JSON.stringify(answer))) wrong.push(`${actor.who}: ${method} shows ${JSON.stringify(answer).slice(0, 200)}`);
+      }
+    }
     console.log(`[walk] ${TOOLS.length} tools, ${calls} calls`);
     expect(seen).toBeGreaterThan(50);
     expect([...new Set(wrong)]).toEqual([]);
