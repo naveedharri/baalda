@@ -248,12 +248,20 @@ async function withRegistration<T>(
 ): Promise<T> {
   const client = await pool.connect();
   try {
-    await client.query("BEGIN");
-    const ctx = registerCtx(vaultId, userId, client);
-    const out = await registerFile(ctx, {
-      path: reg.relPath,
-      docId: reg.docId,
-      folderId: reg.folderId,
+    const register = async () => {
+      await client.query("BEGIN");
+      return registerFile(registerCtx(vaultId, userId, client), {
+        path: reg.relPath,
+        docId: reg.docId,
+        folderId: reg.folderId,
+      });
+    };
+    // Another file took this path at the same moment. A failed insert ends the
+    // transaction, so the winner can only be read, and answered, in a new one.
+    const out = await register().catch(async (err) => {
+      if (!["23505", "25P02"].includes((err as { code?: string })?.code ?? "")) throw err;
+      await client.query("ROLLBACK");
+      return register();
     });
     let result: T;
     try {
@@ -895,6 +903,26 @@ function hashingTurn<T>(work: () => Promise<T>): Promise<T> {
   return run;
 }
 
+/**
+ * Another file of this vault with exactly these bytes, for a large copy: the
+ * bucket copies the object and the person sends nothing. Only one they can
+ * open, and only bytes they sent themselves or this server has hashed.
+ */
+async function copyableTwin(vaultId: string, sha256: string, size: number, userId: string): Promise<BlobRow | undefined> {
+  const { rows } = await pool.query<BlobRow>(
+    `SELECT ${BLOB_ROW_COLUMNS}
+       FROM blobs b
+      WHERE b.vault_id = $1 AND b.sha256 = $2 AND b.size = $3 AND b.status = 'ready'
+        AND b.storage_provider = 's3' AND b.doc_id IS NOT NULL
+        AND (b.sha_verified OR b.created_by = $4)
+      ORDER BY b.created_at ASC, b.id ASC
+      LIMIT 20`,
+    [vaultId, sha256, size, userId],
+  );
+  for (const r of rows) if (await canReadAttachment(userId, vaultId, r.rel_path, r.doc_id)) return r;
+  return undefined;
+}
+
 async function findBlob(
   vaultId: string,
   sha256: string,
@@ -956,6 +984,9 @@ async function staleBaseConflict(
   }
   return rows[0];
 }
+
+/** The base of a file its app never saw on the server: no version matches it. */
+const NO_BASE = "none";
 
 function staleBase(c: Context, current: BlobRow) {
   return c.json(
@@ -1559,6 +1590,12 @@ blobRoutes.post("/vaults/:vaultId/blobs/intent", async (c) => {
     sha256,
   );
   if (stale) return staleBase(c, stale);
+  // A new file here, and another one took its name since this app last looked:
+  // the one already there stays, never silently replaced by a stranger's bytes.
+  if (adoptedFile && register && adoptedFile.id !== register.docId && body.baseSha == null) {
+    const taken = await staleBaseConflict(vaultId, adoptedFile.id, NO_BASE, sha256);
+    if (taken) return staleBase(c, taken);
+  }
 
   // Renamed or moved while it was going up: the same upload, for the file as it
   // is called now. Everything above was asked for that new place.
@@ -1704,6 +1741,21 @@ blobRoutes.post("/vaults/:vaultId/blobs/intent", async (c) => {
       // An app that can pick an upload up again gets a few links at a time and
       // asks for the rest on its own sign-in (`POST /blobs/:id/parts`).
       const partsInput = resumable ? { ...presignInput, firstParts: PARTS_PER_ANSWER } : presignInput;
+      // A second file with the bytes of one already here. Any trouble, and it
+      // goes up like any other file.
+      if (body.copies === true && !resumeUploadId && store.copy) {
+        try {
+          let there = (await store.head(key))?.size === size;
+          const twin = there ? undefined : await copyableTwin(vaultId, sha256, size, session.userId);
+          if (twin) {
+            const { rows: src } = await pool.query<UploadRow>(`SELECT ${UPLOAD_ROW_COLUMNS} FROM blobs WHERE id = $1`, [twin.id]);
+            there = !!src[0] && (await store.copy(storageKeyForRow(src[0]), key));
+          }
+          if (there) return c.json({ blobId: row.id, copied: true, completeUrl, ...uploadFileInfo }, 200);
+        } catch (err) {
+          console.warn(`[blobs] could not copy the bytes for ${row.id}; it is sent instead:`, err);
+        }
+      }
       let resumed: Awaited<ReturnType<NonNullable<BlobStore["resumeMultipart"]>>> = null;
       let assembled = false;
       if (resumeUploadId && store.resumeMultipart) {
@@ -2119,9 +2171,16 @@ async function completeWithRegistration(
 ): Promise<Response> {
   type Done =
     | { kind: "refused"; out: Extract<FileResult, { status: "error" }> }
+    | { kind: "taken"; current: BlobRow }
     | { kind: "ready"; out: Exclude<FileResult, { status: "error" }>; blob: BlobRow };
   const done = await withRegistration<Done>(vaultId, userId, reg, true, async (out, client) => {
     if (out.status === "error") return { kind: "refused", out };
+    // Someone else's file took this name while the bytes went up. Theirs stays,
+    // and the app says so; put on top, theirs was gone without a word.
+    if (out.status === "adopted" && out.row.id !== reg.docId) {
+      const taken = await staleBaseConflict(vaultId, out.row.id, NO_BASE, row.sha256);
+      if (taken) return { kind: "taken", current: taken };
+    }
     await client.query("SAVEPOINT mark_ready");
     try {
       const { rows } = await client.query<BlobRow>(
@@ -2164,6 +2223,11 @@ async function completeWithRegistration(
     await pool.query("DELETE FROM blobs WHERE id = $1 AND status = 'pending'", [row.id]);
     blobsDeleted();
     return registerRefusal(c, done.out, vaultId);
+  }
+  if (done.kind === "taken") {
+    await pool.query("DELETE FROM blobs WHERE id = $1 AND status = 'pending'", [row.id]);
+    blobsDeleted();
+    return staleBase(c, done.current);
   }
   const { out, blob } = done;
   if (out.wrote) registryChanged(c, vaultId);

@@ -167,9 +167,9 @@ describe("AttachmentSync — a file removed for lost access, then shared again",
     written.length = 0;
     await sync.reconcile();
 
-    // No rename of the teammate's file onto hers. (Her unbound copy of the
-    // same bytes still holds the download back, as for any unproven rename.)
+    // No rename of the teammate's file onto hers, and the file shared again is back.
     expect(moves.filter((m) => m.id === "f1")).toEqual([]);
+    expect(written).toEqual([OWNER]);
   });
 });
 

@@ -2280,6 +2280,17 @@ export class VaultRegistry {
     this.fileMovedListener = fn;
   }
 
+  /** A folder moved with its files. Untold, the blob mirror kept each old path:
+   *  a new file made there later was taken for the one that had moved away. */
+  private tellFilesMoved(was: ReadonlyMap<string, string>): void {
+    if (!this.fileMovedListener) return;
+    const from = new Map([...was].map(([p, id]) => [id, p] as const));
+    for (const [to, id] of this.fileByPath) {
+      const old = from.get(id);
+      if (old !== undefined && old !== to) this.fileMovedListener(old, to, id);
+    }
+  }
+
   /** Drop one path's id mapping and nothing else: the same `files` id lives on
    *  at another path, so its confirmation and base stay with it. */
   forgetStaleFilePath(relPath: string): void {
@@ -7804,6 +7815,7 @@ export class VaultRegistry {
     const id = this.fileByPath.get(from);
     if (!id) return false;
     this.fileByPath.delete(from);
+    this.fileMovedListener?.(from, to, id);
     this.parkedFiles.set(id, to);
     this.persist();
     this.notifyMapChanged();
@@ -8466,13 +8478,35 @@ export class VaultRegistry {
     } catch (e) {
       if (ipc.isVaultMismatch(e)) return keep("the vault changed");
     }
+    // Files count like notes, or two folders holding only videos were never seen
+    // to trade: each folder's sharing stayed with its name. One the two sides
+    // never agreed on says nothing, nor does a big one nobody has read yet.
+    const files = [...this.fileByPath]
+      .filter(([, id]) => this.fileBases.has(id))
+      .map(([relPath, id]) => ({ relPath, docId: id }));
+    let local: Map<string, string | null> | null = null;
+    if (files.length > 0) {
+      try {
+        local = new Map((await ipc.listBinaries(this.epoch())).map((f) => [pathKey(f.relPath), f.sha256] as const));
+      } catch (e) {
+        if (ipc.isVaultMismatch(e)) return keep("the vault changed");
+      }
+    }
     if (this.stale()) return keep("the pass ended");
     spend();
     const bases = new Map(evidence?.bases ?? []);
     const shas = new Map((evidence?.files ?? []).map(([p, s]) => [pathKey(p), s] as const));
+    if (local) {
+      for (const [k, sha] of local) if (sha) shas.set(k, sha);
+      for (const { relPath, docId } of files) {
+        bases.set(docId, this.fileBases.get(docId)!);
+        // Gone from its place: that is what "moved out of here" looks like.
+        if (!local.has(pathKey(relPath))) shas.set(pathKey(relPath), "");
+      }
+    }
     const rings = findFolderRings({
       folders: present,
-      notes,
+      notes: local ? [...notes, ...files] : notes,
       indexPathOf: (id) => at.get(id),
       baseOf: (id) => bases.get(id),
       fileShas: shas,
@@ -8758,7 +8792,9 @@ export class VaultRegistry {
     };
     this.folderByPath = new VersionedMap(move(this.folderByPath));
     this.byPath = move(this.byPath);
-    this.fileByPath = move(this.fileByPath);
+    const files = this.fileByPath;
+    this.fileByPath = move(files);
+    this.tellFilesMoved(files);
     for (const [id, rp] of this.baselineDocs) {
       const pk = pathKey(rp);
       if (pk === want || pk.startsWith(want + "/")) this.baselineDocs.set(id, to + rp.slice(from.length));
@@ -8846,7 +8882,9 @@ export class VaultRegistry {
       this.byPath = remapPrefix(this.byPath, oldPath, newPath);
       // The server moved the subtree's `files` rows too (`planFolderMove`), so
       // the binaries under it keep their registrations at the new paths.
-      this.fileByPath = remapPrefix(this.fileByPath, oldPath, newPath);
+      const files = this.fileByPath;
+      this.fileByPath = remapPrefix(files, oldPath, newPath);
+      this.tellFilesMoved(files);
       this.rebuildByDocId();
       this.persist();
       this.notifyMapChanged();

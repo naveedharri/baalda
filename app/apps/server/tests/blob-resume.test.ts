@@ -338,3 +338,82 @@ describe("a teammate's large copy", () => {
     expect((await rowOf(mine.blobId)).sha_verified).toBe(true);
   });
 });
+
+describe("a second file with the bytes of one already here", () => {
+  const copies = { resumable: true, copies: true };
+  const upload = async (u: TestUser, bytes: Buffer, name: string) => {
+    const doc = randomUUID();
+    const up = (await intent(u, bytes, doc, name)).body;
+    const parts = await send(up.upload, bytes);
+    expect((await call(u, "POST", `/api/blobs/${up.blobId}/complete`, { uploadId: up.upload.uploadId, parts })).status).toBe(200);
+    return { doc, blobId: up.blobId as string };
+  };
+  const contentOf = async (u: TestUser, blobId: string) => {
+    const link = (await call(u, "GET", `/api/blobs/${blobId}/url`)).body;
+    return sha(Buffer.from(await (await fetch(link.url)).arrayBuffer()));
+  };
+
+  it("is copied by the bucket, and is a file of its own", async () => {
+    const bytes = video(12 * MB);
+    const first = await upload(mate, bytes, "a.mp4");
+    const doc = randomUUID();
+    const ans = await intent(mate, bytes, doc, "a copy.mp4", copies);
+    expect(ans.body).toMatchObject({ copied: true });
+    expect(ans.body.upload).toBeUndefined();
+    const done = await call(mate, "POST", `/api/blobs/${ans.body.blobId}/complete`, {});
+    expect(done.status).toBe(200);
+    expect(done.body.file).toMatchObject({ id: doc, path: "Videos/a copy.mp4" });
+    expect((await call(mate, "DELETE", `/api/files/${first.doc}`)).status).toBe(204);
+    await gc.drainBlobDeletionsOnce();
+    expect(await contentOf(mate, ans.body.blobId)).toBe(sha(bytes));
+    // An app that does not know the answer is asked for the bytes, as before.
+    expect((await intent(mate, bytes, randomUUID(), "older.mp4")).body.upload.kind).toBe("multipart");
+  });
+
+  it("never from a file this person can't open, nor from bytes nobody has checked", async () => {
+    const bytes = video(12 * MB);
+    const secret = await upload(mate, bytes, "secret.mp4");
+    // Knowing the hash is no proof of having the video.
+    const own = await h.seedFolder(vault, null, "Mine", "Mine");
+    await h.seedShare(org, "folder", own, outsider.userId, "edit");
+    const ask = (u: TestUser, name: string) =>
+      call(u, "POST", `/api/vaults/${vault}/blobs/intent`, {
+        sha256: sha(bytes), size: bytes.length, mime: "video/mp4", relPath: `Mine/${name}`, filename: name,
+        register: { docId: randomUUID(), relPath: `Mine/${name}`, folderId: own }, ...copies,
+      });
+    await pool.query("UPDATE blobs SET sha_verified = true WHERE id = $1", [secret.blobId]);
+    const refused = (await ask(outsider, "x.mp4")).body;
+    expect(refused.copied).toBeUndefined();
+    expect(refused.upload.kind).toBe("multipart");
+    // The owner can open it: only once the server has read it itself.
+    await pool.query("UPDATE blobs SET sha_verified = false WHERE id = $1", [secret.blobId]);
+    expect((await ask(owner, "y.mp4")).body.copied).toBeUndefined();
+    await pool.query("UPDATE blobs SET sha_verified = true WHERE id = $1", [secret.blobId]);
+    expect((await ask(owner, "z.mp4")).body.copied).toBe(true);
+  });
+
+  it("two files finished under one name at the same moment: the first stays, the other is told", async () => {
+    for (let round = 0; round < 6; round++) {
+      const name = `same ${round}.mp4`;
+      const both = await Promise.all([owner, mate].map(async (u) => {
+        const bytes = video(11 * MB);
+        const up = (await intent(u, bytes, randomUUID(), name)).body;
+        return { u, up, parts: await send(up.upload, bytes) };
+      }));
+      const done = await Promise.all(both.map(({ u, up, parts }) =>
+        call(u, "POST", `/api/blobs/${up.blobId}/complete`, { uploadId: up.upload.uploadId, parts })));
+      expect(done.map((d) => d.status).sort()).toEqual([200, 409]);
+      const [kept, told] = done[0]!.status === 200 ? done : [done[1]!, done[0]!];
+      expect(told!.body).toMatchObject({ code: "stale_base", current: { sha256: kept!.body.sha256 } });
+      const { rows } = await pool.query(
+        "SELECT b.sha256, b.status FROM blobs b JOIN files f ON f.id = b.doc_id WHERE f.vault_id = $1 AND f.path = $2",
+        [vault, `Videos/${name}`],
+      );
+      expect(rows).toEqual([{ sha256: kept!.body.sha256, status: "ready" }]);
+      // Asked a second time, before this app has seen the other one.
+      const late = await intent(mate, video(11 * MB), randomUUID(), name);
+      expect(late.status).toBe(409);
+      expect(late.body.code).toBe("stale_base");
+    }
+  });
+});

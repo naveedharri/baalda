@@ -585,13 +585,17 @@ describe("identical bytes in two folders", () => {
     expect(plan.toDownload.map((b) => b.relPath)).toEqual(["mix2/data.json"]);
   });
 
-  it("still holds back a download whose bytes sit in an unbound local file (a possible rename)", () => {
+  it("a teammate's file this device never had comes down beside an equal one of ours, and ours goes up", () => {
     const plan = planBinarySync(
       [L("renamed/data.json", "same")],
       [S("b2", "old/data.json", "same", "D2")],
       ctx({}, {}),
     );
-    expect(plan.toDownload).toEqual([]);
+    // Held back both ways before: two people adding one video to two folders
+    // each kept only their own, for good.
+    expect(plan.toDownload.map((b) => b.relPath)).toEqual(["old/data.json"]);
+    expect(plan.toUpload.map((a) => a.relPath)).toEqual(["renamed/data.json"]);
+    expect(plan.toMove).toEqual([]);
   });
 });
 

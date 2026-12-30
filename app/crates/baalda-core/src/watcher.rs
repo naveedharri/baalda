@@ -590,7 +590,7 @@ fn process_batch(
     }
     queue.enqueue(pending);
 
-    reconcile_present_dirs(vault, index, &present_dirs(&plan), stop);
+    queue.enqueue(reconcile_present_dirs(vault, index, &present_dirs(&plan), stop));
 
     // ONE event for the whole batch. The UI used to receive one `file-changed`
     // per path, so a bulk drop turned into a storm of tree refreshes.
@@ -627,10 +627,10 @@ pub(crate) fn present_dirs(plan: &Plan) -> Vec<PathBuf> {
     out.into_iter().map(|c| c.abs.clone()).collect()
 }
 
-/// Note files at or below `abs_dir`, walked with `Index::rebuild`'s rules:
-/// ignored names and excluded paths are not descended into; links are not
-/// followed.
-pub(crate) fn note_files_under(vault: &Path, abs_dir: &Path) -> Vec<PathBuf> {
+/// Files at or below `abs_dir`, the notes and the others, walked with
+/// `Index::rebuild`'s rules: ignored names and excluded paths are not descended
+/// into; links are not followed.
+pub(crate) fn files_under(vault: &Path, abs_dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let rules = crate::sync_rules::active(vault);
     walkdir::WalkDir::new(abs_dir)
         .into_iter()
@@ -648,9 +648,9 @@ pub(crate) fn note_files_under(vault: &Path, abs_dir: &Path) -> Vec<PathBuf> {
             }
         })
         .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file() && is_note_file(&e.file_name().to_string_lossy()))
+        .filter(|e| e.file_type().is_file())
         .map(|e| e.into_path())
-        .collect()
+        .partition(|p| p.file_name().is_some_and(|n| is_note_file(&n.to_string_lossy())))
 }
 
 /// Bring the index rows under each present folder in line with its files.
@@ -663,24 +663,29 @@ pub(crate) fn note_files_under(vault: &Path, abs_dir: &Path) -> Vec<PathBuf> {
 /// the sync layer neither re-keyed the moved notes nor saw the changed ones
 /// (2026-11-28 five-app test). No event is added: the sync layer's own sweep
 /// reads the result once its folder-move drain has run.
+///
+/// Every other file too: a renamed folder's videos and PDFs lost their old rows
+/// and got no new ones, and a file with no row has no id to go to the server
+/// under. Answers the files whose text is still to be read.
 pub(crate) fn reconcile_present_dirs(
     vault: &Path,
     index: &Arc<Mutex<Index>>,
     dirs: &[PathBuf],
     stop: &AtomicBool,
-) {
+) -> Vec<PathBuf> {
+    let mut pending: Vec<PathBuf> = Vec::new();
     for abs_dir in dirs {
         if stop.load(Ordering::Relaxed) {
-            return;
+            return pending;
         }
         let Ok(rel_dir) = rel_from_abs(vault, abs_dir) else {
             continue;
         };
         let started = Instant::now();
-        let files = note_files_under(vault, abs_dir);
+        let (files, others) = files_under(vault, abs_dir);
         for slice in files.chunks(CHUNK) {
             if stop.load(Ordering::Relaxed) {
-                return;
+                return pending;
             }
             let guard = index.lock().unwrap();
             if let Ok(outcome) = guard.index_notes(vault, slice) {
@@ -707,6 +712,31 @@ pub(crate) fn reconcile_present_dirs(
                 }
             }
         }
+        for slice in others.chunks(CHUNK) {
+            if stop.load(Ordering::Relaxed) {
+                return pending;
+            }
+            let guard = index.lock().unwrap();
+            match guard.index_files(vault, slice) {
+                Ok(mut stale) => pending.append(&mut stale),
+                Err(e) => eprintln!("[watcher] file rows: {e}"),
+            }
+            drop(guard);
+            std::thread::sleep(CHUNK_GAP);
+        }
+        let present: HashSet<String> = others.iter().filter_map(|p| rel_from_abs(vault, p).ok()).collect();
+        let rows = index.lock().unwrap().file_paths_under(&rel_dir).unwrap_or_default();
+        let gone: Vec<PathBuf> = rows
+            .iter()
+            .filter(|r| !present.contains(*r))
+            .filter(|r| !matches!(vault_path_state(vault, r), PathState::Regular))
+            .filter_map(|r| crate::vault::resolve_in_vault(vault, r).ok())
+            .collect();
+        for slice in gone.chunks(CHUNK) {
+            if let Err(e) = index.lock().unwrap().remove_files(vault, slice) {
+                eprintln!("[watcher] file rows: {e}");
+            }
+        }
         log::info!(
             "[watcher] folder still present: {rel_dir} ({} notes checked, {} stale rows dropped, {} ms)",
             files.len(),
@@ -714,6 +744,7 @@ pub(crate) fn reconcile_present_dirs(
             started.elapsed().as_millis()
         );
     }
+    pending
 }
 
 /// Turn the plan into the emitted payload, flagging the `modified` entries the
@@ -868,6 +899,40 @@ mod tests {
         assert_eq!(Some(m.id), oa);
         assert_eq!(m.sha256, crate::notefile::sha256_hex("shared B"));
         assert_eq!(id(&idx, "B/overview.md"), ob);
+    }
+
+    #[test]
+    fn a_renamed_folder_gives_its_videos_and_pdfs_rows_at_the_new_path() {
+        // `mv Old New`: FSEvents names the two directories, never the files.
+        let tmp = tempfile::tempdir().unwrap();
+        let v = tmp.path().to_path_buf();
+        std::fs::create_dir_all(v.join("Old/sub")).unwrap();
+        for f in ["Old/a.mp4", "Old/sub/b.pdf", "Old/gone.mp4"] {
+            std::fs::write(v.join(f), f).unwrap();
+        }
+        let idx = Index::open(&v).unwrap();
+        idx.rebuild(&v).unwrap();
+        let paths = |i: &Index| i.file_rows().unwrap().into_iter().map(|r| r.path).collect::<Vec<_>>();
+        assert_eq!(paths(&idx), ["Old/a.mp4", "Old/gone.mp4", "Old/sub/b.pdf"]);
+        std::fs::rename(v.join("Old"), v.join("New")).unwrap();
+
+        let plan = plan_batch(&v, [v.join("Old"), v.join("New")]);
+        idx.remove_files(&v, &plan.removed).unwrap();
+        let index = Arc::new(Mutex::new(idx));
+        let stop = AtomicBool::new(false);
+        let pending = reconcile_present_dirs(&v, &index, &present_dirs(&plan), &stop);
+        assert_eq!(paths(&index.lock().unwrap()), ["New/a.mp4", "New/gone.mp4", "New/sub/b.pdf"]);
+        assert_eq!(pending.len(), 3);
+
+        // A file that left a folder still there keeps no row, and a second look
+        // at unchanged files gives them no new id.
+        let id = |i: &Index| i.file_rows().unwrap().into_iter().find(|r| r.path == "New/a.mp4").unwrap().id;
+        let before = id(&index.lock().unwrap());
+        std::fs::remove_file(v.join("New/gone.mp4")).unwrap();
+        let plan = plan_batch(&v, [v.join("New")]);
+        reconcile_present_dirs(&v, &index, &present_dirs(&plan), &stop);
+        assert_eq!(paths(&index.lock().unwrap()), ["New/a.mp4", "New/sub/b.pdf"]);
+        assert_eq!(id(&index.lock().unwrap()), before);
     }
 
     #[test]

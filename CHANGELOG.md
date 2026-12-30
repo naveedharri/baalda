@@ -110,6 +110,10 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - **Performance, reliability and security improvements** across the app, the server and the command line.
 
 ### Fixed
+- **Moving files and folders around is more reliable.** A folder moved to the Trash leaves the team's computers in
+  seconds, files in a folder you rename while they are still syncing always arrive, folders that trade names keep
+  their own sharing, and a new file never gets mixed up with one that used to be there. A copy of a large video no
+  longer uploads again.
 - **Freeze vault root** now reaches every open app at once, without restarting it, and never goes back to its old
   setting when the connection drops. An owner or admin whose own access doesn't include the top of the vault is
   told where to change it, instead of to ask an owner.

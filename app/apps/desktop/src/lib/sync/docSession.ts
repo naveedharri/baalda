@@ -2333,6 +2333,7 @@ export class SyncManager implements InboundHost {
       if (!scope.isCurrent()) return;
     }
     const under = (p: string) => folders.some((f) => isUnder(p, f));
+    this.filesUnderChanged(under);
     await this.closedEditsPass(scope, under);
   }
 
@@ -2845,6 +2846,13 @@ export class SyncManager implements InboundHost {
     const scope = this.scope;
     if (!scope?.isCurrent()) return;
     this.settleParkedDocs(scope, null, 0);
+  }
+
+  /** Folder events name no file: the video side looks when mapped files lie there. */
+  private filesUnderChanged(under: (relPath: string) => boolean): void {
+    if (this.attachments && this.registry.mappedFiles?.().some((f) => under(f.relPath))) {
+      this.attachments.scheduleReconcile();
+    }
   }
 
   private writeOutSwapRetired(store: VaultDocStore): void {
@@ -3578,6 +3586,19 @@ export class SyncManager implements InboundHost {
       if (!exists) stillGone.push(top);
     }
     if (!scope.isCurrent() || stillGone.length === 0) return;
+    // Dragged out of the vault (Finder's Move to Trash too), a folder goes as
+    // ONE event that names nothing inside: no delete queue ever heard of its
+    // notes and files, while the folder waited a minute for them to go. It is no
+    // move (the pairing has run), so each is queued like the watcher's own
+    // report, notes first: both queues ask the disk and keep their caps.
+    const fresh = stillGone.filter((t) => !this.goneFolderAttempts.has(t));
+    const inside = (p: string) => fresh.some((t) => isUnder(p, t));
+    for (const { relPath } of this.registry.mappedNotes?.() ?? []) {
+      if (inside(relPath) && !this.pendingDeleteByPath.has(relPath)) this.queueDiskDelete(scope, relPath);
+    }
+    for (const { relPath } of this.registry.mappedFiles?.() ?? []) {
+      if (inside(relPath) && !this.binaryDeletes?.isPending(relPath)) this.binaryDeletes?.noteChanged(relPath);
+    }
     const all = [...new Set(stillGone.flatMap((t) => this.registry.mappedFoldersUnder(t)))]
       // A subfolder the registry removed itself (an access change) is not part
       // of what the user deleted (#419).
@@ -9893,6 +9914,7 @@ export class SyncManager implements InboundHost {
       // queue has even decided.
       isDeletePending: (relPath) => this.binaryDeletes?.isPending(relPath) ?? false,
       fileLeftDisk: (relPath) => this.binaryDeletes?.noteChanged(relPath),
+      foldersUndecided: () => this.registry.swapCheckOwed?.() === true,
       // A file inside a folder the server refused to create, or inside a kept
       // folder a teammate deleted, waits with the folder like the notes in it:
       // each ask would be `path_folder_mismatch`.
@@ -9921,7 +9943,7 @@ export class SyncManager implements InboundHost {
           docId: input.docId,
           baseSha: input.baseSha,
           ...(input.register ? { register: input.register } : {}),
-          ...(input.resumable ? { resumable: true } : {}),
+          ...(input.resumable ? { resumable: true, copies: true } : {}),
           ...(input.uploadId ? { uploadId: input.uploadId, blobId: input.blobId } : {}),
         }),
       large: {
@@ -9979,6 +10001,7 @@ export class SyncManager implements InboundHost {
       localFileIds: async () =>
         new Map((await ipc.listFileRows()).map((r) => [r.path, r.id])),
       knownFileId: (relPath) => registry.getFileId(relPath),
+      forgetStaleFileId: (relPath) => registry.forgetStaleFilePath?.(relPath),
       registerFile: async ({ relPath, id }) => {
         const row = await api.registerFile({ vaultId, id, path: relPath });
         // The server echoes the row's own id — which is ours today, and is what

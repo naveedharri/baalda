@@ -2379,10 +2379,17 @@ impl Index {
     /// prefix, case as stored). The watcher's present-folder sweep compares
     /// them with what the walk found.
     pub fn note_paths_under(&self, rel: &str) -> AppResult<Vec<String>> {
+        self.paths_under("SELECT path FROM notes WHERE path > ?1 AND path < ?2", rel)
+    }
+
+    /// The same for the rows of the files that are not notes.
+    pub fn file_paths_under(&self, rel: &str) -> AppResult<Vec<String>> {
+        self.paths_under("SELECT path FROM files WHERE path > ?1 AND path < ?2", rel)
+    }
+
+    fn paths_under(&self, sql: &str, rel: &str) -> AppResult<Vec<String>> {
         let prefix = format!("{rel}/");
-        let mut stmt = self
-            .conn
-            .prepare("SELECT path FROM notes WHERE path > ?1 AND path < ?2")?;
+        let mut stmt = self.conn.prepare(sql)?;
         let rows = stmt.query_map(params![prefix, after_folder(rel)], |r| {
             r.get::<_, String>(0)
         })?;

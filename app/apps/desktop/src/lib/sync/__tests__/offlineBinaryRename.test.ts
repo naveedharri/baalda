@@ -5,7 +5,7 @@ import { planBinarySync, type LocalAttachment, type ServerBlob } from "../attach
 // #215: a tree binary renamed while the app was closed kept its server row at
 // the OLD name forever (its bytes are on the server, so nothing uploaded; its
 // sha is local, so nothing downloaded). It is paired back by content — but only
-// when certain; any doubt keeps today's behaviour (no move).
+// with proof this device had the file.
 
 const L = (relPath: string, sha256: string): LocalAttachment => ({ relPath, sha256 });
 const S = (id: string, relPath: string, sha256: string, docId: string | null): ServerBlob => ({
@@ -53,19 +53,28 @@ describe("planBinarySync — renames made while the app was closed", () => {
     expect(plan.toMove).toEqual([]);
   });
 
-  it("does nothing when the pairing is ambiguous", () => {
-    const twoArrivals = planBinarySync(
-      [L("A/report.pdf", "s1"), L("B/report.pdf", "s1")],
-      [S("b1", "Old/report.pdf", "s1", "f1")],
-      ctx({ f1: "s1" }),
+  it("renamed and copied: the row follows one of them, the same name first; the other goes up next", () => {
+    const local = [L("New/a copy.pdf", "s1"), L("New/report.pdf", "s1")];
+    const plan = planBinarySync(local, [S("b1", "Old/report.pdf", "s1", "f1")], ctx({ f1: "s1" }));
+    expect(plan.toMove).toEqual([{ docId: "f1", from: "Old/report.pdf", to: "New/report.pdf", sha256: "s1" }]);
+    expect(plan.toDownload).toEqual([]);
+    const next = planBinarySync(
+      local,
+      [S("b1", "New/report.pdf", "s1", "f1")],
+      ctx({ f1: "s1" }, { ids: { "New/report.pdf": "f1" } }),
     );
-    expect(twoArrivals.toMove).toEqual([]);
-    const twoRows = planBinarySync(
-      [L("New/report.pdf", "s1")],
-      [S("b1", "Old/a.pdf", "s1", "f1"), S("b2", "Old/b.pdf", "s1", "f2")],
+    expect(next.toUpload.map((a) => a.relPath)).toEqual(["New/a copy.pdf"]);
+    expect([...next.toMove, ...next.toDownload]).toEqual([]);
+  });
+
+  it("two equal files renamed: each row takes one, never the same", () => {
+    const plan = planBinarySync(
+      [L("New/a.pdf", "s1"), L("New/b.pdf", "s1")],
+      [S("b2", "Old/b.pdf", "s1", "f2"), S("b1", "Old/a.pdf", "s1", "f1")],
       ctx({ f1: "s1", f2: "s1" }),
     );
-    expect(twoRows.toMove).toEqual([]);
+    expect(plan.toMove.map((m) => [m.docId, m.to]).sort()).toEqual([["f1", "New/a.pdf"], ["f2", "New/b.pdf"]]);
+    expect([...plan.toUpload, ...plan.toDownload]).toEqual([]);
   });
 
   it("does nothing when the bytes changed, or the row was deleted", () => {

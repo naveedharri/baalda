@@ -104,12 +104,18 @@ class World {
         const same = this.listed.find((b) => b.sha256 === i.sha256);
         if (same) {
           const own = this.listed.find((b) => b.sha256 === i.sha256 && b.relPath === i.relPath);
-          if (!own) this.blobs.push({ ...same, id: `b${++this.id}`, relPath: i.relPath, docId: i.register?.docId ?? i.docId });
-          const row = own ?? this.blobs[this.blobs.length - 1];
+          if (!own) {
+            // Another file with these bytes: the bucket copies them, and the
+            // row waits for `complete` like any other (the real server's answer).
+            const id = `b${++this.id}`;
+            const docId = i.register?.docId ?? i.docId;
+            this.blobs.push({ id, sha256: i.sha256, relPath: i.relPath, size: i.size, docId, ready: false });
+            return { copied: true, blobId: id, completeUrl: `c/${id}` } as never;
+          }
           return {
             deduped: true,
-            blob: { id: row.id },
-            file: { id: row.docId!, docId: row.docId!, folderId: null, path: i.relPath, status: "created" },
+            blob: { id: own.id },
+            file: { id: own.docId!, docId: own.docId!, folderId: null, path: i.relPath, status: "adopted" },
           } as never;
         }
         const used = this.listed.reduce((n, b) => n + (b.size ?? 0), 0);
@@ -273,6 +279,38 @@ describe("big files going up", () => {
     expect(s.bigFileCounts().up).toEqual({ done: 0, total: 0 });
   });
 
+  it("not in the local index yet: goes once it is, with no other change to wake it", async () => {
+    const w = new World();
+    w.put("V/a.mp4", "a", 110);
+    const id = w.localIds.get("V/a.mp4")!;
+    w.localIds.delete("V/a.mp4");
+    const s = start(w);
+    await s.reconcile();
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(contents(w)).toEqual([]);
+    w.localIds.set("V/a.mp4", id);
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(contents(w)).toEqual(["V/a.mp4=sha-a"]);
+  });
+
+  it("a new video where another one moved away from goes up as its own file", async () => {
+    // Left by an app that moved the folder and kept the old path's id too.
+    const w = new World();
+    w.serve("New/clip.mp4", "old", 110);
+    const row = w.blobs[0]!;
+    w.put("New/clip.mp4", "old", 110);
+    w.put("Old/clip.mp4", "fresh", 120);
+    w.bases.set(row.docId!, row.sha256);
+    const ids = new Map([["New/clip.mp4", row.docId!], ["Old/clip.mp4", row.docId!]]);
+    await settle(start(w, {
+      knownFileId: (p) => ids.get(p) ?? null,
+      rememberFileId: (p, id) => void ids.set(p, id),
+      forgetStaleFileId: (p) => void ids.delete(p),
+    }));
+    expect(contents(w)).toEqual(["New/clip.mp4=sha-old", "Old/clip.mp4=sha-fresh"]);
+    expect(new Set(w.listed.map((b) => b.docId)).size).toBe(2);
+  });
+
   it("the same video twice is sent once", async () => {
     const w = new World();
     w.put("V/a.mp4", "a", 150);
@@ -425,6 +463,26 @@ describe("big files coming down", () => {
     await settle(start(w));
     expect(w.disk.get("V/a.mp4")!.content).toBe("a");
     expect(pieces).toEqual([0, 25, 50, 75, 100, 125, 150, 175]);
+  });
+
+  it("a damaged download is fetched once more from the start, then blamed on the server", async () => {
+    for (const bad of [1, 9]) {
+      const w = new World();
+      w.serve("V/a.mp4", "a", 110);
+      let finishes = 0;
+      const deps = w.deps();
+      const finish = deps.large!.finishDownload;
+      deps.large!.finishDownload = async (i) => {
+        if (++finishes > bad) return finish(i);
+        w.partials.delete(i.sha256);
+        throw new Error("downloaded bytes hash to 00, expected 11");
+      };
+      const s = new AttachmentSync(deps, 10);
+      syncs.push(s);
+      await settle(s);
+      expect(w.disk.get("V/a.mp4")?.content).toBe(bad === 1 ? "a" : undefined);
+      expect(finishes).toBe(2);
+    }
   });
 
   it("one that lands while the disk is being listed is not fetched again", async () => {

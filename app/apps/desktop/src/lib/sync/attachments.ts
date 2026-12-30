@@ -421,6 +421,15 @@ export interface BinaryPlanContext {
   unread?: ReadonlyArray<{ relPath: string; size: number }>;
 }
 
+/** How many of the last parts of two paths are the same, capitals aside. */
+function sharedTail(a: string, b: string): number {
+  const x = pathKey(a).split("/").reverse();
+  const y = pathKey(b).split("/").reverse();
+  let n = 0;
+  while (n < x.length && x[n] === y[n]) n++;
+  return n;
+}
+
 /**
  * The mirror's plan for one pass: the content-hash diff, plus a THREE-WAY
  * decision for every local tree binary the server holds a doc-bound row for.
@@ -453,8 +462,11 @@ export interface BinaryPlanContext {
  *     id (`baseFor(docId) === sha`) — proof it had this very file, so a
  *     teammate's new upload that happens to match a local copy is never moved;
  *   · the local file has no row of its own (by id or by path);
- *   · the pairing is unique: exactly one such row and one such file per sha.
- * A move only re-points the row; no bytes are written, deleted or replaced.
+ * Several of them with one sha (a file renamed AND copied, two equal files
+ * renamed) hold equal bytes, so any pairing is right for the bytes: the same
+ * name first, then the closest path. Left undecided, neither copy went up and
+ * neither old name went away, for good. Copies left over go up on the next
+ * pass. A move only re-points the row; no bytes are written, deleted or replaced.
  */
 export function planBinarySync(
   local: LocalAttachment[],
@@ -475,6 +487,11 @@ export function planBinarySync(
   const mayBeUnread = (b: ServerBlob): boolean =>
     (!!b.docId && unreadIds.has(b.docId)) ||
     (b.size != null && unreadSizes.has(b.size) && !!b.relPath && !isUnderAttachments(b.relPath));
+  /** A tree row this device never held with these bytes (no agreed base): a
+   *  teammate's own file, however equal to one here. Never that file renamed, so
+   *  neither side waits for the other: both files exist. Held back, two people
+   *  adding one video to two folders each kept only their own. */
+  const isAnothers = (b: ServerBlob): boolean => !!ctx && !!b.docId && ctx.baseFor(b.docId) !== b.sha256;
   const serverShas = new Set(server.map((b) => b.sha256));
   /** Shas the server holds as an `attachments/` drop (no `files` row). */
   const attachmentShas = new Set(
@@ -493,6 +510,7 @@ export function planBinarySync(
   const vacatedTreeShas = new Set(
     server
       .filter((b) => !b.relPath || (!isUnderAttachments(b.relPath) && !localPaths.has(pathKey(b.relPath))))
+      .filter((b) => !isAnothers(b))
       .map((b) => b.sha256),
   );
   /** "sha|path" of every server tree row: the same bytes at the same path is this very file. */
@@ -635,12 +653,18 @@ export function planBinarySync(
       }
       for (const [sha, vacated] of vacatedBySha) {
         const arrived = orphansBySha.get(sha);
-        if (vacated.length !== 1 || !arrived || arrived.length !== 1) continue;
-        const [{ docId, from }] = vacated;
-        const to = arrived[0].relPath;
-        toMove.push({ docId, from, to, sha256: sha });
-        decided.add(to);
-        for (const r of byDoc.get(docId) ?? []) consumed.add(r.id);
+        if (!arrived) continue;
+        const pairs = vacated
+          .flatMap((v) => arrived.map((a) => ({ ...v, to: a.relPath, near: sharedTail(v.from, a.relPath) })))
+          .sort((x, y) => y.near - x.near || (x.from + "\0" + x.to < y.from + "\0" + y.to ? -1 : 1));
+        const paired = new Set<string>();
+        for (const { docId, from, to } of pairs) {
+          if (paired.has(docId) || decided.has(to)) continue;
+          paired.add(docId);
+          toMove.push({ docId, from, to, sha256: sha });
+          decided.add(to);
+          for (const r of byDoc.get(docId) ?? []) consumed.add(r.id);
+        }
       }
     }
   }
@@ -703,7 +727,7 @@ export function planBinarySync(
       isSafeBlobRelPath(b.relPath) &&
       // An embedded image must exist at the path the note references, even
       // when another local file happens to contain identical bytes.
-      (isUnderAttachments(b.relPath) || !unboundShas.has(b.sha256)) &&
+      (isUnderAttachments(b.relPath) || isAnothers(b) || !unboundShas.has(b.sha256)) &&
       !localPaths.has(pathKey(b.relPath)),
   );
   return { toUpload, toDownload, toReplace, agreed, toTrash, toMove, toFollow, held };
@@ -1162,6 +1186,9 @@ export interface AttachmentSyncDeps {
   /** A file the previous pass found on disk is gone: opens the same window the
    *  watcher's report of it does (see `seenLocal`). */
   fileLeftDisk?: (relPath: string) => void;
+  /** Two folders may have traded names (bounded, 15 s): a pass now would send
+   *  each same-named file as an edit of the other folder's. */
+  foldersUndecided?: () => boolean;
   /** List the server's blobs for this vault. */
   listServer: () => Promise<ServerBlob[]>;
   /** Ids of tree files the server deleted (`GET /vaults/:id/file-tombstones`).
@@ -1349,6 +1376,8 @@ export interface AttachmentSyncDeps {
   /** The `files` id this vault already registered for a path, from
    *  `.context/config.json` — so a reconnect costs no round trip per binary. */
   knownFileId?: (relPath: string) => string | null;
+  /** Drop one path's id: the same file lives on at another path. */
+  forgetStaleFileId?: (relPath: string) => void;
   /** Create (or adopt) the server `files` row and answer with its id. */
   registerFile?: (input: { relPath: string; id: string }) => Promise<string | null>;
   /**
@@ -1693,6 +1722,8 @@ export class AttachmentSync {
    * presigned and fetched on EVERY pass and never recorded a base.
    */
   private readonly undownloadable = new Map<string, string>();
+  /** Big files whose bytes came out wrong once (see `fetchFile`). */
+  private readonly damagedOnce = new Set<string>();
   /** Server paths this OS cannot hold as spelled (`windowsPaths.ts`). */
   unmaterializable = new UnmaterializablePaths();
 
@@ -1793,6 +1824,25 @@ export class AttachmentSync {
    */
   private moveSeq = 0;
   private readonly movedAtSeq = new Map<string, number>();
+
+  /**
+   * One id, two paths: the file moved with its folder and the old path was
+   * never forgotten (before 0.1.134). A new file made there was taken for the
+   * one that had moved away, so it never went up. The path the server lists it
+   * at is the one that keeps the id, when this device knows it there too.
+   */
+  private forgetMovedAway(local: readonly LocalListing[], server: readonly ServerBlob[]): void {
+    const at = new Map(server.flatMap((b) => (b.docId && b.relPath ? [[b.docId, b.relPath] as const] : [])));
+    const listed = new Set([...at.values()].map(pathKey));
+    for (const { relPath } of local) {
+      if (isUnderAttachments(relPath) || listed.has(pathKey(relPath))) continue;
+      const id = this.docIdFor(relPath);
+      const home = id ? at.get(id) : undefined;
+      if (!home || !this.localPathKeys.has(pathKey(home)) || this.docIdFor(home) !== id) continue;
+      this.fileIds.delete(relPath);
+      this.deps.forgetStaleFileId?.(relPath);
+    }
+  }
 
   private docIdFor(relPath: string): string | null {
     return this.fileIds.get(relPath) ?? this.deps.knownFileId?.(relPath) ?? null;
@@ -1927,6 +1977,10 @@ export class AttachmentSync {
     // whole-list refusals occasionally so existing Free members recover too.
     if (this.legacyListingBlocked && Date.now() < this.legacyListingRetryAt) return { uploaded: 0, downloaded: 0 };
     if (!this.current()) return { uploaded: 0, downloaded: 0 };
+    if (!this.running && this.deps.foldersUndecided?.()) {
+      this.retryAfterSettle();
+      return { uploaded: 0, downloaded: 0 };
+    }
     if (this.running) {
       // Ensure the in-flight pass runs again to pick up whatever changed.
       this.rerun = true;
@@ -2295,6 +2349,7 @@ export class AttachmentSync {
         );
       }
     }
+    this.forgetMovedAway(listing, server);
     // Known files the server stopped listing, neither deleted nor already
     // named revoked: lost access, or a row still waiting for its bytes. Only
     // the second may upload, so ask the server which is which first.
@@ -2324,6 +2379,7 @@ export class AttachmentSync {
         if (!this.current()) return { uploaded: 0, downloaded: 0 };
       }
     }
+    await this.recordFinishedUploads(server);
     const revoked = this.deps.isRevokedFile;
     const plan = planBinarySync(local, server, {
       docIdFor: (relPath) => this.docIdFor(relPath),
@@ -2795,7 +2851,13 @@ export class AttachmentSync {
         return;
       }
       this.handleAttachmentSyncRequired(e);
-      if (isPermanentDownloadFailure(e)) {
+      if (st.big && /downloaded bytes hash to/i.test(String((e as Error)?.message ?? e)) && !this.damagedOnce.has(b.id)) {
+        // Fetched in pieces over days, so the bad one may be a piece kept on
+        // this disk. All of it is gone now: once more from the start, before
+        // the server's copy is held to be the broken one.
+        this.damagedOnce.add(b.id);
+        console.warn(`[attachments] ${b.relPath} did not arrive whole; fetching it again`);
+      } else if (isPermanentDownloadFailure(e)) {
         this.undownloadable.set(b.id, b.sha256);
         console.warn(
           `[attachments] ${b.relPath} cannot be downloaded as listed — not retrying until the server's copy changes`,
@@ -2996,6 +3058,23 @@ export class AttachmentSync {
     this.runBig();
   }
 
+  /** An upload of ours the server finished while this app was closing: the file
+   *  is that row, whatever it is called here by now. Unrecorded, a video renamed
+   *  meanwhile read as a stranger's and came down a second time. */
+  private async recordFinishedUploads(server: ServerBlob[]): Promise<void> {
+    if (!this.deps.large) return;
+    try {
+      const byBlob = new Map(server.map((b) => [b.id, b] as const));
+      for (const [key, value] of await this.deps.large.states()) {
+        if (!key.startsWith("up:")) continue;
+        const b = byBlob.get(parseSavedUpload(value)?.blobId ?? "");
+        if (b?.docId && uploadStateKey(b.sha256) === key && !this.baseFor(b.docId)) this.setBase(b.docId, b.sha256);
+      }
+    } catch (e) {
+      console.warn("[attachments] could not look up unfinished uploads", e);
+    }
+  }
+
   /** Forget what no file here or on the server needs any more: uploads of a
    *  version that was edited or deleted, downloads of one that is gone. */
   private async tidyBig(
@@ -3158,6 +3237,9 @@ export class AttachmentSync {
     // Storage full, or the account is read-only: a smaller file may still fit,
     // so only this one waits.
     if (st.aborted) this.putBack(`up:${key}`, { first: BIG_WAIT_MS, waiting: true });
+    // Not in the local index yet: the ids were read once for the pass, and the
+    // next try must see the one it has by then.
+    if (st.waitingForIndex > 0) this.localIds = null;
     this.bigProgress.delete(a.relPath);
   }
 
@@ -3726,6 +3808,17 @@ export class AttachmentSync {
       this.setBase(intent.blob?.docId ?? docId, a.sha256);
       return true;
     }
+    if ("copied" in intent) {
+      this.noteBlob(a.sha256, intent.blobId, a.relPath);
+      const done = await this.completeUpload(
+        intent.completeUrl,
+        () => ({}),
+        () => Promise.reject(new Error(`${a.relPath}: the copy did not arrive`)),
+      );
+      bindOneStep(done?.file);
+      this.setBase(docId, a.sha256);
+      return true;
+    }
     if (!("upload" in intent)) throw new Error("intent answered with no upload target");
     const { upload, completeUrl } = intent;
     this.noteBlob(a.sha256, intent.blobId, a.relPath);
@@ -4142,6 +4235,9 @@ export class AttachmentSync {
     if (!this.deps.isRenamePending?.()) return false;
     if (this.fileIds.get(a.relPath) ?? this.deps.knownFileId?.(a.relPath)) return false;
     console.info(`[attachments] ${a.relPath} — a delete window is unsettled; leaving it queued`);
+    // Nothing else comes back for it: a folder renamed while its files went up
+    // left the ones not sent yet on this computer until some other change.
+    this.retryAfterSettle();
     return true;
   }
 

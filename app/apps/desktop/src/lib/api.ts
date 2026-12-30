@@ -898,7 +898,16 @@ export interface BlobIntentUpload {
   file?: OneStepFileRow;
 }
 
-export type BlobIntent = BlobIntentDeduped | BlobIntentUpload;
+/** The bucket copied them from a file already here: only `complete` is left. */
+export interface BlobIntentCopied {
+  deduped?: false;
+  copied: true;
+  blobId: string;
+  completeUrl: string;
+  file?: OneStepFileRow;
+}
+
+export type BlobIntent = BlobIntentDeduped | BlobIntentUpload | BlobIntentCopied;
 
 /** Body of `POST {completeUrl}`: `{}` for single, parts + id for multipart. */
 export interface BlobCompleteBody {
@@ -5218,6 +5227,8 @@ export class ApiClient {
       /** A big file that may be picked up again (`resumable-files`), with the
        *  ids of the upload already begun. */
       resumable?: boolean;
+      /** The bucket may copy the bytes from another file here (`copied`). */
+      copies?: boolean;
       uploadId?: string;
       blobId?: string;
     },
