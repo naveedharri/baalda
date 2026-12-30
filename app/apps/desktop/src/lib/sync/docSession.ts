@@ -5790,6 +5790,34 @@ export class SyncManager implements InboundHost {
     }
   }
 
+  /** {@link InboundHost.serverTexts}. */
+  async serverTexts(docIds: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    const out = new Map<string, string>();
+    const vaultId = this.registry.vaultId;
+    const scope = this.scope;
+    if (!vaultId || !scope?.isCurrent() || !(await this.serverFeatures()).has(BOOTSTRAP_ONLY)) return out;
+    for (let i = 0; i < docIds.length; i += SEED_BATCH_MAX_ITEMS) {
+      const ids = docIds.slice(i, i + SEED_BATCH_MAX_ITEMS);
+      const session = await api.createBootstrapSession(vaultId, [], ids);
+      for (const id of session.emptyDocs ?? []) out.set(id, "");
+      let cursor: number | null = 0;
+      while (cursor !== null && scope.isCurrent()) {
+        const page = await api.fetchBootstrapPage(vaultId, session.sessionId, { cursor });
+        for (const d of decodeBootstrapPage(page.bytes)) {
+          const doc = new Y.Doc();
+          try {
+            Y.applyUpdate(doc, d.update);
+            out.set(d.docId, doc.getText("content").toString());
+          } finally {
+            doc.destroy();
+          }
+        }
+        cursor = page.nextCursor;
+      }
+    }
+    return out;
+  }
+
   /** The markdown this device's local CRDT holds for `docId`, or null (read-only). */
   async localText(docId: string): Promise<string | null> {
     const open = bridgeManager.currentBridge();

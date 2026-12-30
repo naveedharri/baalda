@@ -399,6 +399,24 @@ describe("registry: merge outcomes are never settled as pushed", () => {
     expect(reg.isPushed("loc-0")).toBe(false);
   });
 
+  it("a teammate's note made that same moment is never bound to the file here; the next pass keeps both", async () => {
+    vi.mocked(ipc.getVaultConfig).mockResolvedValue(
+      JSON.stringify({ organizationId: ORG, serverVaultId: VAULT, docs: {}, folders: {}, pushed: [], baseline: { d0: "a.md" } }),
+    );
+    const h = fakeHost();
+    const pullSoon = vi.fn();
+    const reg = new VaultRegistry(
+      fakeApi(() => ({ status: "adopted", docId: "winner", seeded: false, content: "skipped" })),
+    );
+    reg.setInboundHost({ ...h.host, pullSoon });
+    await reconcileWithTree(reg, { organizationId: ORG, vaultName: "v" }, tree());
+
+    expect(reg.pathForDocId("winner")).toBeNull();
+    expect(ipc.rebindNoteId).not.toHaveBeenCalled();
+    expect(h.merged).toEqual([]);
+    expect(pullSoon).toHaveBeenCalledTimes(1);
+  });
+
   it("conflict on the same id: merge, no rebind, not pushed", async () => {
     const h = fakeHost();
     const reg = new VaultRegistry(

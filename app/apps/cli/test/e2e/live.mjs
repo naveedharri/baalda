@@ -211,6 +211,36 @@ try {
   }
   ok(step);
 
+  step = "other notes under the same names on both sides: both texts kept, numbered";
+  {
+    const N = 25;
+    const bothKept = (folder, n) => {
+      for (const dir of [A, B]) {
+        const names = fs.readdirSync(join(dir, folder)).filter((f) => !f.startsWith("."));
+        if (names.length !== 2 * n) throw new Error(`${names.length} of ${2 * n}: ${names}`);
+        for (let i = 0; i < n; i++) {
+          const pair = [`plan ${i}.md`, `plan ${i} (1).md`].map((f) => text(join(dir, folder, f)));
+          if (pair.sort().join("|") !== `from one ${i}\n|from two ${i}\n`) throw new Error(`plan ${i}: ${pair.join("|")}`);
+        }
+      }
+      return same();
+    };
+    for (const [who, dir] of [["one", A], ["two", B]]) for (let i = 0; i < N; i++) put(dir, `Plans/plan ${i}.md`, `from ${who} ${i}\n`);
+    await until("both of every pair on both sides", () => bothKept("Plans", N), 90_000);
+    await sleep(6000);
+    bothKept("Plans", N);
+    // And made here while this one was closed.
+    a.child.kill("SIGKILL");
+    await a.ended;
+    for (let i = 0; i < 15; i++) put(A, `Later/plan ${i}.md`, `from one ${i}\n`);
+    for (let i = 0; i < 15; i++) put(B, `Later/plan ${i}.md`, `from two ${i}\n`);
+    await sleep(5000);
+    a = watch("a", token, A);
+    await until("both after a start", () => bothKept("Later", 15), 90_000);
+    for (let i = 0; i < 15; i++) if (text(join(A, `Later/plan ${i}.md`)) !== `from two ${i}\n`) throw new Error("the team's note lost its name");
+  }
+  ok(step);
+
   step = "a note deleted";
   fs.rmSync(join(B, "Many/note 1.md"));
   await until("delete", () => !has(A, "Many/note 1.md"));

@@ -82,25 +82,13 @@ function retiredScope(scope: VaultScope): VaultScope {
 }
 
 
+import { numberedPath } from "./numberedPath";
+
 /** The server's creation timestamp for a listed note, when it says. */
 function noteCreatedAtOf(n: RegisteredNote): string | null {
   return n.createdAt ?? n.created_at ?? null;
 }
 
-/** `dir/stem (conflict YYYY-MM-DD).ext`, with ` 2`, ` 3`… until free (case-insensitive). */
-export function conflictPath(relPath: string, taken: ReadonlySet<string>, now = new Date()): string {
-  const slash = relPath.lastIndexOf("/");
-  const dir = slash >= 0 ? relPath.slice(0, slash + 1) : "";
-  const name = relPath.slice(slash + 1);
-  const dot = name.lastIndexOf(".");
-  const stem = dot > 0 ? name.slice(0, dot) : name;
-  const ext = dot > 0 ? name.slice(dot) : "";
-  const day = now.toISOString().slice(0, 10);
-  for (let i = 1; ; i++) {
-    const candidate = `${dir}${stem} (conflict ${day}${i > 1 ? ` ${i}` : ""})${ext}`;
-    if (!taken.has(pathKey(candidate))) return candidate;
-  }
-}
 import { isSafeNotePath, planInbound, samePath, type InboundPlan, type InboundTrash } from "./inbound";
 import type { BootstrapResume } from "./bootstrap";
 import type { FolderBatchItem, NoteBatchItem, NoteDeleteResult } from "./bulkTypes";
@@ -424,6 +412,9 @@ export interface InboundHost {
   recoverDeletedDoc?(docId: string, path: string): Promise<void>;
   /** The markdown this device's local CRDT holds for `docId`, or null. */
   localText?(docId: string): Promise<string | null>;
+  /** The markdown the server holds for these notes; one it did not answer for
+   *  is missing. Writes nothing here. */
+  serverTexts?(docIds: readonly string[]): Promise<ReadonlyMap<string, string>>;
   /** Notes that were not readable on the previous pass are readable now (a
    *  grant). Once per pass, never on the first pass after a vault opens. */
   accessGranted?(info: { count: number; paths: string[] }): void;
@@ -1224,6 +1215,10 @@ export class VaultRegistry {
   }
   /** Last agreed docId → relPath (see `VaultSyncConfig.baseline`). */
   private baselineDocs = new Map<string, string>();
+  /** Lower-cased paths known to hold another note than the team's there (the
+   *  create met it, see {@link clashedAtCreate}, or both texts were read): the
+   *  cap on clashes is only for the ones that could not be checked. */
+  private readonly createClashes = new Set<string>();
   /** docIds this user authored (see `VaultSyncConfig.authored`). Accumulates. */
   private authoredDocs = new Set<string>();
   /** Whose authorship {@link authoredDocs} describes. Null until a session with
@@ -1758,6 +1753,7 @@ export class VaultRegistry {
     this.lastListed = null;
     this.seenOnDisk = null;
     this.leftFolders.clear();
+    this.createClashes.clear();
     // A surviving baseline is exactly the cross-vault confusion this method
     // exists to prevent — it would tell vault B that vault A's notes moved.
     this.baselineDocs.clear();
@@ -5038,12 +5034,10 @@ export class VaultRegistry {
    * files copied onto a second machine). The listing carries no content hash,
    * so the baseline is what separates "someone else's new note" from "mine".
    *
-   * The earlier creation keeps the path. The later one moves to
-   * `<stem> (conflict YYYY-MM-DD).<ext>`: the SERVER note through the rename
-   * API when it is later (falling back to moving the local file if that is
-   * refused), else the local file. Either way the two stay two notes. The
-   * listing row is rewritten in place so every consumer of this pass sees the
-   * server note at its new path.
+   * The note the team already has keeps the name; the one made here takes the
+   * next free number (`plan (1).md`, `numberedPath`), like any other file
+   * (decided 2026-12-30). A teammate's note is never renamed from here: that
+   * once renamed a whole team's notes, and the server refuses it.
    */
   private async resolveSamePathConflicts(
     serverNotes: RegisteredNote[],
@@ -5087,13 +5081,37 @@ export class VaultRegistry {
       if (await this.isEmptyOnDisk(c.localPath)) continue; // nothing of ours to lose
       conflicts.push(c);
     }
+    // The same text on both sides is one note, like any other file: two copies
+    // of Baalda on one folder, or a tool writing the same note on two computers.
+    if (conflicts.length > 0 && this.host?.serverTexts) {
+      let texts: ReadonlyMap<string, string> = new Map();
+      try {
+        texts = await this.host.serverTexts(conflicts.map((c) => c.docId));
+      } catch (e) {
+        console.warn("[registry] could not compare notes with the same name; both are kept", e);
+      }
+      const plain = (s: string) => s.replace(/\r\n/g, "\n").trim();
+      for (const c of [...conflicts]) {
+        if (this.stopRun()) return held;
+        const theirs = texts.get(c.docId);
+        if (theirs === undefined) continue;
+        const ours = await ipc.readNote(c.localPath, this.epoch()).catch(() => null);
+        if (ours !== null && plain(ours) === plain(theirs)) {
+          conflicts.splice(conflicts.indexOf(c), 1);
+          this.createClashes.delete(pathKey(c.localPath));
+        } else if (ours !== null) {
+          this.createClashes.add(pathKey(c.localPath)); // read both: two notes, for certain
+        }
+      }
+    }
     if (conflicts.length === 0) return held;
-    if (conflicts.length > samePathConflictCap(serverNotes.length)) {
+    const uncertain = conflicts.filter((c) => !this.createClashes.has(pathKey(c.localPath))).length;
+    if (uncertain > samePathConflictCap(serverNotes.length)) {
       // Refused wholesale, before anything moves. Held out of this pass exactly
       // like a conflict whose rename failed: left on disk, never bound to the
       // teammate's id, never renamed on either side.
       console.warn(
-        `[registry] ${conflicts.length} same-path conflicts in one pass (cap ${samePathConflictCap(serverNotes.length)}) — renaming none`,
+        `[registry] ${uncertain} same-path conflicts in one pass (cap ${samePathConflictCap(serverNotes.length)}) — renaming none`,
       );
       for (const { localPath } of conflicts) {
         held.add(pathKey(localPath));
@@ -5106,45 +5124,25 @@ export class VaultRegistry {
       }
       return held;
     }
-    for (const { n, localPath, docId } of conflicts) {
+    for (const { localPath } of conflicts) {
       if (this.stopRun()) return held;
-      const serverAt = Date.parse(noteCreatedAtOf(n) ?? "");
-      let localAt = Number.POSITIVE_INFINITY; // unknown ⇒ local is the later one
-      try {
-        const st = await ipc.fileStat(localPath, this.epoch());
-        localAt = st.created ?? st.modified ?? Number.POSITIVE_INFINITY;
-      } catch (e) {
-        if (ipc.isVaultMismatch(e)) return held;
-      }
-      const target = conflictPath(localPath, taken);
+      const target = numberedPath(localPath, (key) => taken.has(key));
       taken.add(pathKey(target));
-      const serverIsLater = Number.isFinite(serverAt) && serverAt > localAt;
-      if (serverIsLater) {
-        try {
-          const moved = await this.api.updateNote(docId, { relPath: target });
-          const now = noteRelPath(moved) ?? target;
-          if (n.relPath !== undefined) n.relPath = now;
-          if (n.rel_path !== undefined || n.relPath === undefined) n.rel_path = now;
-          reconcileReport.record({
-            kind: "renamedConflict", docId, path: localPath, newPath: now,
-            detail: "a teammate created a note at the same path later; theirs was renamed",
-          });
-          continue;
-        } catch {
-          /* refused (permission, path taken, offline): move ours instead */
-        }
-      }
       try {
+        // Open here, its last keystrokes go into the file first and the tab
+        // moves along: left at the old name, it would write into their note.
+        const ownId = localIds.get(pathKey(localPath));
+        if (ownId) await this.host?.releaseDoc(ownId);
         // Not `markMaterialized`: the watcher event for `target` is what gets
         // the renamed note registered as the NEW note it is, promptly.
         await ipc.renamePath(localPath, target, this.epoch());
         this.noteOwnMove(localPath, target);
+        this.host?.notePathChanged(ownId ?? "", localPath, target);
+        this.createClashes.delete(pathKey(localPath));
         localNotePathCi.delete(pathKey(localPath));
         reconcileReport.record({
           kind: "renamedConflict", path: localPath, newPath: target,
-          detail: serverIsLater
-            ? "a teammate created a note at the same path; theirs could not be renamed, so this one moved"
-            : "a teammate created a note at the same path first; this one was renamed",
+          detail: "a teammate's note has the same name; this one was renamed and both are kept",
         });
       } catch (e) {
         if (ipc.isVaultMismatch(e)) return held;
@@ -7194,6 +7192,24 @@ export class VaultRegistry {
     return this.pushed.has(docId) || this.seedAnswered.has(docId) || this.registeredBlank.has(docId);
   }
 
+  /**
+   * The server answered a create with ANOTHER note: a teammate made one under
+   * this name a moment earlier. Bound to it, the file here would be replaced by
+   * their text, so it stays unbound and the next pass keeps both
+   * ({@link resolveSamePathConflicts}). False on a first sync, where the same
+   * files are adopted by path on purpose, and for a note with nothing in it.
+   */
+  private async clashedAtCreate(relPath: string, localDocId: string | null, answeredId: string): Promise<boolean> {
+    if (this.baselineDocs.size === 0 || !localDocId || localDocId === answeredId) return false;
+    if (this.baselineDocs.has(answeredId) || this.byDocId.has(answeredId)) return false;
+    if (await this.isEmptyOnDisk(relPath)) return false;
+    const key = pathKey(relPath);
+    // Asked for once: a second answer means the pass did not see their note.
+    if (!this.createClashes.has(key)) this.host?.pullSoon?.();
+    this.createClashes.add(key);
+    return true;
+  }
+
   /** Hand the session the ids that need an HTTP pull-then-merge. */
   private announceMerge(docIds: readonly string[], loserIds: readonly string[] = []): void {
     if (docIds.length === 0) return;
@@ -7432,6 +7448,17 @@ export class VaultRegistry {
                 reason: "the server registered this note without an id",
                 code: null,
               }, { holdTransient: true }));
+              continue;
+            }
+            if (res.status === "adopted" && (await this.clashedAtCreate(rp, localDocId, res.docId))) {
+              this.recordFailure({
+                kind: "note",
+                path: rp,
+                docId: localDocId,
+                reason: "a teammate's note has the same name; this one gets a new name in a moment",
+                code: null,
+              }, { holdTransient: true });
+              this.sink.item("ok");
               continue;
             }
             // Keep `rp` (the local spelling) even when the server adopted a
@@ -8252,6 +8279,7 @@ export class VaultRegistry {
         ...(seed ? { state: bytesToBase64(seed.state), textSha256: seed.textSha256 } : {}),
       });
       if (this.stale() || this.serverVaultId !== vaultId) return null;
+      if (!created.created && (await this.clashedAtCreate(relPath, docId ?? null, noteDocId(created)))) return null;
       const mapping = { vaultId, docId: noteDocId(created) };
       // Key by the path the SERVER says this doc lives at. It adopts by path
       // case-insensitively, so when its spelling differs from ours this is how
