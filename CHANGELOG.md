@@ -110,6 +110,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - **Performance, reliability and security improvements** across the app, the server and the command line.
 
 ### Fixed
+- **Two files with the same name are both kept.** When two people add different files under one name, the second
+  becomes `video (1).mp4`, then `video (2).mp4`. A file dropped onto a name already in the folder is numbered the
+  same way (it used to be `video 2.mp4`).
 - **Moving files and folders around is more reliable.** A folder moved to the Trash leaves the team's computers in
   seconds, files in a folder you rename while they are still syncing always arrive, folders that trade names keep
   their own sharing, and a new file never gets mixed up with one that used to be there. A copy of a large video no

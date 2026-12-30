@@ -111,6 +111,12 @@ function lineFor(kind: ReconcileKind, group: ReconcileItem[]): string {
       return `${what} you deleted didn't go through, so ${one ? "it came" : "they came"} back. Delete ${one ? "it" : "them"} again to remove ${one ? "it" : "them"} for everyone.`;
     }
     case "renamedConflict": {
+      if (!group.every((it) => isNoteExt(it.path))) {
+        const it = group[0];
+        return one
+          ? `Your team already has another file named ${base(it.path)}. Yours is now ${base(it.newPath ?? it.path)}, and both are kept.`
+          : `${n.toLocaleString()} files were renamed because your team already has other files with those names. All of them are kept.`;
+      }
       if (one) {
         const it = group[0];
         return `1 note was renamed because a teammate's note has the same name: ${base(it.path)} → ${base(it.newPath ?? it.path)}.`;

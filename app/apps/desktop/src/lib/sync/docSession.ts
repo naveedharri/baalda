@@ -10070,7 +10070,11 @@ export class SyncManager implements InboundHost {
       // The other half of an adoption: the path the row used to be at stops
       // naming it, so `.context/config.json` never holds two ids for one file.
       forgetFileId: (relPath) => registry.forgetFileId(relPath),
-      followFileMove: (from, to) => registry.followFileMove(from, to),      // Only ever used to drop a row THIS device minted for bytes the server
+      followFileMove: (from, to) => registry.followFileMove(from, to),
+      setAsideFile: (from, to) => registry.setAsideFile(from, to),
+      filesAdopted: () => registry.filesAdopted?.() === true,
+      markFilesAdopted: () => registry.markFilesAdopted?.(),
+      // Only ever used to drop a row THIS device minted for bytes the server
       // already holds under another id (`reconcileDedupedRow`).
       deleteFile: (id) => api.deleteFile(id),
       // A rename the delete queue could not settle (the server was unreachable

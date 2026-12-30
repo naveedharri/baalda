@@ -137,7 +137,9 @@ what it removed. There is no Trash. The way back is a vault checkpoint: owners a
 revert the vault to a checkpoint taken before the delete, which brings the note back with the text
 it had then. The same applies when your access to a note is removed: the file leaves your
 computer, unsent edits included. If two people create a note with the same name while offline, both
-are kept and the later one is renamed with "(conflict <date>)".
+are kept and the later one is renamed with "(conflict <date>)". For other files (videos, pictures,
+documents) both are kept too and the second one gets a number: `video (1).mp4`. If the contents are
+exactly the same, it stays one file.
 
 ## Can I rename, move or delete files and folders outside Baalda?
 Editing the text of notes from any tool is fine at any time, even while Baalda is closed. For

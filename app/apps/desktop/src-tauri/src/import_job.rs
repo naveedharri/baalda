@@ -133,15 +133,15 @@ pub trait Host {
 }
 
 /// A vault-relative path under `parent_rel` that doesn't already exist,
-/// inserting ` N` before the extension (files) or after the name (dirs).
+/// inserting ` (N)` before the extension (files) or after the name (dirs).
 fn unique_rel(vault: &Path, parent_rel: &str, name: &str, is_dir: bool, taken: &[String]) -> AppResult<String> {
     let (stem, ext) = match name.rfind('.') {
         Some(i) if i > 0 && !is_dir => name.split_at(i),
         _ => (name, ""),
     };
     for i in 0..10_000 {
-        // First clash becomes " 2" (Finder-style: the original is the implicit 1).
-        let candidate = if i == 0 { name.to_string() } else { format!("{stem} {}{ext}", i + 1) };
+        // The first clash is " (1)", as sync names a second file (`numberedPath.ts`).
+        let candidate = if i == 0 { name.to_string() } else { format!("{stem} ({i}){ext}") };
         let rel = join_rel(parent_rel, &candidate);
         if !resolve_in_vault(vault, &rel)?.exists() && !taken.contains(&rel) {
             return Ok(rel);
@@ -588,10 +588,10 @@ mod tests {
         let mut job = Job::plan(&tmp.path().join("V"), "", &[src.to_string_lossy().to_string()]);
         // The plan was made while the folder was new.
         for d in &mut job.dirs {
-            *d = d.replacen("Videos 2", "Videos", 1);
+            *d = d.replacen("Videos (1)", "Videos", 1);
         }
         for i in &mut job.items {
-            i.parent = i.parent.replacen("Videos 2", "Videos", 1);
+            i.parent = i.parent.replacen("Videos (1)", "Videos", 1);
         }
         let item = job.items[0].clone();
         let rel = format!("{}/{}", item.parent, item.name);

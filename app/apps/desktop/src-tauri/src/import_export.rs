@@ -96,7 +96,7 @@ fn copy_over(src: &Path, dest: &Path) -> AppResult<()> {
     Ok(done?)
 }
 
-/// `dir/base`, or `dir/base 2`, … when that is the folder being exported: a
+/// `dir/base`, or `dir/base (1)`, … when that is the folder being exported: a
 /// vault exported to the folder it lies in is a copy beside it, never itself.
 fn export_target(src: &Path, dir: &Path, base: &str) -> AppResult<std::path::PathBuf> {
     let src = src.canonicalize()?;
@@ -104,8 +104,8 @@ fn export_target(src: &Path, dir: &Path, base: &str) -> AppResult<std::path::Pat
     if !is_same_place(&plain, &src) {
         return Ok(plain);
     }
-    (2..10_000)
-        .map(|n| dir.join(format!("{base} {n}")))
+    (1..10_000)
+        .map(|n| dir.join(format!("{base} ({n})")))
         .find(|p| !p.exists())
         .ok_or_else(|| AppError::new("could not find a free name"))
 }
@@ -249,8 +249,8 @@ mod tests {
         let src = ext.path().join("Idea.md");
         write(&src, b"new");
         let s = import_paths(vault.path(), "", &[src.to_string_lossy().to_string()]);
-        assert_eq!(s.imported, vec!["Idea 2.md"]);
-        assert!(vault.path().join("Idea 2.md").is_file());
+        assert_eq!(s.imported, vec!["Idea (1).md"]);
+        assert!(vault.path().join("Idea (1).md").is_file());
         // Original untouched.
         assert_eq!(
             std::fs::read_to_string(vault.path().join("Idea.md")).unwrap(),
@@ -290,8 +290,8 @@ mod tests {
         let root = ext.path().join("Project");
         write(&root.join("a.md"), b"a");
         let s = import_paths(vault.path(), "", &[root.to_string_lossy().to_string()]);
-        assert_eq!(s.imported, vec!["Project 2"]);
-        assert!(vault.path().join("Project 2/a.md").is_file());
+        assert_eq!(s.imported, vec!["Project (1)"]);
+        assert!(vault.path().join("Project (1)/a.md").is_file());
     }
 
     #[test]
@@ -373,12 +373,12 @@ mod tests {
         write(&vault.join("Sub/b.md"), b"b");
         export_path(&vault, "", &dir.path().to_string_lossy()).unwrap();
         export_path(&vault, "Sub", &vault.to_string_lossy()).unwrap();
-        for (p, body) in [("V/a.md", "a"), ("V/Sub/b.md", "b"), ("V 2/a.md", "a"), ("V 2/Sub/b.md", "b"), ("V/Sub 2/b.md", "b")] {
+        for (p, body) in [("V/a.md", "a"), ("V/Sub/b.md", "b"), ("V (1)/a.md", "a"), ("V (1)/Sub/b.md", "b"), ("V/Sub (1)/b.md", "b")] {
             assert_eq!(std::fs::read_to_string(dir.path().join(p)).unwrap(), body, "{p}");
         }
         // Again to the same place: the earlier copy is not written over.
         export_path(&vault, "", &dir.path().to_string_lossy()).unwrap();
-        assert!(dir.path().join("V 3/a.md").is_file());
+        assert!(dir.path().join("V (2)/a.md").is_file());
     }
 
     #[test]

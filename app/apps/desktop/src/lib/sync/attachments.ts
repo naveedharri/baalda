@@ -72,6 +72,7 @@ import { announceAttachmentArrived } from "../attachmentArrivals";
 import { formatFor, isNoteExt, isSurfacedFormat, mimeForPath as mimeForFormat } from "../formats";
 import { isTransientPath, pathKey } from "../pathIdentity";
 import { orderMoves, swapTempPath } from "./moveOrder";
+import { numberedPath } from "./numberedPath";
 import { BATCH_MAX_FILES, runPool, useBulkPath } from "./pool";
 import {
   bytesRefusalKey,
@@ -123,6 +124,8 @@ export interface LocalAttachment {
  * quiet period.
  */
 export const UPLOAD_QUIET_MS = 3_000;
+/** Names tried for one file whose name is taken, before the next pass. */
+const SET_ASIDE_TRIES = 50;
 /** Asked a little after the quiet period ends, never a moment before. */
 const SETTLE_SLACK_MS = 25;
 /** At most one sidebar file-dot update per this many ms during a pass. */
@@ -362,6 +365,12 @@ export interface BinaryPlan {
   toDownload: ServerBlob[];
   /** Occupied local paths the server's version replaces (a teammate's edit). */
   toReplace: BinaryReplace[];
+  /** New files added here under a name a teammate's other file has: each takes
+   *  the next free number (`numberedPath`), and both files sync. */
+  toSetAside: LocalAttachment[];
+  /** Files with no agreed history sit at paths the server holds something else
+   *  at: this device has not taken over what was in the folder yet. */
+  adopting: boolean;
   /** Files whose local bytes equal the server's — the base to record. */
   agreed: Array<{ relPath: string; docId: string; sha256: string }>;
   /**
@@ -413,6 +422,13 @@ export interface BinaryPlanContext {
    */
   isRevoked?: (docId: string) => boolean;
   /**
+   * This device's files have been matched with the server's once
+   * (`registry.filesAdopted`), so a file here it knows no id for is NEW, not an
+   * old copy of the server's. Off on a first sync: a folder copied from
+   * another computer or a backup would send every outdated file to the team.
+   */
+  newFilesKept?: boolean;
+  /**
    * Big files that ARE on this disk but that nothing has read yet. No decision
    * is ever taken about one: its path is occupied, its `files` id is claimed,
    * and a server file it might be (the same size) is neither fetched again nor
@@ -443,8 +459,9 @@ function sharedTail(a: string, b: string): number {
  *   local == server                → agreed (record base)
  *   local == base, server differs  → a teammate changed it: download over local
  *   server == base, local differs  → a local edit: upload, sending `baseSha`
- *   no base, or all three differ   → server is canonical: keep the local copy in
- *                                    `.context/trash`, then download
+ *   no base, or all three differ   → server is canonical: download over local
+ *   a NEW file here (no id, and    → two files, not two versions: ours takes the
+ *   `newFilesKept`)                  next free number, theirs keeps the name
  *
  * The server row is found by the local `files` id, or — for a path this device
  * has no id for — by path. Everything else (the `attachments/` store, rows with
@@ -522,6 +539,8 @@ export function planBinarySync(
 
   const toUpload: PlannedUpload[] = [];
   const toReplace: BinaryReplace[] = [];
+  const toSetAside: LocalAttachment[] = [];
+  let adopting = false;
   const agreed: BinaryPlan["agreed"] = [];
   const toTrash: BinaryPlan["toTrash"] = [];
   const toMove: BinaryPlan["toMove"] = [];
@@ -609,6 +628,13 @@ export function planBinarySync(
         });
         continue;
       }
+      if (!knownId && !base) {
+        if (ctx.newFilesKept) {
+          toSetAside.push(a);
+          continue;
+        }
+        adopting = true;
+      }
       const blob = { ...current, docId, relPath: a.relPath };
       if (base === a.sha256) {
         toReplace.push({ local: a, blob, keepCopy: false, reason: "teammate-edit" });
@@ -616,6 +642,8 @@ export function planBinarySync(
         toReplace.push({ local: a, blob, keepCopy: true, reason: base ? "conflict" : "no-base" });
       }
     }
+
+    if (unread.some((u) => !ctx.docIdFor(u.relPath) && byPath.has(pathKey(u.relPath)))) adopting = true;
 
     // Two folders that traded names (a teammate's swap): each same-named file
     // waits on its twin. Left as `agreed` at the old path, the twin's bytes
@@ -730,7 +758,7 @@ export function planBinarySync(
       (isUnderAttachments(b.relPath) || isAnothers(b) || !unboundShas.has(b.sha256)) &&
       !localPaths.has(pathKey(b.relPath)),
   );
-  return { toUpload, toDownload, toReplace, agreed, toTrash, toMove, toFollow, held };
+  return { toUpload, toDownload, toReplace, toSetAside, adopting, agreed, toTrash, toMove, toFollow, held };
 }
 
 /**
@@ -1440,7 +1468,14 @@ export interface AttachmentSyncDeps {
   fileDeletedHere?: (relPath: string) => void;
   /** Move a known tree binary on disk to where a teammate moved it, keeping
    *  its id (`registry.followFileMove`). True when it moved. */
-  followFileMove?: (from: string, to: string) => Promise<boolean>;  /** `DELETE /api/files/:id` — used for exactly one thing here: dropping a row
+  followFileMove?: (from: string, to: string) => Promise<boolean>;
+  /** Give a new local file another name on this disk (`registry.setAsideFile`).
+   *  Rejects when it could not be renamed. */
+  setAsideFile?: (from: string, to: string) => Promise<void>;
+  /** See {@link BinaryPlanContext.newFilesKept}. */
+  filesAdopted?: () => boolean;
+  markFilesAdopted?: () => void;
+  /** `DELETE /api/files/:id` — used for exactly one thing here: dropping a row
    *  THIS device created for bytes the server already knows under another id.
    *  It deletes only blobs carrying that id, and a forked row carries none. */
   deleteFile?: (id: string) => Promise<void>;
@@ -2387,6 +2422,7 @@ export class AttachmentSync {
       isTombstoned: tombstoned ? (docId) => tombstoned.has(docId) : undefined,
       tombstonesUnknown,
       unread,
+      newFilesKept: !!this.deps.setAsideFile && this.deps.filesAdopted?.() === true,
       isRevoked: noAccess
         ? (docId) => noAccess.has(docId) || (revoked?.(docId) ?? false)
         : revoked,
@@ -2421,6 +2457,17 @@ export class AttachmentSync {
       this.setBase(f.docId, f.sha256);
     }
     if (!this.current()) return { uploaded: 0, downloaded: 0 };
+    if (!plan.adopting && !tombstonesUnknown) this.deps.markFilesAdopted?.();
+    const setAside = new Set<string>();
+    for (const a of plan.toSetAside) {
+      if (!this.current()) return { uploaded: 0, downloaded: 0 };
+      if (await this.setAside(a)) setAside.add(a.relPath);
+    }
+    // Off its old name by our hand: never read as "gone since the last pass".
+    if (setAside.size > 0) {
+      listing = listing.filter((a) => !setAside.has(a.relPath));
+      this.rerun = true;
+    }
     const { toDownload } = plan;
     // A 0-byte file has nothing to upload: the server refuses an empty blob
     // (`invalid_size`), and before this that refusal read as a transient error,
@@ -2466,6 +2513,7 @@ export class AttachmentSync {
       const queued = new Set([
         ...plan.toUpload.map((a) => a.relPath),
         ...plan.toReplace.map((r) => r.local.relPath),
+        ...plan.toSetAside.map((a) => a.relPath),
       ]);
       for (const a of local) {
         if (isUnderAttachments(a.relPath) || queued.has(a.relPath)) continue;
@@ -2510,6 +2558,7 @@ export class AttachmentSync {
       const queued = new Set([
         ...sendable.filter((a) => !this.isOverVideoLimit(a)).map((a) => a.relPath),
         ...plan.toReplace.map((r) => r.local.relPath),
+        ...plan.toSetAside.map((a) => a.relPath),
       ]);
       // Green means the server HOLDS these bytes at this path. A file that is
       // neither held nor queued (an empty file on a server without
@@ -2676,6 +2725,7 @@ export class AttachmentSync {
       return;
     }
     this.setFileState(a.relPath, "syncing");
+    const isNew = !isUnderAttachments(a.relPath) && !a.baseSha && !this.docIdFor(a.relPath);
     try {
       if (await st.bytes.run(a.size ?? 0, () => this.uploadOne(a))) {
         st.uploaded++;
@@ -2744,8 +2794,17 @@ export class AttachmentSync {
         return;
       }
       if (e instanceof StaleBase) {
-        // A teammate's newer version landed first. Ours goes to the trash
-        // copy and theirs comes down — never a retry that retires theirs.
+        // A teammate's other file took the name while ours was on its way: two
+        // files, so ours goes on under the next number.
+        if (isNew && this.deps.setAsideFile) {
+          this.setFileState(a.relPath, "queued");
+          await this.setAside(a);
+          this.rerun = true;
+          if (!this.running) this.scheduleReconcile();
+          return;
+        }
+        // A teammate's newer version landed first: theirs comes down — never a
+        // retry that retires theirs.
         const docId = e.current.docId;
         if (docId) {
           st.replacements.push({
@@ -3524,6 +3583,67 @@ export class AttachmentSync {
       this.setBase(m.docId, m.sha256);
       console.info(`[attachments] ${m.from} → ${m.to} (renamed while closed; keeping file ${m.docId})`);
     }
+  }
+
+  /**
+   * Give a new file whose name a teammate's other file has the next free number
+   * (`video (1).mp4`). True once it is renamed. Never falls back to replacing
+   * it: a file that can't be renamed now (being written, held open) stays where
+   * it is, the team's waits, and the next pass tries again.
+   */
+  private async setAside(a: LocalAttachment): Promise<boolean> {
+    if (this.deps.isDeletePending?.(a.relPath)) {
+      this.skippedForPendingDelete = true;
+      return false;
+    }
+    if (this.deps.isOwnRemoval?.(a.relPath)) {
+      this.retryHeldFiles();
+      return false;
+    }
+    // Maybe the arriving half of a rename, or still being written.
+    if (this.deferForRename(a)) return false;
+    const quietLeft = a.modifiedMs ? a.modifiedMs + UPLOAD_QUIET_MS - Date.now() : 0;
+    if (quietLeft > 0) {
+      this.retryAfterSettle(quietLeft + SETTLE_SLACK_MS);
+      return false;
+    }
+    const tried = new Set<string>();
+    for (let i = 0; i < SET_ASIDE_TRIES; i++) {
+      const to = numberedPath(
+        a.relPath,
+        (key) => this.localPathKeys.has(key) || this.blobIdByPath.has(key) || tried.has(key),
+      );
+      tried.add(pathKey(to));
+      if (!isSafeTreeBinaryRelPath(to)) return false;
+      // Claimed before the rename: two files sent side by side never pick one name.
+      this.localPathKeys.add(pathKey(to));
+      try {
+        await this.deps.setAsideFile!(a.relPath, to);
+      } catch (e) {
+        this.localPathKeys.delete(pathKey(to));
+        if (!this.current()) return false;
+        // Something this listing does not show (another kind of file, a folder).
+        if (/already exists/i.test(String((e as Error)?.message ?? e))) continue;
+        console.warn(`[attachments] ${a.relPath} could not be renamed to ${to} yet`, e);
+        this.retryTransient();
+        return false;
+      }
+      this.localPathKeys.delete(pathKey(a.relPath));
+      const left = pathKey(a.relPath);
+      if (this.seenLocal) this.seenLocal = new Set([...this.seenLocal].filter((k) => k !== left));
+      this.fileIds.delete(a.relPath);
+      this.fileStates.delete(a.relPath);
+      this.setFileState(to, "queued");
+      reconcileReport.record({
+        kind: "renamedConflict",
+        path: a.relPath,
+        newPath: to,
+        detail: "a teammate's file has the same name; this one was renamed and both are kept",
+      });
+      console.info(`[attachments] ${a.relPath} → ${to} (a teammate's other file has that name; both are kept)`);
+      return true;
+    }
+    return false;
   }
 
   private async replaceOne(r: BinaryReplace, kept: string[]): Promise<void> {

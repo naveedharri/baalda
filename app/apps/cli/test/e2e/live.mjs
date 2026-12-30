@@ -182,6 +182,35 @@ try {
   await until("folder", () => has(B, "Work/Deep/Er/plan.md") && !fs.existsSync(join(B, "Projects")));
   ok(step);
 
+  step = "other files under the same names on both sides: all kept, numbered";
+  {
+    // Each side's own bytes: "one 7" and "two 7" are different pictures.
+    const pic = (who, i) => Buffer.concat([png.subarray(0, 5000), Buffer.from(`${who} ${i}`)]);
+    const N = 25;
+    for (const [who, dir] of [["one", A], ["two", B]]) for (let i = 0; i < N; i++) put(dir, `Camera/IMG_${i}.png`, pic(who, i));
+    await until("both of every pair on both sides", () => {
+      for (const dir of [A, B]) {
+        const names = fs.readdirSync(join(dir, "Camera")).filter((n) => !n.startsWith("."));
+        if (names.length !== 2 * N) throw new Error(`${names.length} of ${2 * N}`);
+        for (let i = 0; i < N; i++) {
+          const pair = [`IMG_${i}.png`, `IMG_${i} (1).png`].map((n) => fs.readFileSync(join(dir, "Camera", n)).subarray(5000).toString());
+          if (pair.sort().join() !== `one ${i},two ${i}`) throw new Error(`IMG_${i}: ${pair}`);
+        }
+      }
+      return same();
+    }, 90_000);
+    await sleep(6000);
+    same();
+    // The name that changed hands is an ordinary file again: deleting it is a delete.
+    fs.rmSync(join(A, "Camera/IMG_0.png"));
+    fs.rmSync(join(B, "Camera/IMG_1.png"));
+    await until("deletes", () => !has(B, "Camera/IMG_0.png") && !has(A, "Camera/IMG_1.png"));
+    await sleep(5000);
+    if (has(A, "Camera/IMG_0.png") || has(B, "Camera/IMG_1.png")) throw new Error("a deleted file came back");
+    if (!has(A, "Camera/IMG_0 (1).png") || !has(B, "Camera/IMG_1 (1).png")) throw new Error("the other file went too");
+  }
+  ok(step);
+
   step = "a note deleted";
   fs.rmSync(join(B, "Many/note 1.md"));
   await until("delete", () => !has(A, "Many/note 1.md"));

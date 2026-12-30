@@ -233,6 +233,9 @@ interface VaultSyncConfig {
    * means "no base", and a doc with no base never overwrites the server.
    */
   fileBases?: Record<string, string>;
+  /** This device's files were matched with the server's once, so one it knows
+   *  no id for is new here (see `registry.filesAdopted`). */
+  filesAdopted?: boolean;
   /**
    * `attachments/` drops (hash-named, no `files` id) → the sha this device
    * and the server last agreed on, and how it got here: `down` = downloaded
@@ -1036,6 +1039,7 @@ export class VaultRegistry {
   private filesConfirmed = new Set<string>();
   /** `files` id → last agreed sha256 (see `VaultSyncConfig.fileBases`). */
   private fileBases = new Map<string, string>();
+  private adoptedFiles = false;
   /** `attachments/` path → agreed sha + origin (see `VaultSyncConfig.attachmentBases`). */
   private attachmentBases = new Map<string, { sha: string; origin: "up" | "down" }>();
   /** id → agreed own-name spelling (see `VaultSyncConfig.spellings`). */
@@ -1743,6 +1747,7 @@ export class VaultRegistry {
     this.fileByPath.clear();
     this.filesConfirmed.clear();
     this.fileBases.clear();
+    this.adoptedFiles = false;
     this.attachmentBases.clear();
     this.spellings.clear();
     this.spellingRefused.clear();
@@ -2252,6 +2257,8 @@ export class VaultRegistry {
     // deleting the file, and the delete queue removed it for everyone.
     if (this.isOwnMoveSource(relPath)) {
       for (const [p, other] of this.fileByPath) if (other === id && !samePath(p, relPath)) return;
+      // Another file lives here now: deleting it is the person's own delete.
+      this.ownMoves.delete(pathKey(relPath));
     }
     this.fileByPath.set(relPath, id);
     this.persist();
@@ -2325,6 +2332,35 @@ export class VaultRegistry {
    *  the base of the blob mirror's three-way decision. */
   getFileBase(docId: string): string | null {
     return this.fileBases.get(docId) ?? null;
+  }
+
+  /**
+   * Has the blob mirror matched this folder's files with the server's once?
+   * From then on every synced file here has an id, so a file without one is
+   * new, never an old copy of what the server holds. A config from before this
+   * was recorded counts as matched when it agreed on any file.
+   */
+  filesAdopted(): boolean {
+    return this.adoptedFiles;
+  }
+
+  markFilesAdopted(): void {
+    if (this.stale() || this.adoptedFiles) return;
+    this.adoptedFiles = true;
+    this.persist();
+  }
+
+  /** Give a NEW local file (no `files` id) another name, marked as our own
+   *  move: the name it leaves is a teammate's file, never deleted by this. */
+  async setAsideFile(from: string, to: string): Promise<void> {
+    if (this.stale()) throw new Error("vault changed");
+    this.noteOwnMove(from, to);
+    try {
+      await ipc.renamePath(from, to, this.epoch());
+    } catch (e) {
+      this.forgetOwnMove(from, to);
+      throw e;
+    }
   }
 
   /** The agreed sha + origin of an `attachments/` drop (#408), or null. */
@@ -3172,6 +3208,7 @@ export class VaultRegistry {
       // bytes it always did and the identical-config memo keeps working.
       ...(this.filesConfirmed.size > 0 ? { filesConfirmed: [...this.filesConfirmed] } : {}),
       ...(this.fileBases.size > 0 ? { fileBases: Object.fromEntries(this.fileBases) } : {}),
+      ...(this.fileBases.size > 0 || this.adoptedFiles ? { filesAdopted: this.adoptedFiles } : {}),
       ...(this.attachmentBases.size > 0
         ? { attachmentBases: Object.fromEntries(this.attachmentBases) }
         : {}),
@@ -5317,6 +5354,7 @@ export class VaultRegistry {
     }
     this.adoptRevokedFolders(cfg.revokedFolders);
     this.adoptConfigFiles(cfg.files ?? {}, cfg.filesConfirmed ?? [], cfg.fileBases ?? {});
+    this.adoptedFiles ||= cfg.filesAdopted ?? this.fileBases.size > 0;
     this.adoptAttachmentBases(cfg.attachmentBases);
     this.adoptSpellings(cfg.spellings);
     this.adoptParked(cfg.parked);
@@ -5514,6 +5552,9 @@ export class VaultRegistry {
     // collection names nothing here.
     if (cfg.serverVaultId === vaultId && cfg.files) {
       this.adoptConfigFiles(cfg.files, cfg.filesConfirmed ?? [], cfg.fileBases ?? {});
+    }
+    if (cfg.serverVaultId === vaultId) {
+      this.adoptedFiles ||= cfg.filesAdopted ?? Object.keys(cfg.fileBases ?? {}).length > 0;
     }
     if (cfg.serverVaultId === vaultId) this.adoptAttachmentBases(cfg.attachmentBases);
     if (cfg.serverVaultId === vaultId) this.adoptSpellings(cfg.spellings);
