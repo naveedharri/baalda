@@ -31,13 +31,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Intel Macs build both Mac parts: Apple chip machines are often short.
-          - target: darwin-arm64
+          # One Intel Mac builds both Mac parts: Mac machines are often short,
+          # and GitHub gives up on a job that waits too long for one.
+          - target: darwin
             runner: macos-15-intel
-            rust: aarch64-apple-darwin
-          - target: darwin-x64
-            runner: macos-15-intel
-            rust: x86_64-apple-darwin
+            rust: aarch64-apple-darwin,x86_64-apple-darwin
           - target: linux-x64-gnu
             runner: ubuntu-24.04
             container: rust:1-slim-bullseye
@@ -70,9 +68,13 @@ jobs:
             # could not load the part otherwise.
             RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --target ${{ matrix.rust }}
             cp "target/${{ matrix.rust }}/release/baalda_node.dll" "$out"
-          elif [ -n "${{ matrix.rust }}" ]; then
-            cargo build --release --locked --target ${{ matrix.rust }}
-            cp "target/${{ matrix.rust }}/release/libbaalda_node.dylib" "$out"
+          elif [ "${{ runner.os }}" = macOS ]; then
+            for pair in darwin-arm64:aarch64-apple-darwin darwin-x64:x86_64-apple-darwin; do
+              name=${pair%%:*}; rust=${pair#*:}
+              cargo build --release --locked --target "$rust"
+              mkdir -p "$GITHUB_WORKSPACE/natives/$name"
+              cp "target/$rust/release/libbaalda_node.dylib" "$GITHUB_WORKSPACE/natives/$name/baalda_node.node"
+            done
           else
             cargo build --release --locked
             cp target/release/libbaalda_node.so "$out"
@@ -85,6 +87,19 @@ jobs:
             fi
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ runner.os == 'macOS' }}
+        with:
+          name: native-darwin-arm64
+          path: natives/darwin-arm64/baalda_node.node
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ runner.os == 'macOS' }}
+        with:
+          name: native-darwin-x64
+          path: natives/darwin-x64/baalda_node.node
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ runner.os != 'macOS' }}
         with:
           name: native-${{ matrix.target }}
           path: natives/${{ matrix.target }}/baalda_node.node
