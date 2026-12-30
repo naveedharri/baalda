@@ -153,7 +153,7 @@ describe("MCP access-management HTTP surface", () => {
           items: { properties: { resourceType: { enum: ["folder", "file", "vault"] } } },
         },
         audience: { properties: { type: { enum: ["org", "users", "group"] } } },
-        mode: { enum: ["private", "readonly", "open"] },
+        mode: { enum: ["private", "readonly", "open", "inherit"] },
       },
     });
   });

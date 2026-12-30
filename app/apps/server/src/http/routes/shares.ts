@@ -35,6 +35,7 @@ import {
   AccessManagementError,
   holdMembers,
   applyBulkAccess,
+  clearTeamAccess,
   DEFAULT_ACCESS_FIXED_MESSAGE,
   canManageMemberAccess,
   getJoinDefault,
@@ -250,9 +251,9 @@ export function createShareRoutes(deps: ShareDeps): Hono {
     const session = await getSession(c);
     if (!session) return c.json({ error: "Authentication required" }, 401);
     const body = await c.req.json().catch(() => ({}));
-    const mode = body.mode as AccessMode;
-    if (mode !== "private" && mode !== "readonly" && mode !== "open") {
-      return c.json({ error: "invalid_mode", message: "mode must be private, readonly, or open" }, 400);
+    const mode = body.mode as AccessMode | "inherit";
+    if (mode !== "private" && mode !== "readonly" && mode !== "open" && mode !== "inherit") {
+      return c.json({ error: "invalid_mode", message: "mode must be private, readonly, open, or inherit" }, 400);
     }
     if (!Array.isArray(body.resources) || !body.audience || typeof body.audience !== "object") {
       return c.json({ error: "invalid_request", message: "resources and audience are required" }, 400);
@@ -275,7 +276,13 @@ export function createShareRoutes(deps: ShareDeps): Hono {
     ) {
       return c.json({ error: "invalid_request", message: "Invalid resources or audience" }, 400);
     }
+    if (mode === "inherit" && audience.type !== "org") {
+      return c.json({ error: "invalid_mode", message: "inherit is only for everyone" }, 400);
+    }
     try {
+      if (mode === "inherit") {
+        return c.json(await clearTeamAccess({ organizationId: c.req.param("orgId"), actorUserId: session.userId, resources }, deps));
+      }
       return c.json(
         await applyBulkAccess(
           {

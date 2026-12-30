@@ -66,6 +66,8 @@ claude mcp add --transport http baalda https://api.baalda.com/api/mcp \
 
 On your own server, use your server URL plus `/api/mcp`. The AI gets the same access as the person who made the token. More in the [MCP guide](docs/MCP.md).
 
+Which files sync? See the [list of file types](docs/FILE_TYPES.md).
+
 **Using Claude?** Baalda is in Claude's connector directory. Add it there and sign in, no token needed.
 
 <div align="center">

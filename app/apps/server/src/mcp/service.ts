@@ -52,6 +52,7 @@ import {
 import {
   AccessManagementError,
   applyBulkAccess,
+  clearTeamAccess,
   getJoinDefault,
   requireAccessManager,
   setJoinDefault,
@@ -247,9 +248,16 @@ export async function manageAccessTool(
   ctx: McpContext,
   resources: AccessResource[],
   audience: AccessAudience,
-  mode: AccessMode,
+  mode: AccessMode | "inherit",
 ) {
   try {
+    if (mode === "inherit") {
+      if (audience.type !== "org") throw new McpToolError("inherit is only for the org audience", "invalid_argument");
+      return await clearTeamAccess(
+        { organizationId: ctx.auth.organizationId, actorUserId: ctx.auth.userId, resources },
+        { disconnectDoc: ctx.disconnectDoc, onAclChanged: ctx.onAclChanged },
+      );
+    }
     return await applyBulkAccess(
       {
         organizationId: ctx.auth.organizationId,

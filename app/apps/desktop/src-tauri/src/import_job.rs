@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
 use crate::import_export::{join_rel, normalized_name};
-use crate::vault::{is_ignored_name, resolve_in_vault};
+use crate::vault::{is_allowed_file, is_ignored_name, resolve_in_vault};
 
 /// From this size a file is cloned where the disk can, and its checksums are
 /// noted while it is copied. The sync layer's own line (`LARGE_FILE_BYTES`).
@@ -41,6 +41,10 @@ pub struct ImportSummary {
     pub skipped: usize,
     /// Every file that could not be copied, with why.
     pub failed: Vec<ImportFailure>,
+    /// Files copied that Baalda neither shows nor syncs (their type is not one
+    /// it knows). Before, nobody was told that only this computer has them.
+    #[serde(default)]
+    pub unsynced: Vec<String>,
     /// Files the whole import has.
     pub total: usize,
     /// Nothing was copied: the disk is this many bytes short.
@@ -318,6 +322,9 @@ impl Job {
             match self.copy_one(&item, host, &at) {
                 Ok(Some(rel)) => {
                     self.summary.files += 1;
+                    if !is_allowed_file(&item.name) {
+                        self.summary.unsynced.push(rel.clone());
+                    }
                     if item.top {
                         self.summary.imported.push(rel);
                     }
@@ -615,6 +622,21 @@ mod tests {
         assert_eq!((s.files, s.skipped), (4, 1));
         assert_eq!(s.failed[0].name, "0001.mp4");
         assert_eq!(s.failed[0].reason, "it is no longer there");
+    }
+
+    #[test]
+    fn names_the_copied_files_that_do_not_sync() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("V");
+        let src = tmp.path().join("Server");
+        std::fs::create_dir_all(&vault).unwrap();
+        std::fs::create_dir_all(src.join("units")).unwrap();
+        for f in ["notes.md", "units/web.service", "units/LICENSE"] {
+            std::fs::write(src.join(f), "x").unwrap();
+        }
+        let s = Job::plan(&vault, "", &[src.to_string_lossy().to_string()]).run(&mut Test::default());
+        assert_eq!((s.files, s.skipped), (3, 0));
+        assert_eq!(s.unsynced, ["Server/units/LICENSE", "Server/units/web.service"]);
     }
 
     #[test]

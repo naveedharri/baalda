@@ -379,6 +379,57 @@ export async function clearRaiseMarks(
   return r.rowCount ?? 0;
 }
 
+/**
+ * "Same access as the vault": take away what was set for EVERYONE on exactly
+ * these folders and files. Nothing inside them, and nobody's own or their
+ * group's access, is touched. Before, No access for everyone could be put on a
+ * folder and never taken off again, only replaced by another level.
+ */
+export async function clearTeamAccess(
+  input: { organizationId: string; actorUserId: string; resources: AccessResource[] },
+  deps: AccessChangeDeps = {},
+  db: pg.Pool = defaultPool,
+): Promise<{ mode: "inherit"; resourcesChanged: number; overridesCleared: number; disconnectedDocs: number }> {
+  await requireAccessManager(input.organizationId, input.actorUserId, db);
+  if (input.resources.some((r) => r.resourceType === "vault")) {
+    throw new AccessManagementError(DEFAULT_ACCESS_FIXED_MESSAGE, 409, "default_access_fixed");
+  }
+  await validateResources(db, input.organizationId, input.resources);
+  const client = await db.connect();
+  const changed: Array<AccessResource & { resourceType: "folder" | "file" }> = [];
+  try {
+    await client.query("BEGIN");
+    await setAuditActor(client, input.actorUserId);
+    for (const r of input.resources) {
+      const { rowCount } = await client.query(
+        `DELETE FROM shares
+          WHERE org_id = $1 AND principal_type = 'org' AND resource_type = $2 AND resource_id = $3`,
+        [input.organizationId, r.resourceType, r.resourceId],
+      );
+      if (rowCount) changed.push(r as (typeof changed)[number]);
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+  const docs = changed.length ? await docsForResources(changed, db) : [];
+  for (const doc of docs) {
+    try {
+      deps.disconnectDoc?.(doc.vaultId, doc.docId);
+    } catch {
+      // best effort
+    }
+  }
+  if (changed.length) {
+    const { rows } = await db.query<{ id: string }>("SELECT id FROM vaults WHERE organization_id = $1", [input.organizationId]);
+    for (const v of rows) deps.onAclChanged?.(v.id, []);
+  }
+  return { mode: "inherit", resourcesChanged: changed.length, overridesCleared: changed.length, disconnectedDocs: docs.length };
+}
+
 function storedPermission(mode: AccessMode): "denied" | "readonly" | "edit" {
   return mode === "private" ? "denied" : mode === "readonly" ? "readonly" : "edit";
 }

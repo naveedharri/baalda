@@ -22,6 +22,16 @@ describe("what an import says", () => {
     );
   });
 
+  it("names the files that only this computer will have", () => {
+    const unsynced = ["Srv/a.service", "Srv/a.timer", "Srv/b.skill", "Srv/LICENSE"];
+    const said = importResult({ ...s, files: 40, unsynced })!;
+    expect(said.text).toBe(
+      "Imported 40 files. 4 are of a type Baalda doesn't show or share: a.service, a.timer, b.skill and 1 more. They stay in the folder on this computer only.",
+    );
+    expect(said.list!.split("\n")).toEqual(unsynced);
+    expect(importResult({ ...s, unsynced: ["LICENSE"] })!.text).toContain("1 is of a type");
+  });
+
   it("names what was not copied, and offers the whole list when it is long", () => {
     const failed = ["a", "b", "c", "d"].map((n) => ({ name: `${n}.mp4`, reason: "it is no longer there" }));
     const few = importResult({ ...s, skipped: 1, failed: failed.slice(0, 1) })!;

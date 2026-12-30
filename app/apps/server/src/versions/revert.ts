@@ -46,8 +46,8 @@ function sharedDocId(err: unknown): boolean {
  *     on the same state, and the pre-revert checkpoint taken at the top is the
  *     undo for the whole operation.
  *
- * Attachments/blobs are deliberately untouched — out of scope for v1, and the
- * UI says so before the user confirms.
+ * Files the checkpoint pinned come back with their bytes; files added since
+ * stay. The app says so before the person confirms.
  */
 
 /** The checkpoint disappeared (pruned/deleted) between the request and the lock. */

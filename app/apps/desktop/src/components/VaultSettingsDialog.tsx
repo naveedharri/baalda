@@ -2025,11 +2025,11 @@ function VersioningTab({ canManage }: { canManage: boolean }) {
               <h2>Revert the entire vault?</h2>
             </div>
             <p className="muted">
-              Every note goes back to <strong>{checkpointName(confirming)}</strong> from{" "}
-              {checkpointWhen(confirming.createdAt, now)}: content, names and
-              folders, for every member, live. Notes created since then are
-              moved to trash. Attachments are not reverted. A checkpoint of the
-              current state is taken first, so this can be undone.
+              Every note and file goes back to <strong>{checkpointName(confirming)}</strong> from{" "}
+              {checkpointWhen(confirming.createdAt, now)}: text, names and
+              folders, for everyone. Notes made since then are deleted. Files
+              added since then stay. A checkpoint of how things are now is taken
+              first, so you can undo this.
             </p>
             <div className="banner-actions checkpoint-confirm-actions">
               <button className="secondary" onClick={() => setConfirming(null)}>

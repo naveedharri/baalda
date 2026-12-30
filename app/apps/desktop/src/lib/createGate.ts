@@ -20,7 +20,7 @@ export const VIEW_ONLY_FOLDER_MESSAGE =
   "You can view this folder but can't add to it. Ask an owner for edit access.";
 
 export const VIEW_ONLY_ROOT_MESSAGE =
-  "You can't add to the top of this vault. Ask an owner for edit access.";
+  "You can't add to the top of this vault. Use a folder you can edit instead. Ask an owner if you need more access.";
 
 /** The same refusal for an owner or admin: "ask an owner" is no help to them.
  *  Their role lets them change access, but what they can edit still comes from

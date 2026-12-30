@@ -4,7 +4,7 @@ import { pool } from "../../db/pool.js";
 import { ACCOUNT_READ_ONLY_BODY, canEditDoc, refusedForBilling } from "../../permissions/http-gates.js";
 import { orgRole, vaultOrg } from "../../permissions/lookup.js";
 import { effectivePermission } from "../../permissions/resolver.js";
-import { readsWholeVault } from "../../permissions/vault-docs.js";
+import { blockingItems, opensWholeVault, vaultAccess } from "../../permissions/vault-docs.js";
 import { deletedReadableDocsForActivity, readableDocsForActivity } from "../../permissions/readable-cache.js";
 import { extractDocText } from "../../index/indexer.js";
 import type { DocWriter } from "../../mcp/doc-writer.js";
@@ -573,12 +573,19 @@ export function createVersionRoutes(deps: VersionRouteDeps): Hono {
     // none — the structure would come back whole while the contents did not.
     // A Private vault's owner reverts per note instead (the routes above,
     // gated on `effectivePermission`), or opens the vault first.
-    if (!(await readsWholeVault(pool, session.userId, vaultId))) {
+    const access = await vaultAccess(pool, session.userId, vaultId);
+    if (!(await opensWholeVault(pool, session.userId, vaultId, access))) {
+      // Owners and admins see every folder's name where they manage access, so
+      // what stands in the way may be named here.
+      const blocked = access ? [...new Set(await blockingItems(pool, session.userId, vaultId, access, 4))] : [];
+      const names = blocked.slice(0, 3).map((p) => `"${p}"`).join(", ") + (blocked.length > 3 ? " and more" : "");
       return c.json(
         {
-          error:
-            "Some notes in this vault are hidden from you, so a whole-vault revert would rewrite notes you cannot read. Revert individual notes instead.",
+          error: blocked.length
+            ? `You have no access to ${names}, so the whole vault can't go back. Give yourself access there first, or put notes back one by one.`
+            : "Some notes in this vault are hidden from you, so the whole vault can't go back. Give yourself access to everything first, or put notes back one by one.",
           code: "no_vault_wide_access",
+          blockedBy: blocked.slice(0, 3),
         },
         403,
       );

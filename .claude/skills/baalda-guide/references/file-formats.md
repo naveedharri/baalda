@@ -18,6 +18,9 @@ Source: `app/apps/desktop/src-tauri/src/vault.rs` (`ALLOWED_EXTS`, `DENIED_DIRS`
 `app/apps/desktop/src/lib/sync/registry.ts` (`NOTE_EXTS`), `app/apps/desktop/src/lib/preview.ts`,
 `app/apps/desktop/src/lib/attachments.ts`.
 
+The full list, type by type: `docs/FILE_TYPES.md`. Copying files in with Baalda names the ones that stay on that
+computer because their type doesn't sync.
+
 ## The details that matter
 
 **Markdown is the real format.** Everything else is secondary. A note is a plain text file

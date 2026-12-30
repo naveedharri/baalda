@@ -316,7 +316,8 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
 
 - **Note versions**: captured automatically after roughly ten minutes of quiet following an edit,
   and always before a revert. Preview any version and restore it.
-- **Vault checkpoints**: owners and admins can snapshot the whole vault and revert it later.
+- **Vault checkpoints**: owners and admins can snapshot the whole vault and revert it later. Notes and files both come
+  back; notes made since are deleted, files added since stay. The person reverting must be able to open everything.
 - A local recovery snapshot is taken before a large external rewrite (for example an AI replacing
   most of a note).
 

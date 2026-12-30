@@ -331,6 +331,8 @@ export interface ImportSummary {
   skipped: number;
   /** Every file that could not be copied, with why. */
   failed: Array<{ name: string; reason: string }>;
+  /** Files copied that Baalda neither shows nor syncs (a type it doesn't know). */
+  unsynced?: string[];
   total: number;
   /** Nothing was copied: the disk is this many bytes short. */
   missingBytes: number | null;

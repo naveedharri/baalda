@@ -8,6 +8,10 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
+- **Undo "No access" for everyone.** Owners and admins can right-click a folder or note that was closed to everyone and
+  choose Remove "No access" for everyone. AI tools can do the same with `manage_access` and the mode `inherit`.
+- **A list of every file type that syncs**, in `docs/FILE_TYPES.md`. Copying files in also names the ones Baalda can't
+  share, so nobody finds out later.
 - **Large videos in folders.** A folder can now take many large videos at once. They are copied in one after another,
   with a count and a Stop button, and then sync one at a time beside everything else, so notes and small files never
   wait. Closing the app, sleep or a lost connection only pauses them. Baalda checks for free space first and says when
@@ -110,6 +114,13 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - **Performance, reliability and security improvements** across the app, the server and the command line.
 
 ### Fixed
+- **A large upload no longer stops halfway.** When the connection went quiet without closing (a Wi-Fi change, a computer
+  that slept), the rest waited until the app was opened again. It now goes on by itself within a few minutes.
+- **Reverting a vault with a folder closed to everyone** works again for an owner or admin who can open that folder.
+  When something really is hidden from them, the message names the folder.
+- **"Set as my home" and "View source"** in a dashboard's ··· menu work on a Mac.
+- The revert window now says what happens to files: they come back too, and files added since then stay.
+- New note at the top of a vault you can't add to now tells you to make it in a folder you can edit.
 - **Two notes or files with the same name are both kept.** When two people add different ones under one name, the
   second becomes `plan (1).md` or `video (1).mp4`, then `(2)`, also when both are made at the same moment. A file dropped onto a name already in the folder is numbered the
   same way (it used to be `video 2.mp4`).

@@ -309,6 +309,7 @@ export function FileTree() {
   const syncEnabled = useStore((s) => s.syncEnabled);
   const syncStatus = useStore((s) => s.syncStatus);
   const locks = useStore((s) => s.locks);
+  const denies = useStore((s) => s.denies);
   const lifts = useStore((s) => s.lifts);
   const vaultPresence = useStore((s) => s.vaultPresence);
   const session = useStore((s) => s.session);
@@ -1893,8 +1894,21 @@ export function FileTree() {
   const menuLock = menuTarget
     ? (locks.find((l) => isRemovableLock(l) && shareResourceId(l) === menuTarget.resourceId) ?? null)
     : null;
+  // "No access" set for everyone on this very row, which nothing else shows.
+  const menuDeny = menuTarget
+    ? (denies.find((d) => (d.principalType ?? d.principal_type) === "org" && shareResourceId(d) === menuTarget.resourceId) ?? null)
+    : null;
   // The padlock on this row comes from the vault posture and nothing else.
   const menuVaultLockedOnly = !!menu?.node && vaultLockedOnly(menu.node.data.path);
+
+  async function followVaultAgain(shareId: string) {
+    try {
+      await useStore.getState().removeLock(shareId);
+      toast("Done. This now has the same access as the rest of the vault.", "success");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    }
+  }
 
   async function unlockFromMenu(shareId: string) {
     try {
@@ -2376,6 +2390,14 @@ export function FileTree() {
                 Locked by the vault
               </li>
             ) : null)}
+          {menuDeny && canManage && (
+            <li
+              title="This is set to No access for everyone. Take that away, so it follows the rest of the vault again"
+              onClick={() => void followVaultAgain(menuDeny.id)}
+            >
+              Remove “No access” for everyone
+            </li>
+          )}
           {menu.node && (() => {
             // What the row actually shows: a hand-picked colour, else the
             // automatic one — so the menu and the sidebar never disagree.

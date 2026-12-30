@@ -49,6 +49,17 @@ export function importResult(
       ...(more ? { list: failed.map((f) => `${f.name}: ${f.reason}`).join("\n") } : {}),
     };
   }
+  const unsynced = s.unsynced ?? [];
+  if (unsynced.length > 0) {
+    const names = unsynced.slice(0, NAMES_SHOWN).map((p) => p.slice(p.lastIndexOf("/") + 1));
+    const more = unsynced.length > NAMES_SHOWN ? ` and ${count(unsynced.length - NAMES_SHOWN)} more` : "";
+    const one = unsynced.length === 1;
+    return {
+      text: `${files}. ${count(unsynced.length)} ${one ? "is" : "are"} of a type Baalda doesn't show or share: ${names.join(", ")}${more}. ${one ? "It stays" : "They stay"} in the folder on this computer only.`,
+      tone: "neutral",
+      list: unsynced.join("\n"),
+    };
+  }
   return {
     text: s.skipped > 0 ? `${files} · ${s.skipped} skipped` : files,
     tone: s.files > 0 ? "success" : "neutral",
@@ -60,7 +71,7 @@ export function announceImport(s: ImportSummary): void {
   if (!said) return;
   toast(said.text, said.tone, {
     // A list of files that are missing is not something to miss.
-    ...(s.failed?.length ? { ttl: 0 } : {}),
+    ...(s.failed?.length || said.list ? { ttl: 0 } : {}),
     ...(said.list ? { action: { label: "Copy list", run: () => void ipc.clipboardWrite(said.list!) } } : {}),
   });
 }

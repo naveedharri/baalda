@@ -144,22 +144,33 @@ export async function readsWholeVault(
   access?: Awaited<ReturnType<typeof vaultAccess>>,
 ): Promise<boolean> {
   const a = access === undefined ? await vaultAccess(db, userId, vaultId) : access;
-  if (!a?.vaultWide) return false;
-  const { rowCount } = await db.query(
-    `SELECT 1 FROM shares s
-      WHERE s.org_id = $1
-        AND s.permission = 'denied'
-        AND s.resource_type IN ('folder', 'file')
-        AND ((s.principal_type = 'user' AND s.principal_id = $2) OR s.principal_type = 'org')
-        AND (
-          EXISTS (SELECT 1 FROM folders f WHERE f.id = s.resource_id AND f.vault_id = $3)
-          OR EXISTS (SELECT 1 FROM notes n WHERE n.id = s.resource_id AND n.vault_id = $3)
-          OR EXISTS (SELECT 1 FROM files fl WHERE fl.id = s.resource_id AND fl.vault_id = $3)
-        )
-      LIMIT 1`,
-    [a.organizationId, userId, vaultId],
-  );
-  if ((rowCount ?? 0) > 0) return false;
+  return !!a?.vaultWide && !(await blockingItems(db, userId, vaultId, a, 1, true)).length && (await readsAllButDenied(db, userId, vaultId, a));
+}
+
+/**
+ * May this person put the whole vault back to a checkpoint? Like
+ * {@link readsWholeVault}, but an item closed to EVERYONE does not count
+ * against someone with a level of their own: Can edit / Can view everything is
+ * not reduced by it ([[resolver]]), and counting it refused an owner who could
+ * open every note. The other callers stay stricter: what decides about files no
+ * readable note shows is not loosened here.
+ */
+export async function opensWholeVault(
+  db: Queryable,
+  userId: string,
+  vaultId: string,
+  access: Awaited<ReturnType<typeof vaultAccess>>,
+): Promise<boolean> {
+  return !!access?.vaultWide && !(await blockingItems(db, userId, vaultId, access, 1)).length && (await readsAllButDenied(db, userId, vaultId, access));
+}
+
+/** The part both share, once no No access row stands in the way. */
+async function readsAllButDenied(
+  db: Queryable,
+  userId: string,
+  vaultId: string,
+  a: NonNullable<Awaited<ReturnType<typeof vaultAccess>>>,
+): Promise<boolean> {
   if (a.personal === null) {
     const snapshot = await memberAccessSnapshot(db, a.organizationId, userId);
     if (snapshot?.mode === "private") {
@@ -176,6 +187,37 @@ export async function readsWholeVault(
     }
   }
   return true;
+}
+
+/**
+ * The folders and items whose No access can keep something from this person,
+ * by path. An item closed to EVERYONE counts only for someone without a level
+ * of their own, unless `everyClosed`.
+ */
+export async function blockingItems(
+  db: Queryable,
+  userId: string,
+  vaultId: string,
+  access: { organizationId: string; personal: PersonalVaultLevel },
+  limit: number,
+  everyClosed = false,
+): Promise<string[]> {
+  const { rows } = await db.query<{ path: string }>(
+    `SELECT i.path FROM shares s
+       CROSS JOIN LATERAL (
+         SELECT f.path FROM folders f WHERE f.id = s.resource_id AND f.vault_id = $3
+         UNION ALL SELECT n.rel_path FROM notes n WHERE n.id = s.resource_id AND n.vault_id = $3
+         UNION ALL SELECT fl.path FROM files fl WHERE fl.id = s.resource_id AND fl.vault_id = $3
+       ) i
+      WHERE s.org_id = $1
+        AND s.permission = 'denied'
+        AND s.resource_type IN ('folder', 'file')
+        AND ((s.principal_type = 'user' AND s.principal_id = $2)
+          OR (s.principal_type = 'org' AND $4::boolean))
+      LIMIT $5`,
+    [access.organizationId, userId, vaultId, everyClosed || access.personal === null, limit],
+  );
+  return rows.map((r) => r.path);
 }
 
 /**

@@ -9,6 +9,7 @@ import { createDashboardBridge, dashboardUrl, DASHBOARD_PROTOCOL } from "../lib/
 import { dashboardHost, outsideOpener, pushDashboardTheme } from "../lib/dashboard/host";
 import { allowPage, codeFromTheWeb, dashboardReadGate } from "../lib/dashboard/consent";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { DashboardMenu } from "./DashboardMenu";
 import { DashboardHeaderActionsContext } from "./DashboardHeaderActions";
 import { invoke } from "@tauri-apps/api/core";
 import "../styles/dashboard.css";
@@ -180,13 +181,10 @@ export function HtmlView({ path }: { path: string }) {
   return (
     <div className="html-view dashboard-view" ref={host} tabIndex={-1}>
       {headerActions && active && !isHome && createPortal(<>
-          <details className="dashboard-header-menu" onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.removeAttribute("open"); }}>
-            <summary className="icon-btn" aria-label="Dashboard options" title="Dashboard options" onMouseDown={(event) => event.stopPropagation()}>···</summary>
-            <div className="dashboard-header-menu-items">
-              <button type="button" onClick={(event) => { setMode(mode === "preview" ? "source" : "preview"); event.currentTarget.closest("details")?.removeAttribute("open"); }}>{mode === "preview" ? "View source" : "View dashboard"}</button>
-              {!isHome && <button type="button" onClick={(event) => { window.dispatchEvent(new CustomEvent("baalda:set-home", { detail: { path, scope: "personal" } })); event.currentTarget.closest("details")?.removeAttribute("open"); }}>Set as my home</button>}
-            </div>
-          </details>
+          <DashboardMenu items={[
+            { label: mode === "preview" ? "View source" : "View dashboard", run: () => setMode(mode === "preview" ? "source" : "preview") },
+            { label: "Set as my home", run: () => window.dispatchEvent(new CustomEvent("baalda:set-home", { detail: { path, scope: "personal" } })) },
+          ]} />
       </>, headerActions)}
       {mode === "source" && <div className="html-toolbar dashboard-toolbar">
         <button type="button" className="ghost-pill sm" onClick={() => setMode("preview")}>Back to dashboard</button>
