@@ -278,6 +278,9 @@ export function isSafeTreeBinaryRelPath(relPath: string): boolean {
   return !!format && isSurfacedFormat(format) && format.syncAs === "attachment";
 }
 
+/** How an `attachments/` file and the server came to agree (`config.json attachmentBases`). */
+export type AttachmentOrigin = "up" | "down" | "kept";
+
 /**
  * Can this server blob be placed on disk at the path the server names?
  *
@@ -1395,9 +1398,9 @@ export interface AttachmentSyncDeps {
   // ---- Revoked embeds (#408): `attachments/` drops only hidden notes embed ----
   /** The sha + origin this device last agreed with the server on for an
    *  `attachments/` path (`registry.getAttachmentBase`). */
-  attachmentBase?: (relPath: string) => { sha: string; origin: "up" | "down" } | null;
+  attachmentBase?: (relPath: string) => { sha: string; origin: AttachmentOrigin } | null;
   /** Record that agreement: `down` = downloaded/listed, `up` = uploaded here. */
-  setAttachmentBase?: (relPath: string, sha256: string, origin: "up" | "down") => void;
+  setAttachmentBase?: (relPath: string, sha256: string, origin: AttachmentOrigin) => void;
   /** The file left this disk: forget its base. */
   forgetAttachmentBase?: (relPath: string) => void;
   /** Is a fresh ACL signal (ready.revoked / revoked frame / reauth ≤60 s) in
@@ -2249,7 +2252,7 @@ export class AttachmentSync {
     const baseOf = this.deps.attachmentBase;
     if (!baseOf) return hidden;
     const listed = new Set(server.flatMap((b) => (b.relPath ? [pathKey(b.relPath)] : [])));
-    const candidates: Array<{ a: LocalAttachment; base: { sha: string; origin: "up" | "down" } }> = [];
+    const candidates: Array<{ a: LocalAttachment; base: { sha: string; origin: AttachmentOrigin } }> = [];
     let known = 0;
     for (const a of local) {
       if (!isUnderAttachments(a.relPath)) continue;
@@ -2269,6 +2272,13 @@ export class AttachmentSync {
         continue;
       }
       if (!base) continue;
+      // Our own picture under the name we gave it: no note shows it, so someone
+      // who reads part of the vault is never told of it again. It was said to be
+      // kept, so it stays; only an edit of it goes up.
+      if (base.origin === "kept") {
+        if (base.sha === a.sha256) hidden.add(a.relPath);
+        continue;
+      }
       known++;
       // A copy changed here since the agreement leaves only on an access
       // change (removed outright, edited or not); a deletion takes only the
@@ -2317,6 +2327,10 @@ export class AttachmentSync {
     }
     return hidden;
   }
+
+  /** `attachments/` names this session gave its own pictures ({@link setAside}),
+   *  until their upload records them as `kept`. */
+  private keptAside = new Set<string>();
 
   /** Ask again for files the failed deleted-files listing held: a slower retry
    *  than the quiet period, since the server is the one failing. */
@@ -2802,7 +2816,11 @@ export class AttachmentSync {
         if (a.serverPath) this.rerun = true;
         // The bytes are THERE now — the one position an upload may say so.
         this.deps.confirmFileBytes?.(a.relPath);
-        if (isUnderAttachments(a.relPath)) this.deps.setAttachmentBase?.(a.relPath, a.sha256, "up");
+        if (isUnderAttachments(a.relPath)) {
+          const kept =
+            this.keptAside.has(pathKey(a.relPath)) || this.deps.attachmentBase?.(a.relPath)?.origin === "kept";
+          this.deps.setAttachmentBase?.(a.relPath, a.sha256, kept ? "kept" : "up");
+        }
         this.setFileState(a.relPath, "synced");
       } else {
         // The only `false` is a permanent refusal (413 too large, 415 wrong
@@ -3700,6 +3718,7 @@ export class AttachmentSync {
         this.retryTransient();
         return false;
       }
+      if (isUnderAttachments(to)) this.keptAside.add(pathKey(to));
       this.localPathKeys.delete(pathKey(a.relPath));
       const left = pathKey(a.relPath);
       if (this.seenLocal) this.seenLocal = new Set([...this.seenLocal].filter((k) => k !== left));

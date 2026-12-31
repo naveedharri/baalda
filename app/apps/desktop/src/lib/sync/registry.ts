@@ -116,7 +116,7 @@ import { isSymlinkRefusal, SYMLINK_REFUSAL_REASON } from "./linkRefusals";
 import { toast } from "../toast";
 import { renameRefusedMessage } from "../renameGate";
 import { isHeldCreateCode } from "./createRefusals";
-import { isSafeTreeBinaryRelPath } from "./attachments";
+import { isSafeTreeBinaryRelPath, type AttachmentOrigin } from "./attachments";
 import { UPLOAD_PART_BYTES } from "./largeFiles";
 import { NOT_CREATOR_DETAIL, NOT_CREATOR_MESSAGE, isNotCreatorCode, notCreatorCodeOf } from "./deletePolicy";
 import { vaultScopes, type VaultScope, type VaultScopeSource } from "./vaultScope";
@@ -229,9 +229,11 @@ interface VaultSyncConfig {
    * and the server last agreed on, and how it got here: `down` = downloaded
    * from (or matched by) the server's listing, `up` = this device uploaded it.
    * The identity a revoked embed's removal needs (#408): only a `down` file
-   * still hashing to its sha is removed; an `up` one is never touched.
+   * still hashing to its sha is removed; an `up` one is never touched. `kept`
+   * = this device's own picture that was given another name (`setAsideFile`):
+   * no note shows it, so a listing may never name it, and it still stays.
    */
-  attachmentBases?: Record<string, { sha: string; origin: "up" | "down" }>;
+  attachmentBases?: Record<string, { sha: string; origin: AttachmentOrigin }>;
   /**
    * Note/folder id → its own name as both sides last spelled it (capitals and
    * all). What a capitals-only rename is judged against (`caseSpelling.ts`).
@@ -1032,7 +1034,7 @@ export class VaultRegistry {
   private fileBases = new Map<string, string>();
   private adoptedFiles = false;
   /** `attachments/` path → agreed sha + origin (see `VaultSyncConfig.attachmentBases`). */
-  private attachmentBases = new Map<string, { sha: string; origin: "up" | "down" }>();
+  private attachmentBases = new Map<string, { sha: string; origin: AttachmentOrigin }>();
   /** id → agreed own-name spelling (see `VaultSyncConfig.spellings`). */
   private spellings = new Map<string, string>();
   /** `id\u0000name` capitals the server refused, or a disk rename that failed: not retried this session. */
@@ -2360,17 +2362,17 @@ export class VaultRegistry {
   }
 
   /** The agreed sha + origin of an `attachments/` drop (#408), or null. */
-  getAttachmentBase(relPath: string): { sha: string; origin: "up" | "down" } | null {
+  getAttachmentBase(relPath: string): { sha: string; origin: AttachmentOrigin } | null {
     return this.attachmentBases.get(relPath) ?? null;
   }
 
   /** Record what this device and the server agree an `attachments/` drop holds.
    *  An `up` origin is sticky for the same bytes: a later listing match never
    *  downgrades this device's own upload into a removable download. */
-  setAttachmentBase(relPath: string, sha256: string, origin: "up" | "down"): void {
+  setAttachmentBase(relPath: string, sha256: string, origin: AttachmentOrigin): void {
     if (this.stale() || !relPath || !sha256) return;
     const cur = this.attachmentBases.get(relPath);
-    if (cur && cur.sha === sha256 && (cur.origin === origin || cur.origin === "up")) return;
+    if (cur && cur.sha === sha256 && (cur.origin === origin || cur.origin !== "down")) return;
     this.attachmentBases.set(relPath, { sha: sha256, origin });
     this.persist();
   }
@@ -2582,7 +2584,7 @@ export class VaultRegistry {
     if (!rec || typeof rec !== "object") return;
     for (const [rp, v] of Object.entries(rec)) {
       if (!rp || !v || typeof v.sha !== "string" || !v.sha) continue;
-      if (v.origin !== "up" && v.origin !== "down") continue;
+      if (v.origin !== "up" && v.origin !== "down" && v.origin !== "kept") continue;
       this.attachmentBases.set(rp, { sha: v.sha, origin: v.origin });
     }
   }

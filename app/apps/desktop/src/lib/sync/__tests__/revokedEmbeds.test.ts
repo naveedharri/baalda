@@ -2,12 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   AttachmentSync,
   findEmbedReferences,
+  type AttachmentOrigin,
   type AttachmentSyncDeps,
   type ServerBlob,
 } from "../attachments";
 
 // #408: `attachments/` drops that only now-hidden notes embed leave the disk.
-type Base = { sha: string; origin: "up" | "down" };
+type Base = { sha: string; origin: AttachmentOrigin };
 const sha = (b: Uint8Array) => `sha-${Array.from(b).join(".")}`;
 const IMG = "attachments/abc123.png";
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AttachmentSync, planBinarySync, type AttachmentSyncDeps, type LocalAttachment, type ServerBlob } from "../attachments";
+import { AttachmentSync, planBinarySync, type AttachmentOrigin, type AttachmentSyncDeps, type LocalAttachment, type ServerBlob } from "../attachments";
 
 // A picture in `attachments/` is its path. The server keeps every version of it
 // and says which one is current; a computer that had the old one used to keep
@@ -83,17 +83,21 @@ class Server {
 
 class Device {
   disk = new Map<string, string>();
-  bases = new Map<string, { sha: string; origin: "up" | "down" }>();
+  bases = new Map<string, { sha: string; origin: AttachmentOrigin }>();
   sync: AttachmentSync;
   bodies: unknown[] = [];
   /** Runs once, between an intent and its `complete`. */
   between: (() => void) | null = null;
+  /** Reads part of the vault: told only of the pictures a note shows. */
+  shown: string[] | null = null;
   constructor(readonly server: Server) {
     const deps: AttachmentSyncDeps = {
       listLocal: async () => [...this.disk].map(([relPath, sha256]) => ({ relPath, sha256, size: 1 })),
       readLocal: async () => new Uint8Array([1]),
       writeLocal: async () => undefined,
-      listServer: async () => server.list(),
+      listServer: async () => server.list().filter((b) => !this.shown || this.shown.includes(b.relPath!)),
+      referencedAttachments: async (ps) => new Set(ps.filter((p) => p === P)),
+      removeLocal: async (p) => void this.disk.delete(p),
       uploadServer: async () => undefined,
       downloadServer: async () => new Uint8Array([1]),
       createIntent: async (i) => {
@@ -178,6 +182,22 @@ describe("replacing a picture, between computers", () => {
     await a.sync.reconcile();
     for (let i = 0; i < 3; i++) for (const d of [b, a]) await d.sync.reconcile();
     for (const d of [a, b]) expect(Object.fromEntries(d.disk)).toEqual({ [P]: "1", "attachments/logo (1).png": "2" });
+  });
+
+  it("a kept picture no note shows stays with who made it", async () => {
+    const s = new Server();
+    const [a, b] = [new Device(s), new Device(s)];
+    b.shown = [P];
+    a.disk.set(P, "1");
+    b.disk.set(P, "2");
+    await a.sync.reconcile();
+    for (let i = 0; i < 4; i++) await b.sync.reconcile();
+    expect(Object.fromEntries(b.disk)).toEqual({ [P]: "1", "attachments/logo (1).png": "2" });
+    expect(s.current("attachments/logo (1).png")?.sha).toBe("2");
+    b.disk.set("attachments/logo (1).png", "3");
+    for (let i = 0; i < 3; i++) await b.sync.reconcile();
+    expect(b.disk.get("attachments/logo (1).png")).toBe("3");
+    expect(s.current("attachments/logo (1).png")?.sha).toBe("3");
   });
 
   it.each([1, 2, 3, 4, 5, 6])("any order of changes ends the same everywhere (seed %i)", async (seed) => {
