@@ -22,6 +22,12 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - **Search inside one folder (#477).** The search API and the MCP tool `search_notes` take an optional `folder`: that
   folder and its subfolders, notes and files, picked before the best results are chosen. A server that can do it lists
   `search-folder` in `GET /health` `features`; an older one ignores the option and searches the whole vault.
+- **Search results a page at a time (#481).** The search API answers `nextCursor` when there is more; send it back as
+  `cursor` for the next page. The MCP tool `search_notes` does the same with `limit` and `cursor`. A server that can do
+  it lists `search-pages` in `GET /health` `features`.
+- **One AI connection for several vaults (#479).** When an AI app connects by signing in, tick every vault it may reach.
+  Each call works in one of them, with your own access there. Connect the app again to change the choice. Leaving a vault
+  ends the connection to that vault only. A token still belongs to one vault.
 - **Continue with ChatGPT.** A server with a sign-in client from OpenAI can offer it beside Google and Microsoft.
   It shares only your name and email, never your conversations. The button stays hidden everywhere else.
 - **The Baalda command line (beta, #435).** `baalda` keeps a vault in sync with a folder on a computer with no
@@ -114,6 +120,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - **Performance, reliability and security improvements** across the app, the server and the command line.
 
 ### Fixed
+- **A replaced picture now shows everywhere (#480).** Replacing a picture in `attachments/` with a new one of the same
+  name could leave the old one on other computers and on shared pages. Every computer, open note and shared page now
+  shows the newest. When two people replace it at once, the team's version stays and Baalda says so.
 - **A large upload no longer stops halfway.** When the connection went quiet without closing (a Wi-Fi change, a computer
   that slept), the rest waited until the app was opened again. It now goes on by itself within a few minutes.
 - **Reverting a vault with a folder closed to everyone** works again for an owner or admin who can open that folder.

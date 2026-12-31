@@ -166,6 +166,7 @@ tools). Create a token in Vault Settings → MCP, give it to your AI client, and
 search, read, create, update, move and delete notes, limited by the same permissions as a person.
 Your team's skills come along too: as real skills in apps that support it (such as Claude), and through
 the connection's tools in the others.
+An app you sign in to (such as Claude or ChatGPT) can reach several of your vaults at once: tick them when you connect.
 There is no built-in chat panel or bundled AI model; you bring your own AI.
 
 ## Is there version history?
