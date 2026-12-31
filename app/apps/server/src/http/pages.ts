@@ -119,10 +119,11 @@ ${FONT_FACE_CSS}
         overflow-wrap:anywhere; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
   .ws-role { color: var(--muted); font-size:12.5px; text-transform:capitalize; }
   .ws-meta { display:flex; flex-direction:column; gap:1px; min-width:0; flex:1; }
-  .ws-check { flex:none; width:20px; height:20px; border-radius:50%; border:1.5px solid rgba(3,3,2,0.2);
+  .ws-check { flex:none; width:20px; height:20px; border-radius:6px; border:1.5px solid rgba(3,3,2,0.2);
         display:grid; place-items:center; transition: background .15s, border-color .15s; }
   .ws:has(input:checked) .ws-check { background: var(--violet); border-color: var(--violet); }
-  .ws:has(input:checked) .ws-check::after { content:""; width:7px; height:7px; border-radius:50%; background:#fff; }
+  .ws:has(input:checked) .ws-check::after { content:""; width:9px; height:5px; border:2px solid #fff; border-top:0; border-right:0;
+        transform: translateY(-1px) rotate(-45deg); }
   .ws-empty { grid-column: 1 / -1; color: var(--muted); font-size:13px; text-align:center; padding: 24px 0; }
   .consent-foot { display:flex; align-items:center; gap:28px; margin-top:24px; padding-top:22px;
         border-top:1px solid var(--line); }

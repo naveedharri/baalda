@@ -9,7 +9,7 @@ import { pool } from "../src/db/pool.js";
 import { __setMailerForTests } from "../src/email/mailer.js";
 import { oauthStateBoundBefore } from "../src/auth/oauth-state-binding.js";
 import { config } from "../src/config.js";
-import { grantOrg } from "../src/mcp/oauth-grant-keys.js";
+import { grantOrgs } from "../src/mcp/oauth-grant-keys.js";
 import { verifyMcpToken } from "../src/mcp/tokens.js";
 import { offerForVault } from "../src/members/vault-transfer.js";
 import { testAppDeps } from "./helpers/app.js";
@@ -156,7 +156,7 @@ describe("what ends with someone's way in", () => {
       [owner.userId],
     );
     await pool.query("DELETE FROM organization WHERE id = $1", [org]);
-    expect(await grantOrg("c1", owner.userId)).toBe(other);
+    expect(await grantOrgs("c1", owner.userId)).toEqual([other]);
     expect((await pool.query('SELECT 1 FROM "oauthAccessToken"')).rowCount).toBe(0);
   });
 });

@@ -42,18 +42,23 @@ const TABLE = "oauth_grant_keys";
 const purpose = (kind: Kind): "oauth-access" | "oauth-refresh" =>
   kind === "access" ? "oauth-access" : "oauth-refresh";
 
-/** The vault (org) a grant acts on: the consent binding, else the user's sole vault. */
-export async function grantOrg(clientId: string, userId: string, db: Queryable = defaultPool): Promise<string | null> {
+/**
+ * The vaults (orgs) a grant acts on, oldest vault first: the ones chosen at
+ * consent, else the user's sole vault. A chosen vault the person has left is
+ * still named here; the caller checks membership (`resolveOAuthMcpAuth`).
+ */
+export async function grantOrgs(clientId: string, userId: string, db: Queryable = defaultPool): Promise<string[]> {
   const { rows } = await db.query<{ organization_id: string }>(
-    "SELECT organization_id FROM mcp_oauth_vault WHERE client_id = $1 AND user_id = $2",
+    `SELECT b.organization_id FROM mcp_oauth_vault b JOIN organization o ON o.id = b.organization_id
+      WHERE b.client_id = $1 AND b.user_id = $2 ORDER BY o."createdAt", o.id`,
     [clientId, userId],
   );
-  if (rows[0]) return rows[0].organization_id;
+  if (rows.length > 0) return rows.map((r) => r.organization_id);
   const { rows: m } = await db.query<{ organizationId: string }>(
     `SELECT "organizationId" FROM member WHERE "userId" = $1`,
     [userId],
   );
-  return m.length === 1 ? m[0].organizationId : null;
+  return m.length === 1 ? [m[0].organizationId] : [];
 }
 
 async function storeWrap(
@@ -183,6 +188,11 @@ async function storeCarry(grantId: string, refreshToken: string, vaultId: string
   );
 }
 
+/** Every keyed collection of these vaults. */
+async function checksOf(orgIds: readonly string[], db: Queryable) {
+  return (await Promise.all(orgIds.map((id) => orgVaultChecks(id, db)))).flat();
+}
+
 /**
  * Per-call keys for a resolved OAuth access token. Vaults without a usable key
  * are absent: an unkeyed vault needs none (today's path), and a keyed vault
@@ -191,11 +201,11 @@ async function storeCarry(grantId: string, refreshToken: string, vaultId: string
 export async function resolveGrantKeys(
   accessToken: string,
   grant: { id: string; refreshHashHex: string },
-  orgId: string,
+  orgIds: readonly string[],
   db: Queryable = defaultPool,
 ): Promise<Map<string, HeldKey>> {
   const out = new Map<string, HeldKey>();
-  for (const v of await orgVaultChecks(orgId, db)) {
+  for (const v of await checksOf(orgIds, db)) {
     let vk = await openWrap(accessToken, grant.id, "access", v, db);
     if (!vk) {
       vk = await allowListedKey(grant.id, grant.refreshHashHex, v, db);
@@ -242,8 +252,8 @@ export function dropConsentKeys(consentId: string): void {
   consentKeys.delete(consentId);
 }
 
-/** Take (and forget) the newest approved, unconsumed consent's keys for this
- *  (user, client). Marks the consent consumed. */
+/** Take (and forget) the keys of this (user, client)'s approved, unconsumed
+ *  consents: one consent per vault that needed the desktop. Marks them consumed. */
 async function takeConsentKeys(
   userId: string,
   clientId: string,
@@ -251,18 +261,16 @@ async function takeConsentKeys(
 ): Promise<ConsentKey[]> {
   const { rows } = await db.query<{ id: string }>(
     `UPDATE oauth_consents SET consumed_at = now()
-      WHERE id = (SELECT id FROM oauth_consents
-                   WHERE user_id = $1 AND client_id = $2 AND approved_at IS NOT NULL
-                     AND consumed_at IS NULL AND expires_at > now()
-                   ORDER BY approved_at DESC LIMIT 1)
+      WHERE user_id = $1 AND client_id = $2 AND approved_at IS NOT NULL
+        AND consumed_at IS NULL AND expires_at > now()
       RETURNING id`,
     [userId, clientId],
   );
-  const id = rows[0]?.id;
-  if (!id) return [];
-  const keys = (consentKeys.get(id) ?? []).filter((k) => k.expiresAt > Date.now());
-  consentKeys.delete(id);
-  return keys;
+  return rows.flatMap(({ id }) => {
+    const keys = (consentKeys.get(id) ?? []).filter((k) => k.expiresAt > Date.now());
+    consentKeys.delete(id);
+    return keys;
+  });
 }
 
 /**
@@ -278,9 +286,7 @@ export async function rewrapOnIssue(grant: IssuedGrant, db: Queryable = defaultP
   );
   const row = rows[0];
   if (!row?.userId) return;
-  const orgId = await grantOrg(row.clientId, row.userId, db);
-  if (!orgId) return;
-  const checks = await orgVaultChecks(orgId, db);
+  const checks = await checksOf(await grantOrgs(row.clientId, row.userId, db), db);
   if (checks.length === 0) return;
 
   const fromConsent = grant.previous ? [] : await takeConsentKeys(row.userId, row.clientId, db);

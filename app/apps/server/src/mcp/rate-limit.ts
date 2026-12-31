@@ -74,10 +74,11 @@ export function toolCallCost(name: unknown, args: unknown): number {
   return 1;
 }
 
-/** The bucket key for a connection: the token row, or the OAuth binding. */
+/** The bucket key for a connection: the token row, or the app a person signed
+ *  in to. Never the vault: reaching several must not multiply the allowance. */
 export function rateLimitKey(auth: McpAuth): string {
   if (auth.tokenId) return `t:${auth.tokenId}`;
-  return `o:${auth.oauthClientId ?? ""}:${auth.userId}:${auth.organizationId}`;
+  return `o:${auth.oauthClientId ?? ""}:${auth.userId}`;
 }
 
 export type TakeResult = { ok: true } | { ok: false; retryAfterSeconds: number };

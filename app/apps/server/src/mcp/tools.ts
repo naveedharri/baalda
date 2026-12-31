@@ -176,6 +176,8 @@ function optStrOrNull(args: Args, key: string): string | null | undefined {
 }
 
 const S = (description: string) => ({ type: "string", description });
+/** For tools about a whole vault: which one, when the connection reaches several. */
+const WHICH = { vaultId: S("Vault id from list_vaults; needed only when this connection reaches several vaults") };
 
 function accessMode(args: Args): AccessMode {
   const mode = reqStr(args, "mode");
@@ -282,7 +284,7 @@ export const TOOLS: McpTool[] = [
     name: "list_vaults",
     annotations: { title: "List vaults", ...READ },
     description:
-      "List the top-level note collections you can access, each with a vaultId. Start here to get a vaultId for the other tools.",
+      "List the vaults this connection reaches, each with a vaultId. Start here to get a vaultId for the other tools. When there are several, each call works in one of them.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     handler: (ctx) => listVaults(ctx),
   },
@@ -291,7 +293,7 @@ export const TOOLS: McpTool[] = [
     annotations: { title: "Who am I", ...READ },
     description:
       "Who this connection acts for: the person (or agent account), the vault, their role (owner, admin or member) and the rules the server applies to them. Use it to see what you may change.",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    inputSchema: { type: "object", properties: { ...WHICH }, additionalProperties: false },
     handler: (ctx) => whoami(ctx),
   },
   {
@@ -299,7 +301,7 @@ export const TOOLS: McpTool[] = [
     annotations: { title: "Get access default for new members", ...READ },
     description:
       "Get what new members see when they join this vault. This is always private: they see only what is shared with them or with their access groups. Owner/admin only.",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    inputSchema: { type: "object", properties: { ...WHICH }, additionalProperties: false },
     handler: (ctx) => getAccessDefaultTool(ctx),
   },
   {
@@ -311,6 +313,7 @@ export const TOOLS: McpTool[] = [
     inputSchema: {
       type: "object",
       properties: {
+        ...WHICH,
         mode: { type: "string", enum: ["private", "readonly", "open"] },
       },
       required: ["mode"],
@@ -390,7 +393,7 @@ export const TOOLS: McpTool[] = [
     annotations: { title: "List access groups", ...READ },
     description:
       "List the vault's access groups with their members (user ids) and, for owners/admins, each group's grants: the folders/files it can view or edit, and 'denied' rows where it gives No access below a folder (or the whole vault) it otherwise reaches. A member gets the higher of their own access and any group's; a group's denied row only limits that group.",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    inputSchema: { type: "object", properties: { ...WHICH }, additionalProperties: false },
     handler: (ctx) => listGroupsTool(ctx),
   },
   {
@@ -401,6 +404,7 @@ export const TOOLS: McpTool[] = [
     inputSchema: {
       type: "object",
       properties: {
+        ...WHICH,
         action: { type: "string", enum: ["create", "rename", "delete", "add_members", "remove_member"] },
         groupId: S("Group id, from list_groups"),
         name: S("Group name (1-60 characters)"),
@@ -720,6 +724,7 @@ export const TOOLS: McpTool[] = [
     inputSchema: {
       type: "object",
       properties: {
+        ...WHICH,
         before: S("Cursor from nextCursor"),
         limit: { type: "integer", minimum: 1, maximum: 200 },
       },
@@ -850,7 +855,7 @@ export const TOOLS: McpTool[] = [
     annotations: { title: "List team skills", ...READ },
     description:
       "List this vault's published team AI skills (name, description, the version members get, whether it is required for everyone, the latest version, and whether an admin pinned an older one).",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    inputSchema: { type: "object", properties: { ...WHICH }, additionalProperties: false },
     handler: (ctx) => listSkillsTool(ctx),
   },
   {
@@ -861,6 +866,7 @@ export const TOOLS: McpTool[] = [
     inputSchema: {
       type: "object",
       properties: {
+        ...WHICH,
         name: S("Skill name from list_skills, e.g. 'release-notes'"),
         version: { type: "number", description: "Published version number (default: the version members get)" },
       },
@@ -877,6 +883,7 @@ export const TOOLS: McpTool[] = [
     inputSchema: {
       type: "object",
       properties: {
+        ...WHICH,
         name: S("Skill name from list_skills"),
         path: S("File path inside the skill, from get_skill, e.g. 'scripts/build.sh'"),
         version: { type: "number", description: "Published version number (default: the version members get)" },

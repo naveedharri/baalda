@@ -2,6 +2,7 @@ import { inc } from "../metrics/sync-metrics.js";
 import { MCP_VERSION, SERVER_INFO_KEY, helloVersion, mcp2026On, type McpRevision } from "./revision.js";
 import { McpToolError, onlyVaultOf, type McpContext } from "./service.js";
 import { SKILLS_EXTENSION, getSkillEntry, listSkillEntries, readSkillResource } from "./skills-extension.js";
+import { ACROSS_VAULTS, scopeCall, vaultsOf } from "./scope.js";
 import { TOOLS, TOOLS_BY_NAME } from "./tools.js";
 
 /** Tool calls slower than this are logged by name (see `tools/call`). */
@@ -105,18 +106,19 @@ const NO_SUCH_SKILL = "Nothing here at that address";
 
 /** `skills/*` and `resources/read`: access is asked again on every call. */
 async function answerSkills(msg: JsonRpcRequest, ctx: McpContext): Promise<JsonRpcResponse> {
-  const { organizationId: orgId, userId } = ctx.auth;
+  const { userId } = ctx.auth;
+  const orgs = vaultsOf(ctx.auth);
   if (msg.method === "skills/list") {
-    return complete(msg.id, { skills: await listSkillEntries(orgId, userId) }, KEEP.listMs);
+    return complete(msg.id, { skills: await listSkillEntries(orgs, userId) }, KEEP.listMs);
   }
   const uri = paramsOf(msg).uri;
   if (typeof uri !== "string") return fail(msg.id, ERR.invalidParams, `${msg.method} requires a string \`uri\``);
   const notThere = () => fail(msg.id, ERR.invalidParams, NO_SUCH_SKILL, { uri });
   if (msg.method === "skills/get") {
-    const skill = await getSkillEntry(orgId, userId, uri);
+    const skill = await getSkillEntry(orgs, userId, uri);
     return skill ? complete(msg.id, { skill }, KEEP.readMs) : notThere();
   }
-  const contents = await readSkillResource(orgId, userId, uri);
+  const contents = await readSkillResource(orgs, userId, uri);
   return contents ? complete(msg.id, { contents: [contents] }, KEEP.readMs) : notThere();
 }
 
@@ -233,14 +235,23 @@ export async function handleMcpMessage(
       // refusals (by code) and crashes from the `[sync-metrics]` lines.
       const started = Date.now();
       try {
-        // A token reaches one vault, so a call that forgot to name it means that
-        // one. Refused, assistants tried again with the same words.
+        const across = ctx.auth.organizationIds && !args.vaultId ? ACROSS_VAULTS[tool.name] : undefined;
+        if (across) {
+          const data = await across(ctx);
+          inc(`mcp.tool.${tool.name}.ok`);
+          return complete(msg.id, toolResult(data));
+        }
+        // A connection to several vaults acts in one of them per call (scope.ts).
+        const scoped = await scopeCall(ctx, tool, args);
+        args = scoped.args;
+        // One vault now, so a call that forgot to name it means that one.
+        // Refused, assistants tried again with the same words.
         const required = (tool.inputSchema as { required?: string[] }).required ?? [];
         if (required.includes("vaultId") && !args.vaultId) {
-          const only = await onlyVaultOf(ctx.auth);
+          const only = await onlyVaultOf(scoped.ctx.auth);
           if (only) args = { ...args, vaultId: only };
         }
-        const data = await tool.handler(ctx, args);
+        const data = await tool.handler(scoped.ctx, args);
         inc(`mcp.tool.${tool.name}.ok`);
         return complete(msg.id, toolResult(data));
       } catch (err) {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * SQL twin of `grantOrg` (oauth-grant-keys.ts): the (client_id, user_id) pairs
+ * SQL twin of `grantOrgs` (oauth-grant-keys.ts): the (client_id, user_id) pairs
  * whose OAuth grants act on the org `org` (a SQL expression). A grant from
  * before consent recorded a binding acts on its user's sole vault, so
  * allow-listing and the conversion gate must see it too, or the vault keys
