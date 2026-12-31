@@ -36,6 +36,7 @@ import { SUPERSEDED } from "../blobs/versions.js";
 import { openBlobScoreRow, openBlobTextRow, openScoreRow, openSearchRow, type SealedScoreRow } from "./sealed-index.js";
 import { breather } from "../util/breathe.js";
 import { SealedHeads, type SealedHead } from "./sealed-heads.js";
+import { isPast, pastBound, type KindBound } from "./search-bound.js";
 import { fileWordSet, rankScore, wordSetOfText, wordSetOfTokens, type WordSet } from "./search-score.js";
 
 /** Notes (`note_index`) or files (`blob_text`). */
@@ -716,6 +717,8 @@ export async function refreshSearchColumns(
 export interface ColumnQuery {
   qTokens: string[];
   k: number;
+  /** A later page: only matches after this place (search-pages.ts). */
+  after?: KindBound;
 }
 
 export interface ColumnHit {
@@ -999,6 +1002,25 @@ export async function columnSearch(opts: {
     const results: ColumnHit[][] = [];
     for (let qi = 0; qi < queries.length; qi++) {
       const q = queries[qi];
+      // A later page: of the entries with exactly the last score, those whose
+      // id comes after it, in the database's order.
+      const tiedPast = new Set<string>();
+      if (q.after && typeof q.after.tie === "object") {
+        const tied: Array<[number, number]> = [];
+        segs.forEach((s, si) => {
+          const sc = scores[qi][si];
+          for (let o = 0; o < s.n; o++) if (sc[o] === q.after!.score && !(s.allow && s.allow[o] === 0)) tied.push([s.no, o]);
+        });
+        if (tied.length > 0) {
+          const { rows } = await x.query<{ seg_no: number; ord: number }>(
+            `SELECT d.seg_no, d.ord FROM unnest($2::int[], $3::int[]) AS w(seg, ord)
+               JOIN search_col_docs d ON d.vault_id = $1 AND d.kind = $4 AND d.seg_no = w.seg AND d.ord = w.ord
+              WHERE d.doc_id > $5`,
+            [c.vaultId, tied.map((t) => t[0]), tied.map((t) => t[1]), kind, q.after.tie.id],
+          );
+          for (const r of rows) tiedPast.add(`${r.seg_no}.${r.ord}`);
+        }
+      }
       let spare = SPARE;
       for (;;) {
         // Per segment its best L = k + spare positive entries (score, then
@@ -1013,6 +1035,7 @@ export async function columnSearch(opts: {
             const v = sc[o];
             if (!(v > 0)) continue;
             if (s.allow && s.allow[o] === 0) continue;
+            if (q.after && !(isPast(q.after, v) ?? tiedPast.has(`${s.no}.${o}`))) continue;
             if (keep.length === limit && v <= keep[keep.length - 1].score) continue;
             let i = keep.length;
             while (i > 0 && v > keep[i - 1].score) i--;
@@ -1075,13 +1098,14 @@ export async function columnSearch(opts: {
         //    than k notes scored above zero.
         const pool = new Map<string, number>(valid.map((h) => [h.docId, h.score]));
         let nonZeroOwn = 0;
-        for (const [id, score] of ownScores[qi]) {
+        for (const [id, score] of await pastBound(x, q.after, ownScores[qi])) {
           pool.set(id, score);
           if (score !== 0) nonZeroOwn++;
         }
         let positives = 0;
         for (const v of pool.values()) if (v > 0) positives++;
-        if (positives < q.k) {
+        // (A later page holds matches only.)
+        if (positives < q.k && !q.after) {
           const { rows: first } = await x.query<{ doc_id: string }>(
             kind === "note"
               ? `SELECT ni.doc_id FROM note_index ni JOIN notes n ON n.id = ni.doc_id AND n.deleted_at IS NULL

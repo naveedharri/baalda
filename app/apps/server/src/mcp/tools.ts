@@ -481,6 +481,13 @@ export const TOOLS: McpTool[] = [
         vaultId: S("Vault id from list_vaults"),
         query: S("What to search for"),
         k: { type: "number", description: "Max results (default 10, max 50)" },
+        limit: {
+          type: "number",
+          description: "Optional page size (max 50), instead of k. When set, the result is { results, nextCursor } instead of a bare list",
+        },
+        cursor: S(
+          "Optional nextCursor from a previous search_notes call, to get the results after it. Keep query, folder and includeFiles the same; nextCursor is null when there is no more",
+        ),
         includeFiles: {
           type: "boolean",
           description: "Also search the text of files, not just notes. Default true.",
@@ -500,6 +507,7 @@ export const TOOLS: McpTool[] = [
         optNum(a, "k"),
         optBool(a, "includeFiles"),
         optStr(a, "folder"),
+        { limit: optNum(a, "limit"), cursor: optStr(a, "cursor") },
       ),
   },
   {

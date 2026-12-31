@@ -25,6 +25,8 @@ import { cachedRefHeads, refText } from "../blobs/ref-windows.js";
 import { NO_VECTOR, tokenize } from "./embedder.js";
 import { fileWordSet, scoreWords, wordSetOfText, wordSetOfTokens, type WordSet } from "./search-score.js";
 import { breather } from "../util/breathe.js";
+import { isPast, kindBound, pastBound, type KindBound } from "./search-bound.js";
+import type { SearchPlace } from "./search-pages.js";
 import { columnSearch, type ColumnHit, type ColumnStats } from "./search-columns.js";
 
 /**
@@ -756,6 +758,9 @@ export async function searchNoteIndex(opts: {
   query: string;
   /** Max hits to return. Callers clamp this (search route <= 100, MCP <= 50). */
   k: number;
+  /** A later page (search-pages.ts): only what comes after this place in the
+   *  whole ranking, matches only. */
+  after?: SearchPlace;
   /** Doc ids the caller may read — the candidate set. */
   readableDocIds: Iterable<string>;
   /**
@@ -806,6 +811,7 @@ export async function searchNoteIndex(opts: {
   const query: PassQuery = {
     qTokens: Array.from(new Set(tokenize(text))).slice(0, SEARCH_QUERY_MAX_TOKENS),
     k: opts.k,
+    after: opts.after,
   };
   const scope: PassScope = {
     db: opts.db ?? defaultPool,
@@ -850,7 +856,12 @@ export function newSearchStats(): SearchStats {
 interface PassQuery {
   qTokens: string[];
   k: number;
+  after?: SearchPlace;
 }
+
+/** One kind's share of a query, for the column index. */
+const forKind = (queries: PassQuery[], kind: "note" | "file") =>
+  queries.map((q) => ({ qTokens: q.qTokens, k: q.k, after: kindBound(q.after, kind) }));
 
 /** What every query in one pass shares: the vault, the readable set, the
  *  flags, and a verified key that stays live until the pass settles. */
@@ -1046,7 +1057,7 @@ async function searchPass(scope: PassScope, queries: PassQuery[]): Promise<NoteS
     colHits = await columnSearch({
       db: db as Queryable & { connect?: () => Promise<pg.PoolClient>; totalCount?: number },
       crypto,
-      queries,
+      queries: forKind(queries, "note"),
       readable: scope.everyLiveDoc ? null : new Set(docIds),
       scoreOwn: (ids, emit) => scoreRows(ids, emit),
       stats: cs,
@@ -1066,14 +1077,27 @@ async function searchPass(scope: PassScope, queries: PassQuery[]): Promise<NoteS
   } else if (anyNotes) {
     let pos = -1;
     let last: string | null = null;
+    const bounds = queries.map((q) => kindBound(q.after, "note"));
+    // Equal to a later page's starting score: their ids decide, at the end.
+    const tied = queries.map(() => new Map<string, number>());
     await scoreRows(scope.everyLiveDoc ? null : docIds, (qi, docId, score) => {
       // A row's emits are contiguous (scoreRows finishes a row before the next).
       if (docId !== last) {
         pos++;
         last = docId;
       }
-      scored[qi].offer(docId, score, pos);
+      const b = bounds[qi];
+      const past = b ? isPast(b, score) : true;
+      if (past === null) tied[qi].set(docId, pos);
+      else if (past) scored[qi].offer(docId, score, pos);
     });
+    for (const [qi, at] of tied.entries()) {
+      if (at.size === 0) continue;
+      const b = bounds[qi]!;
+      for (const id of (await pastBound(db, b, new Map([...at.keys()].map((id) => [id, b.score])))).keys()) {
+        scored[qi].offer(id, b.score, at.get(id)!);
+      }
+    }
     if (st) st.fromRows = docIds.length;
   }
 
@@ -1278,7 +1302,7 @@ async function searchBlobText(scope: PassScope, queries: PassQuery[]): Promise<N
       kind: "file",
       db: db as Queryable & { connect?: () => Promise<pg.PoolClient>; totalCount?: number },
       crypto,
-      queries,
+      queries: forKind(queries, "file"),
       readable: null,
       files: { docIds: scope.everyLiveDoc ? null : scope.docIds, wide: scope.vaultWideReader },
       scoreOwn: async (ids, emit) => {
@@ -1312,7 +1336,12 @@ async function searchBlobText(scope: PassScope, queries: PassQuery[]): Promise<N
   for (const r of rows) {
     await scoreFileRow(r, (qi, hit) => scored[qi].push(hit));
   }
-  return scored.map((s, qi) => s.sort((a, b) => b.score - a.score).slice(0, queries[qi].k));
+  const out: NoteSearchHit[][] = [];
+  for (const [qi, s] of scored.entries()) {
+    const past = await pastBound(db, kindBound(queries[qi].after, "file"), new Map(s.map((h) => [h.blobId!, h.score])));
+    out.push(s.filter((h) => past.has(h.blobId!)).sort((a, b) => b.score - a.score).slice(0, queries[qi].k));
+  }
+  return out;
 }
 
 async function fullBlobTextRow(db: Queryable, blobId: string): Promise<Buffer | null> {
