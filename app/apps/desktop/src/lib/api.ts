@@ -798,6 +798,8 @@ export interface BlobMeta {
    *  server has always sent it; the desktop records it on download so a
    *  teammate's binary gets a doc id here too (`attachments.ts ServerBlob`). */
   docId?: string | null;
+  /** `attachments/` files: is this the version everyone shows? */
+  current?: boolean;
 }
 
 /** `GET /api/vaults/:vaultId/storage` — attachment/file bytes this vault holds
@@ -911,6 +913,8 @@ export type BlobIntent = BlobIntentDeduped | BlobIntentUpload | BlobIntentCopied
 
 /** Body of `POST {completeUrl}`: `{}` for single, parts + id for multipart. */
 export interface BlobCompleteBody {
+  /** `attachments/` files: the version this change started from. */
+  baseSha?: string;
   uploadId?: string;
   parts?: Array<{ partNumber: number; etag: string }>;
 }

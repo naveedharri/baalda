@@ -95,6 +95,8 @@ export interface RemoteBlob {
   relPath: string | null;
   /** The `files` row these bytes are (null for an `attachments/` drop). */
   docId?: string | null;
+  /** `attachments/` files: false on an older version of the file. */
+  current?: boolean;
 }
 
 /** Injected I/O, so the queue runs under vitest without Tauri or a server. */
@@ -514,7 +516,7 @@ export class BinaryDeleteQueue {
       if (gone.length === 0) return;
 
       const blobByPath = new Map<string, RemoteBlob>();
-      for (const b of server) if (b.relPath) blobByPath.set(key(b.relPath), b);
+      for (const b of server) if (b.relPath && b.current !== false) blobByPath.set(key(b.relPath), b);
       /** Where the server holds each `files` id now. */
       const pathById = new Map<string, string>();
       for (const b of server) if (b.docId && b.relPath) pathById.set(b.docId, b.relPath);

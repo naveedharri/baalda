@@ -20,6 +20,7 @@ import { pool as defaultPool } from "../db/pool.js";
 import { loadDocState } from "../yjs/persistence.js";
 import { purgeBlobRefs, replaceBlobRefs } from "../blobs/refs.js";
 import { AWAITING_REMOVAL, queueAttachmentCleanup } from "../blobs/attachment-cleanup.js";
+import { SUPERSEDED } from "../blobs/versions.js";
 import { cachedRefHeads, refText } from "../blobs/ref-windows.js";
 import { NO_VECTOR, tokenize } from "./embedder.js";
 import { fileWordSet, scoreWords, wordSetOfText, wordSetOfTokens, type WordSet } from "./search-score.js";
@@ -1207,7 +1208,7 @@ async function searchBlobText(scope: PassScope, queries: PassQuery[]): Promise<N
                   SELECT 1 FROM notes nx WHERE nx.id = b.doc_id AND nx.vault_id = $1 AND nx.deleted_at IS NULL))`
               : "b.doc_id = ANY($2::text[])"
           })
-          OR (b.doc_id IS NULL AND $3::boolean AND NOT ${AWAITING_REMOVAL("b")})
+          OR (b.doc_id IS NULL AND $3::boolean AND NOT ${AWAITING_REMOVAL("b")} AND NOT ${SUPERSEDED("b")})
         )
         AND ($5::text[] IS NULL OR bt.blob_id = ANY($5::text[]))
       ORDER BY bt.blob_id

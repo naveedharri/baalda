@@ -179,7 +179,18 @@ export interface ServerBlob {
    * it on `ready.revoked` and a revocation never reached it.
    */
   docId?: string | null;
+  /**
+   * An `attachments/` file only: is this the version everyone shows? The
+   * server keeps the older ones too. Absent on a tree file, and on a server
+   * from before it kept track.
+   */
+  current?: boolean;
 }
+
+/** Sent as `baseSha` for an `attachments/` file the server is not known to
+ *  hold: a teammate's file that took the name meanwhile stays (409). An older
+ *  server ignores it. */
+const NO_BASE = "none";
 
 export interface AttachmentDiff {
   /** Present locally, absent on the server → upload. */
@@ -355,7 +366,8 @@ export type PlannedUpload = LocalAttachment & {
  */
 export interface BinaryReplace {
   local: LocalAttachment;
-  blob: ServerBlob & { docId: string; relPath: string };
+  /** No `docId` for an `attachments/` file, which is its path. */
+  blob: ServerBlob & { docId: string | null; relPath: string };
   keepCopy: boolean;
   reason: "teammate-edit" | "no-base" | "conflict" | "stale-base" | "view-only";
 }
@@ -404,6 +416,9 @@ export interface BinaryPlanContext {
   docIdFor: (relPath: string) => string | null;
   /** The sha this device last agreed with the server on for a `files` id. */
   baseFor: (docId: string) => string | null;
+  /** The sha this device last agreed with the server on for an `attachments/`
+   *  path. */
+  attachmentBaseFor?: (relPath: string) => string | null;
   /** Did the server delete the `files` row with this id (`file_tombstones`)? */
   isTombstoned?: (docId: string) => boolean;
   /**
@@ -463,9 +478,11 @@ function sharedTail(a: string, b: string): number {
  *   a NEW file here (no id, and    → two files, not two versions: ours takes the
  *   `newFilesKept`)                  next free number, theirs keeps the name
  *
+ * An `attachments/` file goes the same way, by its path, once the server says
+ * which of the versions it keeps is the current one (`ServerBlob.current`).
+ *
  * The server row is found by the local `files` id, or — for a path this device
- * has no id for — by path. Everything else (the `attachments/` store, rows with
- * no doc, paths the server holds nothing for) keeps the content-hash diff
+ * has no id for — by path. Everything else (rows with no doc, paths the server holds nothing for) keeps the content-hash diff
  * described on {@link diffAttachments}. Without `ctx` there is no three-way.
  *
  * **Offline renames (`toMove`, #215).** A file renamed while the app was closed
@@ -643,6 +660,46 @@ export function planBinarySync(
       }
     }
 
+    // Pictures in notes, by path. Before, a changed one was only ever added
+    // beside the old version: a computer that had the old one kept showing it,
+    // and going back to an earlier picture reached nobody.
+    const versions = new Map<string, ServerBlob[]>();
+    for (const b of server) {
+      if (b.docId || !b.sha256 || !b.relPath || !isUnderAttachments(b.relPath)) continue;
+      const key = pathKey(b.relPath);
+      versions.set(key, [...(versions.get(key) ?? []), b]);
+    }
+    for (const a of local) {
+      if (!isUnderAttachments(a.relPath)) continue;
+      const base = ctx.attachmentBaseFor?.(a.relPath) ?? null;
+      const rows = versions.get(pathKey(a.relPath));
+      if (!rows) {
+        // Nothing listed here: new, or not listed for us. Named either way, so
+        // it can't land on top of a version this computer has not seen.
+        if (attachmentShas.has(a.sha256)) continue;
+        decided.add(a.relPath);
+        toUpload.push({ ...a, baseSha: base ?? NO_BASE });
+        continue;
+      }
+      const current = rows.find((r) => r.current);
+      if (!current) continue; // an older server: the content diff below
+      decided.add(a.relPath);
+      if (current.sha256 === a.sha256) continue;
+      const blob = { ...current, docId: null, relPath: a.relPath };
+      if (base === current.sha256) {
+        toUpload.push({ ...a, baseSha: base });
+      } else if (base === a.sha256 || (!base && rows.some((r) => r.sha256 === a.sha256))) {
+        toReplace.push({ local: a, blob, keepCopy: false, reason: "teammate-edit" });
+      } else if (base) {
+        toReplace.push({ local: a, blob, keepCopy: true, reason: "conflict" });
+      } else if (ctx.newFilesKept) {
+        toSetAside.push(a);
+      } else {
+        adopting = true;
+        toReplace.push({ local: a, blob, keepCopy: true, reason: "no-base" });
+      }
+    }
+
     if (unread.some((u) => !ctx.docIdFor(u.relPath) && byPath.has(pathKey(u.relPath)))) adopting = true;
 
     // Two folders that traded names (a teammate's swap): each same-named file
@@ -749,6 +806,7 @@ export function planBinarySync(
   const toDownload = server.filter(
     (b) =>
       !consumed.has(b.id) &&
+      b.current !== false &&
       !mayBeUnread(b) &&
       !!b.sha256 &&
       !!b.relPath &&
@@ -2198,7 +2256,13 @@ export class AttachmentSync {
       const base = baseOf(a.relPath);
       if (listed.has(pathKey(a.relPath))) {
         // Listed with the same bytes: that is agreement (repairs older installs).
-        if (server.some((b) => b.relPath && pathKey(b.relPath) === pathKey(a.relPath) && b.sha256 === a.sha256)) {
+        // Never with an older version, or a picture put back to an earlier one
+        // would read as agreed on and be replaced by the one it replaced.
+        if (
+          server.some(
+            (b) => b.current !== false && b.relPath && pathKey(b.relPath) === pathKey(a.relPath) && b.sha256 === a.sha256,
+          )
+        ) {
           this.deps.setAttachmentBase?.(a.relPath, a.sha256, "down");
         }
         if (base) known++;
@@ -2356,7 +2420,7 @@ export class AttachmentSync {
     this.blobIdByPath.clear();
     for (const b of server) {
       if (b.sha256) this.blobIdBySha.set(b.sha256, b.id);
-      if (b.relPath) this.blobIdByPath.set(pathKey(b.relPath), b.id);
+      if (b.relPath && b.current !== false) this.blobIdByPath.set(pathKey(b.relPath), b.id);
     }
     // Rebuilt per pass, never accumulated: an adoption decided against a disk
     // two passes old would move a row onto a path that has since changed again.
@@ -2419,6 +2483,7 @@ export class AttachmentSync {
     const plan = planBinarySync(local, server, {
       docIdFor: (relPath) => this.docIdFor(relPath),
       baseFor: (docId) => this.baseFor(docId),
+      attachmentBaseFor: (relPath) => this.deps.attachmentBase?.(relPath)?.sha ?? null,
       isTombstoned: tombstoned ? (docId) => tombstoned.has(docId) : undefined,
       tombstonesUnknown,
       unread,
@@ -2642,7 +2707,7 @@ export class AttachmentSync {
       this.indexWaitRounds = 0;
     }
     const replaces = replacements.filter((r) => {
-      if (this.attachmentSyncBlocked) return false;
+      if (this.attachmentSyncBlocked && !isUnderAttachments(r.local.relPath)) return false;
       if (this.deps.isDeletePending?.(r.local.relPath)) {
         this.skippedForPendingDelete = true;
         return false;
@@ -2725,7 +2790,9 @@ export class AttachmentSync {
       return;
     }
     this.setFileState(a.relPath, "syncing");
-    const isNew = !isUnderAttachments(a.relPath) && !a.baseSha && !this.docIdFor(a.relPath);
+    const isNew = isUnderAttachments(a.relPath)
+      ? a.baseSha === NO_BASE
+      : !a.baseSha && !this.docIdFor(a.relPath);
     try {
       if (await st.bytes.run(a.size ?? 0, () => this.uploadOne(a))) {
         st.uploaded++;
@@ -2786,9 +2853,11 @@ export class AttachmentSync {
         // Its newest bytes are only here: hollow, never the green of a file
         // the server has. Asked again on the slow retry, so room made by a
         // delete or an upgrade lets it go without another edit.
-        this.fileStates.delete(a.relPath);
-        this.localOnlyFiles.set(a.relPath, "unsynced");
-        this.publishFileStates();
+        if (!isUnderAttachments(a.relPath)) {
+          this.fileStates.delete(a.relPath);
+          this.localOnlyFiles.set(a.relPath, "unsynced");
+          this.publishFileStates();
+        }
         this.transientFailed = true;
         console.info(`[attachments] ${a.relPath} grew past the vault's storage — waiting`);
         return;
@@ -2805,8 +2874,8 @@ export class AttachmentSync {
         }
         // A teammate's newer version landed first: theirs comes down — never a
         // retry that retires theirs.
-        const docId = e.current.docId;
-        if (docId) {
+        const docId = e.current.docId ?? null;
+        if (docId || isUnderAttachments(a.relPath)) {
           st.replacements.push({
             local: a,
             blob: { ...e.current, docId, relPath: a.relPath },
@@ -2946,10 +3015,13 @@ export class AttachmentSync {
     try {
       await st.bytes.run(r.blob.size ?? 0, () => this.replaceOne(r, r.reason === "view-only" ? st.viewOnly : st.kept));
       st.downloaded++;
-      this.fileIds.set(relPath, r.blob.docId);
-      this.deps.rememberFileId?.(relPath, r.blob.docId);
-      this.deps.confirmFileBytes?.(relPath);
-      this.setBase(r.blob.docId, r.blob.sha256);
+      // A picture in `attachments/` has no id; `downloadOne` recorded its base.
+      if (r.blob.docId) {
+        this.fileIds.set(relPath, r.blob.docId);
+        this.deps.rememberFileId?.(relPath, r.blob.docId);
+        this.deps.confirmFileBytes?.(relPath);
+        this.setBase(r.blob.docId, r.blob.sha256);
+      }
       this.setFileState(relPath, "synced");
       st.settled++;
       if (!st.big) this.deps.onDownloadSettled?.("ok");
@@ -3614,7 +3686,7 @@ export class AttachmentSync {
         (key) => this.localPathKeys.has(key) || this.blobIdByPath.has(key) || tried.has(key),
       );
       tried.add(pathKey(to));
-      if (!isSafeTreeBinaryRelPath(to)) return false;
+      if (!isSafeBlobRelPath(to)) return false;
       // Claimed before the rename: two files sent side by side never pick one name.
       this.localPathKeys.add(pathKey(to));
       try {
@@ -3740,7 +3812,11 @@ export class AttachmentSync {
     };
     // The version this edit started from. The server refuses (409 `stale_base`)
     // when the file has moved on since, instead of retiring a teammate's edit.
-    const baseSha = docId ? (a.baseSha ?? this.baseFor(docId)) : null;
+    const embed = isUnderAttachments(a.relPath);
+    const baseSha = docId ? (a.baseSha ?? this.baseFor(docId)) : embed ? (a.baseSha ?? null) : null;
+    /** Asked again as the bytes are published: an attachment's version may have
+     *  moved on while they were on their way. */
+    const versionBase = embed && baseSha ? { baseSha } : {};
     const legacyUpload = async (): Promise<void> => {
       try {
         await this.deps.uploadServer(a.relPath, await loadBytes(), mime, docId, baseSha);
@@ -3831,7 +3907,7 @@ export class AttachmentSync {
         }
         this.notifyStorageLimit();
         // An edit of a file the server holds: only this one waits.
-        if (baseSha && errCode(e) === "storage_limit_reached") throw new VersionOverStorage();
+        if (baseSha && baseSha !== NO_BASE && errCode(e) === "storage_limit_reached") throw new VersionOverStorage();
         throw new AbortPass(errCode(e) ?? "storage_limit_reached");
       }
       if (
@@ -3932,7 +4008,7 @@ export class AttachmentSync {
       this.noteBlob(a.sha256, intent.blobId, a.relPath);
       const done = await this.completeUpload(
         intent.completeUrl,
-        () => ({}),
+        () => versionBase,
         () => Promise.reject(new Error(`${a.relPath}: the copy did not arrive`)),
       );
       bindOneStep(done?.file);
@@ -3953,7 +4029,7 @@ export class AttachmentSync {
         });
       await put();
       const small = a.size != null && a.size <= SMALL_FILE_BYTES;
-      bindOneStep((await this.completeUpload(completeUrl, () => ({}), put, small))?.file);
+      bindOneStep((await this.completeUpload(completeUrl, () => versionBase, put, small))?.file);
       this.setBase(docId, a.sha256);
       return true;
     }
@@ -4045,7 +4121,7 @@ export class AttachmentSync {
     parts = await runParts();
     const done = await this.completeUpload(
       completeUrl,
-      () => ({ uploadId: upload.uploadId, parts }),
+      () => ({ uploadId: upload.uploadId, parts, ...versionBase }),
       async () => {
         parts = await runParts();
       },
@@ -4140,12 +4216,21 @@ export class AttachmentSync {
   ): Promise<{ file?: OneStepFileRow } | void> {
     const complete = this.deps.completeUpload;
     if (!complete) throw new Error("no way to complete an upload");
+    // Another version landed while these bytes were on their way.
+    const finish = async () => {
+      try {
+        return await complete(completeUrl, body(), small);
+      } catch (e) {
+        const current = staleBaseCurrent(e);
+        throw current ? new StaleBase(current) : e;
+      }
+    };
     try {
-      return await complete(completeUrl, body(), small);
+      return await finish();
     } catch (e) {
       if (errCode(e) !== "upload_incomplete") throw e;
       await retryPut();
-      return await complete(completeUrl, body(), small);
+      return await finish();
     }
   }
 

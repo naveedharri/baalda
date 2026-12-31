@@ -32,6 +32,7 @@ import { pool as defaultPool } from "../db/pool.js";
 import { aadFor, open, seal } from "../crypto/envelope.js";
 import type { DocCrypto } from "../crypto/doc-crypto.js";
 import { AWAITING_REMOVAL } from "../blobs/attachment-cleanup.js";
+import { SUPERSEDED } from "../blobs/versions.js";
 import { openBlobScoreRow, openBlobTextRow, openScoreRow, openSearchRow, type SealedScoreRow } from "./sealed-index.js";
 import { breather } from "../util/breathe.js";
 import { SealedHeads, type SealedHead } from "./sealed-heads.js";
@@ -771,7 +772,7 @@ function fileVisible(fs: FileScope, d: number, w: number): string {
             SELECT 1 FROM notes nx WHERE nx.id = b.doc_id AND nx.vault_id = $1 AND nx.deleted_at IS NULL))`
         : `b.doc_id = ANY($${d}::text[])`
     })
-    OR (b.doc_id IS NULL AND $${w}::boolean AND NOT ${AWAITING_REMOVAL("b")}))`;
+    OR (b.doc_id IS NULL AND $${w}::boolean AND NOT ${AWAITING_REMOVAL("b")} AND NOT ${SUPERSEDED("b")}))`;
 }
 
 export async function columnSearch(opts: {

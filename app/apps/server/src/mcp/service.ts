@@ -5,6 +5,7 @@ import { config } from "../config.js";
 import { pool } from "../db/pool.js";
 import { mcpBuckets, NOTES_PER_UNIT, rateLimitKey } from "./rate-limit.js";
 import { deleteFolderAs } from "../registry/delete-folder.js";
+import { CURRENT_FIRST, SUPERSEDED } from "../blobs/versions.js";
 import { resolveResource } from "../permissions/lookup.js";
 import { createResolverCache, effectivePermission, type Permission } from "../permissions/resolver.js";
 import { listVisibleFolders } from "../permissions/vault-docs.js";
@@ -1863,6 +1864,7 @@ export async function listAttachments(
        LEFT JOIN blob_text bt ON bt.blob_id = b.id
       WHERE b.vault_id = $1 AND b.status = 'ready'
         AND ($2::text IS NULL OR lower(COALESCE(f.path, b.rel_path)) LIKE $2 ESCAPE '\\')
+        AND NOT (b.doc_id IS NULL AND ${SUPERSEDED("b")})
       ORDER BY 3
       LIMIT $3`,
     [vaultId, prefix, ATTACHMENT_LIST_SCAN],
@@ -1928,6 +1930,7 @@ export async function readAttachmentText(
       WHERE b.vault_id = $1 AND b.status = 'ready'
         AND ($2::text IS NULL OR b.id = $2)
         AND ($3::text IS NULL OR lower(COALESCE(f.path, b.rel_path)) = lower($3))
+      ORDER BY (b.doc_id IS NOT NULL) DESC, ${CURRENT_FIRST("b")}
       LIMIT 1`,
     [vaultId, ref.blobId ?? null, ref.relPath ?? null],
   );

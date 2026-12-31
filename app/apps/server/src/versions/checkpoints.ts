@@ -1,5 +1,6 @@
 import type { DocCrypto } from "../crypto/doc-crypto.js";
 import { blobsDeleted } from "../blobs/gc.js";
+import { SUPERSEDED } from "../blobs/versions.js";
 import { KeyRequiredError } from "../crypto/transport.js";
 import { indexCryptoFor } from "../index/sealed-index.js";
 import { randomUUID } from "node:crypto";
@@ -502,7 +503,8 @@ async function captureCheckpointBlobs(
             b.id AS blob_id, b.storage_provider, b.storage_key
        FROM blobs b
       WHERE b.vault_id = $1 AND b.doc_id IS NULL AND b.status = 'ready'
-        AND b.rel_path IS NOT NULL AND b.sha256 IS NOT NULL`,
+        AND b.rel_path IS NOT NULL AND b.sha256 IS NOT NULL
+        AND NOT ${SUPERSEDED("b")}`,
     [vaultId],
   );
   if (rows.length === 0) return { pinned: 0, overCap: 0 };
@@ -535,9 +537,9 @@ async function captureCheckpointBlobs(
     await db.query(
       `INSERT INTO vault_checkpoint_blobs
          (checkpoint_id, vault_id, rel_path, file_id, folder_id, sha256, size, mime,
-          blob_id, storage_provider, storage_key)
+          blob_id, storage_provider, storage_key, is_current)
        SELECT $1, $2, t.rel_path, t.file_id, t.folder_id, t.sha256, t.size, t.mime,
-              t.blob_id, t.storage_provider, t.storage_key
+              t.blob_id, t.storage_provider, t.storage_key, t.file_id IS NULL
          FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::bigint[],
                      $8::text[], $9::text[], $10::text[], $11::text[])
            AS t(rel_path, file_id, folder_id, sha256, size, mime, blob_id, storage_provider, storage_key)
