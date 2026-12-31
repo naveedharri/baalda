@@ -133,6 +133,15 @@ describe("each call acts in one of the connection's vaults", () => {
     expect((await tool("list_groups", { vaultId: b.vault })).text).toContain("Beta people");
   });
 
+  it("a file's text is read in the vault that is named", async () => {
+    await pool.query("INSERT INTO blob_text (blob_id, vault_id, content, chars, source) VALUES ($1, $2, 'words of Beta', 13, 'client')", [b.blob, b.vault]);
+    for (const by of [{ blobId: b.blob }, { relPath: "Plans/pic.png" }]) {
+      expect((await tool("read_attachment_text", { vaultId: b.vault, ...by })).text).toContain("words of Beta");
+      expect((await tool("read_attachment_text", by)).code).toBe("vault_required");
+    }
+    expect((await tool("read_attachment_text", { vaultId: a.vault, blobId: b.blob })).code).toBe("not_found");
+  });
+
   it("an item of one vault is never reached through another", async () => {
     expect((await tool("move_note", { docId: a.note, folderId: b.folder })).isError).toBe(true);
     expect((await pool.query("SELECT folder_id FROM notes WHERE id = $1", [a.note])).rows).toEqual([{ folder_id: a.folder }]);
@@ -220,6 +229,15 @@ describe("a vault the app was not given", () => {
     expect(await state()).toBe(before);
     expect(docWriter.writes.filter((w) => w.vaultId === c.vault)).toEqual([]);
     expect(calls).toBeGreaterThan(300);
+    // The walk proves nothing for a tool that refuses its arguments before it
+    // looks: in a vault of ours each one gets past that.
+    const unread: string[] = [];
+    for (const t of TOOLS) {
+      const codes = [];
+      for (const item of ["note", "file", "folder", "vault"]) codes.push((await tool(t.name, argsFor(t, b, b.vault, item))).code);
+      if (codes.every((c) => c === "invalid_argument")) unread.push(t.name);
+    }
+    expect(unread).toEqual([]);
     // The control: the same person, given Gamma, reaches it.
     await setVaultBindings(client, me.userId, [a.org, c.org]);
     expect((await tool("read_note", { docId: c.note })).data.content).toBe("text of Gamma");

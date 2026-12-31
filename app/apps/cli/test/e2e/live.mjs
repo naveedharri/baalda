@@ -175,7 +175,10 @@ try {
     await a.ended;
     put(B, "attachments/pic.png", pic("the team's"));
     put(A, "attachments/pic.png", pic("made while closed"));
-    await sleep(8000);
+    const sha = createHash("sha256").update(pic("the team's")).digest("hex");
+    const vaults = await api("GET", "/api/vaults", undefined, token);
+    const { id } = (Array.isArray(vaults) ? vaults : vaults.vaults)[0];
+    await until("the team's on the server", async () => JSON.stringify(await api("GET", `/api/vaults/${id}/blobs`, undefined, token)).includes(sha));
     a = watch("a", token, A);
     await until("the team's in both", () => everywhere("pic.png", "the team's"), 90_000);
     // A new picture each, one name: both are kept.
