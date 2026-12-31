@@ -18,6 +18,9 @@ Source: `app/apps/desktop/src-tauri/src/vault.rs` (`ALLOWED_EXTS`, `DENIED_DIRS`
 `app/apps/desktop/src/lib/sync/registry.ts` (`NOTE_EXTS`), `app/apps/desktop/src/lib/preview.ts`,
 `app/apps/desktop/src/lib/attachments.ts`.
 
+The full list, type by type: `docs/FILE_TYPES.md`. Copying files in with Baalda names the ones that stay on that
+computer because their type doesn't sync.
+
 ## The details that matter
 
 **Markdown is the real format.** Everything else is secondary. A note is a plain text file
@@ -98,7 +101,12 @@ not supported and are ignored.
 | One note's text | 10 MB | `MAX_NOTE_MB` on the server |
 | A file dropped onto a note | 25 MB | the app refuses larger drops |
 | A file in the vault, on a server that keeps files in its database | 25 MB | `MAX_BLOB_BYTES` on the server |
-| A file in the vault, on a server with S3-compatible file storage | images 25 MB, documents 50 MB, PDF 100 MB, text/data 10 MB, audio and archives 200 MB, video 500 MB | per type on the server, at most `MAX_BLOB_BYTES_DIRECT` (500 MB) |
+| A file in the vault, on a server with S3-compatible file storage | images 25 MB, documents 50 MB, PDF 100 MB, text/data 10 MB, audio and archives 200 MB, video 500 MB unless the server allows more (up to 5 GB) | per type on the server, at most `MAX_BLOB_BYTES_DIRECT` (500 MB); videos: `MAX_VIDEO_MB` |
+
+**Many or large videos.** They are copied into the vault one after another, then upload one at a time beside the
+normal sync, so notes and small files don't wait. The app must be open; after a restart, sleep or lost connection an
+upload or download goes on where it stopped. Everyone who can see the folder gets the videos on their computer. A
+computer without enough room says so and takes the rest once there is space.
 
 Local-only vaults have no such limits; these apply when syncing. Files in folders (outside
 `attachments/`) sync on the Team plan and on self-hosted servers without billing; the Free plan

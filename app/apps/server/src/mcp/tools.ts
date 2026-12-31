@@ -344,7 +344,7 @@ export const TOOLS: McpTool[] = [
     name: "manage_access",
     annotations: { title: "Change access", ...ACCESS },
     description:
-      "Replace access on one or more selected folders/files, or the whole vault. Modes: open (Can edit) / readonly (Can view) / private (No access). Everyone clears all custom member overrides in selected subtrees; selected users changes only those users; a group changes only that group's grants (open/readonly grant Can edit/Can view to its members; private takes away what the group gives there, also inside a folder or vault the group can reach, because a group's deepest row decides; a group never takes away anyone's own access or another group's). A users-audience mode on the vault resource is that person's absolute vault level (Can edit everything / Can view everything / No access): it replaces Everyone access, the owner/admin shortcut and authorship for them, and only their own folder/file grants lift a No access. Owner/admin only.",
+      "Replace access on one or more selected folders/files, or the whole vault. Modes: open (Can edit) / readonly (Can view) / private (No access) / inherit (org audience, folders and files only: takes away what was set for everyone on exactly those items, so they follow the vault again; nobody's own or their group's access changes). Except for inherit, everyone clears all custom member overrides in selected subtrees; selected users changes only those users; a group changes only that group's grants (open/readonly grant Can edit/Can view to its members; private takes away what the group gives there, also inside a folder or vault the group can reach, because a group's deepest row decides; a group never takes away anyone's own access or another group's). A users-audience mode on the vault resource is that person's absolute vault level (Can edit everything / Can view everything / No access): it replaces Everyone access, the owner/admin shortcut and authorship for them, and only their own folder/file grants lift a No access. Owner/admin only.",
     inputSchema: {
       type: "object",
       properties: {
@@ -372,7 +372,7 @@ export const TOOLS: McpTool[] = [
           required: ["type"],
           additionalProperties: false,
         },
-        mode: { type: "string", enum: ["private", "readonly", "open"] },
+        mode: { type: "string", enum: ["private", "readonly", "open", "inherit"] },
       },
       required: ["resources", "audience", "mode"],
       additionalProperties: false,
@@ -382,7 +382,7 @@ export const TOOLS: McpTool[] = [
         ctx,
         accessResources(args.resources),
         accessAudience(args.audience),
-        accessMode(args),
+        args.mode === "inherit" ? "inherit" : accessMode(args),
       ),
   },
   {
@@ -485,6 +485,9 @@ export const TOOLS: McpTool[] = [
           type: "boolean",
           description: "Also search the text of files, not just notes. Default true.",
         },
+        folder: S(
+          "Optional vault-relative folder to search within, subfolders included, e.g. 'Team/Reports'. Files embedded in notes are stored outside the folders, so they are left out",
+        ),
       },
       required: ["vaultId", "query"],
       additionalProperties: false,
@@ -496,6 +499,7 @@ export const TOOLS: McpTool[] = [
         reqStr(a, "query"),
         optNum(a, "k"),
         optBool(a, "includeFiles"),
+        optStr(a, "folder"),
       ),
   },
   {

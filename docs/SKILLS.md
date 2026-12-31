@@ -361,6 +361,22 @@ admins alike; MCP never exposes drafts).
 - Refusals use the existing tool-error pattern with codes `skill_not_found`, `version_not_found`,
   `file_not_found`. Metrics: the existing `mcp.tool.<name>.*` counters apply automatically.
 
+**Skills over MCP** (2026-12-29; `src/mcp/skills-extension.ts`, version rules in `src/mcp/revision.ts`).
+The open extension `io.modelcontextprotocol/skills` on MCP `2026-07-28`: `skills/list`, `skills/get`,
+`resources/read`. Not made for one app. The three tools above stay for apps without it.
+
+- A person gets exactly what the manifest would install for them (`receivedSkills` in `store.ts` is the
+  one rule for both), Required first, then by name. Asked again on every read.
+- Address `skill://<name>/<path>`; a request is compared with the addresses handed out, never decoded.
+- Files go byte for byte (`text` for valid UTF-8 with its byte order mark, else `blob`), with the
+  published sha256 and size. The header of `SKILL.md` is sent as fields; a skill whose header YAML 1.1
+  and 1.2 would read differently is left out, since apps compare it.
+- Claude's limits (`LOAD_LIMITS`) are kept to. A skill Claude loads but a stricter app may refuse
+  (`metadata` that is not plain text) stays in the list, and its page says so. A skill that can't be loaded is left
+  out and `GET /orgs/:orgId/skills/:skillId` says why (`loadProblem`); publishing is never blocked.
+- Reads have a rate limit and turns of their own, so loading skills never uses up the notes tools.
+- Off switch `MCP_2026=off`; `/health` feature `skills-over-mcp`.
+
 ### 3.6 Health
 
 `/health` `features` gains `"skills"` (import `SKILLS_FEATURE`).
@@ -798,8 +814,8 @@ the three MCP tools to the MCP tool list, `skills_sync.rs` under "Desktop — Ru
 
 - `CLAUDE_CONFIG_DIR` set only in a shell rc is invisible to the GUI app on macOS; the UI shows the
   resolved path. A launchd-level variable works.
-- Claude Desktop Chat/Cowork cannot be reached from local files; a skill's .zip (Versions →
-  Download .zip) can be uploaded in claude.ai by hand.
+- Claude Desktop Chat/Cowork cannot be reached from local files; they load skills through the Baalda
+  connector (§3.5, `docs/MCP.md`), or a skill's .zip (Versions → Download .zip) can be uploaded by hand.
 - No purge of soft-deleted skills or old versions in v1 (≤25 MiB per version).
 - Opt-ins are per device (not synced across a user's devices) by design.
 

@@ -65,7 +65,14 @@ import { viewingDocId } from "../presence/viewingDocId";
 import { statusToWire, type ActivityStatus } from "../prefs";
 import { toast } from "../toast";
 import { renameRefusedMessage } from "../renameGate";
-import { AttachmentSync, BATCHED_TRANSFER_LANES, findEmbedReferences, routesToAttachmentSync } from "./attachments";
+import {
+  AttachmentSync,
+  BATCHED_TRANSFER_LANES,
+  findEmbedReferences,
+  routesToAttachmentSync,
+  type BigFileCounts,
+} from "./attachments";
+import { DOWNLOAD_PIECE_BYTES, KEEP_FREE_BYTES, LARGE_FILE_BYTES, UPLOAD_PART_BYTES } from "./largeFiles";
 import { applySkippingUnsafe } from "./windowsPaths";
 import { EmbedArrivalFetcher } from "./embedArrival";
 import { BinaryDeleteQueue } from "./binaryDeletes";
@@ -81,6 +88,8 @@ import { SEED_BATCH_MAX_ITEMS } from "./seedRegister";
 import {
   BOOTSTRAP_ONLY,
   BLOB_BATCH,
+  RESUMABLE_FILES,
+  serverHealth,
   FILES_WITH_BYTES,
   EMPTY_FILES,
   FOLDER_DELETE_IF_EMPTY,
@@ -677,6 +686,7 @@ export class SyncManager implements InboundHost {
   private onPending?: (pending: boolean) => void;
   private onFlushed?: () => void;
   private onRegistryChanged?: () => void;
+  private onVaultSettingsMayHaveChanged?: () => void;
   private onAclChangedListener?: () => void;
   private onNotePathChanged?: (docId: string, from: string, to: string) => void;
   private onNotePathsChanged?: (moves: ReadonlyArray<{ docId: string; from: string; to: string }>) => void;
@@ -852,6 +862,8 @@ export class SyncManager implements InboundHost {
   private onFileState?: (states: Record<string, DocSyncState>) => void;
   /** Explicit server verdict that this vault's attachments stay local. */
   private onAttachmentEntitlement?: (blocked: boolean) => void;
+  /** How the line of big files stands (the sync badge). */
+  private onBigFiles?: (counts: BigFileCounts) => void;
   /** The content upload for the current scope, while one is running. */
   private uploader: ContentUploader | null = null;
   /**
@@ -1485,6 +1497,15 @@ export class SyncManager implements InboundHost {
     this.onAttachmentEntitlement = cb;
   }
 
+  setBigFilesListener(cb: ((counts: BigFileCounts) => void) | undefined): void {
+    this.onBigFiles = cb;
+  }
+
+  /** Where a big file stands, in words for the sidebar's hover. */
+  bigFileNote(relPath: string): string | null {
+    return this.attachments?.bigFileNote(relPath) ?? null;
+  }
+
   /** Map the vault channel's status onto the app-wide SyncStatus vocabulary.
    *  The vault channel has no per-note "read-only" notion — that only applies
    *  once a view-only note is open, and then the note's provider takes over. */
@@ -1636,6 +1657,16 @@ export class SyncManager implements InboundHost {
    */
   setRegistryListener(cb: (() => void) | undefined): void {
     this.onRegistryChanged = cb;
+  }
+
+  /**
+   * UI subscribes here to re-read the vault's settings (Freeze vault root) when
+   * the server announced a change but the pull found no note or folder moved.
+   * A settings change is sent as that same announcement, and the registry
+   * listener stays quiet for a pull that changed nothing.
+   */
+  setVaultSettingsListener(cb: (() => void) | undefined): void {
+    this.onVaultSettingsMayHaveChanged = cb;
   }
 
   /**
@@ -2025,7 +2056,10 @@ export class SyncManager implements InboundHost {
           // `attachments/` blob has no registry row to change).
           const framed = this.attachmentsOwedByFrame;
           this.attachmentsOwedByFrame = false;
-          if (!changed && framed) this.attachments?.scheduleReconcile();
+          if (!changed && framed) {
+            this.attachments?.scheduleReconcile();
+            this.onVaultSettingsMayHaveChanged?.();
+          }
           if (changed) {
             this.onRegistryChanged?.();
             // The structure moved, so the set of BINARIES this device should
@@ -2299,6 +2333,7 @@ export class SyncManager implements InboundHost {
       if (!scope.isCurrent()) return;
     }
     const under = (p: string) => folders.some((f) => isUnder(p, f));
+    this.filesUnderChanged(under);
     await this.closedEditsPass(scope, under);
   }
 
@@ -2811,6 +2846,13 @@ export class SyncManager implements InboundHost {
     const scope = this.scope;
     if (!scope?.isCurrent()) return;
     this.settleParkedDocs(scope, null, 0);
+  }
+
+  /** Folder events name no file: the video side looks when mapped files lie there. */
+  private filesUnderChanged(under: (relPath: string) => boolean): void {
+    if (this.attachments && this.registry.mappedFiles?.().some((f) => under(f.relPath))) {
+      this.attachments.scheduleReconcile();
+    }
   }
 
   private writeOutSwapRetired(store: VaultDocStore): void {
@@ -3544,6 +3586,19 @@ export class SyncManager implements InboundHost {
       if (!exists) stillGone.push(top);
     }
     if (!scope.isCurrent() || stillGone.length === 0) return;
+    // Dragged out of the vault (Finder's Move to Trash too), a folder goes as
+    // ONE event that names nothing inside: no delete queue ever heard of its
+    // notes and files, while the folder waited a minute for them to go. It is no
+    // move (the pairing has run), so each is queued like the watcher's own
+    // report, notes first: both queues ask the disk and keep their caps.
+    const fresh = stillGone.filter((t) => !this.goneFolderAttempts.has(t));
+    const inside = (p: string) => fresh.some((t) => isUnder(p, t));
+    for (const { relPath } of this.registry.mappedNotes?.() ?? []) {
+      if (inside(relPath) && !this.pendingDeleteByPath.has(relPath)) this.queueDiskDelete(scope, relPath);
+    }
+    for (const { relPath } of this.registry.mappedFiles?.() ?? []) {
+      if (inside(relPath) && !this.binaryDeletes?.isPending(relPath)) this.binaryDeletes?.noteChanged(relPath);
+    }
     const all = [...new Set(stillGone.flatMap((t) => this.registry.mappedFoldersUnder(t)))]
       // A subfolder the registry removed itself (an access change) is not part
       // of what the user deleted (#419).
@@ -4122,7 +4177,8 @@ export class SyncManager implements InboundHost {
       if (binaryShas !== undefined) return binaryShas;
       try {
         const list = await ipc.listBinaries(scope.vaultEpoch);
-        binaryShas = new Map(list.map((b) => [b.relPath, b.sha256]));
+        // A big file not read yet says nothing about where it came from.
+        binaryShas = new Map(list.flatMap((b) => (b.sha256 ? [[b.relPath, b.sha256] as const] : [])));
       } catch (e) {
         if (!ipc.isVaultMismatch(e)) console.warn("[sync] folder move: couldn't list binaries", e);
         binaryShas = null;
@@ -5732,6 +5788,34 @@ export class SyncManager implements InboundHost {
     } catch (e) {
       console.info(`[sync] recovery push for deleted ${docId} refused — the local trash copy stands`, e);
     }
+  }
+
+  /** {@link InboundHost.serverTexts}. */
+  async serverTexts(docIds: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    const out = new Map<string, string>();
+    const vaultId = this.registry.vaultId;
+    const scope = this.scope;
+    if (!vaultId || !scope?.isCurrent() || !(await this.serverFeatures()).has(BOOTSTRAP_ONLY)) return out;
+    for (let i = 0; i < docIds.length; i += SEED_BATCH_MAX_ITEMS) {
+      const ids = docIds.slice(i, i + SEED_BATCH_MAX_ITEMS);
+      const session = await api.createBootstrapSession(vaultId, [], ids);
+      for (const id of session.emptyDocs ?? []) out.set(id, "");
+      let cursor: number | null = 0;
+      while (cursor !== null && scope.isCurrent()) {
+        const page = await api.fetchBootstrapPage(vaultId, session.sessionId, { cursor });
+        for (const d of decodeBootstrapPage(page.bytes)) {
+          const doc = new Y.Doc();
+          try {
+            Y.applyUpdate(doc, d.update);
+            out.set(d.docId, doc.getText("content").toString());
+          } finally {
+            doc.destroy();
+          }
+        }
+        cursor = page.nextCursor;
+      }
+    }
+    return out;
   }
 
   /** The markdown this device's local CRDT holds for `docId`, or null (read-only). */
@@ -9745,6 +9829,7 @@ export class SyncManager implements InboundHost {
       exists: (relPath) => ipc.binaryExists(relPath, epoch),
       noteDeleteVerdict: (relPath) => this.binaryBesideNoteDeletes(relPath),
       listLocal: () => ipc.listBinaries(epoch),
+      readSha: (relPath) => ipc.hashLargeFile(relPath, UPLOAD_PART_BYTES, epoch).then((s) => s.sha256),
       // What the vault's sync rules hide is never deleted from here (#401).
       listServer: () => api.listVaultBlobs(vaultId).then((b) => registry.filterBlobListing(b)),
       movedIntoHidden: (relPath, sha) => this.binaryMovedToHidden(scope, relPath, sha),
@@ -9857,6 +9942,7 @@ export class SyncManager implements InboundHost {
       // queue has even decided.
       isDeletePending: (relPath) => this.binaryDeletes?.isPending(relPath) ?? false,
       fileLeftDisk: (relPath) => this.binaryDeletes?.noteChanged(relPath),
+      foldersUndecided: () => this.registry.swapCheckOwed?.() === true,
       // A file inside a folder the server refused to create, or inside a kept
       // folder a teammate deleted, waits with the folder like the notes in it:
       // each ask would be `path_folder_mismatch`.
@@ -9885,7 +9971,30 @@ export class SyncManager implements InboundHost {
           docId: input.docId,
           baseSha: input.baseSha,
           ...(input.register ? { register: input.register } : {}),
+          ...(input.resumable ? { resumable: true, copies: true } : {}),
+          ...(input.uploadId ? { uploadId: input.uploadId, blobId: input.blobId } : {}),
         }),
+      large: {
+        fromBytes: LARGE_FILE_BYTES,
+        pieceBytes: DOWNLOAD_PIECE_BYTES,
+        keepFreeBytes: KEEP_FREE_BYTES,
+        readSums: (relPath, partBytes) => ipc.hashLargeFile(relPath, partBytes, epoch),
+        fetchPiece: (input) => ipc.fetchLargePiece({ ...input, serverUrl: api.getBaseUrl() }, epoch),
+        finishDownload: (input) => ipc.finishLargeDownload(input, epoch),
+        partials: () => ipc.listPartialDownloads(epoch),
+        dropPartial: (sha) => ipc.dropPartialDownload(sha, epoch),
+        freeSpace: () => ipc.vaultFreeSpace(epoch),
+        states: () => ipc.listTransferStates(epoch),
+        setState: (key, value) => ipc.setTransferState(key, value, epoch),
+        resumable: async () => (await this.serverFeatures()).has(RESUMABLE_FILES),
+        maxVideoBytes: async () =>
+          (await serverHealth(authManager.getServerUrl(), () => api.getHealth()))?.maxVideoBytes ?? null,
+        partLinks: (blobId, uploadId, numbers) => api.resumableBlobParts(vaultId, blobId, uploadId, numbers),
+        cancelUpload: (blobId) => api.cancelBlobUpload(vaultId, blobId),
+      },
+      onBigFiles: (counts) => {
+        if (scope.isCurrent()) this.onBigFiles?.(counts);
+      },
       // A one-step upload's complete names the `files` row it created.
       completeUpload: (completeUrl, body, small) =>
         api.completeBlob(completeUrl, body, small ? vaultId : null).then((r) => ({ file: r?.file })),
@@ -9920,6 +10029,7 @@ export class SyncManager implements InboundHost {
       localFileIds: async () =>
         new Map((await ipc.listFileRows()).map((r) => [r.path, r.id])),
       knownFileId: (relPath) => registry.getFileId(relPath),
+      forgetStaleFileId: (relPath) => registry.forgetStaleFilePath?.(relPath),
       registerFile: async ({ relPath, id }) => {
         const row = await api.registerFile({ vaultId, id, path: relPath });
         // The server echoes the row's own id — which is ours today, and is what
@@ -9988,7 +10098,11 @@ export class SyncManager implements InboundHost {
       // The other half of an adoption: the path the row used to be at stops
       // naming it, so `.context/config.json` never holds two ids for one file.
       forgetFileId: (relPath) => registry.forgetFileId(relPath),
-      followFileMove: (from, to) => registry.followFileMove(from, to),      // Only ever used to drop a row THIS device minted for bytes the server
+      followFileMove: (from, to) => registry.followFileMove(from, to),
+      setAsideFile: (from, to) => registry.setAsideFile(from, to),
+      filesAdopted: () => registry.filesAdopted?.() === true,
+      markFilesAdopted: () => registry.markFilesAdopted?.(),
+      // Only ever used to drop a row THIS device minted for bytes the server
       // already holds under another id (`reconcileDedupedRow`).
       deleteFile: (id) => api.deleteFile(id),
       // A rename the delete queue could not settle (the server was unreachable

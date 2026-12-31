@@ -285,6 +285,7 @@ dependencies = [
  "quick-xml 0.37.5",
  "regex",
  "reqwest",
+ "ring",
  "rusqlite",
  "rustls",
  "serde",
@@ -954,7 +955,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "0.1.133"
+version = "0.1.134"
 dependencies = [
  "arboard",
  "baalda-core",

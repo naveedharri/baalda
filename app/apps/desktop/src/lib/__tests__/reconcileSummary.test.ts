@@ -26,7 +26,7 @@ describe("summarizeReconcile", () => {
       "2 notes you changed while offline were deleted by a teammate, so your changes are gone too.",
       "1 note is only on this computer now: you no longer have access.",
       "1 note you deleted didn't go through, so it came back. Delete it again to remove it for everyone.",
-      "1 note was renamed because a teammate's note has the same name: plan.md → plan (2).md.",
+      "Your team already has another note named plan.md. Yours is now plan (2).md, and both are kept.",
       "Folder Q3 was kept because you added notes to it.",
     ]);
     expect(lines.map((l) => l.count)).toEqual([2, 1, 1, 1, 1]);
@@ -47,7 +47,7 @@ describe("summarizeReconcile", () => {
     ]);
     expect(many.map((l) => l.text)).toEqual([
       "2 notes you deleted didn't go through, so they came back. Delete them again to remove them for everyone.",
-      "2 notes were renamed because a teammate's notes have the same names.",
+      "2 notes were renamed because your team already has other notes with those names. All of them are kept.",
       "2 folders were kept because you added notes to them.",
     ]);
   });

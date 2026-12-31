@@ -237,6 +237,40 @@ export function insidePath(column: string, path: string): string {
   return `(${column} COLLATE "C" >= ${path}::text || '/' AND ${column} COLLATE "C" < ${path}::text || '0')`;
 }
 
+/** Longer than any path the tree holds; a folder asked for by a longer one matches nothing. */
+const FOLDER_PATH_MAX = 4096;
+
+/**
+ * A folder path as a person or an app types it, without extra slashes; null for the
+ * whole vault (nothing given, or only slashes).
+ */
+export function folderPathOf(raw: string | null | undefined): string | null {
+  const path = (raw ?? "")
+    .split("/")
+    .filter((s) => s !== "")
+    .join("/");
+  return path === "" ? null : path;
+}
+
+/**
+ * Ids of every live note and every file inside the folder at `path`, subfolders
+ * included, whoever may read them: the caller narrows them to its reader. By path,
+ * as every app shows them, and a file by where it is now (its `files` row). The
+ * stored spelling is looked up first, so capitals and accents need not match. A
+ * path with nothing in it, or that can't exist, gives an empty list.
+ */
+export async function itemIdsInFolder(db: Queryable, vaultId: string, path: string): Promise<string[]> {
+  if (path.length > FOLDER_PATH_MAX || path.includes("\0")) return [];
+  const stored = (await findFolderByPath(db, vaultId, path))?.path ?? path;
+  const { rows } = await db.query<{ id: string }>(
+    `SELECT id FROM notes WHERE vault_id = $1 AND deleted_at IS NULL AND ${insidePath("rel_path", "$2")}
+     UNION ALL
+     SELECT id FROM files WHERE vault_id = $1 AND ${insidePath("path", "$2")}`,
+    [vaultId, stored],
+  );
+  return rows.map((r) => r.id);
+}
+
 /**
  * SQL: the ids of everything a folder delete covers in `table`, for a statement that
  * defines `subtree` (the folder and every folder below it). By folder id OR by path:

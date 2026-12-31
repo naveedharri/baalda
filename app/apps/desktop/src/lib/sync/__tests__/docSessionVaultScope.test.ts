@@ -240,6 +240,37 @@ describe("SyncManager registry-pull timer across a vault switch", () => {
   });
 });
 
+describe("SyncManager — a vault setting changed on another computer", () => {
+  async function run(pullChanged: boolean, reason: "registry-frame" | "watcher") {
+    vi.useFakeTimers();
+    const sm = new SyncManager();
+    const settings = vi.fn();
+    const refreshed = vi.fn();
+    sm.setRegistryListener(refreshed);
+    sm.setVaultSettingsListener(settings);
+    await sm.enable(session(), { orgId: ORG_A, name: "a", path: "/vaults/a", epoch: 1 });
+    settings.mockClear();
+    refreshed.mockClear();
+    fakeRegistry.pull.mockResolvedValueOnce(pullChanged);
+    sm.handleRegistryChanged(reason);
+    await vi.advanceTimersByTimeAsync(300);
+    vi.useRealTimers();
+    return { settings: settings.mock.calls.length, refreshed: refreshed.mock.calls.length };
+  }
+
+  it("re-reads the settings when the announcement moved no note or folder (Freeze vault root)", async () => {
+    expect(await run(false, "registry-frame")).toEqual({ settings: 1, refreshed: 0 });
+  });
+
+  it("leaves it to the registry listener when something did move", async () => {
+    expect(await run(true, "registry-frame")).toEqual({ settings: 0, refreshed: 1 });
+  });
+
+  it("asks nothing for this computer's own file changes", async () => {
+    expect(await run(false, "watcher")).toEqual({ settings: 0, refreshed: 0 });
+  });
+});
+
 describe("SyncManager — settling after a teammate's structural change", () => {
   /** Enable, then fire a debounced registry pull and let it land. */
   async function pullOnce(sm: SyncManager) {

@@ -11,6 +11,7 @@ import { resetDb } from "./helpers/db.js";
 import { recordingAppDeps } from "./helpers/app.js";
 import { seedBlob, seedFile, seedFolder, seedMember, seedNote, seedOrg, seedVault } from "./helpers/seed.js";
 import { signUp } from "./helpers/auth.js";
+import { createMcpToken } from "../src/mcp/tokens.js";
 
 const app = createApp(recordingAppDeps().deps);
 let headers: Record<string, string> = {};
@@ -83,6 +84,20 @@ async function fieldsRead(method: string, url: string): Promise<string[]> {
   return raw && seen.size === 0 ? all : all.filter((k) => seen.has(k)).concat([...seen].filter((k) => !all.includes(k) && k !== "then" && k !== "toJSON"));
 }
 
+it("the MCP methods answer broken input as a bad request", async () => {
+  const { token } = await createMcpToken({ userId: owner, organizationId: ids.org }, "walk");
+  for (const method of ["initialize", "server/discover", "tools/list", "resources/list", "skills/list", "skills/get", "resources/read"]) {
+    for (const [name, bad] of BAD) {
+      for (const params of [bad, { uri: bad }, { _meta: bad }, { protocolVersion: bad, cursor: bad }]) {
+        const res = await app.fetch(new Request("http://local/api/mcp", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) }));
+        const text = await res.text();
+        expect(res.status, `${method} ${name}`).toBeLessThan(500);
+        expect(text, `${method} ${name}`).not.toMatch(/-32603|internal error/i);
+      }
+    }
+  }
+});
+
 it("no route answers broken input with a server error", async () => {
   const routes = [...new Set(app.routes.filter((r) => r.method !== "ALL").map((r) => `${r.method} ${r.path}`))].filter(
     (k) => !k.includes("/api/auth/") && !k.includes("*") && !/delete-account|sign-out|\/me\/computers/.test(k),
@@ -118,8 +133,8 @@ it("no route answers broken input with a server error", async () => {
     }
     await alive();
     if (method === "GET" || method === "HEAD") {
-      for (const f of ["limit", "offset", "cursor", "after", "before", "q", "query", "since", "page", "userId", "docId", "folderId", "path", "ids", "days", "clientVersion", "vaultId", "orgId"]) {
-        for (const v of ["-1", "1e99", "%00", "abc", "", "99999999999999999999", "%ff"]) await send(key, method, `${url()}?${q()}&${f}=${v}`, undefined, `?${f}=${v}`);
+      for (const f of ["limit", "offset", "cursor", "after", "before", "q", "query", "since", "page", "userId", "docId", "folderId", "folder", "k", "path", "ids", "days", "clientVersion", "vaultId", "orgId"]) {
+        for (const v of ["-1", "1e99", "%00", "abc", "", "99999999999999999999", "%ff"]) await send(key, method, `${url()}?${q()}${f === "q" ? "" : "&q=x"}&${f}=${v}`, undefined, `?${f}=${v}`);
       }
       continue;
     }

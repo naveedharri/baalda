@@ -172,6 +172,9 @@ export interface TreeSyncInput {
    * still draws nothing.
    */
   serverFolders?: Iterable<string>;
+  /** Big files still on their way up (`AttachmentSync.bigFileCounts`). They can
+   *  take days beside a settled vault, so they count as not on the server yet. */
+  bigUnsent?: ReadonlySet<string>;
 }
 
 function parentDir(path: string): string {
@@ -253,7 +256,7 @@ export function buildTreeSyncIndex(input: TreeSyncInput): TreeSyncIndex {
     // A path cannot be both. If the registry claims it as a note, that claim is
     // the one the sidebar draws — and it must not be counted twice.
     if (notes.has(relPath)) continue;
-    files.set(relPath, seen(state));
+    files.set(relPath, input.bigUnsent?.has(relPath) && state !== "synced" ? "unsynced" : seen(state));
   }
 
   const counts = new Map<string, Counts>();
@@ -509,7 +512,13 @@ export function rowSyncMark(
   row: { path: string; isDir: boolean },
   index: TreeSyncIndex,
   runActive = index.runActive === true,
+  /** A big file's own words (`syncManager.bigFileNote`): how far it is, what it
+   *  waits for, or why it stays here. */
+  bigNote: string | null = null,
 ): RowSyncMark | null {
+  if (bigNote) {
+    return { state: /^(Up|Down)loading/.test(bigNote) ? "syncing" : "unsynced", progress: null, title: bigNote };
+  }
   // The server said no to creating it, so it is not "synced and quiet": it is
   // on this computer only. The hollow "not on the server" ring, never an error
   // tone, and it stays after the refusal banner fades (#414).

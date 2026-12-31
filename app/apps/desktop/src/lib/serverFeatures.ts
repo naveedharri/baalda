@@ -29,6 +29,8 @@ export interface ServerHealth {
   desktopRelease?: { version: string; complete: boolean };
   /** The guide "Set up with your AI" points the AI at (server AI_SETUP_URL). */
   aiSetupUrl?: string;
+  /** The biggest video the server takes, in bytes. */
+  maxVideoBytes?: number;
 }
 
 export interface BackendStatus {
@@ -64,6 +66,7 @@ export function parseHealth(body: unknown): ServerHealth | null {
   if (typeof b.aiSetupUrl === "string" && /^https?:\/\/\S+$/i.test(b.aiSetupUrl)) {
     out.aiSetupUrl = b.aiSetupUrl;
   }
+  if (typeof b.maxVideoBytes === "number" && b.maxVideoBytes > 0) out.maxVideoBytes = b.maxVideoBytes;
   return out;
 }
 
@@ -117,6 +120,8 @@ export const FILES_WITH_BYTES = "files-with-bytes";
 export const EMPTY_FILES = "empty-files";
 /** Small file steps (intent, complete, download address) sent many at a time. */
 export const BLOB_BATCH = "blob-batch";
+/** A big upload can be picked up again where it stopped. */
+export const RESUMABLE_FILES = "resumable-files";
 /** Client-held vault keys (W3): `/api/vaults/:id/keys/*`, `/api/me/keys`,
  *  `X-Baalda-VK`. Absent ⇒ every vault-key step is a no-op. */
 export const VAULT_KEYS = "vault-keys";
@@ -156,6 +161,14 @@ export async function serverFeatures(
   serverUrl: string | null | undefined,
   fetchHealth: () => Promise<ServerHealth | null>,
 ): Promise<ReadonlySet<string>> {
+  return new Set((await serverHealth(serverUrl, fetchHealth))?.features ?? []);
+}
+
+/** The whole cached `/health` answer behind {@link serverFeatures}. */
+export async function serverHealth(
+  serverUrl: string | null | undefined,
+  fetchHealth: () => Promise<ServerHealth | null>,
+): Promise<ServerHealth | null> {
   const key = urlKey(serverUrl);
   let p = featureCache.get(key);
   if (!p) {
@@ -168,9 +181,9 @@ export async function serverFeatures(
   const health = await p;
   if (!health) {
     if (featureCache.get(key) === p) featureCache.delete(key);
-    return new Set();
+    return null;
   }
-  return new Set(health.features);
+  return health;
 }
 
 /** Drop the cached answer (server URL change, reconnect after an upgrade). */

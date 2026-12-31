@@ -125,6 +125,8 @@ The first ten of each kind are shown, then a count. Every line is also kept in `
 
 Lines starting with `[notice]` say something worth knowing that isn't about one file, for example that a picture you can only view was put back. An error that repeats is printed once every ten minutes.
 
+Videos and other files of 100 MB and up go one at a time beside everything else. Stopping the command only pauses them: the next run goes on where it stopped. It always leaves 5 GB free on the disk and says so when there is no room for the rest.
+
 At the end of a single run, files that did not reach the server are listed with the reason (for example, a file type your plan doesn't sync). A `--watch` run says each one once, as it happens, as a `[not sent] <path>: <why>` line. `baalda status` shows the same, plus when the folder last synced.
 
 A `--watch` run that loses the server for more than half a minute says so once, and says again when it is back. Changes made in the meantime are kept and go up then.
@@ -201,3 +203,5 @@ A read-only copy (`--mode mirror`) is the safest source for this.
 ## Agents: read from disk, write with care
 
 An agent reading many notes is fastest on the files themselves. For a change that must land exactly as intended, the MCP tools (`docs/MCP.md`) check the note's revision first; edits to the files are merged with what teammates write at the same moment.
+
+The command line syncs the vault's files, not the team's skills. An agent gets those by connecting to the MCP endpoint with the same token.

@@ -150,6 +150,8 @@ export function syncBadgeLabel(args: {
   /** The vault channel's live status (`store.vaultSyncStatus`): what the
    *  vault-wide pill reports once no run is live. */
   vaultStatus?: string;
+  /** The open vault's line of big files (`store.bigFiles`). */
+  bigFiles?: BigFilesProgress | null;
 }): string {
   const { pending, lastSyncedAt, now, enabled, noteOpen, vaultStatus } = args;
   const status = pillStatus(args.status);
@@ -188,6 +190,8 @@ export function syncBadgeLabel(args: {
     // an impossible "585/164".
     return `Syncing ${Math.min(progress.done, progress.total)}/${progress.total} updates`;
   }
+  const big = bigFilesRun(args);
+  if (big) return `${big.verb} ${big.at.toLocaleString("en-US")} of ${big.total.toLocaleString("en-US")}`;
   if (noteOpen === false) return vaultWideLabel(vaultStatus, enabled);
   if (status === "synced") {
     if (pending) return "Syncing…";
@@ -210,6 +214,7 @@ export function syncBadgeTone(args: {
   noteOpen?: boolean;
   /** See {@link syncBadgeLabel}. */
   vaultStatus?: string;
+  bigFiles?: BigFilesProgress | null;
 }): string {
   const { noteOpen, vaultStatus } = args;
   const status = pillStatus(args.status);
@@ -219,8 +224,29 @@ export function syncBadgeTone(args: {
   // Red, not amber: nothing about these resolves on its own.
   if (status === "too-large" || status === "deleted") return "error";
   if (isSyncRunActive(progress)) return "connecting";
+  if (bigFilesRun(args)) return "connecting";
   if (noteOpen === false) return vaultWideTone(vaultStatus);
   return status;
+}
+
+type BigFilesProgress = Record<"up" | "down", { done: number; total: number }>;
+
+/**
+ * Videos going up or coming down beside everything else: what the pill counts
+ * once nothing else moves, and only while the vault is connected.
+ */
+export function bigFilesRun(args: {
+  status: string;
+  noteOpen?: boolean;
+  vaultStatus?: string;
+  bigFiles?: BigFilesProgress | null;
+}): { verb: "Uploading" | "Downloading"; at: number; total: number; done: number } | null {
+  if ((args.vaultStatus ?? args.status) !== "synced") return null;
+  if (args.noteOpen !== false && pillStatus(args.status) !== "synced") return null;
+  for (const [verb, n] of [["Uploading", args.bigFiles?.up], ["Downloading", args.bigFiles?.down]] as const) {
+    if (n && n.done < n.total) return { verb, at: n.done + 1, total: n.total, done: n.done };
+  }
+  return null;
 }
 
 /**
@@ -329,6 +355,7 @@ export function SyncBadge({
   rootMissing,
   pause,
   keyLocked,
+  bigFiles,
 }: {
   status: string;
   enabled?: boolean;
@@ -350,6 +377,8 @@ export function SyncBadge({
   pause?: SyncPause | null;
   /** The vault waits for its key here — see {@link syncBadgeHold}. */
   keyLocked?: boolean;
+  /** Videos on their way — see {@link bigFilesRun}. */
+  bigFiles?: BigFilesProgress | null;
 }) {
   // A run that just appeared is held back briefly so the pill never flickers
   // amber for a burst that settles at once; past the hold its counts show.
@@ -370,11 +399,13 @@ export function SyncBadge({
     progress,
     noteOpen,
     vaultStatus,
+    bigFiles,
   });
-  const tone = syncBadgeTone({ status, progress, noteOpen, vaultStatus });
+  const tone = syncBadgeTone({ status, progress, noteOpen, vaultStatus, bigFiles });
+  const big = running ? null : bigFilesRun({ status, noteOpen, vaultStatus, bigFiles });
   // A determinate fill whenever the run knows its own size; the pre-existing
   // indeterminate slide covers "working, size unknown" (connecting, saving).
-  const percent = running ? syncRunPercent(progress) : null;
+  const percent = running ? syncRunPercent(progress) : big ? Math.floor((big.done / big.total) * 100) : null;
   // Hover answers "how far along?" in the same shape as the folder tooltips.
   const title =
     running && progress && percent != null

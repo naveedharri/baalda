@@ -20,6 +20,9 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 notify = "8"
 uuid = { version = "1", features = ["v4"] }
 sha2 = "0.10"
+# Whole files are hashed with ring: several times faster than sha2 on Apple chips.
+# The version rustls already brings.
+ring = "0.17"
 walkdir = "2"
 regex = "1"
 once_cell = "1"

@@ -15,6 +15,7 @@ import {
 import { StatusMoment } from "./StatusMoment";
 import { NOT_CREATOR_MESSAGE, canDeleteItem } from "../lib/sync/deletePolicy";
 import { dropFolderOfRow } from "../lib/treeDrop";
+import { announceImport, resumeImports, runImport } from "../lib/importRun";
 import {
   Tree,
   type NodeApi,
@@ -46,8 +47,8 @@ import { pinModified, sortTree, TREE_SORTS } from "../lib/tree/sort";
 import { isHomeNavigation, pinKey } from "../lib/pins";
 import { requestNewDashboard } from "../lib/homeEvents";
 import { isBlankTreeTarget } from "../lib/tree/blankTarget";
-import { LOCK_TITLES, effectiveLockForPath, isRemovableLock, lockBlocksCaller, lockScopesByPath, type LockScope } from "../lib/locks";
-import { ROOT_FROZEN_MESSAGE, createBlockReason } from "../lib/createGate";
+import { hasBillingLapsedLock, LOCK_TITLES, effectiveLockForPath, isRemovableLock, lockBlocksCaller, lockScopesByPath, type LockScope } from "../lib/locks";
+import { ROOT_FROZEN_MESSAGE, canChangeOwnAccess, createBlockReason } from "../lib/createGate";
 import { renameBlockReason, renameRefusedMessage } from "../lib/renameGate";
 import { ancestorPaths } from "../lib/accessTree";
 import { nodeAt } from "../lib/tree/lazyTree";
@@ -308,6 +309,7 @@ export function FileTree() {
   const syncEnabled = useStore((s) => s.syncEnabled);
   const syncStatus = useStore((s) => s.syncStatus);
   const locks = useStore((s) => s.locks);
+  const denies = useStore((s) => s.denies);
   const lifts = useStore((s) => s.lifts);
   const vaultPresence = useStore((s) => s.vaultPresence);
   const session = useStore((s) => s.session);
@@ -324,6 +326,7 @@ export function FileTree() {
   // The same fact for files that sync as blobs (`.pdf`, `.docx`, `.mp4`): the
   // attachment mirror's own map, keyed by path rather than docId.
   const fileSyncState = useStore((s) => s.fileSyncState);
+  const bigUnsent = useStore((s) => s.bigFiles?.unsent);
   const docIdByPath = useStore((s) => s.docIdByPath);
   const titles = useStore((s) => s.titles);
   const [containerRef, dim] = useDimensions();
@@ -516,6 +519,7 @@ export function FileTree() {
       docSyncState,
       localNotePaths,
       fileSyncState,
+      bigUnsent,
       // Unreported mapped notes read as synced even before `ready`: the
       // least noisy of the two honest pre-`ready` looks, and the post-`ready`
       // rule anyway (see `TreeSyncInput.serverSettled`).
@@ -542,6 +546,7 @@ export function FileTree() {
     docIdByPath,
     docSyncState,
     fileSyncState,
+    bigUnsent,
     localNotePaths,
     vaultPath,
     localOnlyKey,
@@ -935,16 +940,6 @@ export function FileTree() {
    */
   const flashStatus = toast;
 
-  /** Announce an import outcome: green on success, neutral if nothing landed. */
-  function announceImport(s: ipc.ImportSummary) {
-    const files =
-      s.files > 0
-        ? `Imported ${s.files} file${s.files === 1 ? "" : "s"}`
-        : "Nothing imported";
-    const text = s.skipped > 0 ? `${files} · ${s.skipped} skipped` : files;
-    flashStatus(text, s.files > 0 ? "success" : "neutral");
-  }
-
   // Import OS files/folders dropped onto the sidebar. Tauri intercepts the OS
   // drag-drop (the webview never sees an HTML5 drop) and hands us absolute
   // paths + a physical cursor position; we scope it to the tree and route the
@@ -1063,7 +1058,7 @@ export function FileTree() {
             return;
           }
           try {
-            const summary = await ipc.importPaths(
+            const summary = await runImport(
               dest,
               p.paths,
               useStore.getState().vault?.epoch,
@@ -1095,6 +1090,21 @@ export function FileTree() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // An import a quit interrupted goes on when its vault is open again.
+  const importEpoch = vault?.epoch;
+  useEffect(() => {
+    if (importEpoch === undefined) return;
+    void resumeImports(importEpoch).then(
+      async (copied) => {
+        if (!copied) return;
+        await refreshAll();
+        sendImported();
+      },
+      (e) => console.warn("could not go on with an import", e),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [importEpoch]);
+
   /** Pick files and import them into `dir` (vault-relative; "" = root). */
   async function importFilesInto(dir: string) {
     setMenu(null);
@@ -1105,7 +1115,7 @@ export function FileTree() {
       const epoch = useStore.getState().vault?.epoch;
       const sources = await ipc.pickFiles();
       if (!sources || sources.length === 0) return;
-      const summary = await ipc.importPaths(dir, sources, epoch);
+      const summary = await runImport(dir, sources, epoch);
       await refreshAll();
       sendImported();
       announceImport(summary);
@@ -1123,7 +1133,7 @@ export function FileTree() {
       const epoch = useStore.getState().vault?.epoch; // before the dialog
       const src = await ipc.pickFolder();
       if (!src) return;
-      const summary = await ipc.importPaths(dir, [src], epoch);
+      const summary = await runImport(dir, [src], epoch);
       await refreshAll();
       sendImported();
       announceImport(summary);
@@ -1729,6 +1739,7 @@ export function FileTree() {
       syncEnabled,
       rootFrozen,
       canCreateRoot,
+      canChangeOwnAccess: canChangeOwnAccess(myRole, hasBillingLapsedLock(locks)),
       lockedForCaller: (p) => lockBlocksCaller(lockByPath, p),
       role: myRole,
       authoredByMe: () => syncManager.registry.isAuthoredByMe(path, isDir),
@@ -1750,6 +1761,7 @@ export function FileTree() {
       rootFrozen,
       syncEnabled,
       canCreateRoot,
+      canChangeOwnAccess: canChangeOwnAccess(myRole, hasBillingLapsedLock(locks)),
       lockedForCaller: (path) => lockBlocksCaller(lockByPath, path),
     });
   }
@@ -1882,8 +1894,21 @@ export function FileTree() {
   const menuLock = menuTarget
     ? (locks.find((l) => isRemovableLock(l) && shareResourceId(l) === menuTarget.resourceId) ?? null)
     : null;
+  // "No access" set for everyone on this very row, which nothing else shows.
+  const menuDeny = menuTarget
+    ? (denies.find((d) => (d.principalType ?? d.principal_type) === "org" && shareResourceId(d) === menuTarget.resourceId) ?? null)
+    : null;
   // The padlock on this row comes from the vault posture and nothing else.
   const menuVaultLockedOnly = !!menu?.node && vaultLockedOnly(menu.node.data.path);
+
+  async function followVaultAgain(shareId: string) {
+    try {
+      await useStore.getState().removeLock(shareId);
+      toast("Done. This now has the same access as the rest of the vault.", "success");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    }
+  }
 
   async function unlockFromMenu(shareId: string) {
     try {
@@ -2365,6 +2390,14 @@ export function FileTree() {
                 Locked by the vault
               </li>
             ) : null)}
+          {menuDeny && canManage && (
+            <li
+              title="This is set to No access for everyone. Take that away, so it follows the rest of the vault again"
+              onClick={() => void followVaultAgain(menuDeny.id)}
+            >
+              Remove “No access” for everyone
+            </li>
+          )}
           {menu.node && (() => {
             // What the row actually shows: a hand-picked colour, else the
             // automatic one — so the menu and the sidebar never disagree.
@@ -2862,7 +2895,9 @@ function TreeSyncMark({
   node: NodeApi<TreeNode>;
   index: TreeSyncIndex;
 }) {
-  const mark = rowSyncMark(node.data, index);
+  // Changes with every percent, so only this row draws again.
+  const bigNote = useStore((s) => (s.bigFiles && !node.data.isDir ? syncManager.bigFileNote(node.data.path) : null));
+  const mark = rowSyncMark(node.data, index, index.runActive === true, bigNote);
   if (!mark) return <span className="tree-sync" aria-hidden="true" />;
   return (
     <span

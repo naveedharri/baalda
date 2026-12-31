@@ -44,6 +44,7 @@ import {
   GetObjectCommand,
   HeadObjectCommand,
   ListMultipartUploadsCommand,
+  ListPartsCommand,
   PutObjectCommand,
   S3Client,
   UploadPartCommand,
@@ -64,6 +65,8 @@ import {
   type PresignedMultipart,
   type PresignedPart,
   type PresignedUpload,
+  type ResumedMultipart,
+  type UploadedPart,
   type PutInput,
   type PutResult,
 } from "./store.js";
@@ -357,9 +360,44 @@ export class S3BlobStore implements BlobStore {
     if (!uploadId) {
       throw new BlobStoreError("not_supported", "the bucket returned no multipart upload id");
     }
-    const numbers = Array.from({ length: partCount }, (_, i) => i + 1);
+    const numbers = Array.from({ length: Math.min(partCount, input.firstParts ?? partCount) }, (_, i) => i + 1);
     const { parts, expiresAt } = await this.signParts(input.key, uploadId, numbers, input.size, partBytes);
     return { uploadId, partBytes, parts, expiresAt, direct: true };
+  }
+
+  async resumeMultipart(input: PresignMultipartInput, uploadId: string): Promise<ResumedMultipart | null> {
+    const partBytes = this.partSize(input.size, input.partBytes);
+    const partCount = Math.max(1, Math.ceil(input.size / partBytes));
+    const uploaded: UploadedPart[] = [];
+    let marker: string | undefined;
+    try {
+      for (;;) {
+        const listed = await this.client.send(
+          new ListPartsCommand({ Bucket: this.bucket, Key: input.key, UploadId: uploadId, PartNumberMarker: marker }),
+        );
+        for (const p of listed.Parts ?? []) {
+          if (!p.PartNumber || !p.ETag || p.PartNumber > partCount) continue;
+          // A part of another length was cut from the file some other way.
+          const want = p.PartNumber < partCount ? partBytes : input.size - (partCount - 1) * partBytes;
+          if (Number(p.Size ?? -1) === want) uploaded.push({ partNumber: p.PartNumber, etag: p.ETag });
+        }
+        if (!listed.IsTruncated || !listed.NextPartNumberMarker || listed.NextPartNumberMarker === marker) break;
+        marker = listed.NextPartNumberMarker;
+      }
+    } catch (e) {
+      // Ended, never this object's, or a bucket key that may not list parts: the
+      // caller begins a new one.
+      const err = e as { name?: string; $metadata?: { httpStatusCode?: number } };
+      if (isMissing(e) || err?.name === "InvalidArgument" || err?.$metadata?.httpStatusCode === 403) return null;
+      throw e;
+    }
+    const have = new Set(uploaded.map((p) => p.partNumber));
+    const missing: number[] = [];
+    for (let n = 1; n <= partCount && missing.length < (input.firstParts ?? partCount); n++) {
+      if (!have.has(n)) missing.push(n);
+    }
+    const { parts, expiresAt } = await this.signParts(input.key, uploadId, missing, input.size, partBytes);
+    return { uploadId, partBytes, parts, uploaded, expiresAt, direct: true };
   }
 
   async presignParts(
@@ -430,7 +468,7 @@ export class S3BlobStore implements BlobStore {
     parts: CompletedPart[],
   ): Promise<PutResult> {
     const ordered = [...parts].sort((a, b) => a.partNumber - b.partNumber);
-    await this.client.send(
+    const assemble = () => this.client.send(
       new CompleteMultipartUploadCommand({
         Bucket: this.bucket,
         Key: key,
@@ -444,6 +482,13 @@ export class S3BlobStore implements BlobStore {
         },
       }),
     );
+    try {
+      await assemble();
+    } catch (e) {
+      // Already assembled, and only the answer got lost: the object is there.
+      // Its size and type are checked by the caller like any other.
+      if (!isMissing(e) || !(await this.head(key))) throw e;
+    }
     // The completed object's size is NOT derivable from the request (parts may
     // be any size ≥ 5 MB except the last), and a multipart ETag is a hash of
     // hashes rather than the content's — so the caller's verification reads the
@@ -488,6 +533,8 @@ export class S3BlobStore implements BlobStore {
     // The category ceiling, clamped to the direct-upload bound. Nothing about
     // this provider's own transport limits a single object (S3 allows 5 TB);
     // the clamp is a product decision about what a vault may hold.
+    // Videos have a setting of their own, already clamped where it is read.
+    if (category === "video") return CATEGORY_MAX_BYTES.video;
     return Math.min(CATEGORY_MAX_BYTES[category], MAX_BLOB_BYTES_DIRECT);
   }
 

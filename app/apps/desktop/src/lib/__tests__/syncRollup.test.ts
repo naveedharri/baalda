@@ -293,6 +293,12 @@ describe("rowSyncMark", () => {
     });
   });
 
+  it("says a video's own words on its row", () => {
+    const index = indexOf({ "a.md": "synced" });
+    expect(rowSyncMark(file("v.mp4"), index, false, "Uploading, 40%")).toMatchObject({ state: "syncing", title: "Uploading, 40%" });
+    expect(rowSyncMark(file("v.mp4"), index, false, "Waiting to upload")).toMatchObject({ state: "unsynced" });
+  });
+
   it("draws nothing on a file the attachment mirror has never spoken for", () => {
     // A binary gets its dot from the mirror, not the registry. Before the
     // mirror's first pass — or with sync off — there is nothing to claim, and

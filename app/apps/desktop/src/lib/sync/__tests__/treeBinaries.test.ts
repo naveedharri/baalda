@@ -612,6 +612,17 @@ describe("one file, one `files` row", () => {
     expect(states[states.length - 1]).toEqual({ "Team/guide.pdf": "queued" });
   });
 
+  it("sends it by itself once the window has settled", async () => {
+    let pending = true;
+    const { sync, log, fire } = makeVault([{ relPath: "Team/guide.pdf" }], { isRenamePending: () => pending });
+    await sync.reconcile();
+    await fire();
+    expect(log.intents).toEqual([]);
+    pending = false;
+    await fire();
+    await vi.waitFor(() => expect(log.intents.map((i) => i.relPath)).toEqual(["Team/guide.pdf"]));
+  });
+
   it("uploads a path it already owns even while a window is unsettled", async () => {
     const { sync, log } = makeVault([{ relPath: "Team/guide.pdf" }], {
       isRenamePending: () => true,

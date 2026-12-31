@@ -82,13 +82,16 @@ export function binaryDeleteCap(binaryCount: number): number {
 /** One local binary, as `ipc.listBinaries` reports it. */
 export interface LocalBinary {
   relPath: string;
-  sha256: string;
+  /** null: a big file nothing has read yet. */
+  sha256: string | null;
+  size?: number;
 }
 
 /** One server blob, as `api.listVaultBlobs` reports it. */
 export interface RemoteBlob {
   id: string;
   sha256: string;
+  size?: number;
   relPath: string | null;
   /** The `files` row these bytes are (null for an `attachments/` drop). */
   docId?: string | null;
@@ -135,6 +138,8 @@ export interface BinaryDeleteDeps {
   noteDeleteVerdict?(relPath: string): "wait" | "held" | null;
   /** Every local binary — the rename hunt and the blast-radius cap read it. */
   listLocal(): Promise<LocalBinary[]>;
+  /** Read a big file {@link listLocal} left unread. Rejects when it can't be. */
+  readSha?(relPath: string): Promise<string>;
   /** Every blob the server holds for this vault. */
   listServer(): Promise<RemoteBlob[]>;
   /** The server `files` id this device registered for a path, if any. */
@@ -513,8 +518,32 @@ export class BinaryDeleteQueue {
       /** Where the server holds each `files` id now. */
       const pathById = new Map<string, string>();
       for (const b of server) if (b.docId && b.relPath) pathById.set(b.docId, b.relPath);
+      // A video moved in from another disk is a new file here, not read yet.
+      // One of the size of a vanished file is read before anything is decided:
+      // unpaired, a rename would delete it for the team and upload it again.
+      if (this.deps.readSha) {
+        const goneSizes = new Set(gone.map((g) => blobByPath.get(key(g.relPath))?.size).filter((n) => n != null));
+        const arrived = new Set(present.map(key));
+        for (const a of local) {
+          if (a.sha256 !== null || a.size === undefined || !goneSizes.has(a.size) || !arrived.has(key(a.relPath))) continue;
+          try {
+            a.sha256 = await this.deps.readSha(a.relPath);
+          } catch (e) {
+            console.warn(`[attachments] ${a.relPath} could not be read, so nothing is deleted yet`, e);
+            for (const item of batch) {
+              if (item.attempts + 1 >= MAX_LISTING_RETRIES) continue;
+              item.attempts += 1;
+              this.retained.add(key(item.relPath));
+            }
+            this.arm();
+            return;
+          }
+          if (!this.deps.isCurrent()) return;
+        }
+      }
       const localBySha = new Map<string, LocalBinary[]>();
       for (const a of local) {
+        if (a.sha256 === null) continue;
         const list = localBySha.get(a.sha256);
         if (list) list.push(a);
         else localBySha.set(a.sha256, [a]);

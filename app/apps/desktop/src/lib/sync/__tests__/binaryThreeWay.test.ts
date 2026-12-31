@@ -91,6 +91,21 @@ describe("planBinarySync — the decision table", () => {
     expect(plan.toReplace[0].blob.relPath).toBe("team/R.docx");
   });
 
+  it("a NEW file here under a teammate's name steps aside; a known one, or an equal one, never does", () => {
+    const known = { ...ctx({ [P]: "D" }, {}), newFilesKept: true };
+    const fresh = { ...ctx({}, {}), newFilesKept: true };
+    const server = [S("b", P, "theirs", "D")];
+    const plan = planBinarySync([L(P, "mine")], server, fresh);
+    expect(plan.toSetAside).toEqual([L(P, "mine")]);
+    expect([plan.toReplace, plan.toUpload, plan.toDownload]).toEqual([[], [], []]);
+    expect(planBinarySync([L(P, "mine")], server, known).toReplace).toHaveLength(1);
+    expect(planBinarySync([L(P, "theirs")], server, fresh)).toMatchObject({ toSetAside: [], agreed: [{ docId: "D" }] });
+    // A first sync takes the team's versions, and is not over until it did.
+    expect(planBinarySync([L(P, "mine")], server, ctx({}, {}))).toMatchObject({ adopting: true, toSetAside: [] });
+    expect(planBinarySync([], server, { ...ctx({}, {}), unread: [{ relPath: P, size: 9 }] }).adopting).toBe(true);
+    expect(planBinarySync([L(P, "theirs")], server, ctx({}, {})).adopting).toBe(false);
+  });
+
   it("a doc with no server row, a doc-less row, and attachments/ keep the content-hash diff", () => {
     const plan = planBinarySync(
       [L("Team/new.pdf", "n"), L("Team/legacy.pdf", "l2"), L("attachments/a.png", "a2")],
@@ -188,6 +203,12 @@ interface Device {
   /** Runs while the next server listing is being read (once). */
   onList: (() => void) | null;
   failTrash: boolean;
+  /** Files here were matched with the server's once (`registry.filesAdopted`). */
+  adopted: boolean;
+  /** The local index id a file added here goes up under. */
+  newId: string;
+  /** Renames this disk refuses (a file held open). */
+  locked: Set<string>;
   sync: AttachmentSync;
   /** A fresh AttachmentSync over the same persisted state — an app restart. */
   restart: () => void;
@@ -204,6 +225,9 @@ function device(name: string, server: FakeServer, seed: Record<string, string>, 
     staleListing: null,
     onList: null,
     failTrash: false,
+    adopted: false,
+    newId: `new-${name}`,
+    locked: new Set<string>(),
   } as unknown as Device;
   const deps = (): AttachmentSyncDeps => ({
     listLocal: async () =>
@@ -241,6 +265,14 @@ function device(name: string, server: FakeServer, seed: Record<string, string>, 
           status: 402,
           code: "storage_limit_reached",
           body: { code: "storage_limit_reached" },
+        });
+      }
+      const taken = !cur && server.list().find((b) => b.relPath === input.relPath);
+      if (taken) {
+        throw Object.assign(new Error("stale"), {
+          status: 409,
+          code: "stale_base",
+          body: { code: "stale_base", current: taken },
         });
       }
       if (cur && input.baseSha && shaOf(cur.bytes) !== input.baseSha) {
@@ -281,11 +313,19 @@ function device(name: string, server: FakeServer, seed: Record<string, string>, 
     },
     knownFileId: (p) => d.ids.get(p) ?? null,
     registerFile: async ({ id }) => id,
-    localFileIds: async () => new Map(),
+    localFileIds: async () => new Map([...d.files.keys()].map((p) => [p, d.newId])),
     rememberFileId: (p, id) => void d.ids.set(p, id),
     fileBase: (docId) => d.bases.get(docId) ?? null,
     setFileBase: (docId, sha) => void d.bases.set(docId, sha),
     notify: (text) => void d.notices.push(text),
+    filesAdopted: () => d.adopted,
+    markFilesAdopted: () => void (d.adopted = true),
+    setAsideFile: async (from, to) => {
+      if (d.files.has(to)) throw new Error("destination already exists");
+      if (d.locked.has(from)) throw new Error("os error 32");
+      d.files.set(to, d.files.get(from)!);
+      d.files.delete(from);
+    },
     followFileMove: async (from, to) => {
       const b = d.files.get(from);
       if (!b || d.files.has(to)) return false;
@@ -560,6 +600,74 @@ describe("AttachmentSync three-way, two devices on one server", () => {
     }
   });
 
+  const V = "Team/video.mp4";
+  const names = (d: Device) => Object.fromEntries([...d.files].map(([p, b]) => [p, dec(b)]).sort());
+
+  it("three people add another file under one name: all three keep all three, numbered", async () => {
+    const server = new FakeServer();
+    const people = ["A", "B", "C"].map((n) => device(n, server, {}, {}));
+    for (const p of people) await p.sync.reconcile(); // matched with the server once
+    for (const [i, p] of people.entries()) p.files.set(V, enc(`v${i}`));
+    for (let round = 0; round < 3; round++) for (const p of people) await p.sync.reconcile();
+    const all = { [V]: "v0", "Team/video (1).mp4": "v1", "Team/video (2).mp4": "v2" };
+    for (const p of people) expect(names(p)).toEqual(all);
+    expect(server.uploads).toHaveLength(3);
+    for (const p of people) expect(p.notices).toEqual([]);
+  });
+
+  it("a name taken while the file was on its way: both are kept, nobody's is replaced", async () => {
+    const server = new FakeServer();
+    const [a, b] = ["A", "B"].map((n) => device(n, server, {}, {}));
+    for (const p of [a, b]) await p.sync.reconcile();
+    a.files.set(V, enc("va"));
+    b.files.set(V, enc("vb"));
+    b.staleListing = server.list();
+    await a.sync.reconcile();
+    await b.sync.reconcile();
+    await a.sync.reconcile();
+    for (const p of [a, b]) expect(names(p)).toEqual({ [V]: "va", "Team/video (1).mp4": "vb" });
+  });
+
+  it("the same bytes under one name stay one file", async () => {
+    const server = new FakeServer();
+    const [a, b] = ["A", "B"].map((n) => device(n, server, {}, {}));
+    for (const p of [a, b]) await p.sync.reconcile();
+    for (const p of [a, b]) p.files.set(V, enc("same"));
+    for (let round = 0; round < 2; round++) for (const p of [a, b]) await p.sync.reconcile();
+    for (const p of [a, b]) expect(names(p)).toEqual({ [V]: "same" });
+    expect(server.uploads).toHaveLength(1);
+  });
+
+  it("a first sync over an old copy of the folder sends nothing to the team", async () => {
+    const server = new FakeServer();
+    const old: Record<string, string> = {};
+    for (let i = 0; i < 30; i++) {
+      server.seed(`D${i}`, `Team/f${i}.docx`, `new${i}`);
+      old[`Team/f${i}.docx`] = `old${i}`;
+    }
+    const a = device("A", server, old, {});
+    await a.sync.reconcile();
+    await a.sync.reconcile();
+    expect(server.uploads).toEqual([]);
+    expect(a.files.size).toBe(30);
+    expect(dec(a.files.get("Team/f7.docx")!)).toBe("new7");
+    expect(a.adopted).toBe(true);
+  });
+
+  it("a file that can't be renamed now is left alone, never replaced", async () => {
+    const server = new FakeServer();
+    const a = device("A", server, {}, {});
+    await a.sync.reconcile();
+    server.seed("D", V, "theirs");
+    a.files.set(V, enc("mine"));
+    a.locked.add(V);
+    await a.sync.reconcile();
+    expect(names(a)).toEqual({ [V]: "mine" });
+    a.locked.clear();
+    await a.sync.reconcile();
+    expect(names(a)).toEqual({ [V]: "theirs", "Team/video (1).mp4": "mine" });
+  });
+
   it("a genuine local edit still uploads, carrying its base", async () => {
     const server = new FakeServer();
     server.seed("D", P, "V1");
@@ -585,13 +693,17 @@ describe("identical bytes in two folders", () => {
     expect(plan.toDownload.map((b) => b.relPath)).toEqual(["mix2/data.json"]);
   });
 
-  it("still holds back a download whose bytes sit in an unbound local file (a possible rename)", () => {
+  it("a teammate's file this device never had comes down beside an equal one of ours, and ours goes up", () => {
     const plan = planBinarySync(
       [L("renamed/data.json", "same")],
       [S("b2", "old/data.json", "same", "D2")],
       ctx({}, {}),
     );
-    expect(plan.toDownload).toEqual([]);
+    // Held back both ways before: two people adding one video to two folders
+    // each kept only their own, for good.
+    expect(plan.toDownload.map((b) => b.relPath)).toEqual(["old/data.json"]);
+    expect(plan.toUpload.map((a) => a.relPath)).toEqual(["renamed/data.json"]);
+    expect(plan.toMove).toEqual([]);
   });
 });
 

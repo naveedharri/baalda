@@ -32,6 +32,7 @@ import {
   setSkillOnThisDevice,
   useSkillsDeviceState,
 } from "../../lib/skills/syncHost";
+import { loadProblemText } from "../../lib/skills/loadProblem";
 import type { SkillDetail } from "../../lib/skills/types";
 import { toast } from "../../lib/toast";
 import { useStore } from "../../store";
@@ -278,5 +279,15 @@ export function SkillAvailability({ orgId, skill }: { orgId: string; skill: Skil
       </>
     );
   }
-  return <div className="skills-available">{body}</div>;
+  const problem = here.notMine ? null : loadProblemText(skill.loadProblem);
+  return (
+    <>
+      <div className="skills-available">{body}</div>
+      {problem && (
+        <div className="skills-available">
+          <span className="skills-available-text is-warn">{problem}</span>
+        </div>
+      )}
+    </>
+  );
 }

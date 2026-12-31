@@ -68,6 +68,7 @@ import {
   storageKeyForRow,
   type BlobStore,
   type CompletedPart,
+  type PresignedMultipart,
 } from "../../blobs/store.js";
 
 /**
@@ -126,6 +127,14 @@ export const FILES_WITH_BYTES_FEATURE = "files-with-bytes";
  * desktop that does not see it keeps empty files local, as it always has.
  */
 export const EMPTY_FILES_FEATURE = "empty-files";
+
+/**
+ * `/health` feature: a large upload can be picked up again. `intent` takes
+ * `resumable: true` and the `uploadId` it had, `POST /blobs/:id/parts` works on
+ * the sign-in, and `DELETE /blobs/:id/upload` gives an upload up. Only where the
+ * storage takes uploads in parts.
+ */
+export const RESUMABLE_FILES_FEATURE = "resumable-files";
 
 /** sha256 of zero bytes: the only content a 0-byte file can have. */
 const EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -239,12 +248,20 @@ async function withRegistration<T>(
 ): Promise<T> {
   const client = await pool.connect();
   try {
-    await client.query("BEGIN");
-    const ctx = registerCtx(vaultId, userId, client);
-    const out = await registerFile(ctx, {
-      path: reg.relPath,
-      docId: reg.docId,
-      folderId: reg.folderId,
+    const register = async () => {
+      await client.query("BEGIN");
+      return registerFile(registerCtx(vaultId, userId, client), {
+        path: reg.relPath,
+        docId: reg.docId,
+        folderId: reg.folderId,
+      });
+    };
+    // Another file took this path at the same moment. A failed insert ends the
+    // transaction, so the winner can only be read, and answered, in a new one.
+    const out = await register().catch(async (err) => {
+      if (!["23505", "25P02"].includes((err as { code?: string })?.code ?? "")) throw err;
+      await client.query("ROLLBACK");
+      return register();
     });
     let result: T;
     try {
@@ -847,6 +864,35 @@ async function storedAsClaimed(hit: BlobRow, userId: string): Promise<boolean> {
   return false;
 }
 
+/** Large copies being read in the background, one at a time, each asked for once. */
+const largeChecks = new Set<string>();
+let largeCheck: Promise<unknown> = Promise.resolve();
+
+/** True while `hit` is a large object of someone else's that still has to be
+ *  read before it may stand in for this person's upload. Books that reading. */
+async function checkedLater(hit: BlobRow | undefined, userId: string): Promise<boolean> {
+  if (!hit) return false;
+  if (largeChecks.has(hit.id)) return true;
+  const { rows } = await pool.query<{ due: boolean }>(
+    "SELECT NOT sha_verified AND created_by IS DISTINCT FROM $2 AND storage_provider = 's3' AS due FROM blobs WHERE id = $1",
+    [hit.id, userId],
+  );
+  if (!rows[0]?.due) return false;
+  const threshold = (await createBlobStore()).multipartThresholdBytes;
+  if (threshold === null || Number(hit.size) < threshold) return false;
+  if (largeChecks.has(hit.id)) return true;
+  // Past a few, the app simply asks again once there is room.
+  if (largeChecks.size < MAX_LARGE_CHECKS) {
+    largeChecks.add(hit.id);
+    largeCheck = largeCheck
+      .then(() => storedAsClaimed(hit, userId))
+      .catch((err) => console.warn(`[blobs] could not check ${hit.id}:`, err))
+      .finally(() => largeChecks.delete(hit.id));
+  }
+  return true;
+}
+const MAX_LARGE_CHECKS = 200;
+
 /** Two objects are read for hashing at once, never a bucketful. */
 const hashingLanes: Promise<unknown>[] = [Promise.resolve(), Promise.resolve()];
 let nextLane = 0;
@@ -855,6 +901,26 @@ function hashingTurn<T>(work: () => Promise<T>): Promise<T> {
   const run = hashingLanes[lane].then(work);
   hashingLanes[lane] = run.catch(() => {});
   return run;
+}
+
+/**
+ * Another file of this vault with exactly these bytes, for a large copy: the
+ * bucket copies the object and the person sends nothing. Only one they can
+ * open, and only bytes they sent themselves or this server has hashed.
+ */
+async function copyableTwin(vaultId: string, sha256: string, size: number, userId: string): Promise<BlobRow | undefined> {
+  const { rows } = await pool.query<BlobRow>(
+    `SELECT ${BLOB_ROW_COLUMNS}
+       FROM blobs b
+      WHERE b.vault_id = $1 AND b.sha256 = $2 AND b.size = $3 AND b.status = 'ready'
+        AND b.storage_provider = 's3' AND b.doc_id IS NOT NULL
+        AND (b.sha_verified OR b.created_by = $4)
+      ORDER BY b.created_at ASC, b.id ASC
+      LIMIT 20`,
+    [vaultId, sha256, size, userId],
+  );
+  for (const r of rows) if (await canReadAttachment(userId, vaultId, r.rel_path, r.doc_id)) return r;
+  return undefined;
 }
 
 async function findBlob(
@@ -918,6 +984,9 @@ async function staleBaseConflict(
   }
   return rows[0];
 }
+
+/** The base of a file its app never saw on the server: no version matches it. */
+const NO_BASE = "none";
 
 function staleBase(c: Context, current: BlobRow) {
   return c.json(
@@ -1488,9 +1557,22 @@ blobRoutes.post("/vaults/:vaultId/blobs/intent", async (c) => {
       {
         error: `Attachment too large for ${categoryForMime(mime)} (max ${sizeCap} bytes)`,
         code: "attachment_too_large",
+        maxBytes: sizeCap,
       },
       413,
     );
+  }
+
+  // The app can pick an upload up again, and names the one it had.
+  const resumable = body.resumable === true;
+  const resumeUploadId =
+    resumable && typeof body.uploadId === "string" && body.uploadId.length <= 2048 ? body.uploadId : null;
+
+  // A teammate's large copy that nobody has checked yet is read in the
+  // background, never while a request waits; the app asks again.
+  if (resumable && (await checkedLater(await findBlob(vaultId, sha256, docId, relPath), session.userId))) {
+    c.header("Retry-After", "20");
+    return c.json({ error: "This file is being checked. Try again shortly", code: "copy_being_checked" }, 409);
   }
 
   // Already here → the answer is a blob id and NOT ONE BYTE of the file. This
@@ -1508,8 +1590,36 @@ blobRoutes.post("/vaults/:vaultId/blobs/intent", async (c) => {
     sha256,
   );
   if (stale) return staleBase(c, stale);
+  // A new file here, and another one took its name since this app last looked:
+  // the one already there stays, never silently replaced by a stranger's bytes.
+  if (adoptedFile && register && adoptedFile.id !== register.docId && body.baseSha == null) {
+    const taken = await staleBaseConflict(vaultId, adoptedFile.id, NO_BASE, sha256);
+    if (taken) return staleBase(c, taken);
+  }
 
-  const quota = await checkStorageQuota(vaultId, org, size, null, docId, relPath);
+  // Renamed or moved while it was going up: the same upload, for the file as it
+  // is called now. Everything above was asked for that new place.
+  if (resumable && typeof body.blobId === "string" && docId) {
+    await pool.query(
+      `UPDATE blobs b
+          SET doc_id = $2, rel_path = $3, pending_register = $4::jsonb, updated_at = now()
+        WHERE b.id = $1 AND b.vault_id = $5 AND b.sha256 = $6 AND b.size = $7
+          AND b.status = 'pending' AND b.created_by = $8 AND b.doc_id IS DISTINCT FROM $2
+          AND NOT EXISTS (SELECT 1 FROM blobs o WHERE o.vault_id = $5 AND o.sha256 = $6 AND o.doc_id = $2)`,
+      [body.blobId, docId, relPath, pending ? JSON.stringify(pending) : null, vaultId, sha256, size, session.userId],
+    );
+  }
+
+  // This person's own unfinished upload of these bytes already counts: asked
+  // again after a restart, the same video must not be counted twice.
+  const { rows: mine } = await pool.query<{ id: string }>(
+    `SELECT id FROM blobs
+      WHERE vault_id = $1 AND sha256 = $2 AND status = 'pending'
+        AND ((doc_id IS NULL AND $3::text IS NULL AND created_by = $4) OR doc_id = $3)
+      LIMIT 1`,
+    [vaultId, sha256, docId, session.userId],
+  );
+  const quota = await checkStorageQuota(vaultId, org, size, mine[0]?.id ?? null, docId, relPath);
   if (quota) return c.json(quota, 402);
 
   // An empty file has no bytes to send, so there is no PUT and no `complete`:
@@ -1627,15 +1737,43 @@ blobRoutes.post("/vaults/:vaultId/blobs/intent", async (c) => {
     // the line at 100 MB and so do we.
     const threshold = store.multipartThresholdBytes;
     if (threshold !== null && size >= threshold) {
-      const multi = await store.presignMultipart(presignInput);
+      const { PARTS_PER_ANSWER, PARTS_TOKEN_TTL_SECONDS } = await import("../../blobs/config.js");
+      // An app that can pick an upload up again gets a few links at a time and
+      // asks for the rest on its own sign-in (`POST /blobs/:id/parts`).
+      const partsInput = resumable ? { ...presignInput, firstParts: PARTS_PER_ANSWER } : presignInput;
+      // A second file with the bytes of one already here. Any trouble, and it
+      // goes up like any other file.
+      if (body.copies === true && !resumeUploadId && store.copy) {
+        try {
+          let there = (await store.head(key))?.size === size;
+          const twin = there ? undefined : await copyableTwin(vaultId, sha256, size, session.userId);
+          if (twin) {
+            const { rows: src } = await pool.query<UploadRow>(`SELECT ${UPLOAD_ROW_COLUMNS} FROM blobs WHERE id = $1`, [twin.id]);
+            there = !!src[0] && (await store.copy(storageKeyForRow(src[0]), key));
+          }
+          if (there) return c.json({ blobId: row.id, copied: true, completeUrl, ...uploadFileInfo }, 200);
+        } catch (err) {
+          console.warn(`[blobs] could not copy the bytes for ${row.id}; it is sent instead:`, err);
+        }
+      }
+      let resumed: Awaited<ReturnType<NonNullable<BlobStore["resumeMultipart"]>>> = null;
+      let assembled = false;
+      if (resumeUploadId && store.resumeMultipart) {
+        resumed = await store.resumeMultipart(partsInput, resumeUploadId);
+        // The parts were put together and only that answer got lost: all that
+        // is left is `complete`.
+        if (!resumed) assembled = (await store.head(key))?.size === size;
+      }
+      const multi: PresignedMultipart = assembled
+        ? { uploadId: resumeUploadId!, partBytes: 0, parts: [], expiresAt: Date.now(), direct: true }
+        : (resumed ?? (await store.presignMultipart(partsInput)));
       const { mintUploadToken } = await import("../../blobs/upload-token.js");
-      const { UPLOAD_TOKEN_TTL_SECONDS } = await import("../../blobs/config.js");
       // The token is what `POST /api/blobs/:id/parts` authenticates: presigned
       // part URLs expire with everything else, and a long upload needs to ask
       // for more without re-running the whole intent gate.
       const token = await mintUploadToken(
         { blobId: row.id, vaultId, sha256, size, uploadId: multi.uploadId },
-        UPLOAD_TOKEN_TTL_SECONDS,
+        PARTS_TOKEN_TTL_SECONDS,
       );
       return c.json(
         {
@@ -1646,6 +1784,8 @@ blobRoutes.post("/vaults/:vaultId/blobs/intent", async (c) => {
             uploadId: multi.uploadId,
             partBytes: multi.partBytes,
             parts: multi.parts,
+            ...(resumed ? { uploaded: resumed.uploaded } : {}),
+            ...(assembled ? { assembled: true } : {}),
             headers: {},
             expiresAt: multi.expiresAt,
             direct: multi.direct,
@@ -1858,6 +1998,86 @@ blobRoutes.put(
 );
 
 /**
+ * May this person still finish this unfinished upload? The gates `intent` ran,
+ * asked again: a long upload outlives access, membership and folders.
+ */
+async function mayContinue(c: Context, row: UploadRow, userId: string): Promise<Response | null> {
+  const org = row.vault_id ? await vaultOrg(row.vault_id) : row.org_id;
+  if (!org || !(await orgRole(org, userId))) return c.json({ error: "Not a member of this vault" }, 403);
+  if (await attachmentSyncDenied(org, row.rel_path, row.doc_id)) return attachmentSyncRequired(c);
+  const reg = row.vault_id ? storedRegister(row.pending_register) : null;
+  if (reg && row.vault_id) {
+    const out = await withRegistration(row.vault_id, userId, reg, false, async (o) => o);
+    return out.status === "error" ? registerRefusal(c, out, row.vault_id) : null;
+  }
+  if (row.vault_id && !(await canWriteBlob(userId, row))) {
+    if (await refusedForBilling(org)) return c.json(ACCOUNT_READ_ONLY_BODY, 402);
+    return c.json({ error: "This vault is read-only for you", code: "no_write_access" }, 403);
+  }
+  return null;
+}
+
+/** An unfinished upload, for the person who began it. To anyone else it does
+ *  not exist. */
+async function ownUpload(id: string, userId: string): Promise<UploadRow | undefined> {
+  const { rows } = await pool.query<UploadRow>(
+    `SELECT ${UPLOAD_ROW_COLUMNS} FROM blobs WHERE id = $1 AND created_by = $2`,
+    [id, userId],
+  );
+  return rows[0];
+}
+
+/** Part links for an app that resumes: on its sign-in, checked every time, and
+ *  each request is news that keeps the unfinished upload from being collected. */
+async function partsOnSession(c: Context): Promise<Response> {
+  const session = await getSession(c);
+  if (!session) return c.json({ error: "Authentication required" }, 401);
+  const row = await ownUpload(c.req.param("id") ?? "", session.userId);
+  if (!row) return c.json({ error: "Blob not found" }, 404);
+  if (row.status === "ready") {
+    return c.json({ error: "This blob already has its bytes", code: "already_uploaded" }, 409);
+  }
+  const refused = await mayContinue(c, row, session.userId);
+  if (refused) return refused;
+  const body = (await c.req.json().catch(() => null)) as { uploadId?: unknown; partNumbers?: unknown } | null;
+  const uploadId = typeof body?.uploadId === "string" && body.uploadId.length <= 2048 ? body.uploadId : "";
+  const numbers = (Array.isArray(body?.partNumbers) ? body.partNumbers : []).filter(
+    (n): n is number => Number.isInteger(n) && (n as number) >= 1 && (n as number) <= 10_000,
+  );
+  const { PARTS_PER_ANSWER } = await import("../../blobs/config.js");
+  if (!uploadId || numbers.length === 0 || numbers.length > PARTS_PER_ANSWER) {
+    return c.json({ error: `uploadId and 1 to ${PARTS_PER_ANSWER} partNumbers are needed`, code: "invalid_parts" }, 400);
+  }
+  try {
+    const store = await resolveStoreForRow(row);
+    const links = await store.presignParts(storageKeyForRow(row), uploadId, numbers, Number(row.size));
+    await pool.query("UPDATE blobs SET updated_at = now() WHERE id = $1 AND status = 'pending'", [row.id]);
+    return c.json(links, 200);
+  } catch (e) {
+    return storeError(c, e);
+  }
+}
+
+/** Give an unfinished upload up: its parts go now, and it stops counting. */
+blobRoutes.delete("/blobs/:id/upload", async (c) => {
+  const session = await getSession(c);
+  if (!session) return c.json({ error: "Authentication required" }, 401);
+  const row = await ownUpload(c.req.param("id"), session.userId);
+  if (!row) return c.json({ error: "Blob not found" }, 404);
+  const { rowCount } = await pool.query("DELETE FROM blobs WHERE id = $1 AND status = 'pending'", [row.id]);
+  if (!rowCount) return c.json({ error: "This blob already has its bytes", code: "already_uploaded" }, 409);
+  blobsDeleted();
+  try {
+    const store = await resolveStoreForRow(row);
+    await store.abortMultipartsForKey(storageKeyForRow(row));
+  } catch (err) {
+    // The row is gone; the bucket drops unfinished uploads by itself later.
+    console.warn(`[blobs] could not end the parts of ${row.id}:`, err);
+  }
+  return c.body(null, 204);
+});
+
+/**
  * More presigned part URLs for an upload already in flight.
  *
  * Authorized by the same upload token as the data PUT — a long multipart
@@ -1869,7 +2089,7 @@ blobRoutes.post("/blobs/:id/parts", async (c) => {
     c.json({ error: "Invalid or expired upload token", code: "invalid_upload_token" }, 401);
 
   const raw = c.req.query("t");
-  if (!raw) return unauthorized();
+  if (!raw) return partsOnSession(c);
   let claims;
   try {
     claims = await verifyUploadToken(raw);
@@ -1900,6 +2120,7 @@ blobRoutes.post("/blobs/:id/parts", async (c) => {
 
   try {
     const store = await resolveStoreForRow(row);
+    await pool.query("UPDATE blobs SET updated_at = now() WHERE id = $1 AND status = 'pending'", [row.id]);
     const presigned = await store.presignParts(
       storageKeyForRow(row),
       claims.uploadId,
@@ -1950,9 +2171,16 @@ async function completeWithRegistration(
 ): Promise<Response> {
   type Done =
     | { kind: "refused"; out: Extract<FileResult, { status: "error" }> }
+    | { kind: "taken"; current: BlobRow }
     | { kind: "ready"; out: Exclude<FileResult, { status: "error" }>; blob: BlobRow };
   const done = await withRegistration<Done>(vaultId, userId, reg, true, async (out, client) => {
     if (out.status === "error") return { kind: "refused", out };
+    // Someone else's file took this name while the bytes went up. Theirs stays,
+    // and the app says so; put on top, theirs was gone without a word.
+    if (out.status === "adopted" && out.row.id !== reg.docId) {
+      const taken = await staleBaseConflict(vaultId, out.row.id, NO_BASE, row.sha256);
+      if (taken) return { kind: "taken", current: taken };
+    }
     await client.query("SAVEPOINT mark_ready");
     try {
       const { rows } = await client.query<BlobRow>(
@@ -1995,6 +2223,11 @@ async function completeWithRegistration(
     await pool.query("DELETE FROM blobs WHERE id = $1 AND status = 'pending'", [row.id]);
     blobsDeleted();
     return registerRefusal(c, done.out, vaultId);
+  }
+  if (done.kind === "taken") {
+    await pool.query("DELETE FROM blobs WHERE id = $1 AND status = 'pending'", [row.id]);
+    blobsDeleted();
+    return staleBase(c, done.current);
   }
   const { out, blob } = done;
   if (out.wrote) registryChanged(c, vaultId);

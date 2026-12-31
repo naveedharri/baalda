@@ -29,6 +29,7 @@ import {
   vaultLimitReason,
 } from "../lib/billing";
 import * as ipc from "../lib/ipc";
+import { importResult, runImport } from "../lib/importRun";
 import { requestTurnOnSyncAfterAuth, useStore } from "../store";
 import { MembersAccessTab, prefetchRoster } from "./MembersAccessTab";
 import { AsyncButton } from "./AsyncButton";
@@ -2024,11 +2025,11 @@ function VersioningTab({ canManage }: { canManage: boolean }) {
               <h2>Revert the entire vault?</h2>
             </div>
             <p className="muted">
-              Every note goes back to <strong>{checkpointName(confirming)}</strong> from{" "}
-              {checkpointWhen(confirming.createdAt, now)}: content, names and
-              folders, for every member, live. Notes created since then are
-              moved to trash. Attachments are not reverted. A checkpoint of the
-              current state is taken first, so this can be undone.
+              Every note and file goes back to <strong>{checkpointName(confirming)}</strong> from{" "}
+              {checkpointWhen(confirming.createdAt, now)}: text, names and
+              folders, for everyone. Notes made since then are deleted. Files
+              added since then stay. A checkpoint of how things are now is taken
+              first, so you can undo this.
             </p>
             <div className="banner-actions checkpoint-confirm-actions">
               <button className="secondary" onClick={() => setConfirming(null)}>
@@ -2063,12 +2064,6 @@ function checkpointWhen(iso: string, now: number): string {
   if (day(d.getTime()) === day(now - 86_400_000)) return `Yesterday, ${time}`;
   const date = d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
   return `${date}, ${time}`;
-}
-
-function importSummaryText(s: ipc.ImportSummary): string {
-  const parts = [`Imported ${s.files} file${s.files === 1 ? "" : "s"}`];
-  if (s.skipped > 0) parts.push(`${s.skipped} skipped`);
-  return parts.join(" · ") + ".";
 }
 
 /**
@@ -2110,9 +2105,9 @@ function ImportExportTab() {
       const epoch = useStore.getState().vault?.epoch;
       const sources = await ipc.pickFiles();
       if (!sources || sources.length === 0) return null;
-      const summary = await ipc.importPaths("", sources, epoch);
+      const summary = await runImport("", sources, epoch);
       await refresh();
-      return importSummaryText(summary);
+      return importResult(summary)?.text ?? null;
     });
 
   const importFolder = () =>
@@ -2120,9 +2115,9 @@ function ImportExportTab() {
       const epoch = useStore.getState().vault?.epoch; // before the dialog
       const src = await ipc.pickFolder();
       if (!src) return null;
-      const summary = await ipc.importPaths("", [src], epoch);
+      const summary = await runImport("", [src], epoch);
       await refresh();
-      return importSummaryText(summary);
+      return importResult(summary)?.text ?? null;
     });
 
   const exportVault = () =>

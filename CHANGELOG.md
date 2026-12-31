@@ -8,6 +8,20 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
+- **Undo "No access" for everyone.** Owners and admins can right-click a folder or note that was closed to everyone and
+  choose Remove "No access" for everyone. AI tools can do the same with `manage_access` and the mode `inherit`.
+- **A list of every file type that syncs**, in `docs/FILE_TYPES.md`. Copying files in also names the ones Baalda can't
+  share, so nobody finds out later.
+- **Large videos in folders.** A folder can now take many large videos at once. They are copied in one after another,
+  with a count and a Stop button, and then sync one at a time beside everything else, so notes and small files never
+  wait. Closing the app, sleep or a lost connection only pauses them. Baalda checks for free space first and says when
+  a computer is too full. People who run a server can set the limit per video, up to 5 GB (`MAX_VIDEO_MB`).
+- **Your team's skills in AI apps (#449).** Connect Baalda to an AI app that supports Skills over MCP, such as Claude,
+  and the skills your team shares with you appear there as real skills. ChatGPT and other apps keep reading them with the
+  skill tools. A skill's page says when an app can't load it. See `docs/MCP.md`.
+- **Search inside one folder (#477).** The search API and the MCP tool `search_notes` take an optional `folder`: that
+  folder and its subfolders, notes and files, picked before the best results are chosen. A server that can do it lists
+  `search-folder` in `GET /health` `features`; an older one ignores the option and searches the whole vault.
 - **Continue with ChatGPT.** A server with a sign-in client from OpenAI can offer it beside Google and Microsoft.
   It shares only your name and email, never your conversations. The button stays hidden everywhere else.
 - **The Baalda command line (beta, #435).** `baalda` keeps a vault in sync with a folder on a computer with no
@@ -100,6 +114,23 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - **Performance, reliability and security improvements** across the app, the server and the command line.
 
 ### Fixed
+- **A large upload no longer stops halfway.** When the connection went quiet without closing (a Wi-Fi change, a computer
+  that slept), the rest waited until the app was opened again. It now goes on by itself within a few minutes.
+- **Reverting a vault with a folder closed to everyone** works again for an owner or admin who can open that folder.
+  When something really is hidden from them, the message names the folder.
+- **"Set as my home" and "View source"** in a dashboard's ··· menu work on a Mac.
+- The revert window now says what happens to files: they come back too, and files added since then stay.
+- New note at the top of a vault you can't add to now tells you to make it in a folder you can edit.
+- **Two notes or files with the same name are both kept.** When two people add different ones under one name, the
+  second becomes `plan (1).md` or `video (1).mp4`, then `(2)`, also when both are made at the same moment. A file dropped onto a name already in the folder is numbered the
+  same way (it used to be `video 2.mp4`).
+- **Moving files and folders around is more reliable.** A folder moved to the Trash leaves the team's computers in
+  seconds, files in a folder you rename while they are still syncing always arrive, folders that trade names keep
+  their own sharing, and a new file never gets mixed up with one that used to be there. A copy of a large video no
+  longer uploads again.
+- **Freeze vault root** now reaches every open app at once, without restarting it, and never goes back to its old
+  setting when the connection drops. An owner or admin whose own access doesn't include the top of the vault is
+  told where to change it, instead of to ask an owner.
 - **Every note in a folder you drop into the sidebar syncs at once.** A few could show "didn't sync" because they were
   sent before their folder, and then stayed on your computer for a while.
 - **Opening Baalda with no internet.** Your account stays, marked Offline, instead of "Local only" and a sign-in

@@ -17,25 +17,12 @@
 //!   or errors on an existing file;
 //! - dotfiles and `.context`/`.git` are always skipped. Files whose extension is
 //!   not in `vault::ALLOWED_EXTS` are copied but will not surface in the tree.
-//! Per-item failures are collected into the summary, never fatal.
+//! Per-item failures are collected into the summary, never fatal. The import
+//! itself (one file after another, stopped and continued) is `import_job.rs`.
 
 use crate::error::{AppError, AppResult};
 use crate::vault::{is_ignored_name, resolve_in_vault};
-use serde::{Deserialize, Serialize};
 use std::path::Path;
-
-/// Outcome of an import, surfaced to the UI.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct ImportSummary {
-    /// Vault-relative paths of the created top-level items (notes/folders),
-    /// so the UI can focus/refresh them.
-    pub imported: Vec<String>,
-    /// Total files copied (including nested files and attachments).
-    pub files: usize,
-    /// Files/dirs skipped (ignored names, unreadable sources, etc.).
-    pub skipped: usize,
-}
 
 enum Kind {
     Note,
@@ -62,7 +49,7 @@ fn ext_lower(name: &str) -> String {
 }
 
 /// File name after note-extension normalization (`.markdown` → `.md`).
-fn normalized_name(name: &str) -> String {
+pub(crate) fn normalized_name(name: &str) -> String {
     match classify(name) {
         Kind::Note => {
             let stem = match name.rfind('.') {
@@ -75,188 +62,13 @@ fn normalized_name(name: &str) -> String {
     }
 }
 
-fn join_rel(parent: &str, name: &str) -> String {
+pub(crate) fn join_rel(parent: &str, name: &str) -> String {
     let p = parent.trim_matches('/');
     if p.is_empty() {
         name.to_string()
     } else {
         format!("{p}/{name}")
     }
-}
-
-/// A vault-relative path under `parent_rel` that doesn't already exist,
-/// inserting ` N` before the extension (files) or after the name (dirs).
-fn unique_rel(vault: &Path, parent_rel: &str, name: &str, is_dir: bool) -> AppResult<String> {
-    let (stem, ext) = if is_dir {
-        (name.to_string(), String::new())
-    } else {
-        match name.rfind('.') {
-            Some(i) if i > 0 => (name[..i].to_string(), name[i..].to_string()),
-            _ => (name.to_string(), String::new()),
-        }
-    };
-    for i in 0..10_000 {
-        // First clash becomes " 2" (Finder-style: the original is the implicit 1).
-        let candidate = if i == 0 {
-            name.to_string()
-        } else {
-            format!("{stem} {}{ext}", i + 1)
-        };
-        let rel = join_rel(parent_rel, &candidate);
-        let abs = resolve_in_vault(vault, &rel)?;
-        if !abs.exists() {
-            return Ok(rel);
-        }
-    }
-    Err(AppError::new("could not find a free name"))
-}
-
-/// Copy a file to a vault-relative path (temp + rename), creating parents.
-/// Streamed: a dropped video can be bigger than the memory there is. The copy
-/// gets this app's own permissions, never a read-only source's.
-fn write_from(vault: &Path, rel: &str, src: &Path) -> AppResult<()> {
-    let abs = resolve_in_vault(vault, rel)?;
-    let parent = abs
-        .parent()
-        .ok_or_else(|| AppError::new("destination has no parent directory"))?;
-    std::fs::create_dir_all(parent)?;
-    let file_name = abs
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| AppError::new("invalid file name"))?;
-    let tmp = parent.join(format!(".{file_name}.tmp"));
-    let copy = || -> std::io::Result<()> {
-        let mut from = std::fs::File::open(src)?;
-        let mut to = std::fs::File::create(&tmp)?;
-        std::io::copy(&mut from, &mut to)?;
-        drop(to);
-        std::fs::rename(&tmp, &abs)
-    };
-    if let Err(e) = copy() {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e.into());
-    }
-    Ok(())
-}
-
-/// Copy one source file into `parent_rel` under `target_name` (already
-/// normalized), auto-renaming on clash. Returns the created rel path.
-fn copy_file_to(
-    vault: &Path,
-    parent_rel: &str,
-    src_abs: &Path,
-    target_name: &str,
-    s: &mut ImportSummary,
-) -> AppResult<String> {
-    let rel = unique_rel(vault, parent_rel, target_name, false)?;
-    write_from(vault, &rel, src_abs)?;
-    s.files += 1;
-    Ok(rel)
-}
-
-/// Import a single loose file into `dest_rel`, keeping its name and extension
-/// (only `.markdown` is normalized). Nothing is rerouted.
-fn import_one_file(
-    vault: &Path,
-    dest_rel: &str,
-    src_abs: &Path,
-    s: &mut ImportSummary,
-) -> AppResult<String> {
-    let name = src_abs
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| AppError::new("invalid file name"))?;
-    if is_ignored_name(name) {
-        return Err(AppError::new("ignored file"));
-    }
-    // Everything imports into the target dir, keeping its real name/extension;
-    // only `.markdown` is normalized to `.md`. Nothing is rerouted, so imported
-    // files of any type stay put and show in the sidebar.
-    let target = normalized_name(name);
-    copy_file_to(vault, dest_rel, src_abs, &target, s)
-}
-
-/// Recursively copy the *contents* of `src_dir` into the (already-unique)
-/// vault-relative `dest_rel`, preserving structure. Note extensions are
-/// normalized; everything else (images, etc.) is copied as-is in place.
-///
-/// `dest_root` (canonical) is the folder being filled: when it lies inside the
-/// source it is left out, or the copy would be copied into itself without end.
-fn copy_dir_contents(
-    vault: &Path,
-    dest_rel: &str,
-    src_dir: &Path,
-    dest_root: &Path,
-    s: &mut ImportSummary,
-) -> AppResult<()> {
-    for entry in std::fs::read_dir(src_dir)? {
-        let entry = entry?;
-        let name = entry.file_name().to_string_lossy().to_string();
-        if is_ignored_name(&name) {
-            s.skipped += 1;
-            continue;
-        }
-        let path = entry.path();
-        let ft = entry.file_type()?;
-        if ft.is_dir() && is_same_place(&path, dest_root) {
-            s.skipped += 1;
-        } else if ft.is_dir() {
-            let child_rel = join_rel(dest_rel, &name);
-            std::fs::create_dir_all(resolve_in_vault(vault, &child_rel)?)?;
-            copy_dir_contents(vault, &child_rel, &path, dest_root, s)?;
-        } else if ft.is_file() {
-            let target = normalized_name(&name);
-            if copy_file_to(vault, dest_rel, &path, &target, s).is_err() {
-                s.skipped += 1;
-            }
-        } else {
-            s.skipped += 1;
-        }
-    }
-    Ok(())
-}
-
-/// Import a single source directory as a new (auto-renamed) folder under
-/// `dest_rel`, preserving its structure. Returns the new folder's rel path.
-fn import_one_dir(
-    vault: &Path,
-    dest_rel: &str,
-    src_dir: &Path,
-    s: &mut ImportSummary,
-) -> AppResult<String> {
-    let base = src_dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| AppError::new("invalid folder name"))?;
-    if is_ignored_name(base) {
-        return Err(AppError::new("ignored folder"));
-    }
-    let root_rel = unique_rel(vault, dest_rel, base, true)?;
-    let root_abs = resolve_in_vault(vault, &root_rel)?;
-    std::fs::create_dir_all(&root_abs)?;
-    copy_dir_contents(vault, &root_rel, src_dir, &root_abs.canonicalize()?, s)?;
-    Ok(root_rel)
-}
-
-/// The unified import entry point used by pick-files, pick-folder, and
-/// drag-and-drop. `sources` are absolute host paths (files and/or dirs mixed).
-pub fn import_paths(vault: &Path, dest_rel: &str, sources: &[String]) -> ImportSummary {
-    let mut s = ImportSummary::default();
-    for src in sources {
-        let src_abs = Path::new(src);
-        match src_abs.metadata() {
-            Ok(m) if m.is_dir() => match import_one_dir(vault, dest_rel, src_abs, &mut s) {
-                Ok(rel) => s.imported.push(rel),
-                Err(_) => s.skipped += 1,
-            },
-            Ok(m) if m.is_file() => match import_one_file(vault, dest_rel, src_abs, &mut s) {
-                Ok(rel) => s.imported.push(rel),
-                Err(_) => s.skipped += 1,
-            },
-            _ => s.skipped += 1,
-        }
-    }
-    s
 }
 
 /// Do two paths name the same file or folder (symlinks and spelling aside)?
@@ -284,7 +96,7 @@ fn copy_over(src: &Path, dest: &Path) -> AppResult<()> {
     Ok(done?)
 }
 
-/// `dir/base`, or `dir/base 2`, … when that is the folder being exported: a
+/// `dir/base`, or `dir/base (1)`, … when that is the folder being exported: a
 /// vault exported to the folder it lies in is a copy beside it, never itself.
 fn export_target(src: &Path, dir: &Path, base: &str) -> AppResult<std::path::PathBuf> {
     let src = src.canonicalize()?;
@@ -292,8 +104,8 @@ fn export_target(src: &Path, dir: &Path, base: &str) -> AppResult<std::path::Pat
     if !is_same_place(&plain, &src) {
         return Ok(plain);
     }
-    (2..10_000)
-        .map(|n| dir.join(format!("{base} {n}")))
+    (1..10_000)
+        .map(|n| dir.join(format!("{base} ({n})")))
         .find(|p| !p.exists())
         .ok_or_else(|| AppError::new("could not find a free name"))
 }
@@ -357,6 +169,7 @@ pub fn export_path(vault: &Path, rel: &str, dest: &str) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::import_job::import_paths;
 
     fn write(path: &Path, body: &[u8]) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -436,8 +249,8 @@ mod tests {
         let src = ext.path().join("Idea.md");
         write(&src, b"new");
         let s = import_paths(vault.path(), "", &[src.to_string_lossy().to_string()]);
-        assert_eq!(s.imported, vec!["Idea 2.md"]);
-        assert!(vault.path().join("Idea 2.md").is_file());
+        assert_eq!(s.imported, vec!["Idea (1).md"]);
+        assert!(vault.path().join("Idea (1).md").is_file());
         // Original untouched.
         assert_eq!(
             std::fs::read_to_string(vault.path().join("Idea.md")).unwrap(),
@@ -477,8 +290,8 @@ mod tests {
         let root = ext.path().join("Project");
         write(&root.join("a.md"), b"a");
         let s = import_paths(vault.path(), "", &[root.to_string_lossy().to_string()]);
-        assert_eq!(s.imported, vec!["Project 2"]);
-        assert!(vault.path().join("Project 2/a.md").is_file());
+        assert_eq!(s.imported, vec!["Project (1)"]);
+        assert!(vault.path().join("Project (1)/a.md").is_file());
     }
 
     #[test]
@@ -560,12 +373,12 @@ mod tests {
         write(&vault.join("Sub/b.md"), b"b");
         export_path(&vault, "", &dir.path().to_string_lossy()).unwrap();
         export_path(&vault, "Sub", &vault.to_string_lossy()).unwrap();
-        for (p, body) in [("V/a.md", "a"), ("V/Sub/b.md", "b"), ("V 2/a.md", "a"), ("V 2/Sub/b.md", "b"), ("V/Sub 2/b.md", "b")] {
+        for (p, body) in [("V/a.md", "a"), ("V/Sub/b.md", "b"), ("V (1)/a.md", "a"), ("V (1)/Sub/b.md", "b"), ("V/Sub (1)/b.md", "b")] {
             assert_eq!(std::fs::read_to_string(dir.path().join(p)).unwrap(), body, "{p}");
         }
         // Again to the same place: the earlier copy is not written over.
         export_path(&vault, "", &dir.path().to_string_lossy()).unwrap();
-        assert!(dir.path().join("V 3/a.md").is_file());
+        assert!(dir.path().join("V (2)/a.md").is_file());
     }
 
     #[test]

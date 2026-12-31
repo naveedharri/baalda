@@ -75,6 +75,8 @@ export interface RenameGateInput {
   syncEnabled: boolean;
   rootFrozen: boolean;
   canCreateRoot: boolean | null;
+  /** See `createGate.canChangeOwnAccess`; only picks the wording. */
+  canChangeOwnAccess?: boolean;
   /** Is `path` padlocked for the caller (`lockBlocksCaller`)? */
   lockedForCaller: (path: string) => boolean;
 }
@@ -101,6 +103,7 @@ export function renameBlockReason(input: RenameGateInput): string | null {
       rootFrozen: input.rootFrozen,
       syncEnabled,
       canCreateRoot: input.canCreateRoot,
+      canChangeOwnAccess: input.canChangeOwnAccess,
       lockedForCaller,
     });
   }

@@ -849,6 +849,10 @@ export interface BlobUploadMultipart {
   token?: string;
   /** Absolute; POST `{partNumbers}` here for fresh URLs when one expires. */
   partsUrl: string;
+  /** Picked up again: the parts the store already holds. */
+  uploaded?: Array<{ partNumber: number; etag: string }>;
+  /** Picked up again after the last answer was lost: all of it is there. */
+  assembled?: boolean;
 }
 
 export type BlobUpload = BlobUploadSingle | BlobUploadMultipart;
@@ -894,7 +898,16 @@ export interface BlobIntentUpload {
   file?: OneStepFileRow;
 }
 
-export type BlobIntent = BlobIntentDeduped | BlobIntentUpload;
+/** The bucket copied them from a file already here: only `complete` is left. */
+export interface BlobIntentCopied {
+  deduped?: false;
+  copied: true;
+  blobId: string;
+  completeUrl: string;
+  file?: OneStepFileRow;
+}
+
+export type BlobIntent = BlobIntentDeduped | BlobIntentUpload | BlobIntentCopied;
 
 /** Body of `POST {completeUrl}`: `{}` for single, parts + id for multipart. */
 export interface BlobCompleteBody {
@@ -1630,6 +1643,55 @@ export const ACCESS_CHECK_TIMEOUT_MS = 30_000;
  * trigger retries.
  */
 export const REGISTRY_LISTING_TIMEOUT_MS = 120_000;
+
+/**
+ * What the sync engine asks for: a vault's files, notes, folders and the small
+ * steps around each file. They run in lines of a few at a time, so one that
+ * never gets an answer (a Wi-Fi change, a computer that slept) holds up every
+ * file behind it until the app is opened again. They get a limit; what fails on
+ * it is a passing failure, and the engine asks again by itself.
+ */
+const SYNC_STEP_PATH =
+  /^\/api\/(?:vaults\/[^/?]+\/(?:blobs|file-tombstones|files|docs|notes|folders|bootstrap|locks)|orgs\/[^/?]+\/sync-rules|blobs|files|notes|folders|sync-token|vault-sync-token)(?:[/?]|$)|^\/api\/vaults(?:\?|$)/;
+/** Work on one note's saved versions can take long, and nothing waits behind it. */
+const LONG_STEP_PATH = /\/(?:versions|reset-crdt|recovery)(?:[/?]|$)/;
+/** Longer than the 90 s a busy server may keep a request waiting for its turn. */
+export const SYNC_STEP_TIMEOUT_MS = REGISTRY_LISTING_TIMEOUT_MS;
+/** Moving or deleting a whole folder can be a lot of work for the server. */
+const FOLDER_STEP_PATH = /^\/api\/(?:folders(?:[/?]|$)|vaults\/[^/?]+\/notes\/delete-batch)/;
+export const FOLDER_STEP_TIMEOUT_MS = 300_000;
+/** A whole file through the webview, whose size is not known beforehand. */
+const FILE_DOWNLOAD_TIMEOUT_MS = 30 * 60_000;
+/** What a request that ran into its limit says; shown as a file's reason. */
+export const NO_ANSWER_MESSAGE = "No answer from the server. Baalda tries again by itself.";
+/** Bytes a download page is taken to hold when the caller set no limit. */
+const BOOTSTRAP_PAGE_GUESS = 4 * 1024 * 1024;
+/** The slowest upload still taken for a moving one, so a big body gets its time. */
+const SLOWEST_BYTES_PER_MS = 8;
+
+/** The limit for a request that names none itself; undefined = none. */
+export function syncStepTimeoutMs(path: string, bodyLength = 0): number | undefined {
+  if (!SYNC_STEP_PATH.test(path) || LONG_STEP_PATH.test(path)) return undefined;
+  return (FOLDER_STEP_PATH.test(path) ? FOLDER_STEP_TIMEOUT_MS : SYNC_STEP_TIMEOUT_MS) + Math.ceil(bodyLength / SLOWEST_BYTES_PER_MS);
+}
+
+/**
+ * Run `work` (the request AND the reading of its body) with a limit; none when
+ * `ms` is undefined. Named like an abort, which every caller takes as passing.
+ */
+async function withLimit<T>(ms: number | undefined, work: (signal?: AbortSignal) => Promise<T>): Promise<T> {
+  if (ms === undefined) return work();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  try {
+    return await work(controller.signal);
+  } catch (e) {
+    if (controller.signal.aborted) throw Object.assign(new Error(NO_ANSWER_MESSAGE), { name: "AbortError" });
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 /** Folders per page of the registry pull's folder listing (the server allows up to 5000). */
 export const FOLDER_PAGE_LIMIT = 5000;
 
@@ -2547,29 +2609,15 @@ export class ApiClient {
       bodyInit = JSON.stringify(opts.body);
     }
 
-    let controller: AbortController | null = null;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    if (opts.timeoutMs !== undefined) {
-      controller = new AbortController();
-      timer = setTimeout(() => controller?.abort(), opts.timeoutMs);
-    }
-    let res: Response;
-    let text: string;
-    // The timer covers the BODY too: a server that sends headers and then
+    // A batch has its own limit, so its waiting time is not taken from this one.
+    const batched = opts.via ? await opts.via() : null;
+    // The limit covers the BODY too: a server that sends headers and then
     // stalls mid-body otherwise hangs the caller exactly as if it never answered.
-    try {
-      res =
-        (opts.via ? await opts.via() : null) ??
-        (await this.fetchImpl(url.toString(), {
-          method,
-          headers,
-          body: bodyInit,
-          ...(controller ? { signal: controller.signal } : {}),
-        }));
-      text = await res.text();
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
+    const { res, text } = await withLimit(opts.timeoutMs ?? syncStepTimeoutMs(path, bodyInit?.length), async (signal) => {
+      const res =
+        batched ?? (await this.fetchImpl(url.toString(), { method, headers, body: bodyInit, ...(signal ? { signal } : {}) }));
+      return { res, text: await res.text() };
+    });
 
     // A sign-in answered after the person moved to another server belongs to
     // the old one: its token must never be used with the new address.
@@ -4206,9 +4254,17 @@ export class ApiClient {
     );
     if (opts.cursor !== undefined) url.searchParams.set("cursor", String(opts.cursor));
     if (opts.maxBytes !== undefined) url.searchParams.set("maxBytes", String(opts.maxBytes));
+    // A page that stops arriving would hold the whole download (see SYNC_STEP_PATH).
+    return withLimit(syncStepTimeoutMs(url.pathname, opts.maxBytes ?? BOOTSTRAP_PAGE_GUESS), (signal) =>
+      this.readBootstrapPage(url, signal),
+    );
+  }
+
+  private async readBootstrapPage(url: URL, signal?: AbortSignal): Promise<BootstrapPageResponse> {
     const res = await this.fetchImpl(withClientVersion(url.toString()), {
       method: "GET",
       headers: { ...this.baseHeaders(url.toString()), [ORIGIN_HEADER]: this.clientId },
+      ...(signal ? { signal } : {}),
     });
     if (!res.ok) {
       const text = await res.text().catch(() => "");
@@ -5147,7 +5203,8 @@ export class ApiClient {
 
     // Copy into a fresh ArrayBuffer so the fetch body is a clean BodyInit.
     const buf = input.bytes.slice().buffer;
-    const res = await this.fetchImpl(
+    const { res, text } = await withLimit(syncStepTimeoutMs("/api/blobs", buf.byteLength), async (signal) => {
+      const res = await this.fetchImpl(
       // `baseSha` rides the query, not a header: a server that predates it
       // would refuse an unknown header at the CORS preflight and fail the
       // upload outright, while an unknown query parameter is simply ignored.
@@ -5156,9 +5213,10 @@ export class ApiClient {
           input.docId && input.baseSha ? `?baseSha=${encodeURIComponent(input.baseSha)}` : ""
         }`,
       ),
-      { method: "POST", headers, body: buf },
-    );
-    const text = await res.text();
+      { method: "POST", headers, body: buf, ...(signal ? { signal } : {}) },
+      );
+      return { res, text: await res.text() };
+    });
     const parsed = (text ? JSON.parse(text) : {}) as Record<string, unknown>;
     if (!res.ok) {
       const msg = typeof parsed.error === "string" ? parsed.error : `HTTP ${res.status}`;
@@ -5211,6 +5269,13 @@ export class ApiClient {
       /** One-step upload (`files-with-bytes`): register the `files` row with
        *  these bytes instead of a separate `POST /api/files` first. */
       register?: BlobIntentRegister;
+      /** A big file that may be picked up again (`resumable-files`), with the
+       *  ids of the upload already begun. */
+      resumable?: boolean;
+      /** The bucket may copy the bytes from another file here (`copied`). */
+      copies?: boolean;
+      uploadId?: string;
+      blobId?: string;
     },
   ): Promise<BlobIntent> {
     if (this.blobIntentSupported === false) {
@@ -5253,6 +5318,34 @@ export class ApiClient {
         id ? () => this.batchedStep(batchVaultId, { op: "complete", id: decodeURIComponent(id), body }) : undefined,
       )) ?? ({} as BlobMeta)
     );
+  }
+
+  /** Links for more parts of a big upload; the server checks access again. */
+  async resumableBlobParts(
+    vaultId: string,
+    blobId: string,
+    uploadId: string,
+    partNumbers: number[],
+  ): Promise<{ parts: BlobUploadPart[] }> {
+    try {
+      const { data } = await this.request<{ parts: BlobUploadPart[] }>(
+        "POST",
+        `/api/blobs/${encodeURIComponent(blobId)}/parts`,
+        { body: { uploadId, partNumbers }, vaultScope: vaultId },
+      );
+      return { parts: data?.parts ?? [] };
+    } catch (e) {
+      throw asBlobError(e);
+    }
+  }
+
+  /** Give up an unfinished upload of one's own. */
+  async cancelBlobUpload(vaultId: string, blobId: string): Promise<void> {
+    try {
+      await this.request("DELETE", `/api/blobs/${encodeURIComponent(blobId)}/upload`, { vaultScope: vaultId });
+    } catch (e) {
+      throw asBlobError(e);
+    }
   }
 
   /** Fresh presigned URLs for parts whose own presign expired mid-upload. */
@@ -5392,16 +5485,19 @@ export class ApiClient {
     headers?: Record<string, string>;
     bytes: Uint8Array;
   }): Promise<{ status: number; etag: string | null }> {
-    const res = await this.fetchImpl(input.url, {
-      method: input.method ?? "PUT",
-      headers: { ...(input.headers ?? {}) },
-      body: input.bytes.slice().buffer,
+    return withLimit(syncStepTimeoutMs("/api/blobs", input.bytes.byteLength), async (signal) => {
+      const res = await this.fetchImpl(input.url, {
+        method: input.method ?? "PUT",
+        headers: { ...(input.headers ?? {}) },
+        body: input.bytes.slice().buffer,
+        ...(signal ? { signal } : {}),
+      });
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        throw new BlobTransportError(res.status, null, text || `HTTP ${res.status}`);
+      }
+      return { status: res.status, etag: res.headers.get("etag") };
     });
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      throw new BlobTransportError(res.status, null, text || `HTTP ${res.status}`);
-    }
-    return { status: res.status, etag: res.headers.get("etag") };
   }
 
   /** GET bytes from an arbitrary (possibly presigned) URL — webview fallback. */
@@ -5409,12 +5505,14 @@ export class ApiClient {
     url: string,
     headers: Record<string, string> = {},
   ): Promise<Uint8Array> {
-    const res = await this.fetchImpl(url, { method: "GET", headers: { ...headers } });
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      throw new BlobTransportError(res.status, null, text || `HTTP ${res.status}`);
-    }
-    return new Uint8Array(await res.arrayBuffer());
+    return withLimit(FILE_DOWNLOAD_TIMEOUT_MS, async (signal) => {
+      const res = await this.fetchImpl(url, { method: "GET", headers: { ...headers }, ...(signal ? { signal } : {}) });
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        throw new BlobTransportError(res.status, null, text || `HTTP ${res.status}`);
+      }
+      return new Uint8Array(await res.arrayBuffer());
+    });
   }
 
   /**
@@ -5447,8 +5545,14 @@ export class ApiClient {
       Object.assign(headers, this.vaultKeyHeaders(pathOf(url)));
     }
     const target = own ? withClientVersion(url) : url;
-    const res = (via ? await via() : null) ?? (await this.fetchImpl(target, { method, headers, body: JSON.stringify(body) }));
-    const text = await res.text();
+    // Answered in a batch, or on its own with a limit (see SYNC_STEP_PATH).
+    const batched = via ? await via() : null;
+    const payload = JSON.stringify(body);
+    const limit = own ? syncStepTimeoutMs(pathOf(url), payload?.length) : SYNC_STEP_TIMEOUT_MS;
+    const { res, text } = await withLimit(limit, async (signal) => {
+      const res = batched ?? (await this.fetchImpl(target, { method, headers, body: payload, ...(signal ? { signal } : {}) }));
+      return { res, text: await res.text() };
+    });
     let parsed: unknown = undefined;
     if (text) {
       try {
@@ -5475,15 +5579,18 @@ export class ApiClient {
 
   /** Download an attachment's bytes by blob id. */
   async downloadBlob(id: string): Promise<Uint8Array> {
-    const res = await this.fetchImpl(withClientVersion(`${this.baseUrl}/api/blobs/${encodeURIComponent(id)}`), {
-      method: "GET",
-      headers: this.baseHeaders(),
+    return withLimit(FILE_DOWNLOAD_TIMEOUT_MS, async (signal) => {
+      const res = await this.fetchImpl(withClientVersion(`${this.baseUrl}/api/blobs/${encodeURIComponent(id)}`), {
+        method: "GET",
+        headers: this.baseHeaders(),
+        ...(signal ? { signal } : {}),
+      });
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        throw new ApiError(res.status, text || `HTTP ${res.status}`);
+      }
+      return new Uint8Array(await res.arrayBuffer());
     });
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      throw new ApiError(res.status, text || `HTTP ${res.status}`);
-    }
-    return new Uint8Array(await res.arrayBuffer());
   }
 }
 

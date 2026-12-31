@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  OWN_ACCESS_ROOT_MESSAGE,
   ROOT_FROZEN_MESSAGE,
   VIEW_ONLY_FOLDER_MESSAGE,
   VIEW_ONLY_ROOT_MESSAGE,
+  canChangeOwnAccess,
   createBlockReason,
   localOnlyNotice,
 } from "../createGate";
@@ -33,6 +35,19 @@ describe("createBlockReason (#414)", () => {
     expect(createBlockReason({ ...base, dir: "", canCreateRoot: true })).toBeNull();
     // Unknown (not fetched yet, older server): allow, the server decides.
     expect(createBlockReason({ ...base, dir: "", canCreateRoot: null })).toBeNull();
+  });
+
+  it("tells an owner or admin where to change their own access, never to ask an owner", () => {
+    for (const role of ["owner", "admin"]) {
+      expect(createBlockReason({ ...base, dir: "", canCreateRoot: false, canChangeOwnAccess: canChangeOwnAccess(role, false) })).toBe(OWN_ACCESS_ROOT_MESSAGE);
+      // A lapsed subscription is not something an access level fixes.
+      expect(canChangeOwnAccess(role, true)).toBe(false);
+    }
+    expect(canChangeOwnAccess("member", false)).toBe(false);
+    expect(canChangeOwnAccess(undefined, false)).toBe(false);
+    // Wording only: it never refuses what the server allows.
+    expect(createBlockReason({ ...base, dir: "", canChangeOwnAccess: true })).toBeNull();
+    expect(createBlockReason({ ...base, dir: "", canCreateRoot: null, canChangeOwnAccess: true })).toBeNull();
   });
 
   it("keeps the frozen-root refusal, with sync on or off", () => {

@@ -136,8 +136,9 @@ any edits you made to it while offline; no copy is kept, and Baalda tells you on
 what it removed. There is no Trash. The way back is a vault checkpoint: owners and admins can
 revert the vault to a checkpoint taken before the delete, which brings the note back with the text
 it had then. The same applies when your access to a note is removed: the file leaves your
-computer, unsent edits included. If two people create a note with the same name while offline, both
-are kept and the later one is renamed with "(conflict <date>)".
+computer, unsent edits included. If two people create a note or add a file with the same name, both
+are kept and the second one gets a number: `plan (1).md`, `video (1).mp4`. If the contents are
+exactly the same, it stays one file.
 
 ## Can I rename, move or delete files and folders outside Baalda?
 Editing the text of notes from any tool is fine at any time, even while Baalda is closed. For
@@ -163,6 +164,8 @@ Claude Code, can edit them directly; Baalda notices the change and syncs it. (2)
 has a built-in MCP endpoint (Model Context Protocol, the standard way AI assistants connect to
 tools). Create a token in Vault Settings → MCP, give it to your AI client, and the AI can list,
 search, read, create, update, move and delete notes, limited by the same permissions as a person.
+Your team's skills come along too: as real skills in apps that support it (such as Claude), and through
+the connection's tools in the others.
 There is no built-in chat panel or bundled AI model; you bring your own AI.
 
 ## Is there version history?

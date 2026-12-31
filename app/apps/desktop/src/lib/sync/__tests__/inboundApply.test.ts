@@ -3658,6 +3658,8 @@ describe("offline reconciliation — same-path create (D4)", () => {
     baseline?: boolean;
     /** This device's local CRDT text per doc id (absent ⇒ never seen). */
     localText?: Record<string, string>;
+    /** What the server holds per doc id (absent ⇒ it can't be asked). */
+    serverText?: Record<string, string>;
     /** Extra same-path pairs: local file + a teammate's server note at it. */
     extra?: number;
   }) {
@@ -3692,11 +3694,16 @@ describe("offline reconciliation — same-path create (D4)", () => {
     })));
     (api as unknown as { updateNote: typeof updateNote }).updateNote = updateNote;
     const reg = new VaultRegistry(api);
-    const { host } = recordingHost();
+    const { host, released, renamed } = recordingHost();
     const texts = opts.localText;
-    reg.setInboundHost(texts ? { ...host, localText: async (id) => texts[id] ?? null } : host);
+    const held = opts.serverText;
+    reg.setInboundHost({
+      ...host,
+      ...(texts ? { localText: async (id: string) => texts[id] ?? null } : {}),
+      ...(held ? { serverTexts: async () => new Map(Object.entries(held)) } : {}),
+    });
     await reg.reconcile({ organizationId: ORG, vaultName: "v" });
-    return { disk, reg, api, updateNote };
+    return { disk, reg, api, updateNote, released, renamed };
   }
 
   it("never treats a note this device already holds as a same-path create", async () => {
@@ -3708,7 +3715,7 @@ describe("offline reconciliation — same-path create (D4)", () => {
       localText: { d9: "B's words" },
     });
     expect(updateNote).not.toHaveBeenCalled();
-    expect([...disk.notes.keys()].some((p) => p.includes("(conflict "))).toBe(false);
+    expect([...disk.notes.keys()].some((p) => p.includes(" (1)"))).toBe(false);
     expect(disk.notes.has("P.md")).toBe(true);
     expect(reg.getMapping("P.md")?.docId).toBe("d9");
     expect(reconcileReport.items()).toEqual([]);
@@ -3721,7 +3728,7 @@ describe("offline reconciliation — same-path create (D4)", () => {
       extra: 12,
     });
     expect(updateNote).not.toHaveBeenCalled();
-    expect([...disk.notes.keys()].some((p) => p.includes("(conflict "))).toBe(false);
+    expect([...disk.notes.keys()].some((p) => p.includes(" (1)"))).toBe(false);
     expect(disk.notes.get("P.md")).toBe("local-b");
     expect(reg.getMapping("P.md")?.docId ?? null).not.toBe("d9");
     expect(reconcileReport.items()).toEqual([]);
@@ -3733,7 +3740,7 @@ describe("offline reconciliation — same-path create (D4)", () => {
       serverCreatedAt: "2020-01-01T00:00:00Z",
       localCreated: Date.parse("2026-09-26T00:00:00Z"),
     });
-    const moved = [...disk.notes.keys()].find((p) => p.startsWith("P (conflict "))!;
+    const moved = [...disk.notes.keys()].find((p) => p === "P (1).md")!;
     expect(reg.isOwnMove("P.md")).toBe(true);
     expect(reg.isOwnMove(moved)).toBe(true);
     expect(reg.isOwnMove("a.md")).toBe(false);
@@ -3771,7 +3778,7 @@ describe("offline reconciliation — same-path create (D4)", () => {
       localCreated: Date.parse("2026-09-26T00:00:00Z"),
     });
     expect(updateNote).not.toHaveBeenCalled();
-    const moved = [...disk.notes].find(([p]) => p.startsWith("P (conflict "));
+    const moved = [...disk.notes].find(([p]) => p === "P (1).md");
     expect(moved?.[1]).toBe("local-b");
     expect(disk.bodies.get(moved![0])).toBe("B's words");
     expect(reg.getMapping(moved![0])?.docId ?? null).not.toBe("d9");
@@ -3779,28 +3786,40 @@ describe("offline reconciliation — same-path create (D4)", () => {
     expect(item).toMatchObject({ path: "P.md", newPath: moved![0] });
   });
 
-  it("the server note is later: the teammate's note is renamed, ours keeps the path", async () => {
-    const { disk, reg, updateNote } = await sameCreate({
-      serverCreatedAt: "2026-09-26T12:00:00Z",
-      localCreated: Date.parse("2026-09-25T00:00:00Z"),
+  it("the same text on both sides stays one note", async () => {
+    const { disk, reg } = await sameCreate({
+      serverCreatedAt: "2020-01-01T00:00:00Z",
+      localCreated: Date.parse("2026-09-26T00:00:00Z"),
+      serverText: { d9: "B's words\r\n" },
     });
-    expect(updateNote).toHaveBeenCalledWith("d9", { relPath: expect.stringMatching(/^P \(conflict \d{4}-\d{2}-\d{2}\)\.md$/) });
-    expect(disk.notes.get("P.md")).toBe("local-b");
-    expect(disk.bodies.get("P.md")).toBe("B's words");
-    expect(reg.getMapping("P.md")?.docId ?? null).not.toBe("d9");
-    expect(reconcileReport.items().map((i) => i.kind)).toContain("renamedConflict");
+    expect([...disk.notes.keys()].filter((p) => p.includes(" (1)"))).toEqual([]);
+    expect(reg.getMapping("P.md")?.docId).toBe("d9");
+    expect(reconcileReport.items().map((i) => i.kind)).not.toContain("renamedConflict");
   });
 
-  it("a refused server rename falls back to moving the local file", async () => {
-    const { disk, reg } = await sameCreate({
+  it("more than the cap are all kept when both texts could be read", async () => {
+    const { disk } = await sameCreate({
+      serverCreatedAt: "2020-01-01T00:00:00Z",
+      localCreated: Date.parse("2026-09-26T00:00:00Z"),
+      extra: 12,
+      serverText: Object.fromEntries([["d9", "theirs"], ...Array.from({ length: 12 }, (_, i) => [`de${i}`, "theirs"])]),
+    });
+    expect([...disk.notes.keys()].filter((p) => p.endsWith(" (1).md"))).toHaveLength(13);
+  });
+
+  it("the team's note keeps the name even when ours was made first, and is never renamed from here", async () => {
+    const { disk, reg, updateNote, released, renamed } = await sameCreate({
       serverCreatedAt: "2026-09-26T12:00:00Z",
       localCreated: Date.parse("2026-09-25T00:00:00Z"),
-      updateNote: async () => { throw new Error("403 no_write_access"); },
     });
-    expect(disk.notes.has("P.md")).toBe(false);
-    const moved = [...disk.notes].find(([p]) => p.startsWith("P (conflict "));
-    expect(moved?.[1]).toBe("local-b");
-    expect(reg.getMapping(moved![0])?.docId ?? null).not.toBe("d9");
+    // Open here: let go of first, and its tab moves along.
+    expect(released).toEqual(["local-b"]);
+    expect(renamed).toEqual([{ from: "P.md", to: "P (1).md" }]);
+    expect(updateNote).not.toHaveBeenCalled();
+    expect(disk.notes.get("P (1).md")).toBe("local-b");
+    expect(disk.bodies.get("P (1).md")).toBe("B's words");
+    expect(reg.getMapping("P (1).md")?.docId ?? null).not.toBe("d9");
+    expect(reconcileReport.items().map((i) => i.kind)).toContain("renamedConflict");
   });
 
   it("a first sync with no baseline still adopts by path (no conflict)", async () => {

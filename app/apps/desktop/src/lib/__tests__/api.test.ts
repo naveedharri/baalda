@@ -627,7 +627,7 @@ describe("ApiClient.health", () => {
     vi.useFakeTimers();
     try {
       const api = new ApiClient({ baseUrl: "http://localhost:3010", token: "t", fetchImpl: stalling });
-      const assertion = expect(api.listNotes("v1", { timeoutMs: 10_000 })).rejects.toThrow("aborted");
+      const assertion = expect(api.listNotes("v1", { timeoutMs: 10_000 })).rejects.toMatchObject({ name: "AbortError" });
       await vi.advanceTimersByTimeAsync(10_001);
       await assertion;
     } finally {

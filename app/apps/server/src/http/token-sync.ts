@@ -107,6 +107,7 @@ export const TOKEN_ROUTES: Readonly<Record<string, VaultFrom>> = {
   "POST /api/blobs/:id/parts": { kind: "row", table: "blob", from: "path", key: "id" },
   "POST /api/blobs/:id/complete": { kind: "row", table: "blob", from: "path", key: "id" },
   "DELETE /api/blobs/:id": { kind: "row", table: "blob", from: "path", key: "id" },
+  "DELETE /api/blobs/:id/upload": { kind: "row", table: "blob", from: "path", key: "id" },
 };
 
 /** The largest JSON body a listed route reads (`POST /api/notes` with a note's state). */

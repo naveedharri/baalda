@@ -72,6 +72,7 @@ import { announceAttachmentArrived } from "../attachmentArrivals";
 import { formatFor, isNoteExt, isSurfacedFormat, mimeForPath as mimeForFormat } from "../formats";
 import { isTransientPath, pathKey } from "../pathIdentity";
 import { orderMoves, swapTempPath } from "./moveOrder";
+import { numberedPath } from "./numberedPath";
 import { BATCH_MAX_FILES, runPool, useBulkPath } from "./pool";
 import {
   bytesRefusalKey,
@@ -82,12 +83,27 @@ import {
 } from "./blobRefusals";
 import { reconcileReport } from "./reconcileReport";
 import { sha256OfBytes } from "../skills/validate";
+import {
+  fetchPieces,
+  NoLongerWanted,
+  parseSavedUpload,
+  partsAlreadyThere,
+  readableSize,
+  sendParts,
+  UPLOAD_PART_BYTES,
+  UploadGone,
+  uploadStateKey,
+  type LargeFileDeps,
+  type LargeFileSums,
+  type SavedUpload,
+} from "./largeFiles";
 import type { DocSyncState } from "./vaultScope";
 import type {
   BlobCompleteBody,
   BlobDownloadTarget,
   BlobIntent,
   BlobIntentRegister,
+  BlobUploadMultipart,
   BlobUploadPart,
   OneStepFileRow,
 } from "../api";
@@ -108,6 +124,8 @@ export interface LocalAttachment {
  * quiet period.
  */
 export const UPLOAD_QUIET_MS = 3_000;
+/** Names tried for one file whose name is taken, before the next pass. */
+const SET_ASIDE_TRIES = 50;
 /** Asked a little after the quiet period ends, never a moment before. */
 const SETTLE_SLACK_MS = 25;
 /** At most one sidebar file-dot update per this many ms during a pass. */
@@ -347,6 +365,12 @@ export interface BinaryPlan {
   toDownload: ServerBlob[];
   /** Occupied local paths the server's version replaces (a teammate's edit). */
   toReplace: BinaryReplace[];
+  /** New files added here under a name a teammate's other file has: each takes
+   *  the next free number (`numberedPath`), and both files sync. */
+  toSetAside: LocalAttachment[];
+  /** Files with no agreed history sit at paths the server holds something else
+   *  at: this device has not taken over what was in the folder yet. */
+  adopting: boolean;
   /** Files whose local bytes equal the server's — the base to record. */
   agreed: Array<{ relPath: string; docId: string; sha256: string }>;
   /**
@@ -397,6 +421,29 @@ export interface BinaryPlanContext {
    * the refusals were remembered for the session.
    */
   isRevoked?: (docId: string) => boolean;
+  /**
+   * This device's files have been matched with the server's once
+   * (`registry.filesAdopted`), so a file here it knows no id for is NEW, not an
+   * old copy of the server's. Off on a first sync: a folder copied from
+   * another computer or a backup would send every outdated file to the team.
+   */
+  newFilesKept?: boolean;
+  /**
+   * Big files that ARE on this disk but that nothing has read yet. No decision
+   * is ever taken about one: its path is occupied, its `files` id is claimed,
+   * and a server file it might be (the same size) is neither fetched again nor
+   * paired with something else until it has been read.
+   */
+  unread?: ReadonlyArray<{ relPath: string; size: number }>;
+}
+
+/** How many of the last parts of two paths are the same, capitals aside. */
+function sharedTail(a: string, b: string): number {
+  const x = pathKey(a).split("/").reverse();
+  const y = pathKey(b).split("/").reverse();
+  let n = 0;
+  while (n < x.length && x[n] === y[n]) n++;
+  return n;
 }
 
 /**
@@ -412,8 +459,9 @@ export interface BinaryPlanContext {
  *   local == server                → agreed (record base)
  *   local == base, server differs  → a teammate changed it: download over local
  *   server == base, local differs  → a local edit: upload, sending `baseSha`
- *   no base, or all three differ   → server is canonical: keep the local copy in
- *                                    `.context/trash`, then download
+ *   no base, or all three differ   → server is canonical: download over local
+ *   a NEW file here (no id, and    → two files, not two versions: ours takes the
+ *   `newFilesKept`)                  next free number, theirs keeps the name
  *
  * The server row is found by the local `files` id, or — for a path this device
  * has no id for — by path. Everything else (the `attachments/` store, rows with
@@ -431,8 +479,11 @@ export interface BinaryPlanContext {
  *     id (`baseFor(docId) === sha`) — proof it had this very file, so a
  *     teammate's new upload that happens to match a local copy is never moved;
  *   · the local file has no row of its own (by id or by path);
- *   · the pairing is unique: exactly one such row and one such file per sha.
- * A move only re-points the row; no bytes are written, deleted or replaced.
+ * Several of them with one sha (a file renamed AND copied, two equal files
+ * renamed) hold equal bytes, so any pairing is right for the bytes: the same
+ * name first, then the closest path. Left undecided, neither copy went up and
+ * neither old name went away, for good. Copies left over go up on the next
+ * pass. A move only re-points the row; no bytes are written, deleted or replaced.
  */
 export function planBinarySync(
   local: LocalAttachment[],
@@ -440,7 +491,24 @@ export function planBinarySync(
   ctx?: BinaryPlanContext,
 ): BinaryPlan {
   const localShas = new Set(local.map((a) => a.sha256));
-  const localPaths = new Set(local.map((a) => pathKey(a.relPath)));
+  const unread = ctx?.unread ?? [];
+  const localPaths = new Set([...local, ...unread].map((a) => pathKey(a.relPath)));
+  /** Ids of files present but unread, and the sizes of those with no id. */
+  const unreadIds = new Set<string>();
+  const unreadSizes = new Set<number>();
+  for (const u of unread) {
+    const id = ctx?.docIdFor(u.relPath);
+    if (id) unreadIds.add(id);
+    else unreadSizes.add(u.size);
+  }
+  const mayBeUnread = (b: ServerBlob): boolean =>
+    (!!b.docId && unreadIds.has(b.docId)) ||
+    (b.size != null && unreadSizes.has(b.size) && !!b.relPath && !isUnderAttachments(b.relPath));
+  /** A tree row this device never held with these bytes (no agreed base): a
+   *  teammate's own file, however equal to one here. Never that file renamed, so
+   *  neither side waits for the other: both files exist. Held back, two people
+   *  adding one video to two folders each kept only their own. */
+  const isAnothers = (b: ServerBlob): boolean => !!ctx && !!b.docId && ctx.baseFor(b.docId) !== b.sha256;
   const serverShas = new Set(server.map((b) => b.sha256));
   /** Shas the server holds as an `attachments/` drop (no `files` row). */
   const attachmentShas = new Set(
@@ -459,6 +527,7 @@ export function planBinarySync(
   const vacatedTreeShas = new Set(
     server
       .filter((b) => !b.relPath || (!isUnderAttachments(b.relPath) && !localPaths.has(pathKey(b.relPath))))
+      .filter((b) => !isAnothers(b))
       .map((b) => b.sha256),
   );
   /** "sha|path" of every server tree row: the same bytes at the same path is this very file. */
@@ -470,6 +539,8 @@ export function planBinarySync(
 
   const toUpload: PlannedUpload[] = [];
   const toReplace: BinaryReplace[] = [];
+  const toSetAside: LocalAttachment[] = [];
+  let adopting = false;
   const agreed: BinaryPlan["agreed"] = [];
   const toTrash: BinaryPlan["toTrash"] = [];
   const toMove: BinaryPlan["toMove"] = [];
@@ -492,7 +563,7 @@ export function planBinarySync(
     /** Local files with no server row at all — the arrival half of an offline rename. */
     const orphans: LocalAttachment[] = [];
     /** Every `files` id some local path is already known by. */
-    const claimedIds = new Set<string>();
+    const claimedIds = new Set<string>(unreadIds);
     /** A teammate's move whose destination another local file still holds:
      *  followed only when that file is itself moving away (a folder swap). */
     const blockedFollows: Array<{ follow: BinaryPlan["toFollow"][number]; agreed: BinaryPlan["agreed"][number] }> = [];
@@ -557,6 +628,13 @@ export function planBinarySync(
         });
         continue;
       }
+      if (!knownId && !base) {
+        if (ctx.newFilesKept) {
+          toSetAside.push(a);
+          continue;
+        }
+        adopting = true;
+      }
       const blob = { ...current, docId, relPath: a.relPath };
       if (base === a.sha256) {
         toReplace.push({ local: a, blob, keepCopy: false, reason: "teammate-edit" });
@@ -564,6 +642,8 @@ export function planBinarySync(
         toReplace.push({ local: a, blob, keepCopy: true, reason: base ? "conflict" : "no-base" });
       }
     }
+
+    if (unread.some((u) => !ctx.docIdFor(u.relPath) && byPath.has(pathKey(u.relPath)))) adopting = true;
 
     // Two folders that traded names (a teammate's swap): each same-named file
     // waits on its twin. Left as `agreed` at the old path, the twin's bytes
@@ -594,19 +674,25 @@ export function planBinarySync(
         }
         const base = ctx.baseFor(docId);
         const row = base ? rows.find((r) => r.sha256 === base) : undefined;
-        if (!row) continue;
+        if (!row || mayBeUnread(row)) continue;
         const list = vacatedBySha.get(row.sha256) ?? [];
         list.push({ docId, from: row.relPath as string });
         vacatedBySha.set(row.sha256, list);
       }
       for (const [sha, vacated] of vacatedBySha) {
         const arrived = orphansBySha.get(sha);
-        if (vacated.length !== 1 || !arrived || arrived.length !== 1) continue;
-        const [{ docId, from }] = vacated;
-        const to = arrived[0].relPath;
-        toMove.push({ docId, from, to, sha256: sha });
-        decided.add(to);
-        for (const r of byDoc.get(docId) ?? []) consumed.add(r.id);
+        if (!arrived) continue;
+        const pairs = vacated
+          .flatMap((v) => arrived.map((a) => ({ ...v, to: a.relPath, near: sharedTail(v.from, a.relPath) })))
+          .sort((x, y) => y.near - x.near || (x.from + "\0" + x.to < y.from + "\0" + y.to ? -1 : 1));
+        const paired = new Set<string>();
+        for (const { docId, from, to } of pairs) {
+          if (paired.has(docId) || decided.has(to)) continue;
+          paired.add(docId);
+          toMove.push({ docId, from, to, sha256: sha });
+          decided.add(to);
+          for (const r of byDoc.get(docId) ?? []) consumed.add(r.id);
+        }
       }
     }
   }
@@ -663,15 +749,16 @@ export function planBinarySync(
   const toDownload = server.filter(
     (b) =>
       !consumed.has(b.id) &&
+      !mayBeUnread(b) &&
       !!b.sha256 &&
       !!b.relPath &&
       isSafeBlobRelPath(b.relPath) &&
       // An embedded image must exist at the path the note references, even
       // when another local file happens to contain identical bytes.
-      (isUnderAttachments(b.relPath) || !unboundShas.has(b.sha256)) &&
+      (isUnderAttachments(b.relPath) || isAnothers(b) || !unboundShas.has(b.sha256)) &&
       !localPaths.has(pathKey(b.relPath)),
   );
-  return { toUpload, toDownload, toReplace, agreed, toTrash, toMove, toFollow, held };
+  return { toUpload, toDownload, toReplace, toSetAside, adopting, agreed, toTrash, toMove, toFollow, held };
 }
 
 /**
@@ -691,6 +778,8 @@ export function mimeForPath(relPath: string): string {
 export interface AttachmentRange {
   start: number;
   end: number;
+  /** What these bytes hash to, when the file was read before: Rust compares. */
+  sha256?: string;
 }
 
 /** What a PUT answered, whether it went through Rust or the webview. */
@@ -1099,7 +1188,7 @@ export interface AttachmentSyncDeps {
   readOnlyPaths?: () => Promise<(relPath: string) => boolean>;
   /** List the vault's local binaries — `attachments/` AND the tree binaries
    *  (`ipc.listBinaries`). */
-  listLocal: () => Promise<LocalAttachment[]>;
+  listLocal: () => Promise<LocalListing[]>;
   /** Read a local attachment's bytes (vault-relative path). */
   readLocal: (relPath: string) => Promise<Uint8Array>;
   /** Atomically write bytes to a path under `attachments/` (creates dirs). */
@@ -1125,6 +1214,9 @@ export interface AttachmentSyncDeps {
   /** A file the previous pass found on disk is gone: opens the same window the
    *  watcher's report of it does (see `seenLocal`). */
   fileLeftDisk?: (relPath: string) => void;
+  /** Two folders may have traded names (bounded, 15 s): a pass now would send
+   *  each same-named file as an edit of the other folder's. */
+  foldersUndecided?: () => boolean;
   /** List the server's blobs for this vault. */
   listServer: () => Promise<ServerBlob[]>;
   /** Ids of tree files the server deleted (`GET /vaults/:id/file-tombstones`).
@@ -1167,6 +1259,10 @@ export interface AttachmentSyncDeps {
     baseSha?: string | null;
     /** One-step upload: register the `files` row WITH these bytes. */
     register?: BlobIntentRegister;
+    /** This upload may be picked up again; the ids of the one already begun. */
+    resumable?: boolean;
+    uploadId?: string;
+    blobId?: string;
   }) => Promise<BlobIntent>;
   /** POST the intent's `completeUrl` once every byte is in. Idempotent. A
    *  one-step upload answers with the `files` row it created (`file`). */
@@ -1203,6 +1299,11 @@ export interface AttachmentSyncDeps {
     expectedSha256?: string;
     expectedSize?: number;
   }) => Promise<PutResult>;
+  /** What big files need (`largeFiles.ts`). Absent: every file goes the
+   *  ordinary way, whatever its size. */
+  large?: LargeFileDeps;
+  /** How the line of big files stands, for the sync badge. */
+  onBigFiles?: (counts: BigFileCounts) => void;
   /** PUT bytes from the webview — the fallback when Rust can't (tests). */
   putBytes?: (input: {
     url: string;
@@ -1303,6 +1404,8 @@ export interface AttachmentSyncDeps {
   /** The `files` id this vault already registered for a path, from
    *  `.context/config.json` — so a reconnect costs no round trip per binary. */
   knownFileId?: (relPath: string) => string | null;
+  /** Drop one path's id: the same file lives on at another path. */
+  forgetStaleFileId?: (relPath: string) => void;
   /** Create (or adopt) the server `files` row and answer with its id. */
   registerFile?: (input: { relPath: string; id: string }) => Promise<string | null>;
   /**
@@ -1365,7 +1468,14 @@ export interface AttachmentSyncDeps {
   fileDeletedHere?: (relPath: string) => void;
   /** Move a known tree binary on disk to where a teammate moved it, keeping
    *  its id (`registry.followFileMove`). True when it moved. */
-  followFileMove?: (from: string, to: string) => Promise<boolean>;  /** `DELETE /api/files/:id` — used for exactly one thing here: dropping a row
+  followFileMove?: (from: string, to: string) => Promise<boolean>;
+  /** Give a new local file another name on this disk (`registry.setAsideFile`).
+   *  Rejects when it could not be renamed. */
+  setAsideFile?: (from: string, to: string) => Promise<void>;
+  /** See {@link BinaryPlanContext.newFilesKept}. */
+  filesAdopted?: () => boolean;
+  markFilesAdopted?: () => void;
+  /** `DELETE /api/files/:id` — used for exactly one thing here: dropping a row
    *  THIS device created for bytes the server already knows under another id.
    *  It deletes only blobs carrying that id, and a forked row carries none. */
   deleteFile?: (id: string) => Promise<void>;
@@ -1437,6 +1547,59 @@ const ONE_STEP_REFUSALS = new Set([
 function isOneStepRefusal(code: string | null | undefined): boolean {
   return code != null && ONE_STEP_REFUSALS.has(code);
 }
+
+/** Room is missing on this disk: this download waits. */
+class NoRoom extends Error {}
+/** The server is still checking a teammate's copy of these bytes. */
+class CopyBeingChecked extends Error {}
+
+/** A local file as the disk lists it; `sha256` null = a big one not read yet. */
+export type LocalListing = Omit<LocalAttachment, "sha256"> & { sha256: string | null };
+type UnreadFile = { relPath: string; size: number; modifiedMs?: number };
+type BigDownload = { blob: ServerBlob; replace?: BinaryReplace };
+export interface BigFileCounts {
+  up: { done: number; total: number };
+  down: { done: number; total: number };
+  /** Paths still to reach the server. The same object until one changes. */
+  unsent: ReadonlySet<string>;
+}
+
+const isRead = (a: LocalListing): a is LocalAttachment => a.sha256 !== null;
+
+/** What one pass (or one turn of the big-file line) did so far. */
+interface TransferTally {
+  /** The big-file line: it retries by itself and counts for itself. */
+  big: boolean;
+  uploaded: number;
+  downloaded: number;
+  settled: number;
+  waitingForIndex: number;
+  aborted: string | null;
+  /** Grows during the uploads: a 409 `stale_base` is one more. */
+  replacements: BinaryReplace[];
+  kept: string[];
+  viewOnly: string[];
+  bytes: BytesInFlight;
+}
+const newTally = (replacements: BinaryReplace[], big = false): TransferTally => ({
+  big,
+  uploaded: 0,
+  downloaded: 0,
+  settled: 0,
+  waitingForIndex: 0,
+  aborted: null,
+  replacements,
+  kept: [],
+  viewOnly: [],
+  bytes: new BytesInFlight(BYTES_IN_FLIGHT_BUDGET),
+});
+
+/** A big file that waits for room or storage is asked about this often. */
+const BIG_WAIT_MS = 10 * 60_000;
+/** While others go up, freshly read files are planned this often. */
+const READ_PASS_GAP_MS = 30_000;
+/** Answers to one part that `sendParts` judges itself. */
+const BIG_PART_ANSWERS = Array.from({ length: 200 }, (_, i) => 400 + i);
 
 export class AttachmentSync {
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -1594,6 +1757,8 @@ export class AttachmentSync {
    * presigned and fetched on EVERY pass and never recorded a base.
    */
   private readonly undownloadable = new Map<string, string>();
+  /** Big files whose bytes came out wrong once (see `fetchFile`). */
+  private readonly damagedOnce = new Set<string>();
   /** Server paths this OS cannot hold as spelled (`windowsPaths.ts`). */
   unmaterializable = new UnmaterializablePaths();
 
@@ -1694,6 +1859,25 @@ export class AttachmentSync {
    */
   private moveSeq = 0;
   private readonly movedAtSeq = new Map<string, number>();
+
+  /**
+   * One id, two paths: the file moved with its folder and the old path was
+   * never forgotten (before 0.1.134). A new file made there was taken for the
+   * one that had moved away, so it never went up. The path the server lists it
+   * at is the one that keeps the id, when this device knows it there too.
+   */
+  private forgetMovedAway(local: readonly LocalListing[], server: readonly ServerBlob[]): void {
+    const at = new Map(server.flatMap((b) => (b.docId && b.relPath ? [[b.docId, b.relPath] as const] : [])));
+    const listed = new Set([...at.values()].map(pathKey));
+    for (const { relPath } of local) {
+      if (isUnderAttachments(relPath) || listed.has(pathKey(relPath))) continue;
+      const id = this.docIdFor(relPath);
+      const home = id ? at.get(id) : undefined;
+      if (!home || !this.localPathKeys.has(pathKey(home)) || this.docIdFor(home) !== id) continue;
+      this.fileIds.delete(relPath);
+      this.deps.forgetStaleFileId?.(relPath);
+    }
+  }
 
   private docIdFor(relPath: string): string | null {
     return this.fileIds.get(relPath) ?? this.deps.knownFileId?.(relPath) ?? null;
@@ -1814,7 +1998,7 @@ export class AttachmentSync {
     }
     try {
       for (const a of await this.deps.listLocal()) {
-        if (wanted.has(pathKey(a.relPath))) this.forgiveSkip(a.sha256);
+        if (a.sha256 && wanted.has(pathKey(a.relPath))) this.forgiveSkip(a.sha256);
       }
     } catch {
       // No listing, no shas to forgive; the pass below reports the same failure.
@@ -1828,6 +2012,10 @@ export class AttachmentSync {
     // whole-list refusals occasionally so existing Free members recover too.
     if (this.legacyListingBlocked && Date.now() < this.legacyListingRetryAt) return { uploaded: 0, downloaded: 0 };
     if (!this.current()) return { uploaded: 0, downloaded: 0 };
+    if (!this.running && this.deps.foldersUndecided?.()) {
+      this.retryAfterSettle();
+      return { uploaded: 0, downloaded: 0 };
+    }
     if (this.running) {
       // Ensure the in-flight pass runs again to pick up whatever changed.
       this.rerun = true;
@@ -2126,12 +2314,13 @@ export class AttachmentSync {
     // moment the vault changes) and the server read fails whenever we're offline.
     // Both mean "no pass this time", not an exception for the caller — which
     // matters because every call site is fire-and-forget.
-    let local: LocalAttachment[];
+    let listing: LocalListing[];
     let server: ServerBlob[];
     const seqAtListing = this.moveSeq;
+    const listedAt = ++this.bigClock;
     const localListing = this.deps.listLocal();
     try {
-      [local, server] = await Promise.all([localListing, this.deps.listServer()]);
+      [listing, server] = await Promise.all([localListing, this.deps.listServer()]);
     } catch (e) {
       if (errStatus(e) === 402 && errCode(e) === "attachment_sync_requires_pro") {
         this.legacyListingBlocked = true;
@@ -2151,6 +2340,12 @@ export class AttachmentSync {
       return { uploaded: 0, downloaded: 0 };
     }
     if (!this.current()) return { uploaded: 0, downloaded: 0 };
+    const local = listing.filter(isRead);
+    // On this disk, content not known yet: present in every decision below, and
+    // the subject of none.
+    const unread: UnreadFile[] = listing.flatMap((a) =>
+      a.sha256 === null ? [{ relPath: a.relPath, size: a.size ?? 0, modifiedMs: a.modifiedMs }] : [],
+    );
     this.legacyListingBlocked = false;
     // Re-read per pass: a file dropped a second ago has no `files` row yet, and
     // the next pass is when it does.
@@ -2165,7 +2360,7 @@ export class AttachmentSync {
     }
     // Rebuilt per pass, never accumulated: an adoption decided against a disk
     // two passes old would move a row onto a path that has since changed again.
-    this.localPathKeys = new Set(local.map((a) => pathKey(a.relPath)));
+    this.localPathKeys = new Set(listing.map((a) => pathKey(a.relPath)));
     if (this.unreadable.size > 0) {
       const listed = new Set(server.flatMap((b) => (b.relPath ? [pathKey(b.relPath)] : [])));
       for (const key of [...this.unreadable]) {
@@ -2189,6 +2384,7 @@ export class AttachmentSync {
         );
       }
     }
+    this.forgetMovedAway(listing, server);
     // Known files the server stopped listing, neither deleted nor already
     // named revoked: lost access, or a row still waiting for its bytes. Only
     // the second may upload, so ask the server which is which first.
@@ -2218,12 +2414,15 @@ export class AttachmentSync {
         if (!this.current()) return { uploaded: 0, downloaded: 0 };
       }
     }
+    await this.recordFinishedUploads(server);
     const revoked = this.deps.isRevokedFile;
     const plan = planBinarySync(local, server, {
       docIdFor: (relPath) => this.docIdFor(relPath),
       baseFor: (docId) => this.baseFor(docId),
       isTombstoned: tombstoned ? (docId) => tombstoned.has(docId) : undefined,
       tombstonesUnknown,
+      unread,
+      newFilesKept: !!this.deps.setAsideFile && this.deps.filesAdopted?.() === true,
       isRevoked: noAccess
         ? (docId) => noAccess.has(docId) || (revoked?.(docId) ?? false)
         : revoked,
@@ -2258,6 +2457,17 @@ export class AttachmentSync {
       this.setBase(f.docId, f.sha256);
     }
     if (!this.current()) return { uploaded: 0, downloaded: 0 };
+    if (!plan.adopting && !tombstonesUnknown) this.deps.markFilesAdopted?.();
+    const setAside = new Set<string>();
+    for (const a of plan.toSetAside) {
+      if (!this.current()) return { uploaded: 0, downloaded: 0 };
+      if (await this.setAside(a)) setAside.add(a.relPath);
+    }
+    // Off its old name by our hand: never read as "gone since the last pass".
+    if (setAside.size > 0) {
+      listing = listing.filter((a) => !setAside.has(a.relPath));
+      this.rerun = true;
+    }
     const { toDownload } = plan;
     // A 0-byte file has nothing to upload: the server refuses an empty blob
     // (`invalid_size`), and before this that refusal read as a transient error,
@@ -2271,14 +2481,19 @@ export class AttachmentSync {
     // answers like a dedupe hit), so an empty tree file syncs and follows
     // access like any other. Without it they stay settled and local.
     const emptyOk = await this.emptyFilesEnabled();
-    const toUpload = plan.toUpload.filter(
+    const sendable = plan.toUpload.filter(
       (a) =>
         (a.size !== 0 || (emptyOk && !isUnderAttachments(a.relPath))) &&
         !isTransientPath(a.relPath) &&
         !hiddenEmbeds.has(a.relPath),
     );
-    // Replacements grow during the upload phase: a 409 `stale_base` is one more.
-    const replacements: BinaryReplace[] = [...plan.toReplace];
+    // Big files go to their own line, further down.
+    const toUpload = sendable.filter((a) => !this.isBig(a.size, a.relPath));
+    const bigUploads = sendable.filter((a) => this.isBig(a.size, a.relPath));
+    const replacements = plan.toReplace.filter((r) => !this.isBig(r.blob.size, r.blob.relPath));
+    const bigDownloads: BigDownload[] = plan.toReplace
+      .filter((r) => this.isBig(r.blob.size, r.blob.relPath))
+      .map((r) => ({ blob: r.blob, replace: r }));
     for (const g of plan.agreed) {
       this.fileIds.set(g.relPath, g.docId);
       this.deps.rememberFileId?.(g.relPath, g.docId);
@@ -2297,7 +2512,8 @@ export class AttachmentSync {
       // server does not hold it, so it is never confirmed as held.
       const queued = new Set([
         ...plan.toUpload.map((a) => a.relPath),
-        ...replacements.map((r) => r.local.relPath),
+        ...plan.toReplace.map((r) => r.local.relPath),
+        ...plan.toSetAside.map((a) => a.relPath),
       ]);
       for (const a of local) {
         if (isUnderAttachments(a.relPath) || queued.has(a.relPath)) continue;
@@ -2310,7 +2526,7 @@ export class AttachmentSync {
     // missing, and it must not be counted or badged as one.
     const downloads: ServerBlob[] = [];
     const seenBefore = this.seenLocal;
-    this.seenLocal = new Set(local.map((a) => pathKey(a.relPath)));
+    this.seenLocal = new Set(listing.map((a) => pathKey(a.relPath)));
     for (const b of toDownload) {
       if (this.attachmentSyncBlocked && b.relPath && !isUnderAttachments(b.relPath)) continue;
       if (this.undownloadable.get(b.id) === b.sha256) continue;
@@ -2325,8 +2541,12 @@ export class AttachmentSync {
         this.skippedForPendingDelete = true;
         continue;
       }
-      downloads.push(b);
+      if (this.isBig(b.size, b.relPath)) bigDownloads.push({ blob: b });
+      else downloads.push(b);
     }
+    // Before the small files, whose uploads this must not wait for.
+    if (!this.attachmentSyncBlocked) await this.planBig(bigUploads, bigDownloads, unread, server, local, listedAt);
+    if (!this.current()) return { uploaded: 0, downloaded: 0 };
 
     // Where every tree binary stands, rebuilt from the two listings rather than
     // accumulated across passes: a file deleted or renamed since the last one
@@ -2336,8 +2556,9 @@ export class AttachmentSync {
     // dots without a single byte moving.
     if (this.deps.onFileStates) {
       const queued = new Set([
-        ...toUpload.map((a) => a.relPath),
-        ...replacements.map((r) => r.local.relPath),
+        ...sendable.filter((a) => !this.isOverVideoLimit(a)).map((a) => a.relPath),
+        ...plan.toReplace.map((r) => r.local.relPath),
+        ...plan.toSetAside.map((a) => a.relPath),
       ]);
       // Green means the server HOLDS these bytes at this path. A file that is
       // neither held nor queued (an empty file on a server without
@@ -2365,10 +2586,18 @@ export class AttachmentSync {
       // its ancestors whether or not the file is there (`syncRollup.ts`), so the
       // folder a re-granted 50 MB `.docx` is arriving into reads as busy from the
       // first frame instead of settled until the file lands.
-      for (const b of downloads) {
+      for (const b of [...downloads, ...bigDownloads.map((d) => d.blob)]) {
         if (!b.relPath || isUnderAttachments(b.relPath)) continue;
         this.fileStates.set(b.relPath, "queued");
         this.localOnlyFiles.delete(b.relPath);
+      }
+      for (const u of unread) {
+        if (this.isOverVideoLimit(u)) this.localOnlyFiles.set(u.relPath, "unsynced");
+        else this.fileStates.set(u.relPath, "queued");
+      }
+      for (const key of [this.bigNow.up, this.bigNow.down]) {
+        const path = key && (this.bigUp.get(key)?.relPath ?? this.bigDown.get(key)?.blob.relPath);
+        if (path) this.fileStates.set(path, "syncing");
       }
       this.publishFileStates();
     }
@@ -2385,208 +2614,31 @@ export class AttachmentSync {
     }
     if (!this.current()) return { uploaded: 0, downloaded: 0 };
 
-    let uploaded = 0;
-    let waitingForIndex = 0;
-    let downloaded = 0;
-    // Abandoned for the whole pass, not the one file (see {@link AbortPass}):
-    // the quota refusal is the vault's answer, so it becomes a flag the pool's
-    // `shouldStop` reads and every lane stops picking up new work at its next
-    // checkpoint. Downloads are skipped too, exactly as before.
-    let aborted: string | null = null;
-    const bytes = new BytesInFlight(BYTES_IN_FLIGHT_BUDGET);
+    const st = newTally(replacements);
+    // `st.aborted` stops the whole pass, not the one file (see {@link AbortPass}):
+    // the quota refusal is the vault's answer, so every lane stops picking up
+    // new work at its next checkpoint. Downloads are skipped too.
     const lanes = await this.lanes();
     if (!this.current()) return { uploaded: 0, downloaded: 0 };
     await runProbeFirst(
       smallestFirst(toUpload),
-      async (a) => {
-        // A file the server has already refused for good (too large, wrong type)
-        // is skipped without a round trip — see `permanentSkips`.
-        if (this.attachmentSyncBlocked && !isUnderAttachments(a.relPath)) return;
-        if (this.isPermanentlySkipped(a.sha256)) return;
-        const refusedUntil = this.embedRefusedUntil.get(a.sha256);
-        if (refusedUntil !== undefined) {
-          if (Date.now() < refusedUntil) return;
-          this.embedRefusedUntil.delete(a.sha256);
-        }
-        if (this.unreadable.has(pathKey(a.relPath))) return;
-        if (this.deps.isOwnRemoval?.(a.relPath)) {
-          // Asked again later: a new file saved at this path while the mark
-          // lasts must still go up once the removal is over.
-          this.setFileState(a.relPath, "queued");
-          this.retryHeldFiles();
-          return;
-        }
-        if (this.isHeldCreate(a.relPath)) {
-          this.setFileState(a.relPath, "error");
-          return;
-        }
-        if (this.waitsForParent(a.relPath)) {
-          this.setFileState(a.relPath, "queued");
-          // Its folder looks fine from here, so nothing else will start a pass.
-          if (this.parentKnown(a.relPath)) this.transientFailed = true;
-          return;
-        }
-        // An unregistered path while the delete queue is still trying to settle a
-        // window is very likely the arrival half of a rename it is about to pair.
-        // The WHOLE file waits, not just its registration: uploading it now would
-        // put its bytes on the server under no doc_id at all, and the next pass —
-        // which subtracts by sha — would never queue it again to fix that.
-        if (this.deferForRename(a)) {
-          this.setFileState(a.relPath, "queued");
-          return;
-        }
-        // Still being written: its sha describes bytes that will not last.
-        const quietLeft = a.modifiedMs ? a.modifiedMs + UPLOAD_QUIET_MS - Date.now() : 0;
-        if (quietLeft > 0) {
-          this.setFileState(a.relPath, "queued");
-          this.retryAfterSettle(quietLeft + SETTLE_SLACK_MS);
-          return;
-        }
-        this.setFileState(a.relPath, "syncing");
-        try {
-          if (await bytes.run(a.size ?? 0, () => this.uploadOne(a))) {
-            uploaded++;
-            this.parentWaits.delete(pathKey(a.relPath));
-            // A teammate renamed it meanwhile: the server keeps its row's path,
-            // so one more pass finds the same bytes there and follows it.
-            if (a.serverPath) this.rerun = true;
-            // The bytes are THERE now — the one position an upload may say so.
-            this.deps.confirmFileBytes?.(a.relPath);
-            if (isUnderAttachments(a.relPath)) this.deps.setAttachmentBase?.(a.relPath, a.sha256, "up");
-            this.setFileState(a.relPath, "synced");
-          } else {
-            // The only `false` is a permanent refusal (413 too large, 415 wrong
-            // type), which `uploadOne` has already recorded in `permanentSkips`.
-            this.setFileState(a.relPath, "error");
-          }
-        } catch (e) {
-          if (e instanceof HiddenFile) {
-            if (this.fileStates.delete(a.relPath)) this.publishFileStates();
-            return;
-          }
-          if (e instanceof ParentNotRegistered) {
-            this.setFileState(a.relPath, "queued");
-            const key = pathKey(a.relPath);
-            const known = this.parentKnown(a.relPath);
-            const before = this.parentWaits.get(key);
-            const delay = before && before.known === known ? Math.min(before.delay * 2, PARENT_WAIT_MAX_MS) : PARENT_WAIT_MS;
-            if (this.deps.isFolderKnown) this.parentWaits.set(key, { until: Date.now() + delay, delay, known });
-            if (known) this.transientFailed = true;
-            console.info(`[attachments] ${a.relPath} waits for its folder to reach the server`);
-            return;
-          }
-          if (e instanceof NotIndexedYet) {
-            const waits = (this.indexWaits.get(a.relPath) ?? 0) + 1;
-            this.indexWaits.set(a.relPath, waits);
-            if (waits > INDEX_WAIT_MAX_ROUNDS) {
-              // Never indexed: it is only on this computer, and says so.
-              this.fileStates.delete(a.relPath);
-              this.localOnlyFiles.set(a.relPath, "unsynced");
-              this.publishFileStates();
-              return;
-            }
-            this.setFileState(a.relPath, "queued");
-            waitingForIndex++;
-            return;
-          }
-          if (e instanceof ViewOnlyFile) {
-            replacements.push({ local: a, blob: e.current, keepCopy: true, reason: "view-only" });
-            this.setFileState(a.relPath, "queued");
-            console.info(`[attachments] ${a.relPath} is view-only here — putting the team's version back`);
-            return;
-          }
-          if (e instanceof VersionOverStorage) {
-            // Its newest bytes are only here: hollow, never the green of a file
-            // the server has. Asked again on the slow retry, so room made by a
-            // delete or an upgrade lets it go without another edit.
-            this.fileStates.delete(a.relPath);
-            this.localOnlyFiles.set(a.relPath, "unsynced");
-            this.publishFileStates();
-            this.transientFailed = true;
-            console.info(`[attachments] ${a.relPath} grew past the vault's storage — waiting`);
-            return;
-          }
-          if (e instanceof StaleBase) {
-            // A teammate's newer version landed first. Ours goes to the trash
-            // copy and theirs comes down — never a retry that retires theirs.
-            const docId = e.current.docId;
-            if (docId) {
-              replacements.push({
-                local: a,
-                blob: { ...e.current, docId, relPath: a.relPath },
-                keepCopy: true,
-                reason: "stale-base",
-              });
-            }
-            this.setFileState(a.relPath, "queued");
-            return;
-          }
-          if (isChangedDuringUpload(e)) {
-            // The file moved between the hash and the PUT. Nothing was
-            // completed, so no row or base exists for these bytes; Rust dropped
-            // the cached sha, and the next pass rehashes and tries again.
-            this.setFileState(a.relPath, "queued");
-            console.warn(`[attachments] ${a.relPath} changed during upload — retrying later`);
-            this.retryAfterSettle();
-            return;
-          }
-          if (this.handleAttachmentSyncRequired(e)) return;
-          if (e instanceof AbortPass && e.reason === "attachment_sync_requires_pro") return;
-          const failed = errStatus(e);
-          if (failed === 413 || failed === 415 || (failed === 400 && errCode(e) === "content_type_mismatch")) {
-            // Too large / wrong type from the byte route itself (the legacy
-            // POST, a PUT or `complete`), not the intent: the same answer for
-            // these bytes on every pass, so the same permanent skip. An older
-            // server refuses a JPEG named `.png` at the last step: read as a
-            // passing failure, every such picture went up again on every pass.
-            this.skipPermanently(a.sha256);
-            this.setFileState(a.relPath, "error");
-            if (failed === 415) this.noteUnsupportedType(a);
-            console.warn(
-              `[attachments] ${a.relPath} refused permanently (${failed} ${errCode(e) ?? "?"}) — skipping`,
-            );
-            return;
-          }
-          // A lapsed Team account is read-only, not a broken file: no error row.
-          if (e instanceof AbortPass && e.reason === "account_read_only") {
-            this.setFileState(a.relPath, "queued");
-            aborted = e.reason;
-            return;
-          }
-          if (e instanceof AbortPass) {
-            // Nothing else in this pass can succeed either. Downloads are skipped
-            // too: the vault is full, and the next pass will find the same state.
-            // This file is not broken — it is waiting, like every one behind it.
-            this.setFileState(a.relPath, "queued");
-            if (!aborted) console.warn("[attachments] pass aborted:", e.reason);
-            aborted = e.reason;
-            return;
-          }
-          // Transient (offline, a 5xx). It stays `syncing`: the next pass runs it
-          // again, and `error` is reserved for a refusal retrying cannot fix.
-          // That next pass is asked for here, like a failed download's: before,
-          // nothing asked, so files whose upload failed on the network stayed
-          // off the server until some other file changed.
-          if (failed === null || failed >= 500 || failed === 408 || failed === 429) this.transientFailed = true;
-          console.error("[attachments] upload failed", a.relPath, e);
-        }
-      },
+      (a) => this.sendFile(a, st),
       {
         concurrency: lanes,
         // Re-checked per file: a big vault is hundreds of awaits, and every one
         // of them is a chance for the user to switch vaults. Continuing would
         // upload the NEW vault's files into the OLD vault's blob store.
-        shouldStop: () => aborted != null || !this.current(),
+        shouldStop: () => st.aborted != null || !this.current(),
       },
     );
-    if (aborted) return { uploaded, downloaded };
+    if (st.aborted) return { uploaded: st.uploaded, downloaded: st.downloaded };
     // Files the index has not caught up on: ask again shortly, a bounded number
     // of times (the watcher's next batch starts a pass of its own as well).
-    if (waitingForIndex > 0 && this.indexWaitRounds < INDEX_WAIT_MAX_ROUNDS) {
+    if (st.waitingForIndex > 0 && this.indexWaitRounds < INDEX_WAIT_MAX_ROUNDS) {
       this.indexWaitRounds++;
-      console.info(`[attachments] ${waitingForIndex} file(s) wait for the local index before they upload`);
+      console.info(`[attachments] ${st.waitingForIndex} file(s) wait for the local index before they upload`);
       this.retryAfterSettle();
-    } else if (waitingForIndex === 0) {
+    } else if (st.waitingForIndex === 0) {
       this.indexWaitRounds = 0;
     }
     const replaces = replacements.filter((r) => {
@@ -2602,99 +2654,320 @@ export class AttachmentSync {
     // then exactly one settle per file — including the tail a cut-short pass
     // never reaches, which is what keeps the header's counter from hanging.
     if (total > 0) this.deps.onDownloadsQueued?.(total);
-    let settled = 0;
     await runProbeFirst(
       smallestFirst(downloads),
-      async (b) => {
-        // Its bytes are moving now. The dot was already `queued` from the rebuild
-        // above; this is the same queued → syncing → synced walk an upload makes.
-        if (b.relPath) this.setFileState(b.relPath, "syncing");
-        try {
-          await bytes.run(b.size ?? 0, () => this.downloadOne(b));
-          downloaded++;
-          // Remember whose `files` row these bytes are. Not an optimisation: it is
-          // what puts a teammate's binary into the map the `hello` announces, and
-          // so what lets a later revocation of it be named and removed.
-          if (b.relPath && b.docId && !isUnderAttachments(b.relPath)) {
-            // This device had agreed with the server on this file before, so the
-            // bytes were here and are back now: a delete made while the app was
-            // closed (or one the live queue refused) was undone. Say so once
-            // (#215) — deleting it again with the app open makes it stick.
-            if (this.baseFor(b.docId) && !this.restoreNoticed.has(b.docId)) {
-              this.restoreNoticed.add(b.docId);
-              reconcileReport.record({
-                kind: "restoredFromServer",
-                docId: b.docId,
-                path: b.relPath,
-                detail: "removed on this device without reaching the team; restored from the server",
-              });
-            }
-            this.fileIds.set(b.relPath, b.docId);
-            this.deps.rememberFileId?.(b.relPath, b.docId);
-            // These bytes came FROM the server, so it has them.
-            this.deps.confirmFileBytes?.(b.relPath);
-            this.setBase(b.docId, b.sha256);
-          }
-          // It came FROM the server, so the server has it — and its row appears
-          // in the sidebar on the watcher echo, before the next pass would say so.
-          if (b.relPath) this.setFileState(b.relPath, "synced");
-          settled++;
-          this.deps.onDownloadSettled?.("ok");
-        } catch (e) {
-          this.handleAttachmentSyncRequired(e);
-          if (isPermanentDownloadFailure(e)) {
-            this.undownloadable.set(b.id, b.sha256);
-            console.warn(
-              `[attachments] ${b.relPath} cannot be downloaded as listed — not retrying until the server's copy changes`,
-              e,
-            );
-          } else if (errStatus(e) === 404) {
-            // Listed, but the server has no bytes for it. Asked again in an
-            // hour: every five minutes, on every member's computer, changed
-            // nothing, and each ask was a whole pass over every file.
-            this.noBytesUntil.set(b.id, Date.now() + NO_BYTES_RETRY_MS);
-            console.warn(`[attachments] the server has no bytes for ${b.relPath} — asking again in an hour`);
-          } else {
-            console.error("[attachments] download failed", b.relPath, e);
-            this.transientFailed = true;
-          }
-          // The dot stays `syncing` — like a failed upload, `error` is reserved
-          // for a refusal retrying cannot fix, and the next pass tries again.
-          settled++;
-          this.deps.onDownloadSettled?.("failed");
-        }
-      },
+      (b) => this.fetchFile(b, st),
       { concurrency: lanes, shouldStop: () => !this.current() },
     );
     // The server's version of a file this disk holds a different one of (see
     // `planBinarySync`). After the plain downloads, through the same budget.
-    const kept: string[] = [];
-    const viewOnly: string[] = [];
     await runPool(
       replaces,
-      async (r) => {
-        const relPath = r.local.relPath;
-        this.setFileState(relPath, "syncing");
-        try {
-          await bytes.run(r.blob.size ?? 0, () => this.replaceOne(r, r.reason === "view-only" ? viewOnly : kept));
-          downloaded++;
-          this.fileIds.set(relPath, r.blob.docId);
-          this.deps.rememberFileId?.(relPath, r.blob.docId);
-          this.deps.confirmFileBytes?.(relPath);
-          this.setBase(r.blob.docId, r.blob.sha256);
-          this.setFileState(relPath, "synced");
-          settled++;
-          this.deps.onDownloadSettled?.("ok");
-        } catch (e) {
-          this.handleAttachmentSyncRequired(e);
-          console.error("[attachments] replace failed", relPath, e);
-          this.transientFailed = true;
-          settled++;
-          this.deps.onDownloadSettled?.("failed");
-        }
-      },
+      (r) => this.replaceFile(r, st),
       { concurrency: BINARY_CONCURRENCY, shouldStop: () => !this.current() },
     );
+    this.tellReplaced(st);
+    // A pass the vault switch cut short still owes the counter every file it
+    // announced. Reported as failures rather than silently dropped: the work was
+    // queued and did not happen.
+    for (let i = st.settled; i < total; i++) this.deps.onDownloadSettled?.("failed");
+    return { uploaded: st.uploaded, downloaded: st.downloaded };
+  }
+
+  /**
+   * Put the server's version of a file over the local one (see
+   * {@link BinaryReplace}). The recovery copy comes FIRST, and a failed copy
+   * stops the replacement: the local bytes are never overwritten without one.
+   */
+  /** Send one file a plan named, and settle what its answer means. */
+  private async sendFile(a: PlannedUpload, st: TransferTally): Promise<void> {
+    // A file the server has already refused for good (too large, wrong type)
+    // is skipped without a round trip — see `permanentSkips`.
+    if (this.attachmentSyncBlocked && !isUnderAttachments(a.relPath)) return;
+    if (this.isPermanentlySkipped(a.sha256)) return;
+    const refusedUntil = this.embedRefusedUntil.get(a.sha256);
+    if (refusedUntil !== undefined) {
+      if (Date.now() < refusedUntil) return;
+      this.embedRefusedUntil.delete(a.sha256);
+    }
+    if (this.unreadable.has(pathKey(a.relPath))) return;
+    if (this.deps.isOwnRemoval?.(a.relPath)) {
+      // Asked again later: a new file saved at this path while the mark
+      // lasts must still go up once the removal is over.
+      this.setFileState(a.relPath, "queued");
+      this.retryHeldFiles();
+      return;
+    }
+    if (this.isHeldCreate(a.relPath)) {
+      this.setFileState(a.relPath, "error");
+      return;
+    }
+    if (this.waitsForParent(a.relPath)) {
+      this.setFileState(a.relPath, "queued");
+      // Its folder looks fine from here, so nothing else will start a pass.
+      if (this.parentKnown(a.relPath)) this.transientFailed = true;
+      return;
+    }
+    // An unregistered path while the delete queue is still trying to settle a
+    // window is very likely the arrival half of a rename it is about to pair.
+    // The WHOLE file waits, not just its registration: uploading it now would
+    // put its bytes on the server under no doc_id at all, and the next pass —
+    // which subtracts by sha — would never queue it again to fix that.
+    if (this.deferForRename(a)) {
+      this.setFileState(a.relPath, "queued");
+      return;
+    }
+    // Still being written: its sha describes bytes that will not last.
+    const quietLeft = a.modifiedMs ? a.modifiedMs + UPLOAD_QUIET_MS - Date.now() : 0;
+    if (quietLeft > 0) {
+      this.setFileState(a.relPath, "queued");
+      this.retryAfterSettle(quietLeft + SETTLE_SLACK_MS);
+      return;
+    }
+    this.setFileState(a.relPath, "syncing");
+    const isNew = !isUnderAttachments(a.relPath) && !a.baseSha && !this.docIdFor(a.relPath);
+    try {
+      if (await st.bytes.run(a.size ?? 0, () => this.uploadOne(a))) {
+        st.uploaded++;
+        this.parentWaits.delete(pathKey(a.relPath));
+        // A teammate renamed it meanwhile: the server keeps its row's path,
+        // so one more pass finds the same bytes there and follows it.
+        if (a.serverPath) this.rerun = true;
+        // The bytes are THERE now — the one position an upload may say so.
+        this.deps.confirmFileBytes?.(a.relPath);
+        if (isUnderAttachments(a.relPath)) this.deps.setAttachmentBase?.(a.relPath, a.sha256, "up");
+        this.setFileState(a.relPath, "synced");
+      } else {
+        // The only `false` is a permanent refusal (413 too large, 415 wrong
+        // type), which `uploadOne` has already recorded in `permanentSkips`.
+        this.setFileState(a.relPath, "error");
+      }
+    } catch (e) {
+      if (e instanceof NoLongerWanted || e instanceof UploadGone || e instanceof CopyBeingChecked) {
+        this.setFileState(a.relPath, "queued");
+        return;
+      }
+      if (e instanceof HiddenFile) {
+        if (this.fileStates.delete(a.relPath)) this.publishFileStates();
+        return;
+      }
+      if (e instanceof ParentNotRegistered) {
+        this.setFileState(a.relPath, "queued");
+        const key = pathKey(a.relPath);
+        const known = this.parentKnown(a.relPath);
+        const before = this.parentWaits.get(key);
+        const delay = before && before.known === known ? Math.min(before.delay * 2, PARENT_WAIT_MAX_MS) : PARENT_WAIT_MS;
+        if (this.deps.isFolderKnown) this.parentWaits.set(key, { until: Date.now() + delay, delay, known });
+        if (known) this.transientFailed = true;
+        console.info(`[attachments] ${a.relPath} waits for its folder to reach the server`);
+        return;
+      }
+      if (e instanceof NotIndexedYet) {
+        const waits = (this.indexWaits.get(a.relPath) ?? 0) + 1;
+        this.indexWaits.set(a.relPath, waits);
+        if (waits > INDEX_WAIT_MAX_ROUNDS) {
+          // Never indexed: it is only on this computer, and says so.
+          this.fileStates.delete(a.relPath);
+          this.localOnlyFiles.set(a.relPath, "unsynced");
+          this.publishFileStates();
+          return;
+        }
+        this.setFileState(a.relPath, "queued");
+        st.waitingForIndex++;
+        return;
+      }
+      if (e instanceof ViewOnlyFile) {
+        st.replacements.push({ local: a, blob: e.current, keepCopy: true, reason: "view-only" });
+        this.setFileState(a.relPath, "queued");
+        console.info(`[attachments] ${a.relPath} is view-only here — putting the team's version back`);
+        return;
+      }
+      if (e instanceof VersionOverStorage) {
+        // Its newest bytes are only here: hollow, never the green of a file
+        // the server has. Asked again on the slow retry, so room made by a
+        // delete or an upgrade lets it go without another edit.
+        this.fileStates.delete(a.relPath);
+        this.localOnlyFiles.set(a.relPath, "unsynced");
+        this.publishFileStates();
+        this.transientFailed = true;
+        console.info(`[attachments] ${a.relPath} grew past the vault's storage — waiting`);
+        return;
+      }
+      if (e instanceof StaleBase) {
+        // A teammate's other file took the name while ours was on its way: two
+        // files, so ours goes on under the next number.
+        if (isNew && this.deps.setAsideFile) {
+          this.setFileState(a.relPath, "queued");
+          await this.setAside(a);
+          this.rerun = true;
+          if (!this.running) this.scheduleReconcile();
+          return;
+        }
+        // A teammate's newer version landed first: theirs comes down — never a
+        // retry that retires theirs.
+        const docId = e.current.docId;
+        if (docId) {
+          st.replacements.push({
+            local: a,
+            blob: { ...e.current, docId, relPath: a.relPath },
+            keepCopy: true,
+            reason: "stale-base",
+          });
+        }
+        this.setFileState(a.relPath, "queued");
+        return;
+      }
+      if (isChangedDuringUpload(e)) {
+        // The file moved between the hash and the PUT. Nothing was
+        // completed, so no row or base exists for these bytes; Rust dropped
+        // the cached sha, and the next pass rehashes and tries again.
+        this.setFileState(a.relPath, "queued");
+        console.warn(`[attachments] ${a.relPath} changed during upload — retrying later`);
+        this.retryAfterSettle();
+        return;
+      }
+      if (this.handleAttachmentSyncRequired(e)) return;
+      if (e instanceof AbortPass && e.reason === "attachment_sync_requires_pro") return;
+      const failed = errStatus(e);
+      if (failed === 413 || failed === 415 || (failed === 400 && errCode(e) === "content_type_mismatch")) {
+        // Too large / wrong type from the byte route itself (the legacy
+        // POST, a PUT or `complete`), not the intent: the same answer for
+        // these bytes on every pass, so the same permanent skip. An older
+        // server refuses a JPEG named `.png` at the last step: read as a
+        // passing failure, every such picture went up again on every pass.
+        this.skipPermanently(a.sha256);
+        this.setFileState(a.relPath, "error");
+        if (failed === 415) this.noteUnsupportedType(a);
+        console.warn(
+          `[attachments] ${a.relPath} refused permanently (${failed} ${errCode(e) ?? "?"}) — skipping`,
+        );
+        return;
+      }
+      // A lapsed Team account is read-only, not a broken file: no error row.
+      if (e instanceof AbortPass && e.reason === "account_read_only") {
+        this.setFileState(a.relPath, "queued");
+        st.aborted = e.reason;
+        return;
+      }
+      if (e instanceof AbortPass) {
+        // Nothing else in this pass can succeed either. Downloads are skipped
+        // too: the vault is full, and the next pass will find the same state.
+        // This file is not broken — it is waiting, like every one behind it.
+        this.setFileState(a.relPath, "queued");
+        if (!st.aborted) console.warn("[attachments] pass aborted:", e.reason);
+        st.aborted = e.reason;
+        return;
+      }
+      // Transient (offline, a 5xx). It stays `syncing`: the next pass runs it
+      // again, and `error` is reserved for a refusal retrying cannot fix.
+      // That next pass is asked for here, like a failed download's: before,
+      // nothing asked, so files whose upload failed on the network stayed
+      // off the server until some other file changed.
+      if (!st.big && (failed === null || failed >= 500 || failed === 408 || failed === 429)) this.transientFailed = true;
+      console.error("[attachments] upload failed", a.relPath, e);
+    }
+  }
+
+  /** Bring one file a plan named down. */
+  private async fetchFile(b: ServerBlob, st: TransferTally): Promise<void> {
+    // Its bytes are moving now. The dot was already `queued` from the rebuild
+    // above; this is the same queued → syncing → synced walk an upload makes.
+    if (b.relPath) this.setFileState(b.relPath, "syncing");
+    try {
+      await st.bytes.run(b.size ?? 0, () => this.downloadOne(b));
+      st.downloaded++;
+      // Remember whose `files` row these bytes are. Not an optimisation: it is
+      // what puts a teammate's binary into the map the `hello` announces, and
+      // so what lets a later revocation of it be named and removed.
+      if (b.relPath && b.docId && !isUnderAttachments(b.relPath)) {
+        // This device had agreed with the server on this file before, so the
+        // bytes were here and are back now: a delete made while the app was
+        // closed (or one the live queue refused) was undone. Say so once
+        // (#215) — deleting it again with the app open makes it stick.
+        if (this.baseFor(b.docId) && !this.restoreNoticed.has(b.docId)) {
+          this.restoreNoticed.add(b.docId);
+          reconcileReport.record({
+            kind: "restoredFromServer",
+            docId: b.docId,
+            path: b.relPath,
+            detail: "removed on this device without reaching the team; restored from the server",
+          });
+        }
+        this.fileIds.set(b.relPath, b.docId);
+        this.deps.rememberFileId?.(b.relPath, b.docId);
+        // These bytes came FROM the server, so it has them.
+        this.deps.confirmFileBytes?.(b.relPath);
+        this.setBase(b.docId, b.sha256);
+      }
+      // It came FROM the server, so the server has it — and its row appears
+      // in the sidebar on the watcher echo, before the next pass would say so.
+      if (b.relPath) this.setFileState(b.relPath, "synced");
+      st.settled++;
+      if (!st.big) this.deps.onDownloadSettled?.("ok");
+    } catch (e) {
+      if (e instanceof NoLongerWanted || e instanceof NoRoom) {
+        if (b.relPath) this.setFileState(b.relPath, "queued");
+        return;
+      }
+      this.handleAttachmentSyncRequired(e);
+      if (st.big && /downloaded bytes hash to/i.test(String((e as Error)?.message ?? e)) && !this.damagedOnce.has(b.id)) {
+        // Fetched in pieces over days, so the bad one may be a piece kept on
+        // this disk. All of it is gone now: once more from the start, before
+        // the server's copy is held to be the broken one.
+        this.damagedOnce.add(b.id);
+        console.warn(`[attachments] ${b.relPath} did not arrive whole; fetching it again`);
+      } else if (isPermanentDownloadFailure(e)) {
+        this.undownloadable.set(b.id, b.sha256);
+        console.warn(
+          `[attachments] ${b.relPath} cannot be downloaded as listed — not retrying until the server's copy changes`,
+          e,
+        );
+      } else if (errStatus(e) === 404) {
+        // Listed, but the server has no bytes for it. Asked again in an
+        // hour: every five minutes, on every member's computer, changed
+        // nothing, and each ask was a whole pass over every file.
+        this.noBytesUntil.set(b.id, Date.now() + NO_BYTES_RETRY_MS);
+        console.warn(`[attachments] the server has no bytes for ${b.relPath} — asking again in an hour`);
+      } else {
+        console.error("[attachments] download failed", b.relPath, e);
+        if (!st.big) this.transientFailed = true;
+      }
+      // The dot stays `syncing` — like a failed upload, `error` is reserved
+      // for a refusal retrying cannot fix, and the next pass tries again.
+      st.settled++;
+      if (!st.big) this.deps.onDownloadSettled?.("failed");
+    }
+  }
+
+  /** Put the server's version over a local one a plan named. */
+  private async replaceFile(r: BinaryReplace, st: TransferTally): Promise<void> {
+    const relPath = r.local.relPath;
+    this.setFileState(relPath, "syncing");
+    try {
+      await st.bytes.run(r.blob.size ?? 0, () => this.replaceOne(r, r.reason === "view-only" ? st.viewOnly : st.kept));
+      st.downloaded++;
+      this.fileIds.set(relPath, r.blob.docId);
+      this.deps.rememberFileId?.(relPath, r.blob.docId);
+      this.deps.confirmFileBytes?.(relPath);
+      this.setBase(r.blob.docId, r.blob.sha256);
+      this.setFileState(relPath, "synced");
+      st.settled++;
+      if (!st.big) this.deps.onDownloadSettled?.("ok");
+    } catch (e) {
+      if (e instanceof NoLongerWanted || e instanceof NoRoom) {
+        this.setFileState(relPath, "queued");
+        return;
+      }
+      this.handleAttachmentSyncRequired(e);
+      console.error("[attachments] replace failed", relPath, e);
+      if (!st.big) this.transientFailed = true;
+      st.settled++;
+      if (!st.big) this.deps.onDownloadSettled?.("failed");
+    }
+  }
+
+  /** Say which local changes the team's versions replaced. */
+  private tellReplaced({ viewOnly, kept }: TransferTally): void {
     if (viewOnly.length > 0 && this.current()) {
       this.deps.notify?.(
         viewOnly.length === 1
@@ -2711,18 +2984,525 @@ export class AttachmentSync {
         "neutral",
       );
     }
-    // A pass the vault switch cut short still owes the counter every file it
-    // announced. Reported as failures rather than silently dropped: the work was
-    // queued and did not happen.
-    for (let i = settled; i < total; i++) this.deps.onDownloadSettled?.("failed");
-    return { uploaded, downloaded };
   }
 
-  /**
-   * Put the server's version of a file over the local one (see
-   * {@link BinaryReplace}). The recovery copy comes FIRST, and a failed copy
-   * stops the replacement: the local bytes are never overwritten without one.
-   */
+  // ---- Big files: their own line -----------------------------------------
+  //
+  // Files of `large.fromBytes` and up never go through the pass itself: a
+  // folder of videos would hold every small file back for days. The pass plans
+  // them like any other file and hands them over; one upload and one download
+  // run beside it, smallest first. Nothing about the line is saved: what is
+  // still to do is what the next plan says, and how far a transfer got is in the
+  // partial file, the saved receipts and the store.
+
+  /** Big uploads and downloads the last plan named, by path key. */
+  private bigUp = new Map<string, PlannedUpload>();
+  private bigDown = new Map<string, BigDownload>();
+  /** Big files here that nothing has read yet. */
+  private unread: UnreadFile[] = [];
+  private readonly bigBackoff = new Map<string, { until: number; delay: number; waiting: boolean }>();
+  private readonly bigRunning = { up: false, down: false, read: false };
+  /** The path each side of the line is moving right now. */
+  private readonly bigNow: { up: string | null; down: string | null } = { up: null, down: null };
+  private bigTimer: ReturnType<typeof setTimeout> | null = null;
+  /** What was sent or fetched since the line was last empty. */
+  private bigDone = { up: 0, down: 0 };
+  /** Orders "listed" and "landed": which of the two came first. */
+  private bigClock = 0;
+  private bigLanded = new Map<string, { sha: string; at: number }>();
+  private maxVideo: number | null = null;
+  private lastReadPass = 0;
+  private roomNotified = false;
+  private readonly tooBigNotified = new Set<string>();
+  /** relPath → how far its transfer is (0..1). */
+  private readonly bigProgress = new Map<string, number>();
+  private readonly forgivenVideos = new Set<string>();
+  /** Transfers finished this session (way, path and version). */
+  private readonly bigSettled = new Set<string>();
+
+  private isBig(size: number | null | undefined, relPath: string | null | undefined): boolean {
+    const large = this.deps.large;
+    return !!large && this.rustTransport && !!relPath && !isUnderAttachments(relPath) && (size ?? 0) >= large.fromBytes;
+  }
+
+  /** A video over the server's limit: never read, never asked about. */
+  private isOverVideoLimit(f: { relPath: string; size?: number | null }): boolean {
+    return this.maxVideo !== null && (f.size ?? 0) > this.maxVideo && mimeForPath(f.relPath).startsWith("video/");
+  }
+
+  /** Why this big file is where it is, for the sidebar's hover. Null: nothing to add. */
+  bigFileNote(relPath: string): string | null {
+    if (!this.bigUnsent.has(relPath) && this.bigDown.size === 0) return null;
+    const key = pathKey(relPath);
+    const local = this.bigUp.get(key) ?? this.unread.find((u) => pathKey(u.relPath) === key);
+    if (local && this.isOverVideoLimit(local)) return this.tooBigText(local);
+    const share = this.bigProgress.get(relPath);
+    const percent = share === undefined ? null : `${Math.floor(share * 100)}%`;
+    if (this.bigNow.up === key) return percent ? `Uploading, ${percent}` : "Uploading";
+    if (this.bigNow.down === key) return percent ? `Downloading, ${percent}` : "Downloading";
+    if (local) return "Waiting to upload";
+    if (this.bigDown.has(key)) return "Waiting to download";
+    return null;
+  }
+
+  private tooBigText(f: { size?: number | null }): string {
+    return `This video is ${readableSize(f.size ?? 0)}. Videos up to ${readableSize(this.maxVideo ?? 0)} sync. It stays on this computer.`;
+  }
+
+  /** Counts for the sync badge: finished and in all, each way. */
+  bigFileCounts(): BigFileCounts {
+    const waitingUp =
+      [...this.bigUp.values()].filter((a) => !this.isOverVideoLimit(a) && !this.isPermanentlySkipped(a.sha256)).length +
+      this.unread.filter((u) => !this.isOverVideoLimit(u)).length;
+    return {
+      up: { done: this.bigDone.up, total: this.bigDone.up + waitingUp },
+      down: { done: this.bigDone.down, total: this.bigDone.down + this.bigDown.size },
+      unsent: this.bigUnsent,
+    };
+  }
+
+  private bigUnsent: ReadonlySet<string> = new Set();
+
+  private publishBig(listMoved = true): void {
+    if (listMoved) this.bigUnsent = new Set([...this.bigUp.values(), ...this.unread].map((f) => f.relPath));
+    this.deps.onBigFiles?.(this.bigFileCounts());
+  }
+
+  /** Take over the big files of a plan. */
+  private async planBig(
+    up: PlannedUpload[],
+    down: BigDownload[],
+    unread: UnreadFile[],
+    server: ServerBlob[],
+    local: ReadonlyArray<{ sha256: string }>,
+    listedAt: number,
+  ): Promise<void> {
+    const large = this.deps.large;
+    if (!large) return;
+    this.maxVideo = await large.maxVideoBytes().catch(() => this.maxVideo);
+    // A video refused under a lower limit is asked about again.
+    for (const a of up) {
+      if (this.forgivenVideos.has(a.sha256) || this.maxVideo === null || this.isOverVideoLimit(a)) continue;
+      if (!mimeForPath(a.relPath).startsWith("video/")) continue;
+      this.forgivenVideos.add(a.sha256);
+      this.forgiveSkip(a.sha256);
+    }
+    // Landed after these listings were made: they can't know, and a video would
+    // be fetched a second time for nothing.
+    const landed = (key: string, sha: string) => {
+      const l = this.bigLanded.get(key);
+      return l !== undefined && l.sha === sha && l.at > listedAt;
+    };
+    this.bigUp = new Map(
+      up.map((a) => [pathKey(a.relPath), a] as const).filter(([k, a]) => !landed(`up:${k}`, a.sha256)),
+    );
+    this.bigDown = new Map(
+      down
+        .map((d) => [pathKey(d.blob.relPath as string), d] as const)
+        .filter(([k, d]) => !landed(`down:${k}`, d.blob.sha256)),
+    );
+    for (const [k, l] of this.bigLanded) if (l.at < listedAt) this.bigLanded.delete(k);
+    // Read first what other decisions wait for: a file the server already knows,
+    // or one that may be a server file under a new name.
+    const sizes = new Set(server.map((b) => b.size ?? -1));
+    const first = (u: UnreadFile) => (this.docIdFor(u.relPath) ? 0 : sizes.has(u.size) ? 1 : 2);
+    this.unread = [...unread].sort((a, b) => first(a) - first(b) || a.size - b.size);
+    for (const f of [...up, ...unread]) {
+      if (!this.isOverVideoLimit(f) || this.tooBigNotified.has(f.relPath)) continue;
+      this.tooBigNotified.add(f.relPath);
+      this.deps.notify?.(`${baseName(f.relPath)}: ${this.tooBigText(f)}`, "neutral");
+    }
+    this.publishBig();
+    await this.tidyBig(up, unread, server, new Set(local.map((l) => l.sha256)));
+    this.runBig();
+  }
+
+  /** An upload of ours the server finished while this app was closing: the file
+   *  is that row, whatever it is called here by now. Unrecorded, a video renamed
+   *  meanwhile read as a stranger's and came down a second time. */
+  private async recordFinishedUploads(server: ServerBlob[]): Promise<void> {
+    if (!this.deps.large) return;
+    try {
+      const byBlob = new Map(server.map((b) => [b.id, b] as const));
+      for (const [key, value] of await this.deps.large.states()) {
+        if (!key.startsWith("up:")) continue;
+        const b = byBlob.get(parseSavedUpload(value)?.blobId ?? "");
+        if (b?.docId && uploadStateKey(b.sha256) === key && !this.baseFor(b.docId)) this.setBase(b.docId, b.sha256);
+      }
+    } catch (e) {
+      console.warn("[attachments] could not look up unfinished uploads", e);
+    }
+  }
+
+  /** Forget what no file here or on the server needs any more: uploads of a
+   *  version that was edited or deleted, downloads of one that is gone. */
+  private async tidyBig(
+    up: PlannedUpload[],
+    unread: UnreadFile[],
+    server: ServerBlob[],
+    here: ReadonlySet<string>,
+  ): Promise<void> {
+    const large = this.deps.large!;
+    try {
+      const wanted = new Set(up.map((a) => uploadStateKey(a.sha256)));
+      const unreadSizes = new Set(unread.map((u) => u.size));
+      for (const [key, value] of await large.states()) {
+        if (!key.startsWith("up:") || wanted.has(key) || this.uploadBySha.has(key.slice(3))) continue;
+        const saved = parseSavedUpload(value);
+        // It may be a file nobody has read yet: that is asked again once it is.
+        if (saved && unreadSizes.has(saved.size)) continue;
+        if (!this.current()) return;
+        if (saved) {
+          try {
+            await large.cancelUpload(saved.blobId);
+          } catch (e) {
+            // Gone already, or finished: nothing to give up. Unreachable: later.
+            const status = errStatus(e);
+            if (status !== 404 && status !== 409 && status !== 403) continue;
+          }
+        }
+        await large.setState(key, null);
+      }
+      const listed = new Set(server.map((b) => b.sha256.toLowerCase()));
+      const owed = new Set([...this.bigDown.values()].map((d) => d.blob.sha256.toLowerCase()));
+      for (const p of await large.partials()) {
+        const over = !listed.has(p.sha256) || (here.has(p.sha256) && !owed.has(p.sha256));
+        if (over && this.current()) await large.dropPartial(p.sha256);
+      }
+    } catch (e) {
+      console.warn("[attachments] could not tidy up unfinished transfers", e);
+    }
+  }
+
+  private runBig(): void {
+    if (!this.current()) return;
+    void this.bigLane("up");
+    void this.bigLane("down");
+    void this.readLane();
+  }
+
+  private waitsInLine(key: string): boolean {
+    return Date.now() < (this.bigBackoff.get(key)?.until ?? 0);
+  }
+
+  /** Not now: other files go first, and this one is asked again. `waiting`: for
+   *  room or for storage, which nothing here can hurry. */
+  private putBack(key: string, opts: { first?: number; waiting?: boolean } = {}): void {
+    const first = opts.first ?? TRANSIENT_RETRY_MS;
+    const before = this.bigBackoff.get(key);
+    const delay = opts.first !== undefined ? first : before ? Math.min(before.delay * 2, TRANSIENT_RETRY_MAX_MS) : first;
+    this.bigBackoff.set(key, { until: Date.now() + delay, delay, waiting: opts.waiting ?? false });
+  }
+
+  private armBig(): void {
+    if (this.bigTimer) this.clearTimeoutImpl(this.bigTimer);
+    this.bigTimer = null;
+    const keys = [
+      ...[...this.bigUp.keys()].map((k) => `up:${k}`),
+      ...[...this.bigDown.keys()].map((k) => `down:${k}`),
+      ...this.unread.map((u) => `read:${pathKey(u.relPath)}`),
+    ];
+    for (const k of [...this.bigBackoff.keys()]) if (!keys.includes(k)) this.bigBackoff.delete(k);
+    const due = Math.min(...[...this.bigBackoff.values()].map((b) => b.until));
+    if (!Number.isFinite(due) || !this.current()) return;
+    this.bigTimer = this.setTimeoutImpl(() => {
+      this.bigTimer = null;
+      this.runBig();
+    }, Math.max(0, due - Date.now()) + 50);
+  }
+
+  private nextBig(kind: "up" | "down"): string | null {
+    let best: { key: string; size: number } | null = null;
+    const offer = (key: string, size: number) => {
+      if (!this.waitsInLine(`${kind}:${key}`) && (!best || size < best.size)) best = { key, size };
+    };
+    if (kind === "up") {
+      for (const [key, a] of this.bigUp) {
+        if (!this.isOverVideoLimit(a) && !this.isPermanentlySkipped(a.sha256)) offer(key, a.size ?? 0);
+      }
+    } else {
+      for (const [key, d] of this.bigDown) offer(key, d.blob.size ?? 0);
+    }
+    return (best as { key: string } | null)?.key ?? null;
+  }
+
+  private async bigLane(kind: "up" | "down"): Promise<void> {
+    if (this.bigRunning[kind]) return;
+    this.bigRunning[kind] = true;
+    let moved = false;
+    try {
+      for (;;) {
+        if (!this.current() || this.attachmentSyncBlocked) return;
+        const key = this.nextBig(kind);
+        if (key === null) break;
+        this.bigNow[kind] = key;
+        const st = newTally([], true);
+        const sha = kind === "up" ? this.bigUp.get(key)?.sha256 : this.bigDown.get(key)?.blob.sha256;
+        try {
+          if (kind === "up") await this.sendBig(key, st);
+          else await this.fetchBig(key, st);
+        } catch (e) {
+          console.error("[attachments] big file failed", key, e);
+          this.putBack(`${kind}:${key}`);
+        } finally {
+          this.bigNow[kind] = null;
+        }
+        if (st.uploaded + st.downloaded > 0) {
+          // The same file done a second time means a listing that never catches
+          // up; asked again at once, it would go round for ever.
+          const done = `${kind}:${key}:${sha}`;
+          if (!this.bigSettled.has(done)) moved = true;
+          this.bigSettled.add(done);
+          if (sha) this.bigLanded.set(`${kind}:${key}`, { sha, at: ++this.bigClock });
+          this.bigBackoff.delete(`${kind}:${key}`);
+          if (kind === "up") this.bigUp.delete(key);
+          else this.bigDown.delete(key);
+          this.bigDone[kind]++;
+        } else if ((kind === "up" ? this.bigUp.get(key)?.sha256 : this.bigDown.get(key)?.blob.sha256) !== sha) {
+          // Edited, renamed or deleted on the way: the next plan says what now,
+          // and gives up what was begun.
+          moved = true;
+        } else if (!this.waitsInLine(`${kind}:${key}`)) {
+          this.putBack(`${kind}:${key}`);
+        }
+        this.publishBig();
+      }
+    } finally {
+      this.bigRunning[kind] = false;
+      if (this.current()) {
+        this.armBig();
+        // The two listings settle what the line left open (a rename meanwhile,
+        // a teammate's newer version).
+        if (moved) this.scheduleReconcile();
+        if (this.bigUp.size === 0 && this.bigDown.size === 0 && this.unread.length === 0) {
+          this.bigDone = { up: 0, down: 0 };
+          this.publishBig();
+        }
+      }
+    }
+  }
+
+  private async sendBig(key: string, st: TransferTally): Promise<void> {
+    const a = this.bigUp.get(key);
+    if (!a) return;
+    await this.sendFile(a, st);
+    // The server holds another version, or this copy is view-only here: the
+    // team's version comes down through the same line.
+    for (const r of st.replacements) this.bigDown.set(pathKey(r.local.relPath), { blob: r.blob, replace: r });
+    if (st.replacements.length > 0) {
+      this.bigUp.delete(key);
+      void this.bigLane("down");
+    }
+    // Storage full, or the account is read-only: a smaller file may still fit,
+    // so only this one waits.
+    if (st.aborted) this.putBack(`up:${key}`, { first: BIG_WAIT_MS, waiting: true });
+    // Not in the local index yet: the ids were read once for the pass, and the
+    // next try must see the one it has by then.
+    if (st.waitingForIndex > 0) this.localIds = null;
+    this.bigProgress.delete(a.relPath);
+  }
+
+  private async fetchBig(key: string, st: TransferTally): Promise<void> {
+    const d = this.bigDown.get(key);
+    if (!d) return;
+    const relPath = d.blob.relPath as string;
+    if (this.deps.isDeletePending?.(relPath)) {
+      this.skippedForPendingDelete = true;
+      return;
+    }
+    if (d.replace) {
+      await this.replaceFile(d.replace, st);
+      this.tellReplaced(st);
+    } else {
+      await this.fetchFile(d.blob, st);
+      // Listed without bytes, or not storable here: nothing to try again soon.
+      if (this.undownloadable.has(d.blob.id) || this.noBytesUntil.has(d.blob.id)) this.bigDown.delete(key);
+    }
+    this.bigProgress.delete(relPath);
+  }
+
+  /** Read big files one at a time, ahead of sending them. */
+  private async readLane(): Promise<void> {
+    const large = this.deps.large;
+    if (!large || this.bigRunning.read) return;
+    this.bigRunning.read = true;
+    let read = 0;
+    try {
+      for (;;) {
+        if (!this.current()) return;
+        const next = this.unread.find(
+          (u) => !this.isOverVideoLimit(u) && !this.waitsInLine(`read:${pathKey(u.relPath)}`),
+        );
+        if (!next) break;
+        const key = `read:${pathKey(next.relPath)}`;
+        const quiet = next.modifiedMs ? next.modifiedMs + UPLOAD_QUIET_MS - Date.now() : 0;
+        if (quiet > 0) {
+          this.putBack(key, { first: quiet + SETTLE_SLACK_MS });
+          continue;
+        }
+        try {
+          await large.readSums(next.relPath, UPLOAD_PART_BYTES);
+          this.unread = this.unread.filter((u) => u !== next);
+          read++;
+        } catch (e) {
+          // Still being written, moved, or a disk that did not answer.
+          console.info(`[attachments] ${next.relPath} could not be read yet`, e);
+          this.putBack(key);
+          continue;
+        }
+        // The plan needs the new sha; one pass per file would list the whole
+        // vault for each.
+        if (!this.bigRunning.up || Date.now() - this.lastReadPass > READ_PASS_GAP_MS) {
+          this.lastReadPass = Date.now();
+          read = 0;
+          this.scheduleReconcile();
+        }
+      }
+    } finally {
+      this.bigRunning.read = false;
+      if (this.current()) {
+        if (read > 0) this.scheduleReconcile();
+        this.armBig();
+      }
+    }
+  }
+
+  /** Send a big file in parts, going on from what is already there. */
+  private async sendBigParts(
+    a: PlannedUpload,
+    intent: { blobId: string; upload: BlobUploadMultipart },
+    saved: SavedUpload | null,
+    sums: LargeFileSums,
+    resumable: boolean,
+  ): Promise<Array<{ partNumber: number; etag: string }>> {
+    const large = this.deps.large!;
+    const { upload, blobId } = intent;
+    const key = uploadStateKey(a.sha256);
+    const size = sums.size;
+    const parts = sums.partBytes === upload.partBytes ? sums : await large.readSums(a.relPath, upload.partBytes);
+    const pk = pathKey(a.relPath);
+    const save = (etags: ReadonlyMap<number, string>) =>
+      resumable
+        ? large.setState(
+            key,
+            JSON.stringify({
+              blobId,
+              uploadId: upload.uploadId,
+              partBytes: upload.partBytes,
+              size,
+              etags: Object.fromEntries(etags),
+            } satisfies SavedUpload),
+          )
+        : Promise.resolve();
+    const done = resumable ? partsAlreadyThere(saved, upload.uploadId, upload.uploaded) : new Map<number, string>();
+    await save(done);
+    try {
+      return await sendParts({
+        size,
+        partBytes: upload.partBytes,
+        done,
+        links: upload.parts,
+        put: (n, url, range) =>
+          this.putOnce(a, {
+            url,
+            method: upload.method ?? "PUT",
+            headers: upload.headers ?? {},
+            range: { ...range, sha256: parts.partSha256[n - 1] },
+            loadBytes: () => Promise.reject(new Error("a big file is never read into memory")),
+            tolerate: BIG_PART_ANSWERS,
+          }),
+        moreLinks: (numbers) => {
+          if (resumable) return large.partLinks(blobId, upload.uploadId, numbers);
+          if (!this.deps.requestParts) throw new Error("no way to ask for part links");
+          return this.deps.requestParts(upload.partsUrl, numbers);
+        },
+        save,
+        wanted: () => this.current() && this.bigUp.get(pk)?.sha256 === a.sha256 && !this.deps.isOwnRemoval?.(a.relPath),
+        final: (e) => {
+          if (isChangedDuringUpload(e)) return true;
+          const s = errStatus(e);
+          return s === 401 || s === 402 || s === 409 || s === 404 || (s === 403 && errCode(e) !== null);
+        },
+        progress: (bytes) => this.noteBigProgress(a.relPath, bytes / size),
+        sleep: (ms) => this.bigSleep(ms),
+      });
+    } catch (e) {
+      // These parts can't be trusted, or the store let go of them: start afresh.
+      if (resumable && (e instanceof UploadGone || isChangedDuringUpload(e) || errStatus(e) === 404)) {
+        if (isChangedDuringUpload(e)) await large.cancelUpload(blobId).catch(() => undefined);
+        await large.setState(key, null);
+        if (errStatus(e) === 404) throw new UploadGone("the server no longer knows this upload");
+      }
+      throw e;
+    }
+  }
+
+  private bigSleep(ms: number): Promise<void> {
+    return this.deps.large?.sleep?.(ms) ?? new Promise((r) => this.setTimeoutImpl(r as () => void, ms));
+  }
+
+  private noteBigProgress(relPath: string, share: number): void {
+    const before = this.bigProgress.get(relPath);
+    this.bigProgress.set(relPath, Math.min(1, share));
+    if (before === undefined || Math.floor(before * 100) !== Math.floor(share * 100)) this.publishBig(false);
+  }
+
+  /** Bring a big file down piece by piece, going on from the partial. */
+  private async fetchInPieces(b: ServerBlob, onlyOver: string): Promise<void> {
+    const large = this.deps.large!;
+    const relPath = b.relPath as string;
+    const size = b.size as number;
+    const pk = pathKey(relPath);
+    const sha = b.sha256.toLowerCase();
+    const have = (await large.partials()).find((p) => p.sha256 === sha)?.bytes ?? 0;
+    const free = await large.freeSpace().catch(() => null);
+    if (free !== null && free - (size - have) < large.keepFreeBytes) {
+      this.putBack(`down:${pk}`, { first: BIG_WAIT_MS, waiting: true });
+      this.tellNoRoom(free);
+      throw new NoRoom();
+    }
+    this.roomNotified = false;
+    const link = async () => {
+      try {
+        const t = await this.deps.downloadUrl!(b.id);
+        return { url: t.url, headers: t.direct ? {} : (this.deps.authHeaders?.() ?? {}) };
+      } catch (e) {
+        // Deleted, or access ended: what is here of it goes too.
+        const status = errStatus(e);
+        if (status === 403 || status === 404) await large.dropPartial(sha).catch(() => undefined);
+        throw e;
+      }
+    };
+    await fetchPieces({
+      size,
+      have,
+      link,
+      piece: (url, headers) => large.fetchPiece({ url, headers, sha256: sha, size, pieceBytes: large.pieceBytes }),
+      wanted: () => {
+        const now = this.bigDown.get(pk)?.blob;
+        return this.current() && now?.id === b.id && now.sha256 === b.sha256;
+      },
+      progress: (bytes) => this.noteBigProgress(relPath, bytes / size),
+      sleep: (ms) => this.bigSleep(ms),
+    });
+    // Asked once more before the file appears.
+    await link();
+    if (!this.current()) throw new NoLongerWanted("vault changed");
+    this.deps.markMaterialized?.(relPath);
+    await large.finishDownload({ relPath, sha256: sha, size, tree: !isUnderAttachments(relPath), onlyOver });
+  }
+
+  private tellNoRoom(free: number): void {
+    if (this.roomNotified) return;
+    this.roomNotified = true;
+    let need = this.deps.large!.keepFreeBytes - free;
+    for (const d of this.bigDown.values()) need += d.blob.size ?? 0;
+    this.deps.notify?.(
+      `Not enough space on this computer. ${readableSize(need)} more is needed for the remaining videos.`,
+      "error",
+    );
+  }
+
   /** A file a teammate deleted leaves this disk outright: a delete keeps no
    *  local copy. */
   private async trashTombstoned(items: BinaryPlan["toTrash"]): Promise<void> {
@@ -2803,6 +3583,67 @@ export class AttachmentSync {
       this.setBase(m.docId, m.sha256);
       console.info(`[attachments] ${m.from} → ${m.to} (renamed while closed; keeping file ${m.docId})`);
     }
+  }
+
+  /**
+   * Give a new file whose name a teammate's other file has the next free number
+   * (`video (1).mp4`). True once it is renamed. Never falls back to replacing
+   * it: a file that can't be renamed now (being written, held open) stays where
+   * it is, the team's waits, and the next pass tries again.
+   */
+  private async setAside(a: LocalAttachment): Promise<boolean> {
+    if (this.deps.isDeletePending?.(a.relPath)) {
+      this.skippedForPendingDelete = true;
+      return false;
+    }
+    if (this.deps.isOwnRemoval?.(a.relPath)) {
+      this.retryHeldFiles();
+      return false;
+    }
+    // Maybe the arriving half of a rename, or still being written.
+    if (this.deferForRename(a)) return false;
+    const quietLeft = a.modifiedMs ? a.modifiedMs + UPLOAD_QUIET_MS - Date.now() : 0;
+    if (quietLeft > 0) {
+      this.retryAfterSettle(quietLeft + SETTLE_SLACK_MS);
+      return false;
+    }
+    const tried = new Set<string>();
+    for (let i = 0; i < SET_ASIDE_TRIES; i++) {
+      const to = numberedPath(
+        a.relPath,
+        (key) => this.localPathKeys.has(key) || this.blobIdByPath.has(key) || tried.has(key),
+      );
+      tried.add(pathKey(to));
+      if (!isSafeTreeBinaryRelPath(to)) return false;
+      // Claimed before the rename: two files sent side by side never pick one name.
+      this.localPathKeys.add(pathKey(to));
+      try {
+        await this.deps.setAsideFile!(a.relPath, to);
+      } catch (e) {
+        this.localPathKeys.delete(pathKey(to));
+        if (!this.current()) return false;
+        // Something this listing does not show (another kind of file, a folder).
+        if (/already exists/i.test(String((e as Error)?.message ?? e))) continue;
+        console.warn(`[attachments] ${a.relPath} could not be renamed to ${to} yet`, e);
+        this.retryTransient();
+        return false;
+      }
+      this.localPathKeys.delete(pathKey(a.relPath));
+      const left = pathKey(a.relPath);
+      if (this.seenLocal) this.seenLocal = new Set([...this.seenLocal].filter((k) => k !== left));
+      this.fileIds.delete(a.relPath);
+      this.fileStates.delete(a.relPath);
+      this.setFileState(to, "queued");
+      reconcileReport.record({
+        kind: "renamedConflict",
+        path: a.relPath,
+        newPath: to,
+        detail: "a teammate's file has the same name; this one was renamed and both are kept",
+      });
+      console.info(`[attachments] ${a.relPath} → ${to} (a teammate's other file has that name; both are kept)`);
+      return true;
+    }
+    return false;
   }
 
   private async replaceOne(r: BinaryReplace, kept: string[]): Promise<void> {
@@ -2927,6 +3768,17 @@ export class AttachmentSync {
       return true;
     }
 
+    // A big file: read (or known) with a checksum per part, and picked up where
+    // an earlier upload of it stopped.
+    const large = this.isBig(a.size, a.relPath) ? this.deps.large! : null;
+    const sums = large ? await large.readSums(a.relPath, UPLOAD_PART_BYTES) : null;
+    if (sums && sums.sha256 !== a.sha256) throw new Error(`${CHANGED_DURING_UPLOAD}: ${a.relPath}`);
+    const resumable = large ? await large.resumable().catch(() => false) : false;
+    const saved =
+      large && resumable
+        ? parseSavedUpload((await large.states()).find(([k]) => k === uploadStateKey(a.sha256))?.[1])
+        : null;
+
     let intent: BlobIntent;
     try {
       intent = await this.deps.createIntent({
@@ -2938,10 +3790,13 @@ export class AttachmentSync {
         docId,
         ...(baseSha ? { baseSha } : {}),
         ...(register ? { register } : {}),
+        ...(resumable ? { resumable: true } : {}),
+        ...(saved ? { uploadId: saved.uploadId, blobId: saved.blobId } : {}),
       });
       this.intentSupported = true;
     } catch (e) {
       const status = errStatus(e);
+      if (errCode(e) === "copy_being_checked") throw new CopyBeingChecked();
       if (register && status === 404) {
         // No intent route after all: the old flow registers first.
         this.intentSupported = false;
@@ -3040,6 +3895,10 @@ export class AttachmentSync {
         if (status === 403 || accessRow) {
           this.permanentSkips.add(a.sha256);
           this.accessSkips.add(a.sha256);
+        } else if (status === 413 && mime.startsWith("video/") && !isUnderAttachments(a.relPath)) {
+          // The limit for videos is a setting that grows: not remembered beyond
+          // this session.
+          this.permanentSkips.add(a.sha256);
         } else this.skipPermanently(a.sha256);
         if (status === 415) this.noteUnsupportedType(a);
         console.warn(
@@ -3058,6 +3917,7 @@ export class AttachmentSync {
       // Zero bytes moved — but the server now names the blob these bytes are,
       // which is all the text pass needs.
       if (intent.blob?.id) this.noteBlob(a.sha256, intent.blob.id, a.relPath);
+      if (saved) await large?.setState(uploadStateKey(a.sha256), null);
       // It also names the `files` row those bytes ALREADY belong to, and that
       // is the one moment this side can learn it: the blob listing is filtered
       // by what the caller may read (a file set to Private drops out of it
@@ -3066,6 +3926,17 @@ export class AttachmentSync {
       // our id.
       await this.reconcileDedupedRow(a, docId, intent.blob);
       this.setBase(intent.blob?.docId ?? docId, a.sha256);
+      return true;
+    }
+    if ("copied" in intent) {
+      this.noteBlob(a.sha256, intent.blobId, a.relPath);
+      const done = await this.completeUpload(
+        intent.completeUrl,
+        () => ({}),
+        () => Promise.reject(new Error(`${a.relPath}: the copy did not arrive`)),
+      );
+      bindOneStep(done?.file);
+      this.setBase(docId, a.sha256);
       return true;
     }
     if (!("upload" in intent)) throw new Error("intent answered with no upload target");
@@ -3083,6 +3954,26 @@ export class AttachmentSync {
       await put();
       const small = a.size != null && a.size <= SMALL_FILE_BYTES;
       bindOneStep((await this.completeUpload(completeUrl, () => ({}), put, small))?.file);
+      this.setBase(docId, a.sha256);
+      return true;
+    }
+
+    if (large && sums) {
+      const parts = upload.assembled
+        ? Object.entries(saved?.etags ?? {}).map(([n, etag]) => ({ partNumber: Number(n), etag }))
+        : await this.sendBigParts(a, { blobId: intent.blobId, upload }, saved, sums, resumable);
+      // The file as it is now is still the file whose parts went up.
+      if ((await large.readSums(a.relPath, UPLOAD_PART_BYTES)).sha256 !== a.sha256) {
+        throw new Error(`${CHANGED_DURING_UPLOAD}: ${a.relPath}`);
+      }
+      const done = await this.completeUpload(
+        completeUrl,
+        () => ({ uploadId: upload.uploadId, parts }),
+        // The store does not have it all: the next turn asks what is missing.
+        () => Promise.reject(new Error(`${a.relPath}: the store is missing parts`)),
+      );
+      await large.setState(uploadStateKey(a.sha256), null);
+      bindOneStep(done?.file);
       this.setBase(docId, a.sha256);
       return true;
     }
@@ -3384,7 +4275,8 @@ export class AttachmentSync {
     // materialized note: the file lands ~150ms before the event, and an echo
     // read as an external edit is how our own placeholder came to be treated as
     // somebody's change (#93).
-    this.deps.markMaterialized?.(relPath);
+    const big = this.isBig(b.size, relPath);
+    if (!big) this.deps.markMaterialized?.(relPath);
     let target: BlobDownloadTarget | null = null;
     if (this.deps.downloadUrl && this.downloadUrlSupported !== false) {
       try {
@@ -3399,6 +4291,11 @@ export class AttachmentSync {
       }
     }
 
+    if (target?.direct && big && b.sha256) {
+      await this.fetchInPieces(b, opts.over ?? "");
+      return;
+    }
+    if (big) this.deps.markMaterialized?.(relPath);
     if (target) {
       const headers = target.direct ? {} : (this.deps.authHeaders?.() ?? {});
       if (this.deps.fetchToFile && this.rustTransport) {
@@ -3458,6 +4355,9 @@ export class AttachmentSync {
     if (!this.deps.isRenamePending?.()) return false;
     if (this.fileIds.get(a.relPath) ?? this.deps.knownFileId?.(a.relPath)) return false;
     console.info(`[attachments] ${a.relPath} — a delete window is unsettled; leaving it queued`);
+    // Nothing else comes back for it: a folder renamed while its files went up
+    // left the ones not sent yet on this computer until some other change.
+    this.retryAfterSettle();
     return true;
   }
 
@@ -4016,6 +4916,13 @@ export class AttachmentSync {
       this.clearTimeoutImpl(this.transientTimer);
       this.transientTimer = null;
     }
+    if (this.bigTimer) {
+      this.clearTimeoutImpl(this.bigTimer);
+      this.bigTimer = null;
+    }
+    this.bigUp.clear();
+    this.bigDown.clear();
+    this.unread = [];
     // The text pass holds the same captured vaultId and must die with it.
     if (this.textTimer) {
       this.clearTimeoutImpl(this.textTimer);
@@ -4047,7 +4954,13 @@ export class AttachmentSync {
       // A file still being written waits out the quiet period, then is sent.
       this.settleTimer != null ||
       this.heldTimer != null ||
-      this.textTimer != null
+      this.textTimer != null ||
+      // Big files move, are read, or are tried again soon. Not one that waits for
+      // room on the disk or for storage: a single run would never end.
+      this.bigRunning.up ||
+      this.bigRunning.down ||
+      this.bigRunning.read ||
+      (this.bigTimer != null && [...this.bigBackoff.values()].some((b) => !b.waiting))
     );
   }
 }

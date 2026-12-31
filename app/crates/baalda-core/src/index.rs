@@ -10,6 +10,7 @@
 use crate::attachments::HashEntry;
 use crate::error::{io_ctx, AppError, AppResult};
 use crate::extract::kind_for;
+use crate::large_files::LargeFileSums;
 use crate::notefile::sha256_hex;
 use crate::parse::{parse_html, parse_note, parse_plain, ParsedNote};
 use crate::stats::now_ms;
@@ -25,6 +26,11 @@ use walkdir::WalkDir;
 
 #[path = "note_file_identity.rs"]
 mod note_file_identity;
+
+/// What the filesystem calls this file, whatever its name (see the module).
+pub(crate) fn file_identity(abs: &Path) -> Option<String> {
+    note_file_identity::identity(abs)
+}
 
 /// Which derivation a note-family file gets.
 ///
@@ -580,6 +586,23 @@ impl Index {
                 mtime_ns INTEGER NOT NULL,
                 sha256   TEXT NOT NULL
             );
+
+            -- One read of a big file: its sha and one sha per upload part, by
+            -- file identity so a rename or a move never reads it again.
+            CREATE TABLE IF NOT EXISTS large_file_sums (
+                file_id    TEXT PRIMARY KEY,
+                size       INTEGER NOT NULL,
+                mtime_ns   INTEGER NOT NULL,
+                sha256     TEXT NOT NULL,
+                part_bytes INTEGER NOT NULL,
+                parts      TEXT NOT NULL,
+                saved_at   INTEGER NOT NULL
+            );
+            -- Uploads that are not finished yet, so a restart goes on with them.
+            CREATE TABLE IF NOT EXISTS transfer_state (
+                key   TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
             "#,
         )?;
         Ok(())
@@ -616,27 +639,114 @@ impl Index {
         Ok(out)
     }
 
-    /// Replace the cache with exactly what the last walk saw.
+    /// Bring the cache from `before` (what the walk started from) to `now` (what
+    /// it saw): rows whose file is gone go, new and changed ones are written.
     ///
-    /// Replace, not merge: the walk's map IS the set of files that exist, so
-    /// wiping first is also how a deleted attachment's row is pruned — one
-    /// transaction, no separate sweep to forget.
+    /// Only what the walk itself changed is touched. A big file is read on its
+    /// own and saves its row when it is done; wiping the table here threw such
+    /// a row away when it landed during a walk, and the video was read again.
     pub fn save_attachment_hash_cache(
         &self,
-        cache: &HashMap<String, HashEntry>,
+        before: &HashMap<String, HashEntry>,
+        now: &HashMap<String, HashEntry>,
     ) -> AppResult<()> {
         let tx = self.conn.unchecked_transaction()?;
-        tx.execute("DELETE FROM attachment_hashes", [])?;
         {
-            let mut stmt = tx.prepare(
-                "INSERT INTO attachment_hashes (path, size, mtime_ns, sha256)
-                 VALUES (?1, ?2, ?3, ?4)",
+            let mut gone = tx.prepare(
+                "DELETE FROM attachment_hashes WHERE path = ?1 AND size = ?2 AND mtime_ns = ?3",
             )?;
-            for (path, e) in cache {
-                stmt.execute(params![path, e.size as i64, e.mtime_ns, e.sha256])?;
+            for (path, e) in before {
+                if now.get(path).is_none() {
+                    gone.execute(params![path, e.size as i64, e.mtime_ns])?;
+                }
+            }
+            for (path, e) in now {
+                if before.get(path) != Some(e) {
+                    Self::put_attachment_hash(&tx, path, e)?;
+                }
             }
         }
+        // Sums of files that are gone are kept a week (a video moved out and
+        // back in is not read again), then dropped.
+        tx.execute(
+            "DELETE FROM large_file_sums WHERE saved_at < unixepoch() - 7 * 86400
+               AND sha256 NOT IN (SELECT sha256 FROM attachment_hashes)",
+            [],
+        )?;
         tx.commit()?;
+        Ok(())
+    }
+
+    fn put_attachment_hash(conn: &Connection, path: &str, e: &HashEntry) -> AppResult<()> {
+        conn.prepare_cached(
+            "INSERT INTO attachment_hashes (path, size, mtime_ns, sha256) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(path) DO UPDATE SET size = excluded.size, mtime_ns = excluded.mtime_ns,
+                                             sha256 = excluded.sha256",
+        )?
+        .execute(params![path, e.size as i64, e.mtime_ns, e.sha256])?;
+        Ok(())
+    }
+
+    /// One file's sha, known without a walk (a big file just read or downloaded).
+    pub fn remember_attachment_hash(&self, path: &str, e: &HashEntry) -> AppResult<()> {
+        Self::put_attachment_hash(&self.conn, path, e)
+    }
+
+    /// The bytes at this path are not what its row says.
+    pub fn forget_attachment_hash(&self, path: &str) -> AppResult<()> {
+        self.conn.execute("DELETE FROM attachment_hashes WHERE path = ?1", params![path])?;
+        Ok(())
+    }
+
+    /// What an earlier read of this very file (by file identity, whatever its
+    /// name was) found, while its size and mtime are still the same.
+    pub fn large_file_sums(&self, file_id: &str, size: u64, mtime_ns: i64) -> AppResult<Option<LargeFileSums>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT sha256, part_bytes, parts FROM large_file_sums
+                  WHERE file_id = ?1 AND size = ?2 AND mtime_ns = ?3",
+                params![file_id, size as i64, mtime_ns],
+                |r| {
+                    let parts: String = r.get(2)?;
+                    Ok(LargeFileSums {
+                        sha256: r.get(0)?,
+                        size,
+                        mtime_ns,
+                        part_bytes: r.get::<_, i64>(1)? as u64,
+                        part_sha256: parts.split_whitespace().map(str::to_string).collect(),
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn save_large_file_sums(&self, file_id: &str, s: &LargeFileSums) -> AppResult<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO large_file_sums (file_id, size, mtime_ns, sha256, part_bytes, parts, saved_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, unixepoch())",
+            params![file_id, s.size as i64, s.mtime_ns, s.sha256, s.part_bytes as i64, s.part_sha256.join(" ")],
+        )?;
+        Ok(())
+    }
+
+    /// Unfinished uploads, as the sync layer wrote them (key → its own text).
+    pub fn transfer_states(&self) -> AppResult<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare("SELECT key, value FROM transfer_state ORDER BY key")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Save one, or forget it with `None`.
+    pub fn set_transfer_state(&self, key: &str, value: Option<&str>) -> AppResult<()> {
+        match value {
+            Some(v) => self.conn.execute(
+                "INSERT INTO transfer_state (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, v],
+            )?,
+            None => self.conn.execute("DELETE FROM transfer_state WHERE key = ?1", params![key])?,
+        };
         Ok(())
     }
 
@@ -2269,10 +2379,17 @@ impl Index {
     /// prefix, case as stored). The watcher's present-folder sweep compares
     /// them with what the walk found.
     pub fn note_paths_under(&self, rel: &str) -> AppResult<Vec<String>> {
+        self.paths_under("SELECT path FROM notes WHERE path > ?1 AND path < ?2", rel)
+    }
+
+    /// The same for the rows of the files that are not notes.
+    pub fn file_paths_under(&self, rel: &str) -> AppResult<Vec<String>> {
+        self.paths_under("SELECT path FROM files WHERE path > ?1 AND path < ?2", rel)
+    }
+
+    fn paths_under(&self, sql: &str, rel: &str) -> AppResult<Vec<String>> {
         let prefix = format!("{rel}/");
-        let mut stmt = self
-            .conn
-            .prepare("SELECT path FROM notes WHERE path > ?1 AND path < ?2")?;
+        let mut stmt = self.conn.prepare(sql)?;
         let rows = stmt.query_map(params![prefix, after_folder(rel)], |r| {
             r.get::<_, String>(0)
         })?;

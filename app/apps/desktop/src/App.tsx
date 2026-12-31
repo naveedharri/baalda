@@ -959,6 +959,7 @@ export function SyncIndicator({
   const pending = useStore((s) => s.syncPending);
   const progress = useStore((s) => s.syncProgress);
   const vaultStatus = useStore((s) => s.vaultSyncStatus);
+  const bigFiles = useStore((s) => s.bigFiles);
   const rootMissing = useStore((s) => s.structureNotice.rootMissing);
   const syncPause = useStore((s) => s.syncPause);
   const keyLocked = useVaultKeyBlocked();
@@ -993,7 +994,7 @@ export function SyncIndicator({
     return <SyncBadge status="offline" enabled noteOpen={noteOpen} vaultStatus="offline" />;
   }
   // "idle" is the reporter's pre-start value — nothing to report yet.
-  if (!held && !noteOpen && (progress == null || progress.phase === "idle")) return null;
+  if (!held && !noteOpen && !bigFiles && (progress == null || progress.phase === "idle")) return null;
   return (
     <SyncBadge
       status={status}
@@ -1006,6 +1007,7 @@ export function SyncIndicator({
       rootMissing={rootMissing}
       pause={syncPause}
       keyLocked={keyLocked}
+      bigFiles={bigFiles}
     />
   );
 }

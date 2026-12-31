@@ -10,6 +10,7 @@ pub mod events;
 pub mod extract;
 pub mod extract_worker;
 pub mod index;
+pub mod large_files;
 pub mod notefile;
 pub mod ops;
 pub mod parse;

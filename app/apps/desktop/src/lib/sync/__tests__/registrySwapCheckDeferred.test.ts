@@ -157,6 +157,42 @@ describe("VaultRegistry — a folder swap check a pass could not run", () => {
     expect(api.updateFolder).not.toHaveBeenCalled();
   });
 
+  it("two folders holding only videos trade as folders too: sharing goes with the videos", async () => {
+    const { api, reg } = await setup(async () => SWAP);
+    vi.mocked(ipc.listNoteTitles).mockResolvedValue([] as never);
+    for (const p of BEFORE) (reg as unknown as { byPath: Map<string, unknown> }).byPath.delete(p);
+    const add = (p: string, id: string, sha: string) => {
+      reg.setFileId(p, id);
+      reg.setFileBase(id, sha);
+    };
+    add("A/x.mp4", "ax", "sha-ax");
+    add("A/y.mp4", "ay", "sha-ay");
+    add("B/x.mp4", "bx", "sha-bx");
+    const disk = (rows: Record<string, string | null>) =>
+      vi.mocked(ipc.listBinaries).mockResolvedValue(
+        Object.entries(rows).map(([relPath, sha256]) => ({ relPath, sha256, size: 1 })) as never,
+      );
+    // Nobody has read them since: no evidence, so nothing is moved on a guess.
+    disk({ "A/x.mp4": null, "B/x.mp4": null, "B/y.mp4": null });
+    const checked = reg as unknown as { pairFolderSwaps: (...a: unknown[]) => Promise<boolean> };
+    const run = () => {
+      reg.hintFolderSwapCheck();
+      return checked.pairFolderSwaps(
+        [{ path: "A" }, { path: "B" }], [{ id: "fa", path: "A", name: "A" }, { id: "fb", path: "B", name: "B" }], [], async () => [],
+      );
+    };
+    await run();
+    expect(api.swapFolders).not.toHaveBeenCalled();
+    disk({ "A/x.mp4": "sha-bx", "B/x.mp4": "sha-ax", "B/y.mp4": "sha-ay" });
+    await run();
+    expect(api.swapFolders).toHaveBeenCalledTimes(1);
+    expect(reg.getFolderId("B")).toBe("fa");
+    expect(Object.fromEntries(reg.mappedFiles().map((f) => [f.relPath, f.fileId]))).toEqual({
+      "B/x.mp4": "ax", "B/y.mp4": "ay", "A/x.mp4": "bx",
+    });
+    vi.mocked(ipc.listBinaries).mockResolvedValue([]);
+  });
+
   it("the check stays due while its server call runs, until the remap is done", async () => {
     const { api, reg } = await setup(async () => SWAP);
     let duringCall: boolean | null = null;

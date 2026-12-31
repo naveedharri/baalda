@@ -7,7 +7,7 @@ import { mcpBuckets, NOTES_PER_UNIT, rateLimitKey } from "./rate-limit.js";
 import { deleteFolderAs } from "../registry/delete-folder.js";
 import { resolveResource } from "../permissions/lookup.js";
 import { createResolverCache, effectivePermission, type Permission } from "../permissions/resolver.js";
-import { listReadableDocsInVault, listVisibleFolders, readsWholeVault } from "../permissions/vault-docs.js";
+import { listVisibleFolders } from "../permissions/vault-docs.js";
 import {
   canCreateIn,
   canEditFolder,
@@ -24,6 +24,7 @@ import {
   TreeOpError,
   findFolder,
   findNote,
+  folderPathOf,
   moveFolder,
   moveNote,
   planFolderMove,
@@ -33,6 +34,7 @@ import {
   itemName,
 } from "../registry/tree-ops.js";
 import { indexDoc, newSearchStats, onlyMatches, purgeNoteIndex, searchNoteIndex } from "../index/indexer.js";
+import { searchScope } from "../index/search-scope.js";
 
 /** A search slower than this logs where its time went. */
 const SLOW_SEARCH_MS = 5_000;
@@ -50,6 +52,7 @@ import {
 import {
   AccessManagementError,
   applyBulkAccess,
+  clearTeamAccess,
   getJoinDefault,
   requireAccessManager,
   setJoinDefault,
@@ -245,9 +248,16 @@ export async function manageAccessTool(
   ctx: McpContext,
   resources: AccessResource[],
   audience: AccessAudience,
-  mode: AccessMode,
+  mode: AccessMode | "inherit",
 ) {
   try {
+    if (mode === "inherit") {
+      if (audience.type !== "org") throw new McpToolError("inherit is only for the org audience", "invalid_argument");
+      return await clearTeamAccess(
+        { organizationId: ctx.auth.organizationId, actorUserId: ctx.auth.userId, resources },
+        { disconnectDoc: ctx.disconnectDoc, onAclChanged: ctx.onAclChanged },
+      );
+    }
     return await applyBulkAccess(
       {
         organizationId: ctx.auth.organizationId,
@@ -1734,6 +1744,7 @@ export async function searchNotes(
   query: string,
   k = 10,
   includeFiles = true,
+  folder?: string,
 ) {
   vaultId = await requireVaultInScope(ctx.auth, vaultId);
   const limit = Number.isFinite(k) && k > 0 ? Math.min(Math.trunc(k), 50) : 10;
@@ -1758,10 +1769,12 @@ export async function searchNotes(
   const started = Date.now();
   const crypto = await vaultCrypto(ctx.auth, vaultId);
   const keyMs = Date.now() - started;
-  // A reader of the whole vault is searched by vault alone (everyLiveDoc), so
-  // its readable list (every id of the vault) is never built.
-  const wholeVault = await readsWholeVault(pool, ctx.auth.userId, vaultId);
-  const readable = wholeVault ? [] : await listReadableDocsInVault(ctx.auth.userId, vaultId);
+  const scope = await searchScope(ctx.auth.userId, vaultId, folder);
+  // Answered with no results, a mistyped folder read as "nothing mentions this".
+  // One answer for a folder that isn't there, is empty or is hidden from them.
+  if (folderPathOf(folder) !== null && scope.readableDocIds.size === 0) {
+    throw new McpToolError("Nothing you can see is in that folder. Check the path with list_folders.", "not_found");
+  }
   const readableMs = Date.now() - started - keyMs;
   const stats = newSearchStats();
   const beforeScore = Date.now();
@@ -1774,10 +1787,8 @@ export async function searchNotes(
           vaultId,
           query,
           k: limit,
-          readableDocIds: readable,
+          ...scope,
           includeFiles,
-          vaultWideReader: wholeVault,
-          everyLiveDoc: wholeVault,
           crypto,
           stats,
         }),
@@ -1829,9 +1840,8 @@ export async function listAttachments(
   // A folder prefix, matched case-insensitively like every other path
   // comparison here. `%`/`_` are escaped so a folder called `50%` is a folder
   // and not a wildcard.
-  const prefix = opts.folder
-    ? `${opts.folder.replace(/\/+$/, "").toLowerCase().replace(/[\\%_]/g, (ch) => `\\${ch}`)}/%`
-    : null;
+  const folder = folderPathOf(opts.folder);
+  const prefix = folder ? `${folder.toLowerCase().replace(/[\\%_]/g, (ch) => `\\${ch}`)}/%` : null;
 
   const { rows } = await pool.query<{
     id: string;

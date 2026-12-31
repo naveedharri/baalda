@@ -10,6 +10,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { openPath, openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { decodeStateVectors, decodeYjsState, frame, type YjsState } from "./ipcCodec";
 import type { VaultChecks, VaultStats } from "./health/types";
+import { LARGE_FILE_BYTES, type LargeFileSums } from "./sync/largeFiles";
 
 // The binary commands (CRDT state, attachment bytes) speak raw bytes, framed by
 // `ipcCodec.ts` — see that module for why and for the frame layouts.
@@ -278,7 +279,9 @@ export interface FileChanged {
 export interface AttachmentMeta {
   relPath: string;
   size: number;
-  sha256: string;
+  /** null: a big file nothing has read yet ({@link hashLargeFile}). It IS on
+   *  the disk; only what is in it is unknown. */
+  sha256: string | null;
   /** Last-modified time, Unix ms (the upload quiet period reads it). */
   modifiedMs?: number;
 }
@@ -287,6 +290,8 @@ export interface AttachmentMeta {
 export interface ByteRange {
   start: number;
   end: number;
+  /** What these bytes hash to, from the file's first read. */
+  sha256?: string;
 }
 
 /** What a streamed upload PUT answered (mirrors the Rust `UploadOutcome`). */
@@ -322,8 +327,25 @@ export interface ImportSummary {
   imported: string[];
   /** Total files copied (including nested + attachments). */
   files: number;
-  /** Files/dirs skipped (ignored names, unreadable sources, …). */
+  /** Files/dirs left out or not copied (ignored names, `failed`, …). */
   skipped: number;
+  /** Every file that could not be copied, with why. */
+  failed: Array<{ name: string; reason: string }>;
+  /** Files copied that Baalda neither shows nor syncs (a type it doesn't know). */
+  unsynced?: string[];
+  total: number;
+  /** Nothing was copied: the disk is this many bytes short. */
+  missingBytes: number | null;
+  /** Stopped by the person, or its vault was closed (it goes on there later). */
+  stopped: "cancelled" | "paused" | null;
+}
+
+export interface ImportProgress {
+  files: number;
+  total: number;
+  bytes: number;
+  totalBytes: number;
+  waiting: "drive" | "space" | null;
 }
 
 // ---- Clipboard ------------------------------------------------------------
@@ -678,13 +700,42 @@ export const deleteFolderIfEmpty = (
     allowExcluded: opts?.allowExcluded ?? null,
   });
 
-/** Import external files/folders (absolute host paths) into `dest` (vault-relative). */
-export const importPaths = (dest: string, sources: string[], expectedEpoch?: VaultEpoch) =>
+const importChannel = (onProgress: (p: ImportProgress) => void): Channel<ImportProgress> => {
+  const channel = new Channel<ImportProgress>();
+  channel.onmessage = onProgress;
+  return channel;
+};
+
+/** Import external files/folders (absolute host paths) into `dest` (vault-relative).
+ *  Call it through `lib/importRun.ts`, which shows how far it is. */
+export const importPaths = (
+  dest: string,
+  sources: string[],
+  jobId: string,
+  onProgress: (p: ImportProgress) => void,
+  expectedEpoch?: VaultEpoch,
+) =>
   invoke<ImportSummary>("import_paths", {
     dest,
     sources,
+    jobId,
+    onProgress: importChannel(onProgress),
     expectedEpoch: expectedEpoch ?? null,
   });
+
+/** Go on with the open vault's imports that a quit interrupted. */
+export const resumeImports = (
+  jobId: string,
+  onProgress: (p: ImportProgress) => void,
+  expectedEpoch?: VaultEpoch,
+) =>
+  invoke<ImportSummary[]>("resume_imports", {
+    jobId,
+    onProgress: importChannel(onProgress),
+    expectedEpoch: expectedEpoch ?? null,
+  });
+
+export const stopImport = (jobId: string) => invoke<void>("stop_import", { jobId });
 /** Export a note, folder subtree, or the whole vault (`rel === ""`) to `dest`. */
 export const exportPath = (rel: string, dest: string, expectedEpoch?: VaultEpoch) =>
   invoke<void>("export_path", { rel, dest, expectedEpoch: expectedEpoch ?? null });
@@ -1074,10 +1125,58 @@ export const listAttachments = (expectedEpoch?: VaultEpoch) =>
  * runs on now that a tree binary gets its own `files` row and ACL.
  *
  * A superset of {@link listAttachments}, sharing its hash cache, so the widened
- * walk still costs a `stat` per file rather than a re-read.
+ * walk still costs a `stat` per file rather than a re-read. A big file that was
+ * never read comes back with `sha256: null` instead of holding the listing up.
  */
 export const listBinaries = (expectedEpoch?: VaultEpoch) =>
-  invoke<AttachmentMeta[]>("list_binaries", { expectedEpoch: expectedEpoch ?? null });
+  invoke<AttachmentMeta[]>("list_binaries", {
+    deferFromBytes: LARGE_FILE_BYTES,
+    expectedEpoch: expectedEpoch ?? null,
+  });
+
+/** Read a big file once: its checksum, and one per part for the upload. */
+export const hashLargeFile = (relPath: string, partBytes: number, expectedEpoch?: VaultEpoch) =>
+  invoke<LargeFileSums>("hash_large_file", { relPath, partBytes, expectedEpoch: expectedEpoch ?? null });
+
+/** Fetch the next piece of a big download into its partial file. */
+export const fetchLargePiece = (
+  input: {
+    url: string;
+    headers: Record<string, string>;
+    sha256: string;
+    size: number;
+    pieceBytes: number;
+    serverUrl?: string;
+  },
+  expectedEpoch?: VaultEpoch,
+) =>
+  invoke<{ status: number; bytes: number; error: string | null }>("fetch_large_piece", {
+    ...input,
+    serverUrl: input.serverUrl ?? null,
+    expectedEpoch: expectedEpoch ?? null,
+  });
+
+/** Check a finished partial and put it in place. */
+export const finishLargeDownload = (
+  input: { relPath: string; sha256: string; size: number; tree: boolean; onlyOver: string },
+  expectedEpoch?: VaultEpoch,
+) => invoke<AttachmentDownloadResult>("finish_large_download", { ...input, expectedEpoch: expectedEpoch ?? null });
+
+export const listPartialDownloads = (expectedEpoch?: VaultEpoch) =>
+  invoke<Array<{ sha256: string; bytes: number }>>("list_partial_downloads", { expectedEpoch: expectedEpoch ?? null });
+
+export const dropPartialDownload = (sha256: string, expectedEpoch?: VaultEpoch) =>
+  invoke<void>("drop_partial_download", { sha256, expectedEpoch: expectedEpoch ?? null });
+
+/** Bytes free on the vault's disk; null = the system won't say. */
+export const vaultFreeSpace = (expectedEpoch?: VaultEpoch) =>
+  invoke<number | null>("vault_free_space", { expectedEpoch: expectedEpoch ?? null });
+
+/** Unfinished big uploads, kept with the vault's index. */
+export const listTransferStates = (expectedEpoch?: VaultEpoch) =>
+  invoke<Array<[key: string, value: string]>>("list_transfer_states", { expectedEpoch: expectedEpoch ?? null });
+export const setTransferState = (key: string, value: string | null, expectedEpoch?: VaultEpoch) =>
+  invoke<void>("set_transfer_state", { key, value, expectedEpoch: expectedEpoch ?? null });
 
 /**
  * Stream an attachment (or one byte range of it) to a presigned URL from RUST.

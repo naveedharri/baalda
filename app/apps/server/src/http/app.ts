@@ -13,7 +13,9 @@ import { compress } from "hono/compress";
 import { notModified } from "./not-modified.js";
 import { cors } from "hono/cors";
 import { requestBodyLimit } from "./body-limits.js";
+import { allowedOrigins } from "./origins.js";
 import { TOKEN_SYNC_FEATURE, tokenSessionRoutes, tokenSync, tokenSyncOn } from "./token-sync.js";
+import { mcp2026On } from "../mcp/revision.js";
 import { READ_ONLY_COPY_FEATURE, readOnlyCopy } from "./read-only-copy.js";
 import { oAuthDiscoveryMetadata, oAuthProtectedResourceMetadata } from "better-auth/plugins";
 import { config } from "../config.js";
@@ -50,7 +52,8 @@ import { esc } from "./pages.js";
 import { createPublicLinkApiRoutes, createPublicPageRoutes } from "./routes/public-links.js";
 import { ACCESS_BOARD_FEATURE } from "../permissions/access-board.js";
 import { BLOB_BATCH_FEATURE, createBlobBatchRoutes } from "./routes/blob-batch.js";
-import { blobRoutes, EMPTY_FILES_FEATURE, FILES_WITH_BYTES_FEATURE, setBlobRegistryNotifier } from "./routes/blobs.js";
+import { blobRoutes, EMPTY_FILES_FEATURE, FILES_WITH_BYTES_FEATURE, RESUMABLE_FILES_FEATURE, setBlobRegistryNotifier } from "./routes/blobs.js";
+import { BLOB_STORAGE, MAX_BLOB_BYTES, maxVideoBytes } from "../blobs/config.js";
 import { setAttachmentCleanupNotifier } from "../blobs/attachment-cleanup.js";
 import { setBlobRefsNotifier } from "../blobs/refs.js";
 import { createRegistryRoutes, ORIGIN_HEADER } from "./routes/registry.js";
@@ -69,6 +72,7 @@ import { createSignupAnswerRoutes } from "./routes/signup-answers.js";
 import { AGENT_ACCOUNTS_FEATURE, createAgentRoutes } from "./routes/agents.js";
 import { TOKEN_COPY_FEATURE } from "../mcp/token-secret.js";
 import { TOKEN_END_DATE_FEATURE } from "../mcp/tokens.js";
+import { SEARCH_FOLDER_FEATURE } from "../index/search-scope.js";
 import { createVaultKeyRoutes } from "./routes/vault-keys.js";
 import { createKeyRecoveryRoutes } from "./routes/key-recovery.js";
 import { createComputerRoutes, isUnconfirmedSignIn, SIGN_IN_NOT_CONFIRMED } from "./routes/computers.js";
@@ -147,30 +151,6 @@ export interface AppDeps extends ShareDeps {
    * token expires. Inner routers keep it optional for focused unit tests.
    */
   onAclChanged: (vaultId: string, users?: readonly string[]) => void;
-}
-
-/**
- * Origins allowed to call the API cross-origin. The Tauri desktop UI runs on
- * http://localhost:1420 in dev and tauri://localhost / http://tauri.localhost
- * in packaged builds; the configured auth URL is included so a same-origin web
- * client works too. Extra origins can be added via CORS_ORIGINS (comma-list).
- */
-function allowedOrigins(): string[] {
-  const defaults = [
-    "http://localhost:1420",
-    "tauri://localhost",
-    "http://tauri.localhost",
-  ];
-  try {
-    defaults.push(new URL(config.betterAuthUrl).origin);
-  } catch {
-    // betterAuthUrl isn't a full URL — skip; defaults still apply.
-  }
-  const extra = (process.env.CORS_ORIGINS ?? "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  return Array.from(new Set([...defaults, ...extra]));
 }
 
 /**
@@ -347,6 +327,10 @@ export function createApp(given: AppDeps): Hono {
         // The vault key a device presents for a keyed vault (`crypto/`): a
         // webview refuses to send it cross-origin unless it is listed here.
         "x-baalda-vk",
+        // AI apps that run in a browser send these with every MCP call.
+        "MCP-Protocol-Version",
+        "Mcp-Method",
+        "Mcp-Name",
       ],
       // set-auth-token carries the session token the desktop client reads after
       // sign-in/up; without exposing it the browser hides it even on success.
@@ -496,12 +480,16 @@ export function createApp(given: AppDeps): Hono {
       desktopRelease: desktopReleaseStatus(),
       // The guide "Set up with your AI" points the AI at (AI_SETUP_URL).
       aiSetupUrl: config.aiSetupUrl,
+      // The most one video may be here, so an app can say so before sending it.
+      maxVideoBytes: BLOB_STORAGE === "s3" ? maxVideoBytes() : Math.min(maxVideoBytes(), MAX_BLOB_BYTES),
       features: [
         NOTES_WITH_STATE_FEATURE,
         BOOTSTRAP_ONLY_FEATURE,
         FILES_WITH_BYTES_FEATURE,
         // `intent` takes 0-byte files (routes/blobs.ts).
         EMPTY_FILES_FEATURE,
+        // Large uploads can be picked up again (routes/blobs.ts).
+        ...(BLOB_STORAGE === "s3" ? [RESUMABLE_FILES_FEATURE] : []),
         // Small file steps sent together (routes/blob-batch.ts).
         BLOB_BATCH_FEATURE,
         ACCESS_BOARD_FEATURE,
@@ -511,9 +499,14 @@ export function createApp(given: AppDeps): Hono {
         // A token can be copied again (mcp/token-secret.ts).
         TOKEN_COPY_FEATURE,
         TOKEN_END_DATE_FEATURE,
+        // Search takes `folder` (index/search-scope.ts).
+        SEARCH_FOLDER_FEATURE,
         DESKTOP_AUTH_BEGIN_FEATURE,
         SKILLS_FEATURE,
         SKILL_ACCESS_FEATURE,
+        // Claude loads the team's skills over MCP (mcp/skills-extension.ts), and
+        // a skill's page says when it can't (`loadProblem`).
+        ...(mcp2026On() ? ["skills-over-mcp"] : []),
         // In-app messages (`/api/messages`, docs/MESSAGES.md).
         MESSAGES_FEATURE,
         // `DELETE /api/folders/:id?ifEmpty=1` (registry/tree-ops.ts).

@@ -20,7 +20,19 @@ export const VIEW_ONLY_FOLDER_MESSAGE =
   "You can view this folder but can't add to it. Ask an owner for edit access.";
 
 export const VIEW_ONLY_ROOT_MESSAGE =
-  "You can't add to the top of this vault. Ask an owner for edit access.";
+  "You can't add to the top of this vault. Use a folder you can edit instead. Ask an owner if you need more access.";
+
+/** The same refusal for an owner or admin: "ask an owner" is no help to them.
+ *  Their role lets them change access, but what they can edit still comes from
+ *  the access they have, so say where to change their own. */
+export const OWN_ACCESS_ROOT_MESSAGE =
+  "Your own access doesn't include the top of this vault. In Vault Settings, open People and access and set yourself to Can edit everything.";
+
+/** Can this person fix that refusal themselves? Not while the subscription has
+ *  lapsed: then no access level opens the vault. */
+export function canChangeOwnAccess(role: string | null | undefined, subscriptionLapsed: boolean): boolean {
+  return (role === "owner" || role === "admin") && !subscriptionLapsed;
+}
 
 /** What the open note's "Local only" notice says: why the server did not take
  *  it, and the one thing that would make it sync. `code` is the refusal's
@@ -51,6 +63,8 @@ export interface CreateGateInput {
   syncEnabled: boolean;
   /** The registry pull's answer for the top level, or null when unknown. */
   canCreateRoot: boolean | null;
+  /** {@link canChangeOwnAccess}; only picks the wording. */
+  canChangeOwnAccess?: boolean;
   /** Is `path` padlocked for the caller (`lockBlocksCaller`)? */
   lockedForCaller: (path: string) => boolean;
 }
@@ -60,6 +74,9 @@ export function createBlockReason(input: CreateGateInput): string | null {
   const { dir, rootFrozen, syncEnabled, canCreateRoot, lockedForCaller } = input;
   if (dir === "" && rootFrozen) return ROOT_FROZEN_MESSAGE;
   if (!syncEnabled) return null;
-  if (dir === "") return canCreateRoot === false ? VIEW_ONLY_ROOT_MESSAGE : null;
+  if (dir === "") {
+    if (canCreateRoot !== false) return null;
+    return input.canChangeOwnAccess ? OWN_ACCESS_ROOT_MESSAGE : VIEW_ONLY_ROOT_MESSAGE;
+  }
   return lockedForCaller(dir) ? VIEW_ONLY_FOLDER_MESSAGE : null;
 }

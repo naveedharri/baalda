@@ -197,9 +197,11 @@ describe("every route, for people who should get nothing", () => {
             : actor.who === "writer"
               ? [greedyBody(actor.id), aimed(actor.id, ids.note, "x.md"), aimed(actor.id, ids.gone, "y.md"), aimed(actor.id, ids.file, "z.png"), aimed(actor.id, ids.folder, "w.md")]
               : [greedyBody(actor.id)];
-          for (const sent of bodies) {
+          // A search also asks inside the hidden folder, by its name.
+          const tails = pattern.endsWith("/search") ? ["", `&folder=${encodeURIComponent(`${SECRET} folder`)}`] : [""];
+          for (const { sent, tail } of bodies.flatMap((sent) => tails.map((tail) => ({ sent, tail })))) {
           const res = await app.fetch(
-            new Request(`http://local${path}?${q}`, {
+            new Request(`http://local${path}?${q}${tail}`, {
               method,
               headers: { ...actor.headers, ...(quiet ? {} : { "content-type": "application/json" }) },
               body: sent === undefined ? undefined : JSON.stringify(sent),
@@ -252,6 +254,7 @@ describe("every route, for people who should get nothing", () => {
               else if (n === "action" || n === "operation") args[k] = "list";
               else if (n.includes("userid") || n.includes("principal")) args[k] = actor.id;
               else if (n.endsWith("id") || n === "id") args[k] = id;
+              else if (n === "folder") args[k] = place;
               else if (n.includes("path")) args[k] = `${place}/${SECRET.toLowerCase()}-${calls}.md`;
               else if (n === "query") args[k] = SECRET;
               else if (n === "name") args[k] = tool.name.includes("skill") ? "zebracorn-skill" : `n${calls}`;
@@ -261,7 +264,9 @@ describe("every route, for people who should get nothing", () => {
               else if (["oldtext", "old_text", "anchor", "find"].includes(n)) args[k] = "body";
             }
             // Ids only, then ids with everything else: a missing field is refused first.
-            for (const sent of [args, Object.fromEntries(Object.entries(args).filter(([k]) => /id$/i.test(k)))]) {
+            // And with no folder named, which looks everywhere.
+            const but = (keep: (k: string) => boolean) => Object.fromEntries(Object.entries(args).filter(([k]) => keep(k)));
+            for (const sent of [args, but((k) => /id$/i.test(k)), ...("folder" in args ? [but((k) => k !== "folder")] : [])]) {
               calls++;
               const res = await app.fetch(new Request("http://local/api/mcp", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${made.token}` }, body: JSON.stringify({ jsonrpc: "2.0", id: calls, method: "tools/call", params: { name: tool.name, arguments: sent } }) }));
               const text = await res.text();
@@ -280,6 +285,15 @@ describe("every route, for people who should get nothing", () => {
           }
         }
         if ((await hiddenRows()) !== hiddenBefore) throw new Error(`${actor.who}: ${tool.name} changed something hidden`);
+      }
+    }
+    // Skills loaded over MCP are not tools: the hidden one is asked for by address.
+    for (const actor of actors.filter((a) => ["member", "writer"].includes(a.who))) {
+      const made = (await createMcpToken({ userId: actor.id, organizationId: org }, "walk")) as unknown as { token: string };
+      for (const [method, uri] of [["skills/list"], ["resources/list"], ["skills/get", "skill://zebracorn-skill/SKILL.md"], ["resources/read", "skill://zebracorn-skill/SKILL.md"]]) {
+        const res = await app.fetch(new Request("http://local/api/mcp", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${made.token}` }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { uri } }) }));
+        const answer = (await res.json()) as { result?: unknown; error?: { code: number } };
+        if (uri ? answer.error?.code !== -32602 : LEAK.test(JSON.stringify(answer))) wrong.push(`${actor.who}: ${method} shows ${JSON.stringify(answer).slice(0, 200)}`);
       }
     }
     console.log(`[walk] ${TOOLS.length} tools, ${calls} calls`);

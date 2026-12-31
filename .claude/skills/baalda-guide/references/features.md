@@ -139,7 +139,8 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
 - **Full-text search** runs locally and instantly, with highlighted snippets.
 - **Server search** for synced vaults (what AI tools use through MCP): it matches the words you
   type, ranks notes and files that hold more of them higher, and finds a word inside longer words
-  ("plan" finds "planning"). It searches every note and file you can see, at any vault size. It
+  ("plan" finds "planning"). It searches every note and file you can see, at any vault size, or only
+  one folder and its subfolders when the AI tool or app asks for that. It
   matches words, not meaning: a search for "car" does not find "automobile". Meaning-based search
   is planned.
 - **Backlinks** panel per note.
@@ -315,7 +316,8 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
 
 - **Note versions**: captured automatically after roughly ten minutes of quiet following an edit,
   and always before a revert. Preview any version and restore it.
-- **Vault checkpoints**: owners and admins can snapshot the whole vault and revert it later.
+- **Vault checkpoints**: owners and admins can snapshot the whole vault and revert it later. Notes and files both come
+  back; notes made since are deleted, files added since stay. The person reverting must be able to open everything.
 - A local recovery snapshot is taken before a large external rewrite (for example an AI replacing
   most of a note).
 
@@ -337,6 +339,11 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   list/read/search/create/update/append/edit/move/delete notes, list files and read their
   extracted text, and move/rename/delete files. The AI is bound by the exact same
   permissions as the person who created the token. If a note is open, you watch the AI type.
+- **The team's skills in AI apps**: with Baalda connected, the skills shared with you (Required and Optional)
+  show up as real skills in apps that support the open "Skills over MCP" standard, such as Claude (chats and
+  Claude Code). ChatGPT and other apps read the same skills through the connection's tools. Claude checks new
+  skills first, so one can take up to a day to appear; on Claude Team and Enterprise plans an owner may have to
+  turn this on. A skill's page in Baalda says when an app can't load it (too many files, too big). Details: `docs/MCP.md`.
 - **Agent accounts** (for AI agents that run on their own, for example on a server): an owner or
   admin adds an agent in Vault Settings → People and access → Add agent, in two steps: a name
   (left empty, it gets one like "Agent Brown"), then what it can open, on its access board. It

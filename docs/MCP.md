@@ -43,10 +43,34 @@ url = "https://api.baalda.com/api/mcp"
 bearer_token_env_var = "BAALDA_MCP_TOKEN"
 ```
 
+## Your team's skills in your AI app
+
+Connect Baalda once, and the [skills](SKILLS.md) your team shares with you can appear in your AI app as real skills: the Required ones first, then the Optional ones. You get the ones meant for you, in the version your team uses. When your access to a skill ends, the app can't load it any more.
+
+This uses the open **Skills over MCP** standard (`io.modelcontextprotocol/skills`), so it is not tied to one app. Each app decides when and how it supports it.
+
+| App | What you get |
+| --- | --- |
+| Claude (web, desktop, phone) and Claude Code | Real skills. In Claude Code they are named `/baalda:<skill>` |
+| Other apps that support the standard | Real skills, in the way that app shows them |
+| ChatGPT, Codex and every other MCP app | The AI reads skills with the tools `list_skills`, `get_skill` and `read_skill_file`. Skills the desktop app installed for Codex keep working as before |
+
+Good to know about Claude:
+
+- **It can take a while.** A new skill or a new version may take up to a day to show in chats.
+- **Claude checks skills first.** For connectors in its directory, Anthropic reads and scans the files of each skill version before it can be used, and may refuse one. It may also ask you to allow a new version.
+- **Team and Enterprise plans.** An owner of your Claude organization may have to turn skills from connectors on.
+- **Some skills don't fit.** At most 100 skills, 512 files and 16 MB per skill, and a `SKILL.md` of 1 MB. The skill's page in Baalda says so when one can't be loaded. It still installs on computers.
+- **You may see a skill twice** in Claude Code: once installed by the Baalda app (`/name`) and once from the connector. They are the same skill. To hide the connector's copies, block them with a `Skill(mcp__<server>__*)` rule in `/permissions`.
+
+## Versions
+
+The endpoint speaks MCP `2026-07-28`. Apps that still start with `initialize` (`2025-11-25` and older) keep working and get the same answers. If you run your own server, `MCP_2026=off` turns the new version and skills off; notes keep working.
+
 ## What the AI can do
 
 The AI can now `read_note`, `search_notes`, `create_note`, `edit_note` (targeted replace/insert/delete at exact anchors), `update_note`, and more. `read_note` returns a `revision`; pass it back as `expectedRevision` and a write against a note that changed in between is refused instead of merged. Its writes flow through the same sync engine, so if the note is open you'll watch the AI type in real time.
 
-Files are in scope too: `search_notes` ranks the text extracted from your documents and spreadsheets alongside your notes (each hit says whether it is a `note` or a `file`), `list_attachments` lists the files it can reach, and `read_attachment_text` reads the words inside one. All three follow the same per-folder permissions as everything else.
+Files are in scope too: `search_notes` ranks the text extracted from your documents and spreadsheets alongside your notes (each hit says whether it is a `note` or a `file`), `list_attachments` lists the files it can reach, and `read_attachment_text` reads the words inside one. `search_notes` and `list_attachments` take an optional `folder` (subfolders included); files embedded in notes are stored outside the folders, so a folder search leaves them out. All three follow the same per-folder permissions as everything else.
 
 The full tool list: folders (`list_folders`, `create_folder`, `move_folder`, `delete_folder`), notes (`list_notes`, `read_note`, `create_note`, `update_note`, `append_note`, `edit_note`, `move_note`, `delete_note`, `search_notes`), files (`list_attachments`, `read_attachment_text`, `move_file`, `delete_file`) team skills (`list_skills`, `get_skill`, `read_skill_file`), access and groups for owners and admins (`list_resource_access`, `manage_access`, `get_access_default`, `list_groups`, `manage_group`, `list_access_audit`), plus `list_vaults` and `whoami` (who the connection acts for, their role and the delete/rename rule that applies to them).

@@ -111,11 +111,11 @@ function lineFor(kind: ReconcileKind, group: ReconcileItem[]): string {
       return `${what} you deleted didn't go through, so ${one ? "it came" : "they came"} back. Delete ${one ? "it" : "them"} again to remove ${one ? "it" : "them"} for everyone.`;
     }
     case "renamedConflict": {
-      if (one) {
-        const it = group[0];
-        return `1 note was renamed because a teammate's note has the same name: ${base(it.path)} → ${base(it.newPath ?? it.path)}.`;
-      }
-      return `${notes(n)} were renamed because a teammate's notes have the same names.`;
+      const it = group[0];
+      const what = group.every((g) => isNoteExt(g.path)) ? "note" : "file";
+      return one
+        ? `Your team already has another ${what} named ${base(it.path)}. Yours is now ${base(it.newPath ?? it.path)}, and both are kept.`
+        : `${n.toLocaleString()} ${what}s were renamed because your team already has other ${what}s with those names. All of them are kept.`;
     }
     case "keptLocally": {
       // A group can mix notes and binaries: describe each kind on its own, so a

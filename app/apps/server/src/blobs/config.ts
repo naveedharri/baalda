@@ -15,8 +15,8 @@ export type BlobProvider = "postgres" | "s3";
 /** What to do with an upload whose MIME type is not on the allow-list. */
 export type MimeEnforcement = "reject" | "warn";
 
-function positiveEnvInt(name: string, fallback: number): number {
-  const raw = Number(process.env[name]);
+function positiveEnvInt(name: string, fallback: number, env: NodeJS.ProcessEnv = process.env): number {
+  const raw = Number(env[name]);
   return Number.isFinite(raw) && raw > 0 ? Math.trunc(raw) : fallback;
 }
 
@@ -62,6 +62,32 @@ export const MAX_INFLIGHT_UPLOAD_BYTES = Math.max(
  * 500 MB while a text file still stops at 10.
  */
 export const MAX_BLOB_BYTES_DIRECT = positiveEnvInt("MAX_BLOB_BYTES_DIRECT", 500 * 1024 * 1024);
+
+/** The most one video may ever be, whatever the setting says: 5 GB. */
+export const MAX_VIDEO_MB_CEILING = 5120;
+
+/**
+ * Ceiling for one VIDEO on a provider that streams (S3/R2), in MB.
+ *
+ * Videos have a setting of their own because they are the only files that are
+ * routinely gigabytes. `MAX_BLOB_BYTES_DIRECT` holds a video back only when an
+ * operator set it themselves: its default is about every other kind of file.
+ */
+export function maxVideoBytes(env: NodeJS.ProcessEnv = process.env): number {
+  const own = positiveEnvInt("MAX_VIDEO_MB", 500, env);
+  const bytes = Math.min(own, MAX_VIDEO_MB_CEILING) * 1024 * 1024;
+  return env.MAX_BLOB_BYTES_DIRECT?.trim() ? Math.min(bytes, positiveEnvInt("MAX_BLOB_BYTES_DIRECT", bytes, env)) : bytes;
+}
+
+/**
+ * An upload big enough to go in parts can run for hours and be picked up again
+ * after a restart, so it is kept longer than a small one: a day without news,
+ * a week in all (buckets drop unfinished uploads by themselves after that).
+ */
+export const BLOB_PENDING_LARGE_TTL_MINUTES = 24 * 60;
+export const BLOB_PENDING_LARGE_MAX_DAYS = 7;
+/** Part links handed out at a time to an app that asks for more as it goes. */
+export const PARTS_PER_ANSWER = 16;
 
 /**
  * How long a `pending` blob row may sit before the sweep removes it (and its
@@ -248,6 +274,9 @@ export const S3_MAX_PARTS = 10_000;
  * answering one question and should not have to find two vars to answer it.
  */
 export const UPLOAD_TOKEN_TTL_SECONDS = positiveEnvInt("S3_PRESIGN_UPLOAD_TTL_SECONDS", 900);
+/** How long an app that can't resume may ask for more part links of one upload:
+ *  the links themselves still end after {@link UPLOAD_TOKEN_TTL_SECONDS}. */
+export const PARTS_TOKEN_TTL_SECONDS = Math.max(UPLOAD_TOKEN_TTL_SECONDS, 6 * 60 * 60);
 
 /**
  * Which provider NEW blobs are written to. Existing rows are always read

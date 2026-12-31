@@ -181,6 +181,22 @@ describe("VaultRegistry.lastPassDrift (#221)", () => {
 });
 
 describe("VaultRegistry.renamePath — a folder (#221)", () => {
+  it("tells the file mirror where each file under a moved folder went", async () => {
+    const api = fakeApi([{ id: "n1", rel_path: "Old/a.md" }], [{ id: "f-old", path: "Old" }]);
+    const reg = new VaultRegistry(api as unknown as ApiClient);
+    await reconcileWithTree(reg, { organizationId: ORG, vaultName: "v" }, tree(["Old/a.md"], ["Old"]));
+    reg.setFileId("Old/report.pdf", "file-1");
+
+    reg.setFileId("Old/clip.mp4", "f1");
+    const seen: string[][] = [];
+    reg.setFileMovedListener((from, to, id) => seen.push([from, to, id]));
+    expect(await reg.renamePath("Old", "Archive")).toBe(true);
+    expect(seen).toEqual([
+      ["Old/report.pdf", "Archive/report.pdf", "file-1"],
+      ["Old/clip.mp4", "Archive/clip.mp4", "f1"],
+    ]);
+  });
+
   it("moves the server folder ONCE, remaps notes and binaries, and says it did", async () => {
     const api = fakeApi([{ id: "n1", rel_path: "Old/a.md" }], [{ id: "f-old", path: "Old" }]);
     const reg = new VaultRegistry(api as unknown as ApiClient);

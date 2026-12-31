@@ -817,4 +817,35 @@ describe("suppressNext — the revocation's claim on its own echo", () => {
 
     expect(h.deleted).toEqual([]);
   });
+
+  it("reads a video nobody has read yet before calling a vanished one deleted", async () => {
+    const video = { ...blob("b1", "Old/v.mp4"), size: 700 };
+    const world = (readSha: () => Promise<string>) => {
+      const h = harness({
+        local: [{ relPath: "New/v.mp4", sha256: null, size: 700 }],
+        server: [video],
+        onDisk: ["New/v.mp4"],
+        fileIds: { "Old/v.mp4": "file-1" },
+      });
+      h.deps.readSha = readSha;
+      h.queue.noteChanged("Old/v.mp4");
+      h.queue.noteChanged("New/v.mp4");
+      return h;
+    };
+    const moved = world(async () => "sha-b1");
+    await moved.queue.drain();
+    expect(moved.moved).toEqual([expect.objectContaining({ id: "file-1", relPath: "New/v.mp4" })]);
+    expect(moved.deleted).toEqual([]);
+
+    const other = world(async () => "sha-another");
+    await other.queue.drain();
+    expect(other.moved).toEqual([]);
+    expect(other.deleted).toEqual(["file-1"]);
+
+    // Not readable yet: nothing is decided, and it is asked again.
+    const later = world(async () => Promise.reject(new Error("busy")));
+    await later.queue.drain();
+    expect([later.moved, later.deleted]).toEqual([[], []]);
+    expect(later.queue.isPending("Old/v.mp4")).toBe(true);
+  });
 });

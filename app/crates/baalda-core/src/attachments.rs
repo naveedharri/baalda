@@ -4,7 +4,7 @@
 //! pipeline — this module only reads/writes raw bytes and lists metadata.
 
 use crate::error::{AppError, AppResult};
-use crate::notefile::sha256_file;
+use crate::notefile::{sha256_file, FileSha};
 use crate::vault::{
     is_allowed_file, is_ignored_name, is_note_file, rel_path_is_ignored, require_vault_root,
     resolve_in_vault,
@@ -25,8 +25,10 @@ pub struct AttachmentMeta {
     /// Vault-relative, forward-slash path (e.g. "attachments/img.png").
     pub rel_path: String,
     pub size: u64,
-    /// Hex-encoded SHA-256 of the file contents.
-    pub sha256: String,
+    /// Hex-encoded SHA-256 of the file contents. `None` for a big file nothing
+    /// has read yet: it IS there, what it holds is simply not known. Never to be
+    /// taken for a missing or a changed file.
+    pub sha256: Option<String>,
     /// Last-modified time in Unix milliseconds (0 when the OS won't say). The
     /// sync layer holds back an upload while this is younger than its quiet
     /// period: a file still being written must not be announced by a sha its
@@ -281,7 +283,16 @@ pub fn list_attachments_cached(
     if root.is_dir() {
         walk(vault, &root, &|_| true, &mut found)?;
     }
-    hash_listing(found, cached)
+    hash_listing(found, cached, None)
+}
+
+/// How a listing treats big files: one of at least `from_bytes` is never read
+/// here. Its sha comes from the cache, else from `known` (what an earlier read
+/// of the same file on disk said, under whatever name it had then), else it is
+/// listed as not read yet.
+pub struct DeferLarge<'a> {
+    pub from_bytes: u64,
+    pub known: &'a dyn Fn(&Path, u64, i64) -> Option<String>,
 }
 
 /// The vault-root store for content-addressed attachments (editor drops).
@@ -322,18 +333,19 @@ pub fn is_syncable_binary(rel: &str) -> bool {
 pub fn list_binaries_cached(
     vault: &Path,
     cached: &HashMap<String, HashEntry>,
+    defer: Option<&DeferLarge>,
 ) -> AppResult<AttachmentListing> {
     let mut found: Vec<(String, PathBuf, u64, i64)> = Vec::new();
     if vault.is_dir() {
         walk(vault, vault, &is_syncable_binary, &mut found)?;
     }
-    hash_listing(found, cached)
+    hash_listing(found, cached, defer)
 }
 
 /// Every syncable binary in the vault, hashed. The uncached twin of
 /// {@link list_binaries_cached}, for callers and tests with no index.
 pub fn list_binaries(vault: &Path) -> AppResult<Vec<AttachmentMeta>> {
-    Ok(list_binaries_cached(vault, &HashMap::new())?.items)
+    Ok(list_binaries_cached(vault, &HashMap::new(), None)?.items)
 }
 
 /// Hash what a walk found, reusing a cached sha wherever `(size, mtime)` says
@@ -342,6 +354,7 @@ pub fn list_binaries(vault: &Path) -> AppResult<Vec<AttachmentMeta>> {
 fn hash_listing(
     mut found: Vec<(String, PathBuf, u64, i64)>,
     cached: &HashMap<String, HashEntry>,
+    defer: Option<&DeferLarge>,
 ) -> AppResult<AttachmentListing> {
     // Deterministic order (stable diffs, stable tests).
     found.sort_by(|a, b| a.0.cmp(&b.0));
@@ -354,6 +367,12 @@ fn hash_listing(
             .get(&rel)
             .filter(|e| e.size == size && e.mtime_ns == mtime_ns)
             .map(|e| e.sha256.clone());
+        let big = defer.filter(|d| size >= d.from_bytes);
+        let hit = hit.or_else(|| big.and_then(|d| (d.known)(&abs, size, mtime_ns)));
+        if hit.is_none() && big.is_some() {
+            items.push(AttachmentMeta { rel_path: rel, size, sha256: None, modified_ms: mtime_ns / 1_000_000 });
+            continue;
+        }
         let sha = match hit {
             Some(sha) => sha,
             None => {
@@ -373,7 +392,7 @@ fn hash_listing(
         items.push(AttachmentMeta {
             rel_path: rel,
             size,
-            sha256: sha,
+            sha256: Some(sha),
             modified_ms: mtime_ns / 1_000_000,
         });
     }
@@ -447,7 +466,7 @@ fn walk(
 /// say. Nanoseconds (not the millis `file_stat` reports) because this is a
 /// change DETECTOR: a rewrite inside the same millisecond is exactly the case
 /// a coarser stamp misses.
-fn mtime_ns(meta: &std::fs::Metadata) -> i64 {
+pub(crate) fn mtime_ns(meta: &std::fs::Metadata) -> i64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
@@ -482,13 +501,64 @@ fn rel_from(root: &Path, abs: &Path) -> String {
 /// How long a connection gets to be established before we give up.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Ceiling on ONE transfer. Generous because the whole point is large files on
-/// slow links (500 MB over a hotel wifi is not a pathology), but bounded: a
-/// stalled socket must not hold a reconcile open forever.
-const TRANSFER_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// How long a transfer may go without a single byte moving. A limit on the
+/// whole time instead (it was 30 minutes) cut off every big file on a slow
+/// connection, however well it was going.
+const STUCK_AFTER: Duration = Duration::from_secs(60);
+
+/// The wait for the answer once the whole body is handed over: the system may
+/// still be sending what it holds, and a store checks what it received.
+const ANSWER_WAIT: Duration = Duration::from_secs(3 * 60);
+
+/// One step of a download (the answer, or the next bytes), given up on when
+/// nothing arrives.
+pub(crate) async fn unless_stuck<T>(step: impl std::future::Future<Output = T>) -> AppResult<T> {
+    tokio::time::timeout(STUCK_AFTER, step)
+        .await
+        .map_err(|_| AppError::new("download failed: nothing arrived for a minute"))
+}
+
+/// Send an upload, given up on when its body stops being read (the connection
+/// no longer takes anything) or no answer follows it. `moved` counts the reads,
+/// `verified` says the body is complete.
+async fn send_unless_stuck(
+    req: reqwest::RequestBuilder,
+    moved: Arc<std::sync::atomic::AtomicU64>,
+    verified: Arc<std::sync::atomic::AtomicBool>,
+    stuck_after: Duration,
+    answer_wait: Duration,
+) -> AppResult<reqwest::Response> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let watch = async {
+        let mut seen = moved.load(SeqCst);
+        loop {
+            let done = verified.load(SeqCst);
+            tokio::time::sleep(if done { answer_wait } else { stuck_after }).await;
+            let now = moved.load(SeqCst);
+            if now == seen && verified.load(SeqCst) == done {
+                return;
+            }
+            seen = now;
+        }
+    };
+    let send = req.send();
+    tokio::pin!(send, watch);
+    std::future::poll_fn(|cx| {
+        use std::future::Future;
+        use std::task::Poll;
+        if let Poll::Ready(r) = send.as_mut().poll(cx) {
+            return Poll::Ready(r.map_err(|e| AppError::new(format!("upload failed: {}", e.without_url()))));
+        }
+        match watch.as_mut().poll(cx) {
+            Poll::Ready(()) => Poll::Ready(Err(AppError::new("upload failed: the connection stopped moving"))),
+            Poll::Pending => Poll::Pending,
+        }
+    })
+    .await
+}
 
 /// Cap on how much of a failed response we quote back to the TS layer.
-const ERROR_BODY_MAX: usize = 2048;
+pub(crate) const ERROR_BODY_MAX: usize = 2048;
 
 /// Truncate to at most `max` BYTES, backing up to the nearest char boundary.
 ///
@@ -497,7 +567,7 @@ const ERROR_BODY_MAX: usize = 2048;
 /// or a proxy's localized HTML — so the crash would arrive exactly when the
 /// transport was already failing. (`str::floor_char_boundary` is still
 /// unstable, hence the hand-rolled walk.)
-fn truncate_at_char_boundary(s: &mut String, max: usize) {
+pub(crate) fn truncate_at_char_boundary(s: &mut String, max: usize) {
     if s.len() <= max {
         return;
     }
@@ -546,7 +616,6 @@ static HTTP: Lazy<Result<reqwest::Client, String>> = Lazy::new(|| {
         reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(TRANSFER_TIMEOUT)
     };
     builder().build().or_else(|first| {
         let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS
@@ -559,7 +628,7 @@ static HTTP: Lazy<Result<reqwest::Client, String>> = Lazy::new(|| {
     })
 });
 
-fn client() -> AppResult<reqwest::Client> {
+pub(crate) fn client() -> AppResult<reqwest::Client> {
     match HTTP.as_ref() {
         Ok(c) => Ok(c.clone()),
         Err(e) => Err(AppError::new(format!("HTTP client unavailable: {e}"))),
@@ -567,11 +636,15 @@ fn client() -> AppResult<reqwest::Client> {
 }
 
 /// Half-open byte range `[start, end)` of the file to send — one multipart part.
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ByteRange {
     pub start: u64,
     pub end: u64,
+    /// What these bytes hash to, when the file was read before
+    /// ([`crate::large_files::read_sums`]): the part is compared with it.
+    #[serde(default)]
+    pub sha256: Option<String>,
 }
 
 /// What an upload PUT answered. The STATUS is returned rather than turned into
@@ -600,7 +673,7 @@ pub struct DownloadOutcome {
 /// Turn a plain string map into request headers, refusing anything malformed
 /// rather than silently dropping it — a presign that loses its `content-length`
 /// fails in a much more confusing place.
-fn header_map(headers: &HashMap<String, String>) -> AppResult<reqwest::header::HeaderMap> {
+pub(crate) fn header_map(headers: &HashMap<String, String>) -> AppResult<reqwest::header::HeaderMap> {
     use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
     let mut out = HeaderMap::with_capacity(headers.len());
     for (k, v) in headers {
@@ -645,7 +718,7 @@ fn leads_to_this_computer(url: &reqwest::Url) -> bool {
 /// sync server is itself here (a local server). The server names the address,
 /// and what listens on this computer is none of its business. A private network
 /// address is fine: a self-hosted store often has one.
-async fn refuse_local_target(url: &str, server_url: Option<&str>) -> AppResult<()> {
+pub(crate) async fn refuse_local_target(url: &str, server_url: Option<&str>) -> AppResult<()> {
     let Some(server) = server_url.and_then(|s| reqwest::Url::parse(s).ok()) else { return Ok(()) };
     let target = reqwest::Url::parse(url).map_err(|_| AppError::new("invalid transfer address"))?;
     if target.origin() == server.origin() {
@@ -681,8 +754,10 @@ struct VerifyingReader<R> {
     inner: R,
     len: u64,
     seen: u64,
-    hasher: Sha256,
+    hasher: FileSha,
     expected_sha256: Option<String>,
+    /// Bytes handed over so far, watched for a stuck connection.
+    moved: Arc<std::sync::atomic::AtomicU64>,
     mismatch: Arc<Mutex<Option<String>>>,
     /// Set once the read that completes the body passed its checks. A 2xx
     /// is only success with this set: a server may answer before the body
@@ -703,8 +778,9 @@ impl<R> VerifyingReader<R> {
             inner,
             len,
             seen: 0,
-            hasher: Sha256::new(),
+            hasher: FileSha::new(),
             expected_sha256: expected_sha256.map(|s| s.to_ascii_lowercase()),
+            moved: Arc::default(),
             mismatch,
             verified,
             done: false,
@@ -722,7 +798,7 @@ impl<R> VerifyingReader<R> {
             return Some(format!("sent {} of {} bytes", self.seen, self.len));
         }
         let want = self.expected_sha256.as_ref()?;
-        let got = format!("{:x}", self.hasher.clone().finalize());
+        let got = self.hasher.clone().hex();
         (got != *want).then(|| format!("streamed sha256 {got}, intent declared {want}"))
     }
 }
@@ -747,6 +823,7 @@ impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for VerifyingReader<R
                 let eof = fresh.is_empty();
                 this.seen += fresh.len() as u64;
                 this.hasher.update(fresh);
+                this.moved.fetch_add(fresh.len() as u64, std::sync::atomic::Ordering::SeqCst);
                 // Judge on the read that completes the body (hyper may never
                 // poll past `content-length`), or at a premature EOF.
                 if eof || this.seen >= this.len {
@@ -802,7 +879,8 @@ pub async fn upload_file(
             ));
         }
     }
-    let (start, len) = match range {
+    let part_sha = range.as_ref().and_then(|r| r.sha256.clone());
+    let (start, len) = match &range {
         Some(r) => {
             if r.end < r.start || r.end > meta.len() {
                 return Err(AppError::new(format!(
@@ -826,14 +904,14 @@ pub async fn upload_file(
     // an image): streaming whatever is on disk NOW put truncated bytes in the
     // store under the declared sha, and every other device's download failed
     // its hash check forever. A whole-file upload is verified against that sha;
-    // a part is verified for length (its sha is not knowable here).
+    // a part against its own sha when the caller knows it, else for length.
     let mismatch: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let expect_sha = if range.is_none() { expected_sha256.map(str::to_owned) } else { None };
+    let expect_sha = if range.is_none() { expected_sha256.map(str::to_owned) } else { part_sha };
     // An empty body may never be polled at all, so it is judged here.
     let verified = Arc::new(std::sync::atomic::AtomicBool::new(false));
     if len == 0 {
         if let Some(want) = expect_sha.as_deref() {
-            let empty = format!("{:x}", Sha256::new().finalize());
+            let empty = FileSha::new().hex();
             if !want.eq_ignore_ascii_case(&empty) {
                 return Err(changed_error(rel, &format!("file is empty, intent declared {want}")));
             }
@@ -841,7 +919,8 @@ pub async fn upload_file(
         verified.store(true, std::sync::atomic::Ordering::SeqCst);
     }
     let reader = VerifyingReader::new(file.take(len), len, expect_sha, mismatch.clone(), verified.clone());
-    let body = reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::new(reader));
+    let moved = reader.moved.clone();
+    let body = reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::with_capacity(reader, 64 << 10));
 
     let mut req = client()?
         .request(method_of(method)?, url)
@@ -853,14 +932,14 @@ pub async fn upload_file(
         req = req.header(reqwest::header::CONTENT_LENGTH, len);
     }
 
-    let sent = req.send().await;
+    let sent = send_unless_stuck(req, moved, verified.clone(), STUCK_AFTER, ANSWER_WAIT).await;
     // The verifier fails the body stream, which aborts the request — but the
     // server may still have answered (or the transport reports something
     // generic), so the recorded mismatch is what decides, whatever came back.
     if let Some(why) = mismatch.lock().unwrap().take() {
         return Err(changed_error(rel, &why));
     }
-    let res = sent.map_err(|e| AppError::new(format!("upload failed: {e}")))?;
+    let res = sent?;
     let status = res.status().as_u16();
     // A 2xx that arrived before the body reached its end proves nothing about
     // the bytes: the sha check never ran. Never report that as success.
@@ -913,13 +992,7 @@ pub async fn download_file(
     only_over: Option<&str>,
 ) -> AppResult<DownloadOutcome> {
     refuse_local_target(url, server_url).await?;
-    if tree {
-        ensure_tree_binary_rel(rel)?;
-        // Not a permanent failure on purpose: lifting the rule makes it valid.
-        crate::vault::refuse_excluded(vault, rel, false)?;
-    } else {
-        ensure_attachment_rel(rel)?;
-    }
+    guard_download_target(vault, rel, tree)?;
     let abs = resolve_in_vault(vault, rel)?;
     require_vault_root(vault)?;
     crate::vault::refuse_through_link(vault, rel)?;
@@ -941,9 +1014,19 @@ pub async fn download_file(
     out
 }
 
+/// May a path the SERVER named be written? (See [`download_file`].)
+pub(crate) fn guard_download_target(vault: &Path, rel: &str, tree: bool) -> AppResult<()> {
+    if !tree {
+        return ensure_attachment_rel(rel);
+    }
+    ensure_tree_binary_rel(rel)?;
+    // Not a permanent failure on purpose: lifting the rule makes it valid.
+    crate::vault::refuse_excluded(vault, rel, false)
+}
+
 /// Every missing directory from `dir` up to the first one that exists, deepest
 /// first, then `create_dir_all(dir)`: what this call made, so it can take it back.
-fn create_dirs_tracked(dir: &Path) -> AppResult<Vec<PathBuf>> {
+pub(crate) fn create_dirs_tracked(dir: &Path) -> AppResult<Vec<PathBuf>> {
     let mut missing = Vec::new();
     let mut cur = Some(dir);
     while let Some(d) = cur {
@@ -960,7 +1043,7 @@ fn create_dirs_tracked(dir: &Path) -> AppResult<Vec<PathBuf>> {
 /// Remove the directories `create_dirs_tracked` made, deepest first, only
 /// while they are empty: anything another writer put there in the meantime
 /// keeps its folder (and so every folder above it).
-fn remove_created_dirs(dirs: &[PathBuf]) {
+pub(crate) fn remove_created_dirs(dirs: &[PathBuf]) {
     for d in dirs {
         if std::fs::remove_dir(d).is_err() {
             break;
@@ -971,7 +1054,7 @@ fn remove_created_dirs(dirs: &[PathBuf]) {
 /// A download's refusal when the file changed while the bytes were on their way.
 pub const CHANGED_MEANWHILE: &str = "the file changed on this computer during the download";
 
-fn still_replaceable(abs: &Path, only_over: Option<&str>) -> bool {
+pub(crate) fn still_replaceable(abs: &Path, only_over: Option<&str>) -> bool {
     let Some(want) = only_over else { return true };
     if std::fs::symlink_metadata(abs).is_err() {
         return true;
@@ -997,12 +1080,9 @@ async fn fetch_into(
     // path would otherwise interleave into it (see `notefile::temp_sibling`).
     let tmp = crate::notefile::temp_sibling(parent, file_name);
 
-    let mut res = client()?
-        .get(url)
-        .headers(header_map(headers)?)
-        .send()
-        .await
-        .map_err(|e| AppError::new(format!("download failed: {e}")))?;
+    let mut res = unless_stuck(client()?.get(url).headers(header_map(headers)?).send())
+        .await?
+        .map_err(|e| AppError::new(format!("download failed: {}", e.without_url())))?;
     let status = res.status().as_u16();
     if !(200..300).contains(&status) {
         let mut body = res.text().await.unwrap_or_default();
@@ -1013,13 +1093,12 @@ async fn fetch_into(
     }
 
     let mut file = tokio::fs::File::create(&tmp).await?;
-    let mut hasher = Sha256::new();
+    let mut hasher = FileSha::new();
     let mut written: u64 = 0;
     let outcome: AppResult<()> = async {
-        while let Some(chunk) = res
-            .chunk()
-            .await
-            .map_err(|e| AppError::new(format!("download failed: {e}")))?
+        while let Some(chunk) = unless_stuck(res.chunk())
+            .await?
+            .map_err(|e| AppError::new(format!("download failed: {}", e.without_url())))?
         {
             hasher.update(&chunk);
             written += chunk.len() as u64;
@@ -1035,11 +1114,7 @@ async fn fetch_into(
         return Err(e);
     }
 
-    let digest = hasher.finalize();
-    let mut sha256 = String::with_capacity(64);
-    for b in digest {
-        sha256.push_str(&format!("{b:02x}"));
-    }
+    let sha256 = hasher.hex();
     if let Some(expected) = expected_sha256 {
         if !expected.is_empty() && !expected.eq_ignore_ascii_case(&sha256) {
             let _ = std::fs::remove_file(&tmp);
@@ -1066,7 +1141,7 @@ async fn fetch_into(
 /// files) carry the system's own "came from the internet" mark, as a browser's
 /// download does, so the system asks before it runs one. Best effort: a disk
 /// that keeps no such marks still gets the file.
-fn mark_from_elsewhere(tmp: &Path, name: &str) {
+pub(crate) fn mark_from_elsewhere(tmp: &Path, name: &str) {
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     let ext = ext.as_str();
     let can_run = crate::vault::CODE_EXTS.contains(&ext)
@@ -1209,6 +1284,54 @@ mod tests {
         assert!(tmp.path().join("A/B/note.md").exists());
     }
 
+    /// A connection that stops taking bytes, and one that never answers, are
+    /// given up on; one that is only slow is not.
+    #[test]
+    fn an_upload_is_given_up_on_only_when_nothing_moves() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicBool, AtomicU64};
+        #[derive(Clone, Copy, PartialEq)]
+        enum Peer { Deaf, NoAnswer, Slow }
+        let run = |peer: Peer| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/p", listener.local_addr().unwrap());
+            let len: u64 = 24 << 20; // more than the system holds for us
+            std::thread::spawn(move || {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut buf = vec![0u8; 1 << 20];
+                let mut got = 0u64;
+                while peer != Peer::Deaf && got < len {
+                    let Ok(n) = sock.read(&mut buf) else { return };
+                    got += n as u64;
+                    if peer == Peer::Slow {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+                if peer != Peer::Slow {
+                    std::thread::sleep(Duration::from_secs(20));
+                }
+                let _ = sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
+                std::thread::sleep(Duration::from_millis(200));
+            });
+            block_on(async move {
+                let verified = Arc::new(AtomicBool::new(false));
+                let reader = VerifyingReader::new(tokio::io::repeat(7).take(len), len, None, Arc::default(), verified.clone());
+                let moved: Arc<AtomicU64> = reader.moved.clone();
+                let body = reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::new(reader));
+                let req = client().unwrap().put(url).header("content-length", len).body(body);
+                let t = std::time::Instant::now();
+                let out = send_unless_stuck(req, moved, verified, Duration::from_millis(400), Duration::from_millis(800)).await;
+                (out.map(|r| r.status().as_u16()).map_err(|e| e.to_string()), t.elapsed())
+            })
+        };
+        for peer in [Peer::Deaf, Peer::NoAnswer] {
+            let (out, took) = run(peer);
+            assert!(out.unwrap_err().contains("stopped moving"));
+            assert!(took < Duration::from_secs(8), "{took:?}");
+        }
+        assert_eq!(run(Peer::Slow).0, Ok(200));
+    }
+
     /// Run one future to completion. A hand-rolled `#[tokio::test]`, so the
     /// test build does not pull a proc-macro crate for two async cases.
     fn block_on<F: std::future::Future>(f: F) -> F::Output {
@@ -1231,7 +1354,7 @@ mod tests {
             ("Docs/gone.pdf".to_string(), tmp.path().join("Docs/gone.pdf"), 6, 1),
             ("Docs/kept.pdf".to_string(), tmp.path().join("Docs/kept.pdf"), 6, 1),
         ];
-        let listing = hash_listing(found, &HashMap::new()).unwrap();
+        let listing = hash_listing(found, &HashMap::new(), None).unwrap();
         let paths: Vec<_> = listing.items.iter().map(|i| i.rel_path.as_str()).collect();
         assert_eq!(paths, vec!["Docs/kept.pdf"]);
         // A whole subfolder gone mid-walk is skipped the same way.
@@ -1388,7 +1511,7 @@ mod tests {
         poisoned.get_mut("attachments/a.png").unwrap().sha256 = "cafebabe".into();
         let second = list_attachments_cached(tmp.path(), &poisoned).unwrap();
         assert_eq!(second.hashed, 0, "unchanged file must not be re-hashed");
-        assert_eq!(second.items[0].sha256, "cafebabe");
+        assert_eq!(second.items[0].sha256.as_deref(), Some("cafebabe"));
 
         // A clean second pass agrees with the first and has nothing to write.
         let third = list_attachments_cached(tmp.path(), &first.cache).unwrap();
@@ -1410,7 +1533,7 @@ mod tests {
         let second = list_attachments_cached(tmp.path(), &first.cache).unwrap();
         assert_eq!(second.hashed, 1);
         assert!(second.changed);
-        assert_eq!(second.items[0].sha256, sha256_bytes(&[9, 9, 9, 9]));
+        assert_eq!(second.items[0].sha256, Some(sha256_bytes(&[9, 9, 9, 9])));
     }
 
     #[test]
@@ -1441,14 +1564,14 @@ mod tests {
         assert!(index.attachment_hash_cache().unwrap().is_empty());
 
         let first = list_attachments_cached(tmp.path(), &HashMap::new()).unwrap();
-        index.save_attachment_hash_cache(&first.cache).unwrap();
+        index.save_attachment_hash_cache(&HashMap::new(), &first.cache).unwrap();
         let stored = index.attachment_hash_cache().unwrap();
         assert_eq!(stored, first.cache);
 
         std::fs::remove_file(tmp.path().join("attachments/b.pdf")).unwrap();
         let second = list_attachments_cached(tmp.path(), &stored).unwrap();
         assert_eq!(second.hashed, 0, "the surviving file was already cached");
-        index.save_attachment_hash_cache(&second.cache).unwrap();
+        index.save_attachment_hash_cache(&stored, &second.cache).unwrap();
         let after = index.attachment_hash_cache().unwrap();
         assert_eq!(after.len(), 1);
         assert!(!after.contains_key("attachments/b.pdf"));
@@ -1574,7 +1697,7 @@ mod tests {
             ]
         );
         // Every entry carries a real hash (the diff is keyed by it).
-        assert!(items.iter().all(|i| i.sha256.len() == 64));
+        assert!(items.iter().all(|i| i.sha256.as_ref().is_some_and(|s| s.len() == 64)));
     }
 
     /// The binary walk is a superset of the attachment walk, which is what lets
@@ -1609,7 +1732,7 @@ mod tests {
             "http://127.0.0.1:9/never-reached",
             "PUT",
             &headers,
-            Some(ByteRange { start: 0, end: 65 }),
+            Some(ByteRange { start: 0, end: 65, sha256: None }),
             None,
             None,
             None,
@@ -1844,7 +1967,7 @@ mod tests {
 
         let a = list.iter().find(|m| m.rel_path == "attachments/a.png").unwrap();
         assert_eq!(a.size, 3);
-        assert_eq!(a.sha256, sha256_bytes(&[1, 2, 3]));
+        assert_eq!(a.sha256, Some(sha256_bytes(&[1, 2, 3])));
     }
 
     #[test]

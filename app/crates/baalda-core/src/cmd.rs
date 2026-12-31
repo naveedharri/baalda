@@ -631,13 +631,14 @@ pub fn index_existing_notes(
 /// next pass and nothing else, so it is logged rather than returned.
 pub fn save_hash_cache(
     index: &std::sync::Mutex<crate::index::Index>,
+    before: &HashMap<String, attachments::HashEntry>,
     listing: &attachments::AttachmentListing,
 ) {
     if !listing.changed {
         return;
     }
     let guard = index.lock().unwrap();
-    if let Err(e) = guard.save_attachment_hash_cache(&listing.cache) {
+    if let Err(e) = guard.save_attachment_hash_cache(before, &listing.cache) {
         log::warn!("[attachments] hash cache write failed: {e}");
     }
 }
@@ -1098,13 +1099,19 @@ pub fn list_attachments(
         // worst case is that we hash everything, which is what we did before.
         guard.attachment_hash_cache().unwrap_or_default()
     };
+    // Only this store's rows: the walk says nothing about files elsewhere.
+    let cached: HashMap<_, _> =
+        cached.into_iter().filter(|(p, _)| p.starts_with("attachments/")).collect();
     let listing = attachments::list_attachments_cached(&vault, &cached)?;
-    save_hash_cache(&index, &listing);
+    save_hash_cache(&index, &cached, &listing);
     Ok(listing.items)
 }
 
+/// `defer_from_bytes`: files at least this big are not read here. One nothing
+/// has read yet comes back without a sha (see [`hash_large_file`]).
 pub fn list_binaries(
     inner: &Mutex<Inner>,
+    defer_from_bytes: Option<u64>,
     expected_epoch: Option<u64>,
 ) -> AppResult<Vec<AttachmentMeta>> {
     let (vault, index) = require_vault_at(inner, expected_epoch)?;
@@ -1112,9 +1119,149 @@ pub fn list_binaries(
         let guard = index.lock().unwrap();
         guard.attachment_hash_cache().unwrap_or_default()
     };
-    let listing = attachments::list_binaries_cached(&vault, &cached)?;
-    save_hash_cache(&index, &listing);
+    let known = |abs: &Path, size: u64, mtime_ns: i64| {
+        let id = crate::large_files::file_key(abs)?;
+        let guard = index.lock().unwrap();
+        guard.large_file_sums(&id, size, mtime_ns).ok().flatten().map(|s| s.sha256)
+    };
+    let defer = defer_from_bytes.map(|from_bytes| attachments::DeferLarge { from_bytes, known: &known });
+    let listing = attachments::list_binaries_cached(&vault, &cached, defer.as_ref())?;
+    save_hash_cache(&index, &cached, &listing);
     Ok(listing.items)
+}
+
+/// Read one big file: its sha256 and one per upload part. Remembered, so a
+/// second call, a rename or a move costs no read.
+pub fn hash_large_file(
+    inner: &Mutex<Inner>,
+    rel_path: String,
+    part_bytes: u64,
+    expected_epoch: Option<u64>,
+) -> AppResult<crate::large_files::LargeFileSums> {
+    let (vault, index) = require_vault_at(inner, expected_epoch)?;
+    let abs = vault::resolve_in_vault(&vault, &rel_path)?;
+    vault::refuse_through_link(&vault, &rel_path)?;
+    let meta = std::fs::symlink_metadata(&abs)?;
+    let mtime_ns = attachments::mtime_ns(&meta);
+    let id = crate::large_files::file_key(&abs);
+    let known = match &id {
+        Some(id) => index.lock().unwrap().large_file_sums(id, meta.len(), mtime_ns)?,
+        None => None,
+    };
+    let sums = match known.filter(|s| s.part_bytes == part_bytes) {
+        Some(s) => s,
+        // Read without the index: other work goes on meanwhile.
+        None => {
+            let sums = crate::large_files::read_sums(&abs, part_bytes)?;
+            // The name may stand for another file by now.
+            if let Some(id) = crate::large_files::file_key(&abs).filter(|now| Some(now) == id.as_ref()) {
+                index.lock().unwrap().save_large_file_sums(&id, &sums)?;
+            }
+            sums
+        }
+    };
+    let entry = attachments::HashEntry {
+        size: sums.size,
+        mtime_ns: sums.mtime_ns,
+        sha256: sums.sha256.clone(),
+    };
+    index.lock().unwrap().remember_attachment_hash(&rel_path, &entry)?;
+    Ok(sums)
+}
+
+/// See [`crate::large_files::fetch_piece`].
+#[allow(clippy::too_many_arguments)]
+pub async fn fetch_large_piece(
+    inner: &Mutex<Inner>,
+    url: String,
+    headers: Option<HashMap<String, String>>,
+    sha256: String,
+    size: u64,
+    piece_bytes: u64,
+    server_url: Option<String>,
+    expected_epoch: Option<u64>,
+) -> AppResult<crate::large_files::PieceOutcome> {
+    let (vault, _) = require_vault_at(inner, expected_epoch)?;
+    crate::large_files::fetch_piece(
+        &vault,
+        &url,
+        &headers.unwrap_or_default(),
+        &sha256,
+        size,
+        piece_bytes,
+        server_url.as_deref(),
+    )
+    .await
+}
+
+/// See [`crate::large_files::finish_download`]. The new file's sha is known, so
+/// the next listing does not read it again.
+pub fn finish_large_download(
+    inner: &Mutex<Inner>,
+    rel_path: String,
+    sha256: String,
+    size: u64,
+    tree: Option<bool>,
+    only_over: Option<String>,
+    expected_epoch: Option<u64>,
+) -> AppResult<attachments::DownloadOutcome> {
+    let (vault, index) = require_vault_at(inner, expected_epoch)?;
+    let (out, mtime_ns) = crate::large_files::finish_download(
+        &vault,
+        &rel_path,
+        &sha256,
+        size,
+        tree.unwrap_or(false),
+        only_over.as_deref(),
+    )?;
+    let entry = attachments::HashEntry { size, mtime_ns, sha256: out.sha256.clone() };
+    if let Err(e) = index.lock().unwrap().remember_attachment_hash(&rel_path, &entry) {
+        log::warn!("[attachments] hash cache write failed: {e}");
+    }
+    Ok(out)
+}
+
+pub fn list_partial_downloads(
+    inner: &Mutex<Inner>,
+    expected_epoch: Option<u64>,
+) -> AppResult<Vec<crate::large_files::PartialDownload>> {
+    let (vault, _) = require_vault_at(inner, expected_epoch)?;
+    crate::large_files::list_partials(&vault)
+}
+
+pub fn drop_partial_download(
+    inner: &Mutex<Inner>,
+    sha256: String,
+    expected_epoch: Option<u64>,
+) -> AppResult<()> {
+    let (vault, _) = require_vault_at(inner, expected_epoch)?;
+    crate::large_files::drop_partial(&vault, &sha256)
+}
+
+/// Bytes free on the disk the vault is on; `null` when the system won't say.
+pub fn vault_free_space(inner: &Mutex<Inner>, expected_epoch: Option<u64>) -> AppResult<Option<u64>> {
+    let (vault, _) = require_vault_at(inner, expected_epoch)?;
+    Ok(crate::large_files::free_space(&vault))
+}
+
+pub fn list_transfer_states(
+    inner: &Mutex<Inner>,
+    expected_epoch: Option<u64>,
+) -> AppResult<Vec<(String, String)>> {
+    let (_, index) = require_vault_at(inner, expected_epoch)?;
+    let guard = index.lock().unwrap();
+    guard.transfer_states()
+}
+
+pub fn set_transfer_state(
+    inner: &Mutex<Inner>,
+    key: String,
+    value: Option<String>,
+    expected_epoch: Option<u64>,
+) -> AppResult<()> {
+    let (_, index) = require_vault_at(inner, expected_epoch)?;
+    let guard = index.lock().unwrap();
+    guard.set_transfer_state(&key, value.as_deref())
 }
 
 pub fn list_children(
@@ -1497,12 +1644,8 @@ pub async fn upload_attachment(
     if let Err(e) = &out {
         if e.to_string().starts_with(attachments::CHANGED_DURING_UPLOAD) {
             let guard = index.lock().unwrap();
-            if let Ok(mut cache) = guard.attachment_hash_cache() {
-                if cache.remove(&rel_path).is_some() {
-                    if let Err(e) = guard.save_attachment_hash_cache(&cache) {
-                        log::warn!("[attachments] hash cache prune failed: {e}");
-                    }
-                }
+            if let Err(e) = guard.forget_attachment_hash(&rel_path) {
+                log::warn!("[attachments] hash cache prune failed: {e}");
             }
         }
     }

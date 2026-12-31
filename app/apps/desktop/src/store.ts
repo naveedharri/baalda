@@ -30,8 +30,8 @@ import {
   readItemColors,
   writeItemColors,
 } from "./lib/appearance";
-import { lockBlocksCaller, lockScopesByPath } from "./lib/locks";
-import { createBlockReason } from "./lib/createGate";
+import { hasBillingLapsedLock, lockBlocksCaller, lockScopesByPath } from "./lib/locks";
+import { canChangeOwnAccess, createBlockReason } from "./lib/createGate";
 import { readItemOrder, renameInOrder, writeItemOrder, type ItemOrder } from "./lib/ordering";
 import { loadedFolderPaths, mergeChildren, nodeAt, setChildrenAt } from "./lib/tree/lazyTree";
 import { applyTitlePatch } from "./lib/tree/titles";
@@ -71,6 +71,7 @@ import {
 } from "./lib/appearanceSettings";
 import { readPersonalPins, readPersonalHome, writePersonalPins, writePersonalHome, renamePinnedFolders, togglePinned, effectiveHomeNote, shouldFollowSharedHome, type PinnedItem } from "./lib/pins";
 import { applyEffectiveTheme, type ThemeMode } from "./lib/theme";
+import type { BigFileCounts } from "./lib/sync/attachments";
 import { syncManager } from "./lib/sync/docSession";
 import { enableRetryDelayMs } from "./lib/sync/enableRetry";
 import { pauseSkillsSync } from "./lib/skills/syncHost";
@@ -564,6 +565,8 @@ interface AppStore {
    * Dropped on every vault switch alongside `docSyncState`.
    */
   fileSyncState: Record<string, DocSyncState>;
+  /** How the open vault's line of big files stands; null = none. */
+  bigFiles: BigFileCounts | null;
   /** True only after this vault's server explicitly refuses attachment sync. */
   attachmentSyncBlocked: boolean;
   /**
@@ -1921,6 +1924,9 @@ let activeBroadcast: { stop: () => Promise<void> } | null = null;
 let orgSwitchGen = 0;
 /** A slower overlay response must not undo a newer permission refresh. */
 let locksRefreshGen = 0;
+/** Raised by every settings read and by this computer's own change, so an older
+ *  answer never puts the freeze switch back to what it was. */
+let vaultSettingsGen = 0;
 
 /**
  * Bumped by every flow that establishes or drops a session. `initAuth` now runs
@@ -2114,7 +2120,7 @@ function createBlocked(get: () => AppStore, dir: string): boolean {
 
 /** {@link createBlockReason} from the store's own view of the vault. */
 export function createBlockReasonFor(
-  s: Pick<AppStore, "rootFrozen" | "syncEnabled" | "vaultVisibility" | "tree" | "locks" | "lifts" | "session">,
+  s: Pick<AppStore, "rootFrozen" | "syncEnabled" | "vaultVisibility" | "tree" | "locks" | "lifts" | "session" | "members">,
   dir: string,
 ): string | null {
   return createBlockReason({
@@ -2122,6 +2128,7 @@ export function createBlockReasonFor(
     rootFrozen: s.rootFrozen,
     syncEnabled: s.syncEnabled,
     canCreateRoot: s.vaultVisibility?.canCreateRoot ?? null,
+    canChangeOwnAccess: canChangeOwnAccess(s.members.find((m) => m.userId === s.session?.user.id)?.role, hasBillingLapsedLock(s.locks)),
     lockedForCaller: (path) =>
       lockBlocksCaller(lockScopesByPath(s.tree, s.locks, s.session?.user.id, s.lifts), path),
   });
@@ -2257,6 +2264,7 @@ function vaultScopedSyncReset() {
     vaultReadySeen: false,
     docSyncState: {} as Record<string, DocSyncState>,
     fileSyncState: {} as Record<string, DocSyncState>,
+    bigFiles: null as BigFileCounts | null,
     attachmentSyncBlocked: false,
     docIdByPath: {} as Record<string, string>,
     locks: [] as Share[],
@@ -3685,6 +3693,9 @@ export const useStore = create<AppStore>((set, get) => ({
       };
       arm();
     });
+    // The freeze switch moves no note or folder, so the listener above never
+    // fired for it: other computers kept the old setting until a restart.
+    syncManager.setVaultSettingsListener?.(() => void get().refreshVaultSettings());
     // A teammate changed shares (lock/unlock, grant/revoke). Fresh lock
     // knowledge is what lets the editor open a just-locked note read-only from
     // its very first frame instead of an HTTP round trip in.
@@ -3811,6 +3822,9 @@ export const useStore = create<AppStore>((set, get) => ({
     // the production manager always exposes this listener.
     syncManager.setAttachmentEntitlementListener?.((blocked) =>
       get().setAttachmentSyncBlocked(blocked),
+    );
+    syncManager.setBigFilesListener?.((counts) =>
+      set({ bigFiles: counts.up.total + counts.down.total > 0 ? counts : null }),
     );
     // The vault folder moved, a bulk delete is waiting, or the closed-app notice
     // (#221). Optional for the same narrow-shim reason as the line above.
@@ -5806,6 +5820,7 @@ export const useStore = create<AppStore>((set, get) => ({
   // ---- Vault settings ----
 
   refreshVaultSettings: async () => {
+    const generation = ++vaultSettingsGen;
     const vaultId = syncManager.registry.vaultId;
     if (!vaultId || !get().syncEnabled) {
       set({ rootFrozen: false });
@@ -5816,12 +5831,12 @@ export const useStore = create<AppStore>((set, get) => ({
       const vaults = await authManager.api.listVaults();
       // Same staleness guard as `refreshLocks`: a late answer must not describe
       // the vault we already left.
-      if (!sameVault(get, epoch) || syncManager.registry.vaultId !== vaultId) return;
+      if (generation !== vaultSettingsGen || !sameVault(get, epoch) || syncManager.registry.vaultId !== vaultId) return;
       const mine = vaults.find((v) => v.id === vaultId);
       set({ rootFrozen: mine ? vaultRootFrozen(mine) : false });
     } catch {
-      // An older server has no such field; the safe reading is "not frozen".
-      if (sameVault(get, epoch)) set({ rootFrozen: false });
+      // No answer says nothing about the switch: keep what is known. (An older
+      // server answers without the field, which reads as not frozen above.)
     }
   },
 
@@ -5831,7 +5846,8 @@ export const useStore = create<AppStore>((set, get) => ({
     const { rootFrozen } = await authManager.api.updateVaultSettings(vaultId, {
       rootFrozen: frozen,
     });
-    set({ rootFrozen });
+    vaultSettingsGen++;
+    if (syncManager.registry.vaultId === vaultId) set({ rootFrozen });
   },
 
   // ---- Locks ----

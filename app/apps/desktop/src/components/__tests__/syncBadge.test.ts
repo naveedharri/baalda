@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  bigFilesRun,
   heldProgress,
   isSyncRunActive,
   shownRunActive,
@@ -464,5 +465,18 @@ describe("the hold before a new run turns the pill amber", () => {
     const quiet: SyncProgress = { phase: "registering", done: 0, total: 0, failed: 0 };
     expect(heldProgress(quiet, false)).toBe(quiet);
     expect(heldProgress(null, false)).toBeNull();
+  });
+});
+
+describe("videos beside a settled vault", () => {
+  const bigFiles = { up: { done: 311, total: 1000 }, down: { done: 0, total: 0 } };
+  const settled = { status: "synced", noteOpen: false, vaultStatus: "synced", progress: null, bigFiles, now: 0 };
+
+  it("are counted, and only while the vault is connected", () => {
+    expect(syncBadgeLabel(settled)).toBe("Uploading 312 of 1,000");
+    expect(syncBadgeTone(settled)).toBe("connecting");
+    expect(bigFilesRun({ ...settled, vaultStatus: "offline" })).toBeNull();
+    expect(bigFilesRun({ ...settled, bigFiles: { ...bigFiles, up: { done: 5, total: 5 } } })).toBeNull();
+    expect(bigFilesRun({ ...settled, bigFiles: { up: { done: 0, total: 0 }, down: { done: 1, total: 3 } } })).toMatchObject({ verb: "Downloading", at: 2 });
   });
 });

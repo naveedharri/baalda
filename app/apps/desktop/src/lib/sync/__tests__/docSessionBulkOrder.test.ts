@@ -195,6 +195,7 @@ function fakeTree() {
 }
 
 vi.mock("../../ipc", () => ({
+  folderExists: vi.fn(async () => true),
   isVaultMismatch: () => false,
   noteExists: vi.fn(async (path: string) => fakeDisk.files.has(path)),
   vaultRootState: vi.fn(async () => fakeDisk.root),
@@ -2411,6 +2412,41 @@ describe("SyncManager — structure changes made outside the app (#221)", () => 
       ...fakeRegistry.deletePaths.mock.calls.flatMap((c) => c[0] as string[]),
     ];
     expect(deleted).toContain("Archive/d.md");
+  });
+
+  it("a folder dragged out of the vault (Finder's Move to Trash) takes its notes and files along at once", async () => {
+    // One event, for the folder: nothing named a note or a file inside, and the
+    // folder waited a minute for deletes no queue had heard of.
+    const sm = new SyncManager();
+    mapNotes([...oldNotes, ...others], ["Old", "Old/sub", "Keep"]);
+    await live(sm);
+    fakeDisk.dirs = new Set(["Keep"]);
+    fakeRegistry.files.set("Old/clip.mp4", "file-1");
+    fakeRegistry.files.set("Keep/other.mp4", "file-2");
+    const priv = sm as unknown as {
+      serverFeatures: () => Promise<Set<string>>;
+      binaryDeletes: { noteChanged: (p: string) => void; isPending: (p: string) => boolean };
+    };
+    vi.spyOn(priv, "serverFeatures").mockResolvedValue(new Set(["folder-delete-if-empty"]));
+    const files = vi.fn();
+    priv.binaryDeletes = { ...priv.binaryDeletes, noteChanged: files, isPending: () => false, stop: () => {}, resume: () => {} } as never;
+    const disk = (await import("../../ipc")) as unknown as { folderExists: (p: string) => Promise<boolean> };
+    vi.spyOn(disk, "folderExists").mockResolvedValue(false);
+    const reg = fakeRegistry as unknown as Record<string, unknown>;
+    reg.mappedFoldersUnder = () => ["Old/sub", "Old"];
+    reg.deleteVanishedFolder = async () => "busy";
+    reg.healthInventory = () => ({ folderPaths: ["Old", "Old/sub", "Keep"] });
+    try {
+      sm.handleLocalFilesChanged([{ path: "Old", kind: "tree", gone: true }]);
+      await drainUntil(() => fakeRegistry.deletePath.mock.calls.length >= 5);
+    } finally {
+      delete reg.mappedFoldersUnder;
+      delete reg.deleteVanishedFolder;
+      delete reg.healthInventory;
+      fakeRegistry.files.clear();
+    }
+    expect(files.mock.calls).toEqual([["Old/clip.mp4"]]);
+    expect(fakeRegistry.deletePath.mock.calls.map((c) => c[0]).sort()).toEqual(oldNotes.map((n) => n.relPath).sort());
   });
 
   it("holds a registry frame's pull while a moved folder is still being paired", async () => {
