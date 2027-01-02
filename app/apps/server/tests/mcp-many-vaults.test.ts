@@ -5,7 +5,7 @@
 // not give the app answers exactly like one that doesn't exist: there the
 // person's own access would let every call through, so only the grant stops it.
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/http/app.js";
 import { pool } from "../src/db/pool.js";
 import { rewrapOnIssue, resolveGrantKeys } from "../src/mcp/oauth-grant-keys.js";
@@ -329,7 +329,10 @@ describe("choosing the vaults", () => {
 });
 
 describe("what goes with a connection", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
   it("a refresh keeps the key of every vault", async () => {
+    vi.stubEnv("BAALDA_VAULT_KEYS", "on");
     const g = await connect(me, [a.org, b.org]);
     const keys = new Map<string, Buffer>();
     for (const v of [a, b]) {
