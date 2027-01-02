@@ -197,7 +197,11 @@ it("a template is picked first, one at a time, then used", async () => {
   // on it, and the template is written, so there is no going back.
   expect(useStore.getState().startChoice).toBe(true);
   expect($(".st-count")?.textContent).toBe("Step 3 of 3");
-  expect($(".st-field span")?.textContent).toContain(`personalize my Baalda vault in "/a"`);
+  const prompt = $(".st-field span")?.textContent;
+  expect(prompt).toContain(`personalize my Baalda vault in "/a"`);
+  // Said in the prompt itself: real notes never stay mixed with the examples.
+  expect(prompt).toContain("remove the template's example notes");
+  expect(prompt).toContain("Show me the plan first");
   expect($(".st-field span")?.textContent).toContain(`"${VAULT_TEMPLATES[1].title}" template`);
   // Back returns to the templates (see below).
   expect(all("button").find((b) => b.textContent?.includes("Back"))).toBeDefined();

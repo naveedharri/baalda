@@ -858,9 +858,9 @@ export function setupPrompt(folderPath: string, guideUrl = "https://baalda.com/s
 
 /**
  * The prompt after a template is written: the same guide, told which template
- * the vault starts from, so it keeps those folders and only asks what it needs
- * to fill them in for this person.
+ * the vault starts from. It says here too that the example notes go: an AI may
+ * only skim the guide, and real notes next to made-up ones read as one vault.
  */
 export function personalizePrompt(folderPath: string, templateTitle: string, guideUrl = "https://baalda.com/skills/setup.md"): string {
-  return `Read ${guideUrl} and personalize my Baalda vault in "${folderPath}". It starts from the "${templateTitle}" template.`;
+  return `Read ${guideUrl} and personalize my Baalda vault in "${folderPath}". It starts from the "${templateTitle}" template. Write my own notes, then remove the template's example notes and any folder I don't need, so nothing from the template is mixed in with mine. Show me the plan first.`;
 }

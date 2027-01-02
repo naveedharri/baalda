@@ -120,6 +120,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - **Performance, reliability and security improvements** across the app, the server and the command line.
 
 ### Fixed
+- **Personalizing a template with your AI leaves only your notes.** The prompt now tells the AI to take out the template's
+  example notes and the folders you don't need, after showing you the plan.
 - **A replaced picture now shows everywhere (#480).** Replacing a picture in `attachments/` with a new one of the same
   name could leave the old one on other computers and on shared pages. Every computer, open note and shared page now
   shows the newest. When two people replace it at once, the team's version stays and Baalda says so.
