@@ -314,7 +314,7 @@ describe("over HTTP and the AI tool", () => {
     expect(paths((await http(owner, { q: "severance", folder: "Board" })).body)).toEqual(["Board/deal.md"]);
 
     const madeUp = await http(member, { q: "acquisition severance", folder: "Nowhere" });
-    expect(madeUp).toEqual({ status: 200, body: JSON.stringify({ results: [] }) });
+    expect(madeUp).toEqual({ status: 200, body: JSON.stringify({ results: [], nextCursor: null }) });
     for (const folder of ["Board", "board", "/Board/", "Board/deal.md"]) expect(await http(member, { q: "acquisition severance", folder })).toEqual(madeUp);
 
     const toolMadeUp = await tool(member, "search_notes", { query: "severance", folder: "Nowhere" });
@@ -337,7 +337,7 @@ describe("over HTTP and the AI tool", () => {
     await putNote(vaultId, travel, "Travel/a.md", "tickets");
     for (const raw of ["%00", "Travel%00", "%ff", "..", "../Travel", "Travel/../Travel", "%25", "Travel_", "x".repeat(5000), "%F0%9F"]) {
       const res = await http(owner, `q=tickets&folder=${raw}`);
-      expect([raw.slice(0, 20), res.status, res.body]).toEqual([raw.slice(0, 20), 200, JSON.stringify({ results: [] })]);
+      expect([raw.slice(0, 20), res.status, res.body]).toEqual([raw.slice(0, 20), 200, JSON.stringify({ results: [], nextCursor: null })]);
     }
     for (const folder of ["a\u0000b", "a\ud800b", "..", "x".repeat(5000)]) {
       expect(await tool(owner, "search_notes", { query: "tickets", folder })).toMatchObject({ isError: true, code: "not_found" });

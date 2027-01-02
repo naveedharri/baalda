@@ -77,7 +77,9 @@ describe("TokenBuckets", () => {
     expect(rateLimitKey({ userId: "u", organizationId: "o", tokenId: "t1" })).toBe("t:t1");
     const oauth = rateLimitKey({ userId: "u", organizationId: "o", oauthClientId: "c" });
     expect(oauth).not.toBe(rateLimitKey({ userId: "u", organizationId: "o", oauthClientId: "c2" }));
-    expect(oauth).not.toBe(rateLimitKey({ userId: "u", organizationId: "o2", oauthClientId: "c" }));
+    expect(oauth).not.toBe(rateLimitKey({ userId: "u2", organizationId: "o", oauthClientId: "c" }));
+    // One connection, whichever of its vaults a call is for.
+    expect(oauth).toBe(rateLimitKey({ userId: "u", organizationId: "o2", oauthClientId: "c" }));
   });
 });
 

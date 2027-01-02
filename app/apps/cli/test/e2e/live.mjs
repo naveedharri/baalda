@@ -161,6 +161,36 @@ try {
   await until("edit in one", () => text(join(A, "Readme.md")).includes("from two"));
   ok(step);
 
+  step = "a picture in attachments replaced, by either side, and by both";
+  {
+    const pic = (words) => Buffer.concat([png.subarray(0, 5000), Buffer.from(words)]);
+    const at = (dir, name) => fs.readFileSync(join(dir, "attachments", name)).subarray(5000).toString();
+    const everywhere = (name, words) => [A, B].every((d) => at(d, name) === words);
+    put(A, "attachments/pic.png", pic("one's"));
+    await until("one's picture in two", () => at(B, "pic.png") === "one's");
+    put(B, "attachments/pic.png", pic("two's"));
+    await until("two's picture in one", () => at(A, "pic.png") === "two's");
+    // Replaced by both, one of them closed: the team's stays, for good.
+    a.child.kill("SIGKILL");
+    await a.ended;
+    put(B, "attachments/pic.png", pic("the team's"));
+    put(A, "attachments/pic.png", pic("made while closed"));
+    const sha = createHash("sha256").update(pic("the team's")).digest("hex");
+    const vaults = await api("GET", "/api/vaults", undefined, token);
+    const { id } = (Array.isArray(vaults) ? vaults : vaults.vaults)[0];
+    await until("the team's on the server", async () => JSON.stringify(await api("GET", `/api/vaults/${id}/blobs`, undefined, token)).includes(sha));
+    a = watch("a", token, A);
+    await until("the team's in both", () => everywhere("pic.png", "the team's"), 90_000);
+    // A new picture each, one name: both are kept.
+    put(A, "attachments/new.png", pic("new from one"));
+    put(B, "attachments/new.png", pic("new from two"));
+    await until("both new pictures in both", () => same() && [at(A, "new.png"), at(A, "new (1).png")].sort().join() === "new from one,new from two", 90_000);
+    await sleep(8000);
+    same();
+    if (!everywhere("pic.png", "the team's")) throw new Error("an old picture came back");
+  }
+  ok(step);
+
   step = "edits at the same moment are merged";
   fs.writeFileSync(join(A, "Readme.md"), text(join(A, "Readme.md")).replace("# Hello", "# Hello there"));
   fs.appendFileSync(join(B, "Readme.md"), "the last line\n");

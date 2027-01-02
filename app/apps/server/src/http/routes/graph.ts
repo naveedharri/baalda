@@ -3,7 +3,7 @@ import { pool } from "../../db/pool.js";
 import { orgRole, vaultOrg } from "../../permissions/lookup.js";
 import { listReadableDocsInVault } from "../../permissions/vault-docs.js";
 import { getSession } from "../session.js";
-import { onlyMatches, searchNoteIndex } from "../../index/indexer.js";
+import { InvalidSearchCursor, searchPage } from "../../index/search-pages.js";
 import { searchScope } from "../../index/search-scope.js";
 import { docCryptoOf, requireVaultKey } from "../../crypto/transport.js";
 
@@ -137,21 +137,28 @@ graphRoutes.get("/vaults/:vaultId/search", async (c) => {
   // Only what this person may read, in the folder asked for, is ever scored
   // (index/search-scope.ts, shared with the MCP search tool). A folder that isn't
   // there and one they can't see both give an empty list.
-  const scope = await searchScope(session.userId, vaultId, c.req.query("folder"));
+  const folder = c.req.query("folder");
+  const scope = await searchScope(session.userId, vaultId, folder);
 
   // Scoring lives in index/indexer.ts, which walks the vault in keyset batches
   // and keeps only {docId, score} per note — note bodies and embedding vectors
   // are no longer all pulled into the heap just to slice off the top k.
-  // Identical ranking + response shape.
-  const results = onlyMatches(
-    await searchNoteIndex({
-      vaultId,
-      query: q,
-      k,
-      ...scope,
-      crypto: docCryptoOf(vaultId, vkr),
-    }),
-  );
-
-  return c.json({ results });
+  //
+  // `cursor` = the `nextCursor` of the page before (index/search-pages.ts).
+  try {
+    return c.json(
+      await searchPage({
+        vaultId,
+        query: q,
+        k,
+        scope,
+        folder,
+        cursor: c.req.query("cursor") || null,
+        crypto: docCryptoOf(vaultId, vkr),
+      }),
+    );
+  } catch (err) {
+    if (err instanceof InvalidSearchCursor) return c.json({ error: err.message, code: "invalid_cursor" }, 400);
+    throw err;
+  }
 });

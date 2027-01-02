@@ -339,6 +339,8 @@ collaborative apps (Notion, Confluence) keep your data in their database. Baalda
   list/read/search/create/update/append/edit/move/delete notes, list files and read their
   extracted text, and move/rename/delete files. The AI is bound by the exact same
   permissions as the person who created the token. If a note is open, you watch the AI type.
+  Apps you sign in to instead (Claude, ChatGPT) can reach **several vaults with one connection**: tick them when you
+  connect, and connect again to change it. A token always belongs to one vault.
 - **The team's skills in AI apps**: with Baalda connected, the skills shared with you (Required and Optional)
   show up as real skills in apps that support the open "Skills over MCP" standard, such as Claude (chats and
   Claude Code). ChatGPT and other apps read the same skills through the connection's tools. Claude checks new

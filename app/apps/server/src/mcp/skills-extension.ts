@@ -284,8 +284,22 @@ function inOrder(a: ReceivedSkill, b: ReceivedSkill): number {
   return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
 }
 
-async function offered(orgId: string, userId: string) {
-  const all = await describeAll((await skillsOfPerson(orgId, userId)).sort(inOrder));
+/**
+ * An address holds only the skill's name, so when several of a connection's
+ * vaults have one of that name, the first vault's that loads is offered
+ * (`skillAt` finds the same one). The skill tools reach the others.
+ */
+async function offered(orgIds: readonly string[], userId: string) {
+  const found: Described[] = [];
+  const taken = new Set<string>();
+  for (const orgId of orgIds) {
+    for (const d of await describeAll(await skillsOfPerson(orgId, userId))) {
+      if (taken.has(d.skill.name)) continue;
+      if (d.version.problem === null) taken.add(d.skill.name);
+      found.push(d);
+    }
+  }
+  const all = found.sort((a, b) => inOrder(a.skill, b.skill));
   const entries: SkillEntry[] = [];
   const leftOut = new Map<string, SkillLoadProblem>();
   let bytes = 0;
@@ -303,22 +317,24 @@ async function offered(orgId: string, userId: string) {
 }
 
 /** `skills/list`: one page, since the whole list is bounded. */
-export async function listSkillEntries(orgId: string, userId: string): Promise<SkillEntry[]> {
-  return (await offered(orgId, userId)).entries;
+export async function listSkillEntries(orgIds: readonly string[], userId: string): Promise<SkillEntry[]> {
+  return (await offered(orgIds, userId)).entries;
 }
 
 /** The skill an address names, when this person gets it and Claude can take it. */
-async function skillAt(orgId: string, userId: string, uri: string) {
+async function skillAt(orgIds: readonly string[], userId: string, uri: string) {
   const name = nameInUri(uri);
   if (name === null) return null;
-  const [found] = await describeAll(await skillsOfPerson(orgId, userId, name));
-  if (!found || found.version.problem !== null) return null;
-  return { ...found, frontmatter: found.version.frontmatter };
+  for (const orgId of orgIds) {
+    const [found] = await describeAll(await skillsOfPerson(orgId, userId, name));
+    if (found && found.version.problem === null) return { ...found, orgId, frontmatter: found.version.frontmatter };
+  }
+  return null;
 }
 
 /** `skills/get`: the entry as it is now, or null. */
-export async function getSkillEntry(orgId: string, userId: string, uri: string): Promise<SkillEntry | null> {
-  const found = await skillAt(orgId, userId, uri);
+export async function getSkillEntry(orgIds: readonly string[], userId: string, uri: string): Promise<SkillEntry | null> {
+  const found = await skillAt(orgIds, userId, uri);
   if (!found || uri !== skillUri(found.skill.name, SKILL_MD)) return null;
   return buildEntry(found.skill.name, found.frontmatter, found.files);
 }
@@ -329,11 +345,11 @@ export type ResourceContents = { uri: string; mimeType: string } & ({ text: stri
  * `resources/read`: one file, or null. The address is compared with the ones we
  * hand out, never decoded, so no spelling of it reaches anything else.
  */
-export async function readSkillResource(orgId: string, userId: string, uri: string): Promise<ResourceContents | null> {
-  const found = await skillAt(orgId, userId, uri);
+export async function readSkillResource(orgIds: readonly string[], userId: string, uri: string): Promise<ResourceContents | null> {
+  const found = await skillAt(orgIds, userId, uri);
   const file = found?.files.find((f) => skillUri(found.skill.name, f.path) === uri);
   if (!found || !file) return null;
-  const bytes = await skillFileOfPerson(orgId, userId, found.skill.versionId, file.path);
+  const bytes = await skillFileOfPerson(found.orgId, userId, found.skill.versionId, file.path);
   if (!bytes) return null;
   const text = exactText(bytes);
   if (text === null) return { uri, mimeType: "application/octet-stream", blob: bytes.toString("base64") };
@@ -351,5 +367,5 @@ export async function skillLoadProblem(
 ): Promise<SkillLoadProblem | null> {
   const [{ version }] = await describeAll([{ ...skill, level: "optional" }]);
   if (version.problem !== null) return version.problem;
-  return (await offered(orgId, userId)).leftOut.get(skill.id) ?? version.mayRefuse;
+  return (await offered([orgId], userId)).leftOut.get(skill.id) ?? version.mayRefuse;
 }

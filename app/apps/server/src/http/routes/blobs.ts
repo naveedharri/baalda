@@ -35,6 +35,17 @@ import { objectKey, uploadObjectKey } from "../../blobs/keys.js";
 import { objectStillReferenced, blobsDeleted, uploadPending } from "../../blobs/gc.js";
 import { docsReferencing } from "../../blobs/refs.js";
 import { refsAreCurrent } from "../../blobs/attachment-cleanup.js";
+import {
+  currentVersion,
+  lockVersions,
+  makeCurrent,
+  NEXT_VERSION_AT,
+  NO_VERSION,
+  VERSION_AT,
+  versionBase,
+  versionConflict,
+  type VersionRow,
+} from "../../blobs/versions.js";
 import { createResolverCache, effectivePermission } from "../../permissions/resolver.js";
 import { readsWholeVault } from "../../permissions/vault-docs.js";
 import {
@@ -347,7 +358,15 @@ interface BlobRow {
 
 const BLOB_ROW_COLUMNS = "id, sha256, size, mime, rel_path, filename, doc_id";
 
-function toMeta(row: BlobRow) {
+function toMeta(row: BlobRow): {
+  id: string;
+  sha256: string;
+  size: number;
+  mime: string | null;
+  relPath: string | null;
+  filename: string | null;
+  docId: string | null;
+} {
   return {
     id: row.id,
     sha256: row.sha256,
@@ -988,7 +1007,7 @@ async function staleBaseConflict(
 /** The base of a file its app never saw on the server: no version matches it. */
 const NO_BASE = "none";
 
-function staleBase(c: Context, current: BlobRow) {
+function staleBase(c: Context, current: BlobRow | VersionRow) {
   return c.json(
     {
       error: "This file changed on the server since your copy was synced",
@@ -1137,6 +1156,33 @@ async function copyRowForDoc(row: BlobRow, docId: string, relPath: string): Prom
     [row.id, row.sha256, docId],
   );
   return own.rows[0] ?? row;
+}
+
+/**
+ * A picture put back to bytes the vault already holds under another name gets a
+ * row of its own at its path: the listing answers by path, so one row can't be
+ * the current version of two. No byte moves, as in {@link copyRowForDoc}.
+ */
+async function copyRowForPath(row: BlobRow, relPath: string, userId: string): Promise<BlobRow | null> {
+  const { rows } = await pool.query<BlobRow>(
+    `INSERT INTO blobs (id, vault_id, org_id, sha256, size, mime, data, rel_path, filename,
+                        storage_provider, storage_key, status, created_by, sha_verified, current_at)
+     SELECT $2, b.vault_id, b.org_id, b.sha256, b.size, b.mime, b.data, $3, $4,
+            b.storage_provider, b.storage_key, 'ready', $5, b.sha_verified, '-infinity'
+       FROM blobs b WHERE b.id = $1 AND b.status = 'ready'
+     ON CONFLICT DO NOTHING
+     RETURNING ${BLOB_ROW_COLUMNS}`,
+    [row.id, randomUUID(), relPath, relPath.split("/").pop() || relPath, userId],
+  );
+  if (rows[0]) return rows[0];
+  const { rows: own } = await pool.query<BlobRow>(
+    `SELECT ${BLOB_ROW_COLUMNS} FROM blobs
+      WHERE vault_id = (SELECT vault_id FROM blobs WHERE id = $1)
+        AND sha256 = $2 AND doc_id IS NULL AND status = 'ready' AND lower(rel_path) = lower($3)
+      LIMIT 1`,
+    [row.id, row.sha256, relPath],
+  );
+  return own[0] ?? null;
 }
 
 // ── intent → PUT → complete ───────────────────────────────────────────────
@@ -1578,7 +1624,27 @@ blobRoutes.post("/vaults/:vaultId/blobs/intent", async (c) => {
   // Already here → the answer is a blob id and NOT ONE BYTE of the file. This
   // is the case the whole flow exists for: a fresh device with a vault full of
   // attachments settles them all with one round trip each.
-  const hit = await claimableHit(c, await findBlob(vaultId, sha256, docId, relPath), session.userId, vaultId, docId, relPath);
+  // An attachment's version is judged by its path (blobs/versions.ts): an app
+  // that names the version its change started from never replaces another one.
+  const base = docId ? null : versionBase(body.baseSha);
+  const movedOn = await versionConflict(vaultId, relPath, base, sha256);
+  if (movedOn) return staleBase(c, movedOn);
+
+  let hit = await claimableHit(c, await findBlob(vaultId, sha256, docId, relPath), session.userId, vaultId, docId, relPath);
+  if (hit && base) {
+    // Back to a version the vault already holds: nothing is sent, that version
+    // is the current one again, and the other computers are told.
+    if (base !== NO_VERSION && (hit.doc_id || !samePlace(hit.rel_path, relPath))) {
+      const quota = await checkStorageQuota(vaultId, org, size, null, null, relPath);
+      if (quota) return c.json(quota, 402);
+      hit = (await copyRowForPath(hit, relPath, session.userId)) ?? undefined;
+    }
+    if (hit && !hit.doc_id && samePlace(hit.rel_path, relPath)) {
+      const { moved, conflict } = await makeCurrent(vaultId, relPath, hit.id, sha256, base);
+      if (conflict) return staleBase(c, conflict);
+      if (moved) registryChanged(c, vaultId);
+    }
+  }
   if (hit) return dedupedAnswer(hit);
 
   // Optional `baseSha`: refuse an edit of a version the doc has moved on from,
@@ -2247,6 +2313,46 @@ async function completeWithRegistration(
   );
 }
 
+/** Publish a verified upload; at an attachment's path, as its current version. */
+async function markReady(
+  row: UploadRow,
+  size: number,
+  versionOf: string | null,
+  base: string | null,
+): Promise<{ rows: BlobRow[]; conflict: VersionRow | null }> {
+  if (!versionOf || !row.vault_id) {
+    const { rows } = await pool.query<BlobRow>(
+      `UPDATE blobs SET status = 'ready', size = $2, updated_at = now()
+        WHERE id = $1
+        RETURNING ${BLOB_ROW_COLUMNS}`,
+      [row.id, size],
+    );
+    return { rows, conflict: null };
+  }
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await lockVersions(client, row.vault_id, versionOf);
+    const conflict = await versionConflict(row.vault_id, versionOf, base, row.sha256, client);
+    const { rows } = conflict
+      ? { rows: [] }
+      : await client.query<BlobRow>(
+          `UPDATE blobs SET status = 'ready', size = $2, updated_at = now(),
+                            current_at = ${NEXT_VERSION_AT("$3", "$4")}
+            WHERE id = $1
+            RETURNING ${BLOB_ROW_COLUMNS}`,
+          [row.id, size, row.vault_id, versionOf],
+        );
+    await client.query("COMMIT");
+    return { rows, conflict };
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 blobRoutes.post("/blobs/:id/complete", async (c) => {
   const session = await getSession(c);
   if (!session) return c.json({ error: "Authentication required" }, 401);
@@ -2403,14 +2509,20 @@ blobRoutes.post("/blobs/:id/complete", async (c) => {
       return await completeWithRegistration(c, row, row.vault_id, session.userId, pendingReg, head.size);
     }
 
+    // An attachment's finished upload is its path's current version, unless the
+    // app named the version it started from and that has been replaced since.
+    const versionOf = !row.doc_id && row.vault_id && row.rel_path ? row.rel_path : null;
+    const base = versionOf ? versionBase(body.baseSha) : null;
     let rows: BlobRow[];
     try {
-      ({ rows } = await pool.query<BlobRow>(
-        `UPDATE blobs SET status = 'ready', size = $2, updated_at = now()
-          WHERE id = $1
-          RETURNING ${BLOB_ROW_COLUMNS}`,
-        [row.id, head.size],
-      ));
+      const done = await markReady(row, head.size, versionOf, base);
+      if (done.conflict) {
+        await dropUploadedObject(store, row, key);
+        await pool.query("DELETE FROM blobs WHERE id = $1 AND status = 'pending'", [row.id]);
+        blobsDeleted();
+        return staleBase(c, done.conflict);
+      }
+      rows = done.rows;
     } catch (err) {
       // Someone else finished the same content at the same place first: theirs
       // is the answer, and this copy goes.
@@ -2421,6 +2533,11 @@ blobRoutes.post("/blobs/:id/complete", async (c) => {
       }
       await pool.query("DELETE FROM blobs WHERE id = $1 AND status = 'pending'", [row.id]);
       blobsDeleted();
+      if (versionOf && base && !twin.doc_id && samePlace(twin.rel_path, versionOf)) {
+        const { moved, conflict } = await makeCurrent(row.vault_id, versionOf, twin.id, row.sha256, base);
+        if (conflict) return staleBase(c, conflict);
+        if (moved) registryChanged(c, row.vault_id);
+      }
       return c.json(toMeta(twin), 200);
     }
     if (!rows[0]) return c.json({ error: "Blob not found" }, 404);
@@ -2719,11 +2836,13 @@ blobRoutes.get("/vaults/:vaultId/blobs", async (c) => {
   // only moves the `files` row. Listing the upload path told every other
   // device the file still had its old name (so a rename never reached them,
   // and a new device downloaded it under the old name).
-  const { rows } = await pool.query<BlobRow & { rel_path: string | null }>(
+  const { rows } = await pool.query<BlobRow & { place: string | null; version_at: number }>(
     `SELECT b.id, b.sha256, b.size, b.mime,
             COALESCE(f.path, b.rel_path) AS rel_path,
             COALESCE(regexp_replace(f.path, '^.*/', ''), b.filename) AS filename,
-            b.doc_id
+            b.doc_id,
+            CASE WHEN b.doc_id IS NULL THEN lower(b.rel_path) END AS place,
+            (extract(epoch FROM ${VERSION_AT("b")}) * 1000000)::float8 AS version_at
        FROM blobs b
        LEFT JOIN files f ON f.id = b.doc_id AND f.vault_id = b.vault_id
       WHERE b.vault_id = $1 AND b.status = 'ready'
@@ -2739,7 +2858,19 @@ blobRoutes.get("/vaults/:vaultId/blobs", async (c) => {
   const vkr = await requireVaultKey(c, vaultId);
   if (!vkr.ok) return vkr.response;
   const visible = await filterReadableBlobs(session.userId, vaultId, rows, undefined, docCryptoOf(vaultId, vkr));
-  return c.json({ blobs: visible.map(toMeta) });
+  // An attachment keeps its older versions, and they stay listed (an older app
+  // sends again whatever the listing lacks). `current` says which one to show.
+  const current = new Map<string, (typeof visible)[number]>();
+  for (const r of visible) {
+    if (r.place === null) continue;
+    const best = current.get(r.place);
+    if (!best || r.version_at > best.version_at || (r.version_at === best.version_at && r.id > best.id)) {
+      current.set(r.place, r);
+    }
+  }
+  return c.json({
+    blobs: visible.map((r) => (r.place === null ? toMeta(r) : { ...toMeta(r), current: current.get(r.place) === r })),
+  });
 });
 
 // ── download ────────────────────────────────────────────────────────────────
@@ -3128,6 +3259,19 @@ blobRoutes.delete("/blobs/:id", async (c) => {
     }
   }
 
+  // Deleting an attachment's current version deletes the attachment. Its older
+  // versions left behind would take its place and come back on every computer.
+  if (
+    row.vault_id && !row.doc_id && row.status === "ready" && safeAttachmentRelPath(row.rel_path) &&
+    (await currentVersion(row.vault_id, row.rel_path!))?.id === row.id
+  ) {
+    const { rows: versions } = await pool.query<{ id: string }>(
+      `DELETE FROM blobs WHERE vault_id = $1 AND lower(rel_path) = lower($2) AND doc_id IS NULL AND status = 'ready'
+       RETURNING id`,
+      [row.vault_id, row.rel_path],
+    );
+    for (const v of versions) await purgeBlobText(v.id);
+  }
   await pool.query("DELETE FROM blobs WHERE id = $1", [row.id]);
   blobsDeleted();
   await purgeBlobText(row.id);

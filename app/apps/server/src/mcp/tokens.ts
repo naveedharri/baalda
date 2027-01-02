@@ -38,7 +38,14 @@ export interface McpTokenRow {
 
 export interface McpAuth {
   userId: string;
+  /** The one vault this call acts in. */
   organizationId: string;
+  /**
+   * Every vault the connection reaches, when that is more than one (an AI app
+   * that signed in and was given several). `scope.ts` turns it into the one
+   * vault of a call before any tool runs; nothing below it reads this.
+   */
+  organizationIds?: readonly string[];
   /**
    * The mcp_tokens row id when auth came from a minted token, so the request
    * handler can attribute tool-call usage back to the connection. Absent for
@@ -212,8 +219,8 @@ export type McpConnectorRow = { name: string; connectedAt: string };
 
 /**
  * The connectors acting on this vault for this person: each one the person
- * signed in to that was issued an access token, whose chosen vault is this one
- * (or who chose none and has only this vault, as `grantOrg` resolves it). No
+ * signed in to that was issued an access token, whose chosen vaults include this one
+ * (or who chose none and has only this vault, as `grantOrgs` resolves it). No
  * token or secret is read, only that one was issued.
  */
 export async function listMcpConnectors(auth: McpAuth, db: Queryable = defaultPool): Promise<McpConnectorRow[]> {

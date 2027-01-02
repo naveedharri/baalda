@@ -1,19 +1,17 @@
 import type pg from "pg";
 import { pool as defaultPool } from "../db/pool.js";
-import { orgRole } from "../permissions/lookup.js";
 import { vaultKeysEnabled } from "../crypto/config.js";
 import type { McpAuth } from "./tokens.js";
 import { bearerFrom, findAccessRow, hashRowInPlace } from "./oauth-token-hash.js";
-import { grantOrg, resolveGrantKeys } from "./oauth-grant-keys.js";
+import { grantOrgs, resolveGrantKeys } from "./oauth-grant-keys.js";
 
 /**
  * The OAuth half of MCP auth (migration 007 + the Better Auth `mcp` plugin).
  *
  * A minted `mcp_` token already encodes its (user, vault) scope in its DB
  * row. An OAuth access token, by contrast, only tells us WHO the caller is —
- * the vault is chosen by the user on the consent screen and recorded in
- * `mcp_oauth_vault`, keyed per
- * (client, user). This module bridges an incoming OAuth bearer to the same
+ * the vaults are chosen by the user on the consent screen and recorded in
+ * `mcp_oauth_vault`, one row per (client, user, vault). This module bridges an incoming OAuth bearer to the same
  * `McpAuth` context an mcp_ token produces, so everything downstream
  * (service.ts ACL checks) is identical either way.
  */
@@ -21,26 +19,29 @@ import { grantOrg, resolveGrantKeys } from "./oauth-grant-keys.js";
 type Queryable = Pick<pg.Pool, "query">;
 
 /**
- * Record the vault the user granted a connector access to (upsert: a user
- * re-consenting the same client can retarget it to another vault).
+ * Record the vaults the user granted a connector access to. The choice replaces
+ * the earlier one: connecting the same app again is how it is changed.
  */
-export async function setVaultBinding(
+export async function setVaultBindings(
   clientId: string,
   userId: string,
-  organizationId: string,
+  organizationIds: readonly string[],
   db: Queryable = defaultPool,
 ): Promise<void> {
+  // One statement, so a call in between never sees half a choice.
   await db.query(
-    `INSERT INTO mcp_oauth_vault (client_id, user_id, organization_id)
-     VALUES ($1, $2, $3)
-     ON CONFLICT (client_id, user_id)
-       DO UPDATE SET organization_id = EXCLUDED.organization_id, updated_at = now()`,
-    [clientId, userId, organizationId],
+    `WITH gone AS (
+       DELETE FROM mcp_oauth_vault
+        WHERE client_id = $1 AND user_id = $2 AND organization_id <> ALL ($3::text[]))
+     INSERT INTO mcp_oauth_vault (client_id, user_id, organization_id)
+     SELECT $1, $2, x FROM unnest($3::text[]) AS x
+     ON CONFLICT (client_id, user_id, organization_id) DO UPDATE SET updated_at = now()`,
+    [clientId, userId, [...new Set(organizationIds)]],
   );
 }
 
-// The vault a grant acts on (binding, else the user's sole vault) lives in
-// oauth-grant-keys.ts `grantOrg`, shared with the token endpoint's rewrap.
+// The vaults a grant acts on (bindings, else the user's sole vault) live in
+// oauth-grant-keys.ts `grantOrgs`, shared with the token endpoint's rewrap.
 
 /** Why an OAuth bearer did not resolve: signed in, but no vault chosen. */
 export type OAuthMcpFailure = "no_vault_selected" | null;
@@ -68,17 +69,25 @@ export async function resolveOAuthMcpAuth(
     hashRowInPlace(db, session.id).catch(() => {}); // lazy; a plaintext row still resolves
   }
 
-  const organizationId = await grantOrg(session.clientId, session.userId, db);
-  if (!organizationId) {
+  const granted = await grantOrgs(session.clientId, session.userId, db);
+  if (granted.length === 0) {
     onFailure?.("no_vault_selected");
     return null;
   }
 
-  if (!(await orgRole(organizationId, session.userId, db))) return null;
+  // Leaving one vault ends the connection to that one only.
+  const { rows } = await db.query<{ organizationId: string }>(
+    `SELECT "organizationId" FROM member WHERE "userId" = $1 AND "organizationId" = ANY ($2::text[])`,
+    [session.userId, granted],
+  );
+  const member = new Set(rows.map((r) => r.organizationId));
+  const orgs = granted.filter((id) => member.has(id));
+  if (orgs.length === 0) return null;
 
-  const out: McpAuth = { userId: session.userId, organizationId, oauthClientId: session.clientId };
+  const out: McpAuth = { userId: session.userId, organizationId: orgs[0], oauthClientId: session.clientId };
+  if (orgs.length > 1) out.organizationIds = orgs;
   if (vaultKeysEnabled()) {
-    const keys = await resolveGrantKeys(bearer, session, organizationId, db);
+    const keys = await resolveGrantKeys(bearer, session, orgs, db);
     if (keys.size > 0) out.vaultKeys = keys;
   }
   return out;

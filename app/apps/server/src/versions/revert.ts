@@ -1,5 +1,6 @@
 import type { DocCrypto } from "../crypto/doc-crypto.js";
 import { blobsDeleted } from "../blobs/gc.js";
+import { currentVersion, lockVersions, NEXT_VERSION_AT } from "../blobs/versions.js";
 import { KeyRequiredError } from "../crypto/transport.js";
 import { resolveText } from "./texts.js";
 import { randomUUID } from "node:crypto";
@@ -683,6 +684,8 @@ interface PinRow {
   mime: string | null;
   storage_provider: string;
   storage_key: string | null;
+  /** Attachments: these bytes were the current version when it was made. */
+  is_current: boolean;
 }
 
 /**
@@ -696,7 +699,9 @@ interface PinRow {
  *     keeps its identity), its `file_tombstones` entry cleared — otherwise
  *     every desktop would move the restored file straight back to its trash —
  *     and its blob row recreated on the pinned bytes.
- * An `attachments/` pin only needs a ready row for its (vault, sha).
+ * An `attachments/` pin becomes its path's current version again; one from a
+ * restore point too old to know which version was current only needs a ready row
+ * for its (vault, sha).
  *
  * Bytes come from the pin itself: on S3 the object the pin kept alive, on the
  * Postgres store any live row with the same content or the retired copy in
@@ -710,7 +715,7 @@ async function restorePinnedBlobs(
   folderIdMap: Map<string, string>,
 ): Promise<{ restored: number; bytesRestored: number }> {
   const { rows: pins } = await db.query<PinRow>(
-    `SELECT rel_path, file_id, folder_id, sha256, size, mime, storage_provider, storage_key
+    `SELECT rel_path, file_id, folder_id, sha256, size, mime, storage_provider, storage_key, is_current
        FROM vault_checkpoint_blobs WHERE checkpoint_id = $1 ORDER BY rel_path`,
     [checkpointId],
   );
@@ -771,6 +776,21 @@ async function restorePinnedBlobs(
           [vaultId, pin.file_id, pin.sha256],
         );
         blobsDeleted();
+        bytesRestored++;
+      }
+    } else if (pin.is_current) {
+      await lockVersions(db, vaultId, pin.rel_path);
+      if ((await currentVersion(vaultId, pin.rel_path, db))?.sha256 === pin.sha256) continue;
+      const showPinned = async () =>
+        ((
+          await db.query(
+            `UPDATE blobs SET current_at = ${NEXT_VERSION_AT("$1", "$3")}, updated_at = now()
+              WHERE vault_id = $1 AND sha256 = $2 AND lower(rel_path) = lower($3)
+                AND doc_id IS NULL AND status = 'ready'`,
+            [vaultId, pin.sha256, pin.rel_path],
+          )
+        ).rowCount ?? 0) > 0;
+      if ((await showPinned()) || ((await insertPinnedBlob(db, vaultId, orgId, pin, null)) && (await showPinned()))) {
         bytesRestored++;
       }
     } else {

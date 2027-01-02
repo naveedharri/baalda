@@ -65,4 +65,21 @@ describe("image embed whose file is not here yet", () => {
     expect(img.style.display).toBe("");
     view.destroy();
   });
+
+  it("shows the new picture when a teammate replaces one already showing, and when the note opens later", () => {
+    const view = mount("intro\n\n![Logo](/attachments/replaced.png)\n");
+    const img = view.contentDOM.querySelector("img.cm-md-img") as HTMLImageElement;
+    img.dispatchEvent(new Event("load"));
+    const before = img.src;
+    announceAttachmentArrived("attachments/replaced.png");
+    const after = img.src;
+    expect(after).not.toBe(before);
+    announceAttachmentArrived("attachments/replaced.png");
+    expect(img.src).not.toBe(after);
+    const last = img.src;
+    view.destroy();
+    const again = mount("intro\n\n![Logo](/attachments/replaced.png)\n");
+    expect((again.contentDOM.querySelector("img.cm-md-img") as HTMLImageElement).src).toBe(last);
+    again.destroy();
+  });
 });

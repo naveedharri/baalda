@@ -688,7 +688,7 @@ describe("AttachmentSync upload transport (intent → PUT → complete)", () => 
     // Exactly the presigned headers — a bearer here is what S3 rejects.
     expect(log.puts[0].headers).toEqual(SINGLE_INTENT.upload.headers);
     expect(Object.keys(log.puts[0].headers)).not.toContain("Authorization");
-    expect(log.completes).toEqual([{ url: SINGLE_INTENT.completeUrl, body: {} }]);
+    expect(log.completes).toEqual([{ url: SINGLE_INTENT.completeUrl, body: { baseSha: "none" } }]);
     // Streaming from Rust means the bytes never passed through JS.
     expect(log.reads).toEqual([]);
     expect(log.legacyUploads).toEqual([]);
@@ -811,6 +811,7 @@ describe("AttachmentSync upload transport (intent → PUT → complete)", () => 
       "https://s3/p3",
     ]);
     expect(log.completes[0].body).toEqual({
+      baseSha: "none",
       uploadId: "upload-9",
       parts: [
         { partNumber: 1, etag: '"etag-1"' },
@@ -1567,6 +1568,7 @@ describe("AttachmentSync bounded concurrency", () => {
     await new AttachmentSync(deps).reconcile();
 
     expect(log.completes[0].body).toEqual({
+      baseSha: "none",
       uploadId: "u-order",
       parts: [
         { partNumber: 1, etag: '"etag-p1"' },

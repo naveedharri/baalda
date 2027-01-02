@@ -33,6 +33,7 @@ import {
   normalizeMime,
 } from "../../blobs/formats.js";
 import { resolveStoreForRow, storageKeyForRow } from "../../blobs/store.js";
+import { VERSION_AT } from "../../blobs/versions.js";
 import { s3Config, type S3Config } from "../../blobs/config.js";
 
 /**
@@ -834,17 +835,17 @@ export function createPublicPageRoutes(deps: PublicPageDeps): Hono {
       doc_id: string | null;
     }>(
       // A tree file by its CURRENT path (`files.path`), an `attachments/` drop
-      // by its upload path; the newest ready copy.
+      // by its upload path and its current version.
       `SELECT * FROM (
-         SELECT b.id, b.mime, b.filename, b.storage_provider, b.storage_key, b.doc_id, b.created_at
+         SELECT b.id, b.mime, b.filename, b.storage_provider, b.storage_key, b.doc_id, b.created_at AS version_at, b.id AS tie
            FROM files f JOIN blobs b ON b.doc_id = f.id AND b.vault_id = f.vault_id
           WHERE f.vault_id = $1 AND f.path = $2 AND b.status = 'ready'
          UNION ALL
-         SELECT b.id, b.mime, b.filename, b.storage_provider, b.storage_key, b.doc_id, b.created_at
+         SELECT b.id, b.mime, b.filename, b.storage_provider, b.storage_key, b.doc_id, ${VERSION_AT("b")}, b.id
            FROM blobs b
           WHERE b.vault_id = $1 AND b.rel_path = $2 AND b.status = 'ready'
             AND NOT EXISTS (SELECT 1 FROM files f WHERE f.id = b.doc_id AND f.vault_id = b.vault_id)
-       ) x ORDER BY created_at DESC LIMIT 1`,
+       ) x ORDER BY version_at DESC, tie DESC LIMIT 1`,
       [row.vault_id, relPath],
     );
     const blob = rows[0];

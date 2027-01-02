@@ -32,7 +32,7 @@
 // table, because their widget is editable (./table/TableWidget). Clicking a
 // cell types into the cell, so there is no source to fall back to.
 
-import { onAttachmentArrived, wantAttachment } from "../attachmentArrivals";
+import { freshAttachmentUrl, onAttachmentArrived, wantAttachment } from "../attachmentArrivals";
 import { openImageLightbox } from "../imageLightbox";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { type EditorState, Facet, StateField } from "@codemirror/state";
@@ -163,7 +163,7 @@ class ImageWidget extends WidgetType {
   toDOM(view: EditorView) {
     const img = document.createElement("img");
     img.className = "cm-md-img";
-    img.src = this.src;
+    img.src = freshAttachmentUrl(this.src, this.rel);
     if (this.alt) img.alt = this.alt;
     if (this.width != null) img.style.width = `${this.width}px`;
     // A plain click on the rendered image opens the lightbox. CodeMirror still
@@ -171,7 +171,7 @@ class ImageWidget extends WidgetType {
     // a modified click or a double-click stays an editing gesture.
     img.addEventListener("click", (e) => {
       if (e.detail > 1 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-      openImageLightbox(this.src, this.alt);
+      openImageLightbox(img.src, this.alt);
     });
 
     const wrap = document.createElement("span");
@@ -239,15 +239,19 @@ class ImageWidget extends WidgetType {
    * broken image, and the picture loads the moment the binary mirror announces
    * the file (`attachmentArrivals.ts`). A webview remembers a failed load, so
    * the retry carries a throwaway query, which the asset protocol ignores.
+   *
+   * A picture that did load is watched too: a teammate who replaces the file
+   * leaves the note's text alone, so nothing else would redraw it.
    */
   private watchMissing(wrap: HTMLElement, img: HTMLImageElement): void {
     let placeholder: HTMLElement | null = null;
-    let off: (() => void) | null = null;
+    const rel = this.rel;
+    const off = rel === null ? null : onAttachmentArrived((arrived) => {
+      if (arrived === rel) img.src = freshAttachmentUrl(this.src, rel);
+    });
     let unwant: (() => void) | null = null;
     let giveUp: ReturnType<typeof setTimeout> | null = null;
-    const cleanup = () => {
-      off?.();
-      off = null;
+    const settled = () => {
       unwant?.();
       unwant = null;
       if (giveUp) clearTimeout(giveUp);
@@ -259,7 +263,7 @@ class ImageWidget extends WidgetType {
       placeholder = null;
       img.style.display = "";
       wrap.classList.remove("is-pending");
-      cleanup();
+      settled();
     });
     img.addEventListener("error", () => {
       if (placeholder) return;
@@ -270,23 +274,21 @@ class ImageWidget extends WidgetType {
       img.style.display = "none";
       wrap.classList.add("is-pending");
       wrap.insertBefore(placeholder, img);
-      if (!this.rel) {
+      if (rel === null) {
         placeholder.textContent = "Image could not be loaded";
         return;
       }
       placeholder.textContent = "Downloading image…";
-      const rel = this.rel;
-      off = onAttachmentArrived((arrived) => {
-        if (arrived !== rel) return;
-        img.src = `${this.src}${this.src.includes("?") ? "&" : "?"}v=${Date.now()}`;
-      });
       // Keeps the embed fetcher asking for it while this placeholder shows.
       unwant = wantAttachment(rel);
       giveUp = setTimeout(() => {
         if (placeholder) placeholder.textContent = "Image not on this device yet";
       }, IMAGE_DOWNLOAD_PATIENCE_MS);
     });
-    imageCleanups.set(wrap, cleanup);
+    imageCleanups.set(wrap, () => {
+      off?.();
+      settled();
+    });
   }
   destroy(dom: HTMLElement) {
     imageCleanups.get(dom)?.();

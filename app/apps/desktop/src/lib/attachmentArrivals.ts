@@ -4,11 +4,21 @@
  * image embed that failed to load because its bytes were not here yet listens,
  * so a teammate's pasted screenshot swaps its placeholder for the picture the
  * moment the download finishes instead of staying broken until the note is
- * reopened. In-process only; nothing persists.
+ * reopened. A picture a teammate replaced is announced the same way, and every
+ * image showing it loads the new one. In-process only; nothing persists.
  */
 type Listener = (relPath: string) => void;
 
 const listeners = new Set<Listener>();
+/** Path → how often it landed. A webview keeps showing the picture it loaded
+ *  from an address, so a replaced one needs another address. */
+const landed = new Map<string, number>();
+
+/** `url` for the file as it is now (the query is ignored when it is read). */
+export function freshAttachmentUrl(url: string, relPath: string | null): string {
+  const n = relPath === null ? 0 : (landed.get(relPath) ?? 0);
+  return n === 0 ? url : `${url}${url.includes("?") ? "&" : "?"}v=${n}`;
+}
 
 /** Subscribe; returns the unsubscribe. */
 export function onAttachmentArrived(cb: Listener): () => void {
@@ -20,6 +30,7 @@ export function onAttachmentArrived(cb: Listener): () => void {
 
 /** Tell every listener `relPath` (vault-relative, no leading slash) now exists. */
 export function announceAttachmentArrived(relPath: string): void {
+  landed.set(relPath, (landed.get(relPath) ?? 0) + 1);
   for (const cb of [...listeners]) {
     try {
       cb(relPath);

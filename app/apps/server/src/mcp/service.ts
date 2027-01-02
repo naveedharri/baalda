@@ -5,6 +5,7 @@ import { config } from "../config.js";
 import { pool } from "../db/pool.js";
 import { mcpBuckets, NOTES_PER_UNIT, rateLimitKey } from "./rate-limit.js";
 import { deleteFolderAs } from "../registry/delete-folder.js";
+import { CURRENT_FIRST, SUPERSEDED } from "../blobs/versions.js";
 import { resolveResource } from "../permissions/lookup.js";
 import { createResolverCache, effectivePermission, type Permission } from "../permissions/resolver.js";
 import { listVisibleFolders } from "../permissions/vault-docs.js";
@@ -33,7 +34,8 @@ import {
   resolveParentFolder,
   itemName,
 } from "../registry/tree-ops.js";
-import { indexDoc, newSearchStats, onlyMatches, purgeNoteIndex, searchNoteIndex } from "../index/indexer.js";
+import { indexDoc, newSearchStats, purgeNoteIndex, type NoteSearchHit } from "../index/indexer.js";
+import { InvalidSearchCursor, searchPage } from "../index/search-pages.js";
 import { searchScope } from "../index/search-scope.js";
 
 /** A search slower than this logs where its time went. */
@@ -1745,9 +1747,14 @@ export async function searchNotes(
   k = 10,
   includeFiles = true,
   folder?: string,
-) {
+  /** With either, one page as `{ results, nextCursor }`, like `listNotes`;
+   *  with neither, the bare list the tool always gave. */
+  page: { limit?: number; cursor?: string } = {},
+): Promise<NoteSearchHit[] | { results: NoteSearchHit[]; nextCursor: string | null }> {
   vaultId = await requireVaultInScope(ctx.auth, vaultId);
-  const limit = Number.isFinite(k) && k > 0 ? Math.min(Math.trunc(k), 50) : 10;
+  const paged = page.limit !== undefined || page.cursor !== undefined;
+  const size = page.limit ?? k;
+  const limit = Number.isFinite(size) && size >= 1 ? Math.min(Math.trunc(size), 50) : 10;
 
   // Two changes, neither of which alters the result shape or the ranking:
   //
@@ -1779,21 +1786,15 @@ export async function searchNotes(
   const stats = newSearchStats();
   const beforeScore = Date.now();
   try {
-    return await writeOrToolError(async () =>
-      // A note or file that shares no word with the query is not a result,
-      // even when fewer than k things match.
-      onlyMatches(
-        await searchNoteIndex({
-          vaultId,
-          query,
-          k: limit,
-          ...scope,
-          includeFiles,
-          crypto,
-          stats,
-        }),
-      ),
+    // A note or file that shares no word with the query is not a result,
+    // even when fewer than k things match.
+    const found = await writeOrToolError(() =>
+      searchPage({ vaultId, query, k: limit, scope, folder, cursor: page.cursor, includeFiles, crypto, stats }),
     );
+    return paged ? found : found.results;
+  } catch (err) {
+    if (err instanceof InvalidSearchCursor) throw new McpToolError(err.message, "invalid_argument");
+    throw err;
   } finally {
     // Where a slow search went (production showed 9-25 s with no breakdown).
     // Ids and counts only.
@@ -1863,6 +1864,7 @@ export async function listAttachments(
        LEFT JOIN blob_text bt ON bt.blob_id = b.id
       WHERE b.vault_id = $1 AND b.status = 'ready'
         AND ($2::text IS NULL OR lower(COALESCE(f.path, b.rel_path)) LIKE $2 ESCAPE '\\')
+        AND NOT (b.doc_id IS NULL AND ${SUPERSEDED("b")})
       ORDER BY 3
       LIMIT $3`,
     [vaultId, prefix, ATTACHMENT_LIST_SCAN],
@@ -1928,6 +1930,7 @@ export async function readAttachmentText(
       WHERE b.vault_id = $1 AND b.status = 'ready'
         AND ($2::text IS NULL OR b.id = $2)
         AND ($3::text IS NULL OR lower(COALESCE(f.path, b.rel_path)) = lower($3))
+      ORDER BY (b.doc_id IS NOT NULL) DESC, ${CURRENT_FIRST("b")}
       LIMIT 1`,
     [vaultId, ref.blobId ?? null, ref.relPath ?? null],
   );

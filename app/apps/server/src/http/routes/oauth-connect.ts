@@ -2,9 +2,8 @@ import { Hono } from "hono";
 import { pool } from "../../db/pool.js";
 import { auth, googleEnabled, microsoftEnabled } from "../../auth/auth.js";
 import { config } from "../../config.js";
-import { orgRole } from "../../permissions/lookup.js";
 import { getSession } from "../session.js";
-import { setVaultBinding } from "../../mcp/oauth.js";
+import { setVaultBindings } from "../../mcp/oauth.js";
 import { BRAND_NAME } from "../../brand.js";
 import { emailEnabled } from "../../email/mailer.js";
 import { esc, page } from "../pages.js";
@@ -26,8 +25,8 @@ import {
  * drives the machinery; these are the screens it redirects a browser through):
  *
  *   GET  /oauth/login    ← plugin's `loginPage`. Sign in to an existing account.
- *   GET  /oauth/consent  ← plugin's `consentPage`. Pick the vault + Allow.
- *   POST /oauth/consent  → records the vault binding, completes consent,
+ *   GET  /oauth/consent  ← plugin's `consentPage`. Pick the vaults + Allow.
+ *   POST /oauth/consent  → records the vault bindings, completes consent,
  *                          bounces back to the client's redirect_uri.
  *
  * Served by this (headless) server itself so the flow works on api.baalda.com
@@ -110,7 +109,7 @@ export function consentPage(opts: {
   consentCode: string;
   clientId: string;
   vaults: { id: string; name: string; role: string }[];
-  preselect: string;
+  preselect: readonly string[];
   redirectHosts?: string[];
 }): string {
   const { app, email, consentCode, clientId, vaults, preselect } = opts;
@@ -123,9 +122,9 @@ export function consentPage(opts: {
       const initial = (w.name.trim().match(/\p{L}|\p{N}/u)?.[0] ?? "?").toUpperCase();
       return `
       <label class="ws" data-name="${esc(w.name.toLowerCase())}">
-        <input type="radio" name="organization_id" value="${esc(w.id)}" ${
-          w.id === preselect ? "checked" : ""
-        } required />
+        <input type="checkbox" name="organization_id" value="${esc(w.id)}" ${
+          preselect.includes(w.id) ? "checked" : ""
+        } />
         <span class="ws-mono" style="${monogramStyle(w.id)}">${esc(initial)}</span>
         <span class="ws-meta"><span class="ws-name" title="${esc(w.name)}">${esc(
           w.name,
@@ -149,7 +148,7 @@ export function consentPage(opts: {
       <input type="hidden" name="consent_code" value="${esc(consentCode)}" />
       <input type="hidden" name="client_id" value="${esc(clientId)}" />
       <div class="ws-head">
-        <label>Choose a vault to connect<span class="count">${vaults.length}</span></label>
+        <label>${vaults.length > 1 ? "Choose the vaults to connect" : "Vault to connect"}<span class="count">${vaults.length}</span></label>
         ${search}
       </div>
       <div class="ws-grid" id="ws-grid">
@@ -160,16 +159,20 @@ export function consentPage(opts: {
         <div class="scopes"><ul>
           <li>Read and search notes you can access</li>
           <li>Create, edit and organize notes on your behalf</li>
-          <li>Only within your existing sharing permissions</li>
+          <li>Only in the vaults you tick, and only what you can open there</li>
         </ul></div>
         <div class="row">
           <button type="submit" name="decision" value="deny" class="ghost">Deny</button>
-          <button type="submit" name="decision" value="allow" class="primary">Allow access</button>
+          <button type="submit" name="decision" value="allow" class="primary" id="ws-allow">Allow access</button>
         </div>
       </div>
     </form>
     <p class="foot">You can revoke this anytime in ${esc(BRAND_NAME)} vault settings.</p>
     <script>
+      const allow = document.getElementById('ws-allow');
+      const count = () => { allow.disabled = !document.querySelector('.ws input:checked'); };
+      document.getElementById('ws-grid').addEventListener('change', count);
+      count();
       const checked = document.querySelector('.ws input:checked');
       if (checked) checked.closest('.ws').scrollIntoView({ block: 'nearest' });
       const q = document.getElementById('ws-search');
@@ -194,7 +197,7 @@ export function finishInAppPage(opts: {
   consentId: string;
   consentCode: string;
   clientId: string;
-  organizationId: string;
+  organizationIds: readonly string[];
 }): string {
   const link = `${config.deepLinkScheme}://oauth-consent?id=${encodeURIComponent(opts.consentId)}&server=${encodeURIComponent(config.betterAuthUrl)}`;
   const body = `
@@ -206,7 +209,7 @@ export function finishInAppPage(opts: {
     <form method="POST" action="/oauth/consent" id="finish">
       <input type="hidden" name="consent_code" value="${esc(opts.consentCode)}" />
       <input type="hidden" name="client_id" value="${esc(opts.clientId)}" />
-      <input type="hidden" name="organization_id" value="${esc(opts.organizationId)}" />
+      ${opts.organizationIds.map((id) => `<input type="hidden" name="organization_id" value="${esc(id)}" />`).join("\n      ")}
       <input type="hidden" name="decision" value="allow" />
     </form>
     <p class="foot" id="state">Waiting for the ${esc(BRAND_NAME)} app…</p>
@@ -361,6 +364,13 @@ oauthConnectRoutes.get("/oauth/consent", async (c) => {
     );
   }
 
+  // Connecting the same app again starts from what it has now.
+  const { rows: now } = await pool.query<{ id: string }>(
+    "SELECT organization_id AS id FROM mcp_oauth_vault WHERE client_id = $1 AND user_id = $2",
+    [clientId, session.userId],
+  );
+  const has = now.map((r) => r.id).filter((id) => vaults.some((v) => v.id === id));
+
   return c.html(
     consentPage({
       app,
@@ -368,7 +378,7 @@ oauthConnectRoutes.get("/oauth/consent", async (c) => {
       consentCode,
       clientId,
       vaults,
-      preselect: session.activeOrganizationId ?? vaults[0].id,
+      preselect: has.length > 0 ? has : [session.activeOrganizationId ?? vaults[0].id],
       redirectHosts: await (async () => {
         const dest = await consentDestination(consentCode, clientId, session.userId);
         return dest ? [dest] : clientRedirectHosts(clientId);
@@ -378,11 +388,10 @@ oauthConnectRoutes.get("/oauth/consent", async (c) => {
 });
 
 oauthConnectRoutes.post("/oauth/consent", async (c) => {
-  const form = await c.req.parseBody();
+  const form = await c.req.parseBody({ all: true });
   const consentCode = typeof form.consent_code === "string" ? form.consent_code : "";
   const clientId = typeof form.client_id === "string" ? form.client_id : "";
-  const organizationId =
-    typeof form.organization_id === "string" ? form.organization_id : "";
+  const organizationIds = [...new Set([form.organization_id].flat().filter((v): v is string => typeof v === "string" && v !== ""))];
   const accept = form.decision === "allow";
 
   const session = await getSession(c);
@@ -396,22 +405,27 @@ oauthConnectRoutes.post("/oauth/consent", async (c) => {
     return c.html(page({ title: "Invalid request", body: `<h1>Invalid request</h1>` }), 400);
   }
 
-  // On Allow: bind the chosen vault BEFORE completing consent, and only if
-  // the user is really a member of it (the picker is user-supplied input).
+  // On Allow: bind the chosen vaults BEFORE completing consent, and only if
+  // the user is really a member of each (the picker is user-supplied input).
   if (accept) {
-    if (!organizationId || !(await orgRole(organizationId, session.userId))) {
+    const { rows: mine } = await pool.query(
+      `SELECT 1 FROM member WHERE "userId" = $1 AND "organizationId" = ANY ($2::text[])`,
+      [session.userId, organizationIds],
+    );
+    if (organizationIds.length === 0 || mine.length !== organizationIds.length) {
       return c.html(
         page({
           title: "Authorize",
-          body: `<h1>Pick a vault</h1><p class="sub">Select a vault you belong to, then try again.</p>`,
+          body: `<h1>Pick a vault</h1><p class="sub">Go back, tick at least one vault you belong to, then try again.</p>`,
         }),
         400,
       );
     }
     // A keyed vault the server holds no key for yet: only the user's desktop
     // can hand the key over. Until it has, show the hand-off page; it
-    // re-submits this same form once the desktop finished.
-    if (await consentNeedsDesktop(organizationId)) {
+    // re-submits this same form once the desktop finished. One vault at a time.
+    for (const organizationId of organizationIds) {
+      if (!(await consentNeedsDesktop(organizationId))) continue;
       if (!(await readyConsent(session.userId, clientId, organizationId))) {
         const id = await openConsent(
           session.userId,
@@ -425,12 +439,12 @@ oauthConnectRoutes.post("/oauth/consent", async (c) => {
             consentId: id,
             consentCode,
             clientId,
-            organizationId,
+            organizationIds,
           }),
         );
       }
     }
-    await setVaultBinding(clientId, session.userId, organizationId);
+    await setVaultBindings(clientId, session.userId, organizationIds);
   }
 
   try {
